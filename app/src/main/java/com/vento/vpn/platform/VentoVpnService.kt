@@ -11,6 +11,9 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.vento.vpn.core.packet.IpPacketParser
 import com.vento.vpn.core.packet.Ipv4TcpCodec
+import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.protocol.vless.SocketVlessConnectionFactory
+import com.vento.vpn.core.protocol.vless.VlessTcpFlowDispatcher
 import com.vento.vpn.MainActivity
 import java.io.IOException
 import java.net.Socket
@@ -25,6 +28,7 @@ import java.net.Socket
 class VentoVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetPump: TunPacketPump? = null
+    private var flowDispatcher: VlessTcpFlowDispatcher? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -60,6 +64,18 @@ class VentoVpnService : VpnService() {
             .addRoute(TEST_ROUTE, 32)
             .establish() ?: throw IOException("Android не разрешил создать TUN-интерфейс")
         tunInterface = descriptor
+        // Selected profile and independent VLESS streams are owned by this service.
+        // TCP SYN is not acknowledged until the bidirectional TUN bridge is ready.
+        flowDispatcher = VlessTcpFlowDispatcher(
+            profileProvider = { VlessProfileStore(this).selected() },
+            connectionFactory = SocketVlessConnectionFactory(::protectSocket),
+            onData = { _, data ->
+                Log.d(TAG, "VLESS received " + data.size + " bytes; TUN return path is not enabled")
+            },
+            onClosed = { _, error ->
+                if (error != null) Log.w(TAG, "VLESS flow closed: " + error.message)
+            }
+        )
         packetPump = TunPacketPump(
             descriptor = descriptor,
             onPacket = ::inspectTunPacket,
@@ -107,6 +123,11 @@ class VentoVpnService : VpnService() {
     }
 
     private fun closeTun() {
+        try {
+            flowDispatcher?.close()
+        } finally {
+            flowDispatcher = null
+        }
         try {
             packetPump?.stop()
         } finally {
