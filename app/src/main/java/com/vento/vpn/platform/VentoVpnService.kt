@@ -8,6 +8,9 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Log
+import com.vento.vpn.core.packet.IpPacketParser
+import com.vento.vpn.core.packet.Ipv4TcpCodec
 import com.vento.vpn.MainActivity
 import java.io.IOException
 import java.net.Socket
@@ -21,6 +24,7 @@ import java.net.Socket
  */
 class VentoVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
+    private var packetPump: TunPacketPump? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -56,6 +60,15 @@ class VentoVpnService : VpnService() {
             .addRoute(TEST_ROUTE, 32)
             .establish() ?: throw IOException("Android не разрешил создать TUN-интерфейс")
         tunInterface = descriptor
+        packetPump = TunPacketPump(
+            descriptor = descriptor,
+            onPacket = ::inspectTunPacket,
+            onFailure = { error ->
+                Log.e(TAG, "TUN reader stopped", error)
+                closeTun()
+                stopSelf()
+            }
+        ).also { it.start() }
     }
 
     /**
@@ -75,7 +88,30 @@ class VentoVpnService : VpnService() {
         }
     }
 
+    /**
+     * First live integration point: every packet delivered by Android TUN is
+     * now read and validated. This stage intentionally does not claim forwarding:
+     * TCP SYN handling and VLESS stream dispatch are the next implementation step.
+     */
+    private fun inspectTunPacket(packet: ByteArray) {
+        try {
+            val info = IpPacketParser.parse(packet)
+            if (info.version == 4 && info.protocol == 6) {
+                Ipv4TcpCodec.parse(packet, info.packetLength)
+            }
+        } catch (error: IllegalArgumentException) {
+            // Invalid/unsupported packets are counted by the diagnostic log only;
+            // never log packet payloads, UUIDs, or subscription data.
+            Log.w(TAG, "Drop unsupported or malformed TUN packet: ${error.message}")
+        }
+    }
+
     private fun closeTun() {
+        try {
+            packetPump?.stop()
+        } finally {
+            packetPump = null
+        }
         try {
             tunInterface?.close()
         } catch (_: IOException) {
@@ -145,6 +181,7 @@ class VentoVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.vento.vpn.action.START_TUN"
         const val ACTION_STOP = "com.vento.vpn.action.STOP_TUN"
+        private const val TAG = "VentoVpnService"
         private const val CHANNEL_ID = "vento_vpn"
         private const val NOTIFICATION_ID = 7101
         private const val TUN_MTU = 1500
