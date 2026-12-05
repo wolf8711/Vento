@@ -23,11 +23,13 @@ class VlessTcpFlowDispatcher(
     private val connectionFactory: VlessConnectionFactory,
     private val onData: (TcpFlowKey, ByteArray) -> Unit,
     private val onClosed: (TcpFlowKey, Throwable?) -> Unit = { _, _ -> },
-    private val maxFlows: Int = 128
+    private val maxFlows: Int = 128,
+    private val onReady: (TcpFlowKey) -> Unit = {}
 ) : Closeable {
     private data class Entry(
         val closed: AtomicBoolean = AtomicBoolean(false),
-        @Volatile var connection: VlessDuplexConnection? = null
+        @Volatile var connection: VlessDuplexConnection? = null,
+        val writeLock: Any = Any()
     )
 
     private val entries = ConcurrentHashMap<TcpFlowKey, Entry>()
@@ -70,7 +72,10 @@ class VlessTcpFlowDispatcher(
         val connection = entry.connection ?: return false
         if (entry.closed.get()) return false
         return try {
-            connection.write(bytes)
+            synchronized(entry.writeLock) {
+                if (entry.closed.get()) return false
+                connection.write(bytes)
+            }
             true
         } catch (error: IOException) {
             finish(key, entry, error)
@@ -79,6 +84,11 @@ class VlessTcpFlowDispatcher(
     }
 
     fun activeFlowCount(): Int = entries.size
+
+    /** Closes one intercepted TCP flow and its protected upstream socket. */
+    fun closeFlow(key: TcpFlowKey) {
+        entries[key]?.let { finish(key, it, null) }
+    }
 
     private fun runFlow(key: TcpFlowKey, entry: Entry) {
         var failure: Throwable? = null
@@ -92,6 +102,7 @@ class VlessTcpFlowDispatcher(
                 return
             }
             entry.connection = connection
+            onReady(key)
             val buffer = ByteArray(STREAM_BUFFER_SIZE)
             while (!entry.closed.get() && !stopped.get()) {
                 val count = connection.read(buffer)
