@@ -21,6 +21,7 @@ class VlessTcpPacketBridge(
     private val writeUpstream: (TcpFlowKey, ByteArray) -> Boolean,
     private val closeUpstream: (TcpFlowKey) -> Unit,
     private val emitPacket: (ByteArray) -> Unit,
+    private val halfCloseUpstream: (TcpFlowKey) -> Unit = closeUpstream,
     private val maxFlows: Int = 128,
     private val maxQueuedBytesPerFlow: Int = 256 * 1024,
     private val retransmitMillis: Long = 500,
@@ -34,7 +35,8 @@ class VlessTcpPacketBridge(
         val sequence: Long,
         val endSequence: Long,
         val packet: ByteArray,
-        var retries: Int = 0
+        var retries: Int = 0,
+        var sentAtNanos: Long = System.nanoTime()
     )
 
     private data class Flow(
@@ -126,7 +128,8 @@ class VlessTcpPacketBridge(
                 flow.clientNext = add32(flow.clientNext, 1)
                 flow.clientFin = true
                 sendAck(flow)
-                closeUpstream(flow.key)
+                // Preserve the response direction after the client sends FIN.
+                halfCloseUpstream(flow.key)
                 maybeFinish(flow)
             }
             flushServer(flow)
@@ -156,7 +159,7 @@ class VlessTcpPacketBridge(
         if (bytes.isEmpty()) return
         val flow = flows[key] ?: return
         synchronized(flow) {
-            if (closed || !flow.established || flow.clientFin || !flows.containsKey(key)) return
+            if (closed || !flow.established || !flows.containsKey(key)) return
             if (flow.pendingServerBytes + bytes.size > maxQueuedBytesPerFlow) {
                 remove(flow, sendReset = true)
                 return
@@ -233,7 +236,7 @@ class VlessTcpPacketBridge(
     }
 
     private fun flushServer(flow: Flow) {
-        if (!flow.established || flow.clientFin || !flows.containsKey(flow.key)) return
+        if (!flow.established || !flows.containsKey(flow.key)) return
         var inFlight = bytesInFlight(flow)
         while (flow.pendingServer.isNotEmpty()) {
             val next = flow.pendingServer.first()
@@ -321,11 +324,12 @@ class VlessTcpPacketBridge(
                 val first = flow.outstanding.firstOrNull() ?: return@synchronized
                 // One retransmission timer per flow, driven by the oldest unacknowledged segment.
                 if (flow.outstanding.isNotEmpty() &&
-                    now - flow.lastActivityNanos >= TimeUnit.MILLISECONDS.toNanos(retransmitMillis)) {
+                    now - first.sentAtNanos >= TimeUnit.MILLISECONDS.toNanos(retransmitMillis)) {
                     if (first.retries >= maxRetransmissions) {
                         remove(flow, sendReset = true)
                     } else {
                         first.retries++
+                        first.sentAtNanos = now
                         first.packet.let { emitPacket(it.copyOf()) }
                         flow.lastActivityNanos = now
                     }
