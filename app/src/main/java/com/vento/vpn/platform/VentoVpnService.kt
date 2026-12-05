@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.vento.vpn.core.packet.IpPacketParser
 import com.vento.vpn.core.packet.Ipv4TcpCodec
+import com.vento.vpn.core.packet.VlessTcpPacketBridge
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.protocol.vless.SocketVlessConnectionFactory
 import com.vento.vpn.core.protocol.vless.VlessTcpFlowDispatcher
@@ -29,6 +30,7 @@ class VentoVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetPump: TunPacketPump? = null
     private var flowDispatcher: VlessTcpFlowDispatcher? = null
+    private var tcpBridge: VlessTcpPacketBridge? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -69,11 +71,23 @@ class VentoVpnService : VpnService() {
         flowDispatcher = VlessTcpFlowDispatcher(
             profileProvider = { VlessProfileStore(this).selected() },
             connectionFactory = SocketVlessConnectionFactory(::protectSocket),
-            onData = { _, data ->
-                Log.d(TAG, "VLESS received " + data.size + " bytes; TUN return path is not enabled")
-            },
-            onClosed = { _, error ->
+            onData = { key, data -> tcpBridge?.onUpstreamData(key, data) },
+            onClosed = { key, error ->
+                tcpBridge?.onUpstreamClosed(key, error)
                 if (error != null) Log.w(TAG, "VLESS flow closed: " + error.message)
+            },
+            onReady = { key -> tcpBridge?.onUpstreamReady(key) }
+        )
+        tcpBridge = VlessTcpPacketBridge(
+            openUpstream = { key -> flowDispatcher?.open(key) == true },
+            writeUpstream = { key, data -> flowDispatcher?.send(key, data) == true },
+            closeUpstream = { key -> flowDispatcher?.closeFlow(key) },
+            emitPacket = { response ->
+                try {
+                    packetPump?.writePacket(response)
+                } catch (error: IOException) {
+                    Log.w(TAG, "Unable to write TCP response to TUN", error)
+                }
             }
         )
         packetPump = TunPacketPump(
@@ -113,7 +127,7 @@ class VentoVpnService : VpnService() {
         try {
             val info = IpPacketParser.parse(packet)
             if (info.version == 4 && info.protocol == 6) {
-                Ipv4TcpCodec.parse(packet, info.packetLength)
+                tcpBridge?.onPacket(packet.copyOf(info.packetLength))
             }
         } catch (error: IllegalArgumentException) {
             // Invalid/unsupported packets are counted by the diagnostic log only;
@@ -123,6 +137,11 @@ class VentoVpnService : VpnService() {
     }
 
     private fun closeTun() {
+        try {
+            tcpBridge?.close()
+        } finally {
+            tcpBridge = null
+        }
         try {
             flowDispatcher?.close()
         } finally {
