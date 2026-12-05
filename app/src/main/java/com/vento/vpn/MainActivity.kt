@@ -140,37 +140,80 @@ class MainActivity : ComponentActivity() {
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selected by remember { mutableStateOf(store.selected()) }
 
-    Column(modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Настройки") }
-            Text("Vento", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            IconButton(onClick = onAddSubscription) { Icon(Icons.Default.Add, contentDescription = "Добавить подписку") }
-        }
-        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Surface(
-                onClick = onToggleVpn, shape = androidx.compose.foundation.shape.CircleShape,
-                color = if (vpnRequested) androidx.compose.ui.graphics.Color(0xFF5146B8) else androidx.compose.ui.graphics.Color(0xFF292E78),
-                modifier = Modifier.size(82.dp), shadowElevation = 6.dp
-            ) {
-                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
-                    Icon(if (vpnRequested) Icons.Default.Stop else Icons.Default.PowerSettingsNew,
-                        contentDescription = if (vpnRequested) "Отключить VPN" else "Включить VPN",
-                        modifier = Modifier.size(38.dp), tint = MaterialTheme.colorScheme.onSurface)
+    Column(modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.padding(9.dp).size(25.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("VentoVPN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Безопасное подключение", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(if (vpnRequested) "VPN запускается" else "Защищённое подключение",
-                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(vpnStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                Text(selected?.let { "\${it.name} · \${it.server}:\${it.port}" } ?: "Сервер не выбран",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            Row {
+                IconButton(onClick = onAddSubscription) { Icon(Icons.Default.AddLink, contentDescription = "Добавить подписку") }
+                IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Настройки") }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("Серверы", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text("\${profiles.size} доступно", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { profiles = store.profiles(); selected = store.selected() }) { Text("Обновить") }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color(0xFF292E78))
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Surface(shape = androidx.compose.foundation.shape.CircleShape, color = if (vpnRequested) MaterialTheme.colorScheme.secondary else androidx.compose.ui.graphics.Color(0xFF8A8DAF), modifier = Modifier.size(8.dp)) {}
+                        Text(if (vpnRequested) "ЗАПУСК VPN" else "VPN ОТКЛЮЧЁН", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Text(if (vpnRequested) "Подключаемся…" else "Готовы подключиться?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(vpnStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(selected?.let { it.name } ?: "Сервер не выбран", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(selected?.let { "${it.server}:${it.port}" } ?: "Добавьте подписку и выберите сервер", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                Surface(
+                    onClick = onToggleVpn,
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    color = if (vpnRequested) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(68.dp),
+                    shadowElevation = 4.dp
+                ) {
+                    Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        Icon(
+                            if (vpnRequested) Icons.Default.Stop else Icons.Default.PowerSettingsNew,
+                            contentDescription = if (vpnRequested) "Остановить VPN" else "Включить VPN",
+                            modifier = Modifier.size(32.dp),
+                            tint = androidx.compose.ui.graphics.Color(0xFF11143D)
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Мои серверы", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("${profiles.size} сохранено", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = { profiles = store.profiles(); selected = store.selected() }) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Обновить")
+            }
         }
         ServerListPanel(Modifier.weight(1f), onProfilesChanged = { profiles = store.profiles(); selected = store.selected() })
     }
