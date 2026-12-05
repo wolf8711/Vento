@@ -109,7 +109,6 @@ class VlessTcpPacketBridge(
         synchronized(flow) {
             if (closed || flow.upstreamReady) return
             flow.upstreamReady = true
-            emit(flow, TcpPacket.FLAG_SYN or TcpPacket.FLAG_ACK, sequenceOverride = flow.serverIsn)
             while (flow.pending.isNotEmpty()) {
                 val bytes = flow.pending.removeFirst()
                 flow.queuedBytes -= bytes.size
@@ -176,6 +175,7 @@ class VlessTcpPacketBridge(
             add32(packet.sequenceNumber, 1), add32(serverIsn, 1)
         )
         if (flows.putIfAbsent(key, flow) != null) return
+        emit(flow, TcpPacket.FLAG_SYN or TcpPacket.FLAG_ACK, sequenceOverride = flow.serverIsn)
         if (!openUpstream(key)) remove(flow, sendReset = true)
     }
 
