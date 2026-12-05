@@ -13,6 +13,7 @@ import com.vento.vpn.core.packet.IpPacketParser
 import com.vento.vpn.core.packet.Ipv4TcpCodec
 import com.vento.vpn.core.packet.VlessTcpPacketBridge
 import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.protocol.vless.SocketVlessConnectionFactory
 import com.vento.vpn.core.protocol.vless.VlessTcpFlowDispatcher
 import com.vento.vpn.MainActivity
@@ -58,6 +59,7 @@ class VentoVpnService : VpnService() {
 
     private fun establishTestTunnel() {
         closeTun()
+        DiagnosticsStore(this).add("VPN: создание тестового TUN")
         val descriptor = Builder()
             .setSession("Vento · подготовка TUN")
             .setMtu(TUN_MTU)
@@ -75,8 +77,12 @@ class VentoVpnService : VpnService() {
             onClosed = { key, error ->
                 tcpBridge?.onUpstreamClosed(key, error)
                 if (error != null) Log.w(TAG, "VLESS flow closed: " + error.message)
+                    DiagnosticsStore(this).add("VLESS/TLS: ошибка потока")
             },
-            onReady = { key -> tcpBridge?.onUpstreamReady(key) }
+            onReady = { key ->
+                DiagnosticsStore(this).add("VLESS: upstream-соединение установлено")
+                tcpBridge?.onUpstreamReady(key)
+            }
         )
         tcpBridge = VlessTcpPacketBridge(
             openUpstream = { key -> flowDispatcher?.open(key) == true },
@@ -95,6 +101,7 @@ class VentoVpnService : VpnService() {
             onPacket = ::inspectTunPacket,
             onFailure = { error ->
                 Log.e(TAG, "TUN reader stopped", error)
+                DiagnosticsStore(this).add("TUN: ошибка чтения пакетов")
                 closeTun()
                 stopSelf()
             }
