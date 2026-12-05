@@ -3,23 +3,25 @@ package com.vento.vpn.platform
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * End-to-end probe through sing-box's loopback-only SOCKS endpoint.
- * The target hostname is sent as SOCKS5 DOMAINNAME so sing-box resolves it.
+ * Separates raw VLESS TCP reachability from proxy-side DNS resolution.
+ * All remote sockets are created through sing-box's loopback-only SOCKS5 inbound.
  */
 internal object VlessConnectivityCheck {
     private const val TAG = "VentoConnectivity"
     private const val SOCKS_HOST = "127.0.0.1"
     private const val SOCKS_PORT = 20808
+    private const val TCP_TEST_IP = "1.1.1.1"
     private const val TARGET_HOST = "www.cloudflare.com"
     private const val TARGET_PORT = 443
     private const val TARGET_PATH = "/cdn-cgi/trace"
-    private const val TIMEOUT_MS = 15_000
+    private const val TIMEOUT_MS = 12_000
 
     data class Result(
         val dnsPassed: Boolean,
@@ -39,50 +41,24 @@ internal object VlessConnectivityCheck {
         var responseBytes = 0
         var stage = "LOCAL_PROXY_CONNECT"
         try {
-            // Give libbox a short moment to finish binding its local inbound.
             Thread.sleep(500)
-            Socket().use { tunnel ->
-                tunnel.connect(InetSocketAddress(SOCKS_HOST, SOCKS_PORT), 5_000)
-                tunnel.soTimeout = TIMEOUT_MS
-                val input = BufferedInputStream(tunnel.getInputStream())
-                val output = BufferedOutputStream(tunnel.getOutputStream())
 
-                stage = "SOCKS5_GREETING"
-                output.write(byteArrayOf(0x05, 0x01, 0x00))
-                output.flush()
-                val greeting = readExact(input, 2)
-                check(greeting[0] == 0x05.toByte() && greeting[1] == 0x00.toByte()) {
-                    "SOCKS5 handshake rejected"
-                }
-
-                stage = "SOCKS5_REMOTE_DNS_AND_TCP"
-                val hostBytes = TARGET_HOST.toByteArray(Charsets.US_ASCII)
-                output.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()))
-                output.write(hostBytes)
-                output.write(byteArrayOf((TARGET_PORT shr 8).toByte(), TARGET_PORT.toByte()))
-                output.flush()
-
-                val reply = readExact(input, 4)
-                check(reply[0] == 0x05.toByte()) { "Invalid SOCKS5 response" }
-                val replyCode = reply[1].toInt() and 0xff
-                check(replyCode == 0) { "SOCKS5 CONNECT failed, reply=$replyCode" }
-                when (reply[3].toInt() and 0xff) {
-                    0x01 -> readExact(input, 6)
-                    0x03 -> {
-                        val length = readExact(input, 1)[0].toInt() and 0xff
-                        readExact(input, length + 2)
-                    }
-                    0x04 -> readExact(input, 18)
-                    else -> error("Unknown SOCKS5 address type")
-                }
-                // A successful SOCKS CONNECT with a domain name confirms that
-                // sing-box resolved the hostname and opened the remote TCP socket.
-                dnsPassed = true
+            // First test VLESS TCP without DNS. A numeric SOCKS5 address means
+            // sing-box does not need to resolve a hostname for this connection.
+            stage = "VLESS_TCP_NUMERIC_IP"
+            socksConnect(TCP_TEST_IP, TARGET_PORT).use {
                 tcpPassed = true
+            }
 
+            // Then test remote DNS and TCP independently of the numeric-IP test.
+            stage = "PROXY_DNS_AND_TCP"
+            val tunnel = socksConnect(TARGET_HOST, TARGET_PORT)
+            dnsPassed = true
+
+            tunnel.use { socket ->
                 stage = "TLS_HANDSHAKE"
                 val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                    .createSocket(tunnel, TARGET_HOST, TARGET_PORT, true) as SSLSocket
+                    .createSocket(socket, TARGET_HOST, TARGET_PORT, true) as SSLSocket
                 ssl.soTimeout = TIMEOUT_MS
                 val params = ssl.sslParameters
                 params.endpointIdentificationAlgorithm = "HTTPS"
@@ -117,6 +93,53 @@ internal object VlessConnectivityCheck {
                 dnsPassed, tcpPassed, tlsPassed, status, responseBytes,
                 stage, "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
             )
+        }
+    }
+
+    private fun socksConnect(host: String, port: Int): Socket {
+        val socket = Socket()
+        try {
+            socket.connect(InetSocketAddress(SOCKS_HOST, SOCKS_PORT), 5_000)
+            socket.soTimeout = TIMEOUT_MS
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = BufferedOutputStream(socket.getOutputStream())
+
+            output.write(byteArrayOf(0x05, 0x01, 0x00))
+            output.flush()
+            val greeting = readExact(input, 2)
+            check(greeting[0] == 0x05.toByte() && greeting[1] == 0x00.toByte()) {
+                "SOCKS5 handshake rejected"
+            }
+
+            val address = if (host.matches(Regex("\\d{1,3}(?:\\.\\d{1,3}){3}"))) {
+                val bytes = InetAddress.getByName(host).address
+                check(bytes.size == 4) { "Expected IPv4 test address" }
+                byteArrayOf(0x01) + bytes
+            } else {
+                val bytes = host.toByteArray(Charsets.US_ASCII)
+                byteArrayOf(0x03, bytes.size.toByte()) + bytes
+            }
+            output.write(byteArrayOf(0x05, 0x01, 0x00) + address +
+                byteArrayOf((port shr 8).toByte(), port.toByte()))
+            output.flush()
+
+            val reply = readExact(input, 4)
+            check(reply[0] == 0x05.toByte()) { "Invalid SOCKS5 response" }
+            val replyCode = reply[1].toInt() and 0xff
+            check(replyCode == 0) { "SOCKS5 CONNECT failed, reply=$replyCode" }
+            when (reply[3].toInt() and 0xff) {
+                0x01 -> readExact(input, 6)
+                0x03 -> {
+                    val length = readExact(input, 1)[0].toInt() and 0xff
+                    readExact(input, length + 2)
+                }
+                0x04 -> readExact(input, 18)
+                else -> error("Unknown SOCKS5 address type")
+            }
+            return socket
+        } catch (error: Exception) {
+            runCatching { socket.close() }
+            throw error
         }
     }
 
