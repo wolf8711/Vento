@@ -33,6 +33,29 @@ internal object VlessConnectivityCheck {
         val error: String? = null
     )
 
+    /** True only when the local SOCKS socket accepts a valid SOCKS5 greeting. */
+    fun isProxyReady(): Boolean = try {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(SOCKS_HOST, SOCKS_PORT), 700)
+            socket.soTimeout = 1000
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = BufferedOutputStream(socket.getOutputStream())
+            output.write(byteArrayOf(0x05, 0x01, 0x00))
+            output.flush()
+            val greeting = readExact(input, 2)
+            greeting[0] == 0x05.toByte() && greeting[1] == 0x00.toByte()
+        }
+    } catch (_: Exception) { false }
+
+    private fun awaitProxyReady(timeoutMs: Long = 20_000): Boolean {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000
+        while (System.nanoTime() < deadline) {
+            if (isProxyReady()) return true
+            Thread.sleep(250)
+        }
+        return isProxyReady()
+    }
+
     fun run(): Result {
         var dnsPassed = false
         var tcpPassed = false
@@ -41,7 +64,7 @@ internal object VlessConnectivityCheck {
         var responseBytes = 0
         var stage = "LOCAL_PROXY_CONNECT"
         try {
-            Thread.sleep(500)
+            if (!awaitProxyReady()) return Result(false, false, false, null, 0, "LOCAL_PROXY_NOT_READY", "Прокси не запущен: SOCKS 127.0.0.1:20808 не готов")
 
             // First test VLESS TCP without DNS. A numeric SOCKS5 address means
             // sing-box does not need to resolve a hostname for this connection.
