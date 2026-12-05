@@ -1,6 +1,5 @@
 package com.vento.vpn.core.profile
 
-import java.util.Base64
 
 /** Parses plain-text or base64-encoded VLESS subscription payloads. */
 object VlessSubscriptionParser {
@@ -30,7 +29,20 @@ object VlessSubscriptionParser {
     private fun decodeBase64(value: String): String? {
         val compact = value.filterNot { it.isWhitespace() }
         if (compact.isEmpty() || compact.any { !(it.isLetterOrDigit() || it in "+/=_-") }) return null
-        return try { String(Base64.getMimeDecoder().decode(compact), Charsets.UTF_8) }
-        catch (_: IllegalArgumentException) { null }
+        return try {
+            val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            val normalized = compact.replace('-', '+').replace('_', '/').trimEnd('=')
+            val output = java.io.ByteArrayOutputStream()
+            var accumulator = 0
+            var bits = 0
+            for (char in normalized) {
+                val value = alphabet.indexOf(char)
+                if (value < 0) return null
+                accumulator = (accumulator shl 6) or value
+                bits += 6
+                if (bits >= 8) { bits -= 8; output.write((accumulator shr bits) and 0xff) }
+            }
+            String(output.toByteArray(), Charsets.UTF_8)
+        } catch (_: Exception) { null }
     }
 }
