@@ -174,6 +174,8 @@ interface VlessDuplexConnection : Closeable {
     @Throws(IOException::class) fun write(bytes: ByteArray)
     /** Stops writes while preserving reads from the remote endpoint. */
     @Throws(IOException::class) fun shutdownOutput() {}
+    /** Applies a bounded read timeout where the transport supports it. */
+    @Throws(IOException::class) fun setReadTimeout(timeoutMs: Int) {}
 }
 
 fun interface VlessConnectionFactory {
@@ -198,6 +200,7 @@ class SocketVlessConnectionFactory(
                 socket.outputStream.flush()
             }
             override fun shutdownOutput() = socket.shutdownOutput()
+            override fun setReadTimeout(timeoutMs: Int) { socket.soTimeout = timeoutMs }
             override fun close() = socket.close()
         }
     }
