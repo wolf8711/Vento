@@ -51,7 +51,7 @@ class VlessTcpTlsClient(
             tlsSocket.soTimeout = readTimeoutMs
             val parameters = tlsSocket.sslParameters
             parameters.endpointIdentificationAlgorithm = "HTTPS"
-            if (profile.alpn.isNotEmpty()) {
+            if (profile.alpn.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 parameters.applicationProtocols = profile.alpn.toTypedArray()
             }
             tlsSocket.sslParameters = parameters
