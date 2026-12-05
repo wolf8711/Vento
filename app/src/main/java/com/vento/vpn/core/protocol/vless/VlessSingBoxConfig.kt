@@ -39,6 +39,7 @@ object VlessSingBoxConfig {
             .put("server", profile.server)
             .put("server_port", profile.port)
             .put("uuid", profile.id)
+            .put("domain_resolver", "bootstrap-dns")
 
         if (!profile.flow.isNullOrBlank()) outbound.put("flow", profile.flow)
 
@@ -66,6 +67,13 @@ object VlessSingBoxConfig {
             outbound.put("tls", tls)
         }
 
+        val bootstrapDns = JSONObject()
+            .put("type", "udp")
+            .put("tag", "bootstrap-dns")
+            .put("server", DNS_RESOLVER)
+            .put("server_port", 53)
+            .put("detour", "direct")
+
         val dnsServer = JSONObject()
             .put("type", "udp")
             .put("tag", "remote-dns")
@@ -87,7 +95,7 @@ object VlessSingBoxConfig {
         return JSONObject()
             .put("log", JSONObject().put("level", "info").put("timestamp", true))
             .put("dns", JSONObject()
-                .put("servers", JSONArray().put(dnsServer))
+                .put("servers", JSONArray().put(bootstrapDns).put(dnsServer))
                 .put("final", "remote-dns")
                 .put("strategy", "prefer_ipv4"))
             .put("inbounds", JSONArray().put(tun))
