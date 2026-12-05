@@ -73,8 +73,8 @@ class MainActivity : ComponentActivity() {
                 NavigationBar(containerColor = androidx.compose.ui.graphics.Color(0xFF191D4D)) {
                     tabs.forEachIndexed { index, title ->
                         NavigationBarItem(
-                            selected = if (index == 2) tab >= 3 else if (index == 1) tab == 2 else tab == 0,
-                            onClick = { tab = when (index) { 0 -> 0; 1 -> 2; else -> 6 } },
+                            selected = if (index == 2) tab >= 3 else if (index == 1) tab == 1 else tab == 0,
+                            onClick = { tab = when (index) { 0 -> 0; 1 -> 1; else -> 6 } },
                             icon = { Icon(icons[index], contentDescription = title) },
                             label = { Text(title) },
                             colors = NavigationBarItemDefaults.colors(
@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
                     vpnStatus = vpnStatus,
                     vpnRequested = vpnRequested,
                     onSettings = { tab = 4 },
-                    onAddSubscription = { tab = 2 },
+                    onAddSubscription = { tab = 1 },
                     onToggleVpn = {
                         if (vpnRequested) {
                             startService(context, VentoVpnService.ACTION_STOP)
@@ -114,7 +114,6 @@ class MainActivity : ComponentActivity() {
                     }
                 )
                 1 -> SubscriptionScreen()
-                2 -> MoreScreen(onRoutes = { tab = 3 }, onSettings = { tab = 4 }, onDiagnostics = { tab = 5 })
                 3 -> InfoScreen("Маршруты", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.")
                 4 -> InfoScreen("Настройки", "Настройки Vento. Дополнительные параметры появятся после реализации и тестирования.")
                 5 -> DiagnosticsScreen()
@@ -469,7 +468,9 @@ private fun startService(context: Context, action: String) {
                                     color = if (results[id]?.contains("мс") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { runPing(profile) }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)) { Text("Пинг", style = MaterialTheme.typography.labelMedium) }
+                                if (listTab == 1) {
+                                    TextButton(onClick = { runPing(profile) }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)) { Text("Проверить", style = MaterialTheme.typography.labelMedium) }
+                                }
                                 TextButton(onClick = {
                                     store.select(profile)
                                     selected = id
