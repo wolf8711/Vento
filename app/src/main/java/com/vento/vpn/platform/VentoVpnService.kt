@@ -45,7 +45,9 @@ class VentoVpnService : VpnService() {
                 startForeground(NOTIFICATION_ID, buildNotification())
                 try {
                     establishTestTunnel()
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    Log.e(TAG, "Unable to establish test TUN", error)
+                    DiagnosticsStore(this).add("VPN: ошибка создания TUN (" + error.javaClass.simpleName + ")")
                     closeTun()
                     removeForegroundNotification()
                     stopSelf(startId)
@@ -68,6 +70,7 @@ class VentoVpnService : VpnService() {
             .addRoute(TEST_ROUTE, 32)
             .establish() ?: throw IOException("Android не разрешил создать TUN-интерфейс")
         tunInterface = descriptor
+        DiagnosticsStore(this).add("VPN: тестовый TUN создан; основной трафик не перенаправляется")
         // Selected profile and independent VLESS streams are owned by this service.
         // TCP SYN is not acknowledged until the bidirectional TUN bridge is ready.
         flowDispatcher = VlessTcpFlowDispatcher(
