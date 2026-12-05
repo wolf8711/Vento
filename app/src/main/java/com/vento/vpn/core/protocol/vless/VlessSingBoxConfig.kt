@@ -94,7 +94,7 @@ object VlessSingBoxConfig {
             .put("route_address", JSONArray().put("$DNS_RESOLVER/32"))
 
         return JSONObject()
-            .put("log", JSONObject().put("level", "info").put("timestamp", true))
+            .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject()
                 .put("servers", JSONArray().put(bootstrapDns).put(dnsServer))
                 .put("final", "remote-dns")
