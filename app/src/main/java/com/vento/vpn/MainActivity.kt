@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.core.profile.VlessProfileStore
 
 private data class NavigationTab(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -209,6 +211,7 @@ private fun TabContent(
 ) {
     when (selectedTab) {
         0 -> HomeScreen(vpnStatus, onConnect, onDisconnect)
+        2 -> SubscriptionScreen()
         else -> PlaceholderScreen(navigationTabs[selectedTab].title)
     }
 }
@@ -279,6 +282,67 @@ private fun PlaceholderScreen(title: String) {
         Text(
             "Раздел подготовлен в навигации. Реальные функции будут добавляться после подключения соответствующих модулей.",
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+
+@Composable
+private fun SubscriptionScreen() {
+    val context = LocalContext.current
+    val store = remember(context) { VlessProfileStore(context) }
+    var link by rememberSaveable { mutableStateOf("") }
+    var message by rememberSaveable { mutableStateOf("Вставьте VLESS-ссылку для сохранения профиля.") }
+    var selectedName by remember { mutableStateOf(store.selected()?.name.orEmpty()) }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("VLESS-профиль", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(
+            if (selectedName.isBlank()) "Профиль не выбран" else "Выбран: $selectedName",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        OutlinedTextField(
+            value = link,
+            onValueChange = { link = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("VLESS-ссылка") },
+            placeholder = { Text("vless://UUID@server:port?...") },
+            minLines = 3,
+            maxLines = 6
+        )
+        Button(
+            onClick = {
+                try {
+                    val profile = store.save(link)
+                    selectedName = profile.name
+                    message = "Профиль сохранён и выбран. Транспорт: " + profile.network + ", защита: " + profile.security + "."
+                    link = ""
+                } catch (error: IllegalArgumentException) {
+                    message = error.message ?: "Не удалось разобрать VLESS-ссылку"
+                } catch (error: IllegalStateException) {
+                    message = error.message ?: "Не удалось сохранить профиль"
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = link.isNotBlank()
+        ) { Text("Сохранить и выбрать") }
+        Button(
+            onClick = {
+                store.clear()
+                selectedName = ""
+                message = "Выбранный профиль удалён."
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = selectedName.isNotBlank()
+        ) { Text("Удалить выбранный профиль") }
+        Text(message, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "Сейчас поддерживается сохранение VLESS-профиля. Передача пользовательского трафика будет включена после проверки TCP-моста.",
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
