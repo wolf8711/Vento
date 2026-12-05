@@ -1,0 +1,145 @@
+package com.vento.vpn.platform
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import com.vento.vpn.MainActivity
+import java.io.IOException
+import java.net.Socket
+
+/**
+ * Owns the Android TUN descriptor lifecycle.
+ *
+ * The current route is deliberately limited to a private test address. This
+ * prevents the unfinished engine from black-holing the device's default route.
+ * No CONNECTED state is published: packet forwarding is not implemented yet.
+ */
+class VentoVpnService : VpnService() {
+    private var tunInterface: ParcelFileDescriptor? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                closeTun()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                startForeground(NOTIFICATION_ID, buildNotification())
+                try {
+                    establishTestTunnel()
+                } catch (_: Exception) {
+                    closeTun()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+            }
+            else -> return START_NOT_STICKY
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun establishTestTunnel() {
+        closeTun()
+        val descriptor = Builder()
+            .setSession("Vento · подготовка TUN")
+            .setMtu(TUN_MTU)
+            .addAddress(TUN_ADDRESS, 32)
+            // Intentionally NOT a default route. The packet engine is not ready.
+            .addRoute(TEST_ROUTE, 32)
+            .establish() ?: throw IOException("Android не разрешил создать TUN-интерфейс")
+        tunInterface = descriptor
+    }
+
+    /**
+     * Must be called on every outbound socket before connect(), otherwise the
+     * socket can be captured by this VPN and create a routing loop.
+     */
+    fun protectSocket(socket: Socket): Boolean = protect(socket)
+
+    fun currentTunFileDescriptor(): ParcelFileDescriptor? = tunInterface
+
+    private fun closeTun() {
+        try {
+            tunInterface?.close()
+        } catch (_: IOException) {
+            // Closing is best-effort and safe to repeat.
+        } finally {
+            tunInterface = null
+        }
+    }
+
+    override fun onRevoke() {
+        closeTun()
+        stopSelf()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        closeTun()
+        super.onDestroy()
+    }
+
+    private fun buildNotification(): Notification {
+        createNotificationChannel()
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, VentoVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle("Vento")
+                .setContentText("Подготовлен тестовый TUN · трафик ещё не маршрутизируется")
+                .setContentIntent(openApp)
+                .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle("Vento")
+                .setContentText("Подготовлен тестовый TUN · трафик ещё не маршрутизируется")
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .build()
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "VPN service",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    companion object {
+        const val ACTION_START = "com.vento.vpn.action.START_TUN"
+        const val ACTION_STOP = "com.vento.vpn.action.STOP_TUN"
+        private const val CHANNEL_ID = "vento_vpn"
+        private const val NOTIFICATION_ID = 7101
+        private const val TUN_MTU = 1500
+        private const val TUN_ADDRESS = "10.77.0.2"
+        private const val TEST_ROUTE = "10.77.0.1"
+    }
+}
