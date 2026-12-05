@@ -99,7 +99,15 @@ object VlessSingBoxConfig {
                 .put("servers", JSONArray().put(bootstrapDns).put(dnsServer))
                 .put("final", "remote-dns")
                 .put("strategy", "prefer_ipv4"))
-            .put("inbounds", JSONArray().put(tun))
+            .put("inbounds", JSONArray()
+                .put(tun)
+                // Loopback-only SOCKS endpoint is used by Vento's own connectivity
+                // probe. It does not expose a proxy listener to the LAN.
+                .put(JSONObject()
+                    .put("type", "mixed")
+                    .put("tag", "vento-self-test")
+                    .put("listen", "127.0.0.1")
+                    .put("listen_port", 20808)))
             .put("outbounds", JSONArray()
                 .put(outbound)
                 .put(JSONObject().put("type", "direct").put("tag", "direct")))
