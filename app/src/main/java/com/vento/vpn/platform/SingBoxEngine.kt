@@ -1,0 +1,343 @@
+package com.vento.vpn.platform
+
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
+import java.io.File
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+
+/**
+ * Thin Android host for the official sing-box libbox Android binding.
+ *
+ * Reflection is used at the binding boundary so the Kotlin app does not couple
+ * to generated Go wrapper implementation details. The binding itself remains
+ * strongly selected by the pinned Gradle artifact.
+ */
+internal class SingBoxEngine(
+    private val vpnService: VpnService,
+    private val onStopped: () -> Unit
+) {
+    private var commandServer: Any? = null
+    private var tunDescriptor: ParcelFileDescriptor? = null
+    private var started = false
+
+    @Synchronized
+    fun start(profile: VlessProfile) {
+        check(!started) { "sing-box уже запущен" }
+        check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
+        val config = VlessSingBoxConfig.create(profile)
+        setupLibbox()
+
+        val platformClass = Class.forName("io.nekohasekai.libbox.PlatformInterface")
+        val handlerClass = Class.forName("io.nekohasekai.libbox.CommandServerHandler")
+        val platform = Proxy.newProxyInstance(
+            platformClass.classLoader,
+            arrayOf(platformClass),
+            PlatformHandler()
+        )
+        val handler = Proxy.newProxyInstance(
+            handlerClass.classLoader,
+            arrayOf(handlerClass),
+            HandlerProxy()
+        )
+
+        val serverClass = Class.forName("io.nekohasekai.libbox.CommandServer")
+        val server = serverClass.constructors.firstOrNull { constructor ->
+            val types = constructor.parameterTypes
+            types.size == 2 && types[0].isAssignableFrom(handlerClass) &&
+                types[1].isAssignableFrom(platformClass)
+        }?.newInstance(handler, platform)
+            ?: throw IllegalStateException("Не найден конструктор libbox CommandServer")
+
+        try {
+            invoke(server, "start")
+            val overrideClass = Class.forName("io.nekohasekai.libbox.OverrideOptions")
+            val overrideOptions = overrideClass.getDeclaredConstructor().newInstance()
+            invoke(server, "startOrReloadService", config, overrideOptions)
+            commandServer = server
+            started = true
+            DiagnosticsStore(vpnService).add(
+                "sing-box: ядро запущено; VLESS TCP/${profile.security}, DNS-маршрут ограничен 1.1.1.1"
+            )
+        } catch (error: Exception) {
+            runCatching { invoke(server, "closeService") }
+            runCatching { invoke(server, "close") }
+            closeTun()
+            throw unwrap(error)
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        val server = commandServer
+        commandServer = null
+        started = false
+        if (server != null) {
+            runCatching { invoke(server, "closeService") }
+                .onFailure { Log.w(TAG, "libbox closeService failed", it) }
+            runCatching { invoke(server, "close") }
+                .onFailure { Log.w(TAG, "libbox close failed", it) }
+        }
+        closeTun()
+    }
+
+    private fun setupLibbox() {
+        val libbox = Class.forName("io.nekohasekai.libbox.Libbox")
+        val setupClass = Class.forName("io.nekohasekai.libbox.SetupOptions")
+        val options = setupClass.getDeclaredConstructor().newInstance()
+        val workDir = (vpnService.getExternalFilesDir(null) ?: vpnService.filesDir).apply { mkdirs() }
+        setProperty(options, "setBasePath", vpnService.filesDir.absolutePath)
+        setProperty(options, "setWorkingPath", workDir.absolutePath)
+        setProperty(options, "setTempPath", vpnService.cacheDir.absolutePath)
+        setProperty(options, "setFixAndroidStack", true)
+        setProperty(options, "setLogMaxLines", 1500)
+        setProperty(options, "setDebug", false)
+        setProperty(options, "setCrashReportSource", "Vento")
+        setProperty(options, "setAppVersion", "1")
+        setProperty(options, "setAppMarketingVersion", "0.1.0")
+        invokeStatic(libbox, "setup", options)
+    }
+
+    private inner class PlatformHandler : InvocationHandler {
+        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
+            val values = args ?: emptyArray()
+            return when (method.name) {
+                "toString" -> "VentoSingBoxPlatform"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === values.firstOrNull()
+                "usePlatformAutoDetectInterfaceControl" -> true
+                "autoDetectInterfaceControl" -> {
+                    val fd = (values.firstOrNull() as? Number)?.toInt()
+                        ?: throw IllegalArgumentException("libbox supplied an invalid socket fd")
+                    if (!vpnService.protect(fd)) throw IllegalStateException("VpnService.protect(fd) failed")
+                    null
+                }
+                "openTun" -> openTun(values.firstOrNull()
+                    ?: throw IllegalArgumentException("libbox supplied no TunOptions"))
+                "startDefaultInterfaceMonitor", "closeDefaultInterfaceMonitor",
+                "clearDNSCache", "startNeighborMonitor", "closeNeighborMonitor",
+                "registerMyInterface" -> null
+                "underNetworkExtension", "includeAllNetworks" -> false
+                "usePlatformShell", "usePlatformBridge", "usePlatformAutoRedirect" -> false
+                "findConnectionOwner" -> defaultObject(method.returnType)
+                "getInterfaces" -> emptyIterator(method.returnType)
+                "readWIFIState", "localDNSTransport", "createBridge", "createAutoRedirect" -> null
+                "connectSSHAgent" -> -1
+                "checkPlatformShell" -> null
+                "sendNotification", "cancelNotification" -> null
+                else -> defaultValue(method.returnType)
+            }
+        }
+    }
+
+    private inner class HandlerProxy : InvocationHandler {
+        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
+            val values = args ?: emptyArray()
+            return when (method.name) {
+                "toString" -> "VentoSingBoxCommandHandler"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === values.firstOrNull()
+                "serviceStop" -> {
+                    DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку")
+                    onStopped()
+                    null
+                }
+                "writeDebugMessage" -> {
+                    val message = values.firstOrNull()?.toString().orEmpty()
+                    if (message.isNotBlank()) Log.d(TAG, message.take(1000))
+                    null
+                }
+                "connectSSHAgent" -> -1
+                "getSystemProxyStatus" -> null
+                "setSystemProxyEnabled", "serviceReload", "triggerNativeCrash" -> null
+                else -> defaultValue(method.returnType)
+            }
+        }
+    }
+
+    private fun openTun(options: Any): Int {
+        closeTun()
+        val mtu = numberProperty(options, "getMtu", 1500)
+        val builder = vpnService.Builder()
+            .setSession("Vento · sing-box")
+            .setMtu(mtu)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
+
+        addAddressIterator(builder, options, "getInet4Address")
+        addAddressIterator(builder, options, "getInet6Address")
+        addStringIterator(builder, options, "getDnsServerAddress", "dns")
+
+        if (booleanProperty(options, "getAutoRoute", false)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                addPrefixIterator(builder, options, "getInet4RouteAddress", false)
+                addPrefixIterator(builder, options, "getInet6RouteAddress", false)
+                addPrefixIterator(builder, options, "getInet4RouteExcludeAddress", true)
+                addPrefixIterator(builder, options, "getInet6RouteExcludeAddress", true)
+            } else {
+                addAddressIterator(builder, options, "getInet4RouteRange", route = true)
+                addAddressIterator(builder, options, "getInet6RouteRange", route = true)
+            }
+            addPackageIterator(builder, options, "getIncludePackage", true)
+            addPackageIterator(builder, options, "getExcludePackage", false)
+        }
+
+        val descriptor = builder.establish()
+            ?: throw IllegalStateException("Android не создал TUN для sing-box")
+        tunDescriptor = descriptor
+        DiagnosticsStore(vpnService).add("sing-box: Android TUN создан (DNS-only route)")
+        return descriptor.fd
+    }
+
+    private fun addAddressIterator(builder: VpnService.Builder, options: Any, getter: String, route: Boolean = false) {
+        val iterator = property(options, getter) ?: return
+        while (hasNext(iterator)) {
+            val item = next(iterator) ?: continue
+            val address = member(item, "address", "getAddress")?.toString() ?: continue
+            val prefix = (member(item, "prefix", "getPrefix") as? Number)?.toInt() ?: continue
+            if (route) builder.addRoute(address, prefix) else builder.addAddress(address, prefix)
+        }
+    }
+
+    private fun addPrefixIterator(builder: VpnService.Builder, options: Any, getter: String, exclude: Boolean) {
+        val iterator = property(options, getter) ?: return
+        while (hasNext(iterator)) {
+            val item = next(iterator) ?: continue
+            val address = member(item, "address", "getAddress")?.toString() ?: continue
+            val prefix = (member(item, "prefix", "getPrefix") as? Number)?.toInt() ?: continue
+            if (exclude) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) builder.excludeRoute(android.net.IpPrefix(address, prefix))
+            } else {
+                builder.addRoute(address, prefix)
+            }
+        }
+    }
+
+    private fun addStringIterator(builder: VpnService.Builder, options: Any, getter: String, kind: String) {
+        val iterator = property(options, getter) ?: return
+        while (hasNext(iterator)) {
+            val value = next(iterator)?.toString()?.takeIf { it.isNotBlank() } ?: continue
+            if (kind == "dns") builder.addDnsServer(value)
+        }
+    }
+
+    private fun addPackageIterator(builder: VpnService.Builder, options: Any, getter: String, allowed: Boolean) {
+        val iterator = property(options, getter) ?: return
+        while (hasNext(iterator)) {
+            val packageName = next(iterator)?.toString()?.takeIf { it.isNotBlank() } ?: continue
+            try {
+                if (allowed) builder.addAllowedApplication(packageName) else builder.addDisallowedApplication(packageName)
+            } catch (error: Exception) {
+                Log.w(TAG, "Cannot apply per-app VPN rule for $packageName", error)
+            }
+        }
+    }
+
+    private fun emptyIterator(returnType: Class<*>): Any {
+        return Proxy.newProxyInstance(returnType.classLoader, arrayOf(returnType)) { proxy, method, args ->
+            when (method.name) {
+                "hasNext" -> false
+                "len" -> 0
+                "toString" -> "EmptyLibboxIterator"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                else -> defaultValue(method.returnType)
+            }
+        }
+    }
+
+    private fun closeTun() {
+        try {
+            tunDescriptor?.close()
+        } catch (error: Exception) {
+            Log.w(TAG, "TUN close failed", error)
+        } finally {
+            tunDescriptor = null
+        }
+    }
+
+    private fun invoke(target: Any, name: String, vararg args: Any?): Any? {
+        val method = target.javaClass.methods.firstOrNull {
+            it.name == name && it.parameterTypes.size == args.size &&
+                it.parameterTypes.indices.all { index ->
+                    args[index] == null || boxed(it.parameterTypes[index]).isAssignableFrom(args[index]!!.javaClass)
+                }
+        } ?: throw NoSuchMethodException("${target.javaClass.name}.$name")
+        return method.invoke(target, *args)
+    }
+
+    private fun invokeStatic(type: Class<*>, name: String, vararg args: Any?): Any? {
+        val method = type.methods.firstOrNull {
+            it.name == name && java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                it.parameterTypes.size == args.size &&
+                it.parameterTypes.indices.all { index ->
+                    args[index] == null || boxed(it.parameterTypes[index]).isAssignableFrom(args[index]!!.javaClass)
+                }
+        } ?: throw NoSuchMethodException("${type.name}.$name")
+        return method.invoke(null, *args)
+    }
+
+    private fun setProperty(target: Any, setter: String, value: Any) {
+        invoke(target, setter, value)
+    }
+
+    private fun property(target: Any, getter: String): Any? =
+        target.javaClass.methods.firstOrNull { it.name == getter && it.parameterTypes.isEmpty() }?.invoke(target)
+
+    private fun numberProperty(target: Any, getter: String, fallback: Int): Int =
+        (property(target, getter) as? Number)?.toInt() ?: fallback
+
+    private fun booleanProperty(target: Any, getter: String, fallback: Boolean): Boolean =
+        property(target, getter) as? Boolean ?: fallback
+
+    private fun member(target: Any, vararg names: String): Any? =
+        names.firstNotNullOfOrNull { name ->
+            target.javaClass.methods.firstOrNull { it.name == name && it.parameterTypes.isEmpty() }?.invoke(target)
+        }
+
+    private fun hasNext(iterator: Any): Boolean =
+        (member(iterator, "hasNext") as? Boolean) ?: false
+
+    private fun next(iterator: Any): Any? = member(iterator, "next")
+
+    private fun defaultObject(type: Class<*>): Any? =
+        runCatching { type.getDeclaredConstructor().newInstance() }.getOrNull()
+
+    private fun defaultValue(type: Class<*>): Any? = when (type) {
+        java.lang.Boolean.TYPE -> false
+        java.lang.Byte.TYPE -> 0.toByte()
+        java.lang.Short.TYPE -> 0.toShort()
+        java.lang.Integer.TYPE -> 0
+        java.lang.Long.TYPE -> 0L
+        java.lang.Float.TYPE -> 0f
+        java.lang.Double.TYPE -> 0.0
+        java.lang.Character.TYPE -> '\u0000'
+        java.lang.Void.TYPE -> null
+        else -> null
+    }
+
+    private fun boxed(type: Class<*>): Class<*> = when (type) {
+        java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
+        java.lang.Byte.TYPE -> java.lang.Byte::class.java
+        java.lang.Short.TYPE -> java.lang.Short::class.java
+        java.lang.Integer.TYPE -> java.lang.Integer::class.java
+        java.lang.Long.TYPE -> java.lang.Long::class.java
+        java.lang.Float.TYPE -> java.lang.Float::class.java
+        java.lang.Double.TYPE -> java.lang.Double::class.java
+        java.lang.Character.TYPE -> java.lang.Character::class.java
+        else -> type
+    }
+
+    private fun unwrap(error: Exception): Exception =
+        (error as? java.lang.reflect.InvocationTargetException)?.targetException as? Exception ?: error
+
+    companion object {
+        private const val TAG = "VentoSingBox"
+    }
+}
