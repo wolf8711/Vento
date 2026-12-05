@@ -22,10 +22,11 @@ class VlessTcpPacketBridgeTest {
         try {
             bridge.onPacket(packet(100, 0, TcpPacket.FLAG_SYN))
             assertEquals(1, opened)
-            assertEquals(0, emitted.size)
+            assertEquals(1, emitted.size)
+            val synAck = emitted.single()
+            assertTrue(synAck.syn && synAck.ack)
 
             bridge.onUpstreamReady(key)
-            val synAck = emitted.single()
             assertTrue(synAck.syn && synAck.ack)
             assertEquals(101L, synAck.acknowledgmentNumber)
             val clientAck = synAck.sequenceNumber + 1
@@ -64,7 +65,7 @@ class VlessTcpPacketBridgeTest {
             bridge.onUpstreamReady(key)
             assertEquals(1, sent.size)
             assertArrayEquals(byteArrayOf(1, 2, 3), sent.single())
-            assertTrue(emitted.first().syn)
+            assertTrue(emitted.first().syn && emitted.first().ack)
         } finally {
             bridge.close()
         }
