@@ -100,6 +100,7 @@ internal object VlessConnectivityCheck {
                 status = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
                     .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
                 check(status != null) { "HTTPS response has no valid HTTP status" }
+                check(status == 200) { "HTTPS returned HTTP $status instead of 200" }
                 check(responseBytes > 0) { "HTTPS response body is empty" }
                 ssl.close()
             }
