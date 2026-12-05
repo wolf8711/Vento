@@ -39,7 +39,7 @@ class VlessTcpPacketBridgeTest {
             val downstream = emitted.last()
             assertArrayEquals("world".toByteArray(), downstream.payload)
             assertEquals(TcpPacket.FLAG_ACK or TcpPacket.FLAG_PSH, downstream.flags)
-            assertEquals(106L, downstream.sequenceNumber)
+            assertEquals((synAck.sequenceNumber + 1) and 0xFFFF_FFFFL, downstream.sequenceNumber)
             assertEquals(106L, downstream.acknowledgmentNumber)
         } finally {
             bridge.close()
@@ -59,7 +59,7 @@ class VlessTcpPacketBridgeTest {
         )
         try {
             bridge.onPacket(packet(7, 0, TcpPacket.FLAG_SYN))
-            bridge.onPacket(packet(8, 0, TcpPacket.FLAG_ACK or TcpPacket.FLAG_PSH, byteArrayOf(1, 2, 3)))
+            bridge.onPacket(packet(8, 0x13570001L, TcpPacket.FLAG_ACK or TcpPacket.FLAG_PSH, byteArrayOf(1, 2, 3)))
             assertTrue(sent.isEmpty())
             bridge.onUpstreamReady(key)
             assertEquals(1, sent.size)
