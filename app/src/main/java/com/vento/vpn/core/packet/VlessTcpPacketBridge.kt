@@ -188,6 +188,7 @@ class VlessTcpPacketBridge(
                     emitTracked(flow, TcpPacket.FLAG_FIN or TcpPacket.FLAG_ACK)
                     flow.serverNext = add32(flow.serverNext, 1)
                 }
+                flushServer(flow)
                 maybeFinish(flow)
             }
         }
@@ -282,6 +283,7 @@ class VlessTcpPacketBridge(
         val consumes = payload.size + (if (flags and TcpPacket.FLAG_SYN != 0) 1 else 0) +
             (if (flags and TcpPacket.FLAG_FIN != 0) 1 else 0)
         flow.outstanding.addLast(Outstanding(sequenceOverride, add32(sequenceOverride, consumes.toLong()), packet))
+        flow.lastActivityNanos = System.nanoTime()
         emitPacket(packet.copyOf())
     }
 
