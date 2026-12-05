@@ -346,15 +346,14 @@ private fun startService(context: Context, action: String) {
             Tab(selected = listTab == 0, onClick = { listTab = 0 }, text = { Text("Серверы") }, icon = { Icon(Icons.Default.Dns, null) })
             Tab(selected = listTab == 1, onClick = { listTab = 1 }, text = { Text("Проверка пинга") }, icon = { Icon(Icons.Default.Speed, null) })
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(Modifier.weight(1f)) {
-                Text("Серверы", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Сохранено: ${profiles.size}")
+        if (listTab == 0) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = {
+                    profiles = store.profiles()
+                    selected = store.selected()?.let { it.id + it.server + it.port }
+                    onProfilesChanged()
+                }) { Text("Обновить список") }
             }
-            TextButton(onClick = {
-                profiles = store.profiles()
-                selected = store.selected()?.let { it.id + it.server + it.port }
-            }) { Text("Обновить") }
         }
         if (listTab == 0) {
             OutlinedTextField(
@@ -364,6 +363,7 @@ private fun startService(context: Context, action: String) {
         } else {
             Text("Проверка доступности серверов", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
+        if (listTab == 1) {
         Text("Тип проверки", style = MaterialTheme.typography.labelLarge)
         var modeMenu by remember { mutableStateOf(false) }
         Box(Modifier.fillMaxWidth()) {
@@ -446,6 +446,7 @@ private fun startService(context: Context, action: String) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        }
         if (profiles.isEmpty()) {
             Text("Серверов пока нет. Сначала добавьте подписку во вкладке «Подписки».")
         } else {
