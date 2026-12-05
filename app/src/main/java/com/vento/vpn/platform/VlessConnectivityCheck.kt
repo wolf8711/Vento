@@ -103,7 +103,7 @@ internal object VlessConnectivityCheck {
                 responseBytes = response.size
                 val headerText = response.toString(Charsets.ISO_8859_1)
                 val firstLine = headerText.substringBefore("\\r\\n")
-                status = Regex("^HTTP/\\\\d(?:\\\\.\\\\d)?\\\\s+(\\\\d{3})")
+                status = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
                     .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
                 check(status != null) { "HTTPS response has no valid HTTP status" }
                 check(status == 200) { "HTTPS returned HTTP $status instead of 200" }
