@@ -371,14 +371,13 @@ private fun startService(context: Context, action: String) {
         )
         Text("Тип проверки", style = MaterialTheme.typography.labelLarge)
         var modeMenu by remember { mutableStateOf(false) }
-        ExposedDropdownMenuBox(expanded = modeMenu, onExpandedChange = { modeMenu = !modeMenu }) {
-            OutlinedTextField(
-                value = pingMode, onValueChange = {}, readOnly = true,
-                modifier = Modifier.menuAnchor().fillMaxWidth(),
-                label = { Text("Метод пинга") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modeMenu) }
-            )
-            ExposedDropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+        Box(Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { modeMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(pingMode)
+                Spacer(Modifier.weight(1f))
+                Icon(Icons.Default.ArrowDropDown, contentDescription = "Выбрать тип пинга")
+            }
+            DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
                 listOf("via Proxy GET", "via Proxy HEAD", "TCP", "ICMP").forEach { mode ->
                     DropdownMenuItem(text = { Text(mode) }, onClick = {
                         pingMode = mode
