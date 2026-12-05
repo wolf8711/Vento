@@ -83,6 +83,23 @@ class VlessTcpFlowDispatcher(
         }
     }
 
+    /** Half-closes only the application-to-server direction; response reads remain active. */
+    fun shutdownOutput(key: TcpFlowKey): Boolean {
+        val entry = entries[key] ?: return false
+        val connection = entry.connection ?: return false
+        if (entry.closed.get()) return false
+        return try {
+            synchronized(entry.writeLock) {
+                if (entry.closed.get()) return false
+                connection.shutdownOutput()
+            }
+            true
+        } catch (error: IOException) {
+            finish(key, entry, error)
+            false
+        }
+    }
+
     fun activeFlowCount(): Int = entries.size
 
     /** Closes one intercepted TCP flow and its protected upstream socket. */
@@ -155,6 +172,8 @@ class VlessTcpFlowDispatcher(
 interface VlessDuplexConnection : Closeable {
     @Throws(IOException::class) fun read(buffer: ByteArray): Int
     @Throws(IOException::class) fun write(bytes: ByteArray)
+    /** Stops writes while preserving reads from the remote endpoint. */
+    @Throws(IOException::class) fun shutdownOutput() {}
 }
 
 fun interface VlessConnectionFactory {
@@ -178,6 +197,7 @@ class SocketVlessConnectionFactory(
                 socket.outputStream.write(bytes)
                 socket.outputStream.flush()
             }
+            override fun shutdownOutput() = socket.shutdownOutput()
             override fun close() = socket.close()
         }
     }
