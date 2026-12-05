@@ -169,7 +169,13 @@ internal class SingBoxEngine(
                 }
                 "writeDebugMessage" -> {
                     val message = values.firstOrNull()?.toString().orEmpty()
-                    if (message.isNotBlank()) Log.d(TAG, message.take(1000))
+                    if (message.isNotBlank()) {
+                        val safeMessage = message
+                            .replace(Regex("(?i)(uuid|password|token)=?[^\\s,;]+"), "$1=<скрыто>")
+                            .take(500)
+                        Log.d(TAG, safeMessage)
+                        DiagnosticsStore(vpnService).add("sing-box: $safeMessage")
+                    }
                     null
                 }
                 "connectSSHAgent" -> -1
