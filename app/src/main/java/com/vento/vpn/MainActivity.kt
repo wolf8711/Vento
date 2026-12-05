@@ -487,6 +487,7 @@ private fun startService(context: Context, action: String) {
                     "VLESS через локальный sing-box SOCKS (127.0.0.1:20808). Сначала проверяется готовность прокси; результат относится к активному туннелю, а не к каждому профилю отдельно."
                 "ICMP" -> "ICMP зависит от поддержки ping-ответов сервером и ограничений Android/оператора."
                 "TCP" -> "TCP сервера: прямое соединение с адресом и портом профиля. Это не проверка VLESS-туннеля; в LTE-сетях прямой TCP может блокироваться."
+                else -> "Выберите режим проверки: TCP сервера или VLESS через прокси."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
