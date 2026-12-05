@@ -153,6 +153,33 @@ class VlessTcpPacketBridgeTest {
         }
     }
 
+    @Test fun clientFinHalfClosesRequestButStillAllowsServerResponse() {
+        val emitted = mutableListOf<TcpPacket>()
+        var halfClosed = 0
+        val bridge = VlessTcpPacketBridge(
+            openUpstream = { true },
+            writeUpstream = { _, _ -> true },
+            closeUpstream = {},
+            emitPacket = { emitted += Ipv4TcpCodec.parse(it) },
+            halfCloseUpstream = { halfClosed++ }
+        )
+        try {
+            bridge.onPacket(packet(70, 0, TcpPacket.FLAG_SYN))
+            val synAck = emitted.single()
+            val serverAck = synAck.sequenceNumber + 1
+            bridge.onPacket(packet(71, serverAck, TcpPacket.FLAG_ACK))
+            bridge.onUpstreamReady(key)
+            bridge.onPacket(packet(71, serverAck, TcpPacket.FLAG_FIN or TcpPacket.FLAG_ACK))
+            assertEquals(1, halfClosed)
+            bridge.onUpstreamData(key, "response".toByteArray())
+            assertArrayEquals("response".toByteArray(), emitted.last().payload)
+            assertTrue(emitted.last().ack)
+            assertEquals(72L, emitted.last().acknowledgmentNumber)
+        } finally {
+            bridge.close()
+        }
+    }
+
     private fun packet(seq: Long, ack: Long, flags: Int, payload: ByteArray = byteArrayOf()) =
         Ipv4TcpCodec.build(client, remote, 51000, 443, seq, ack, flags, payload = payload)
 }
