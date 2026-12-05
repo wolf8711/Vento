@@ -34,15 +34,12 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
 
-private val tabs = listOf("Главная", "Подписки", "Ещё")
-private val icons = listOf(Icons.Default.Home, Icons.Default.List, Icons.Default.MoreHoriz)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { VentoApp() } }
 }
 
 @Composable private fun VentoApp() {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableStateOf("home") }
     var vpnStatus by rememberSaveable { mutableStateOf("VPN остановлен") }
     var vpnRequested by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
@@ -59,44 +56,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = androidx.compose.ui.graphics.Color(0xFF8C83FF),
-            secondary = androidx.compose.ui.graphics.Color(0xFF69D8D0),
-            background = androidx.compose.ui.graphics.Color(0xFF11143D),
-            surface = androidx.compose.ui.graphics.Color(0xFF20245B),
-            onSurface = androidx.compose.ui.graphics.Color(0xFFF4F3FF)
-        )
-    ) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                NavigationBar(containerColor = androidx.compose.ui.graphics.Color(0xFF191D4D)) {
-                    tabs.forEachIndexed { index, title ->
-                        NavigationBarItem(
-                            selected = if (index == 2) tab >= 3 else if (index == 1) tab == 1 else tab == 0,
-                            onClick = { tab = when (index) { 0 -> 0; 1 -> 1; else -> 6 } },
-                            icon = { Icon(icons[index], contentDescription = title) },
-                            label = { Text(title) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = androidx.compose.ui.graphics.Color(0xFF343878),
-                                unselectedIconColor = androidx.compose.ui.graphics.Color(0xFFB7B8D7),
-                                unselectedTextColor = androidx.compose.ui.graphics.Color(0xFFB7B8D7)
-                            )
-                        )
-                    }
-                }
-            }
-        ) { padding ->
-            when (tab) {
-                0 -> HomeScreen(
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = androidx.compose.ui.graphics.Color(0xFF8C83FF),
+        secondary = androidx.compose.ui.graphics.Color(0xFF69D8D0),
+        background = androidx.compose.ui.graphics.Color(0xFF11143D),
+        surface = androidx.compose.ui.graphics.Color(0xFF20245B),
+        onSurface = androidx.compose.ui.graphics.Color(0xFFF4F3FF)
+    )) {
+        Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+            when (page) {
+                "home" -> HomeScreen(
                     modifier = Modifier.fillMaxSize().padding(padding),
                     vpnStatus = vpnStatus,
                     vpnRequested = vpnRequested,
-                    onSettings = { tab = 4 },
-                    onAddSubscription = { tab = 1 },
+                    onSettings = { page = "settings" },
+                    onAddSubscription = { page = "subscriptions" },
                     onToggleVpn = {
                         if (vpnRequested) {
                             startService(context, VentoVpnService.ACTION_STOP)
@@ -112,16 +86,24 @@ class MainActivity : ComponentActivity() {
                                 DiagnosticsStore(context).add("VPN: запрос запуска TUN")
                             } else permission.launch(intent)
                         }
-                    }
+                    },
+                    onSubscriptions = { page = "subscriptions" },
+                    onDiagnostics = { page = "diagnostics" }
                 )
-                1 -> SubscriptionScreen()
-                3 -> InfoScreen("Маршруты", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.")
-                4 -> InfoScreen("Настройки", "Настройки Vento. Дополнительные параметры появятся после реализации и тестирования.")
-                5 -> DiagnosticsScreen()
-                else -> MoreScreen(
-                    onRoutes = { tab = 3 },
-                    onSettings = { tab = 4 },
-                    onDiagnostics = { tab = 5 }
+                "subscriptions" -> SubscriptionScreen(onBack = { page = "home" })
+                "settings" -> SettingsScreen(
+                    onBack = { page = "home" },
+                    onRoutes = { page = "routes" },
+                    onDiagnostics = { page = "diagnostics" },
+                    onSubscriptions = { page = "subscriptions" }
+                )
+                "routes" -> InfoScreen("Маршрутизация", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.", onBack = { page = "settings" })
+                "diagnostics" -> DiagnosticsScreen(onBack = { page = "settings" })
+                else -> HomeScreen(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    vpnStatus = vpnStatus, vpnRequested = vpnRequested,
+                    onSettings = { page = "settings" }, onAddSubscription = { page = "subscriptions" },
+                    onToggleVpn = {}, onSubscriptions = { page = "subscriptions" }, onDiagnostics = { page = "diagnostics" }
                 )
             }
         }
@@ -134,124 +116,115 @@ class MainActivity : ComponentActivity() {
     vpnRequested: Boolean,
     onSettings: () -> Unit,
     onAddSubscription: () -> Unit,
-    onToggleVpn: () -> Unit
+    onToggleVpn: () -> Unit,
+    onSubscriptions: () -> Unit,
+    onDiagnostics: () -> Unit
 ) {
     val context = LocalContext.current
     val store = remember(context) { VlessProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selected by remember { mutableStateOf(store.selected()) }
 
-    Column(modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.padding(9.dp).size(25.dp), tint = MaterialTheme.colorScheme.primary)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text("VentoVPN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("Безопасное подключение", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Row {
-                IconButton(onClick = onAddSubscription) { Icon(Icons.Default.AddLink, contentDescription = "Добавить подписку") }
-                IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Настройки") }
-            }
+    Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Настройки", modifier = Modifier.size(27.dp)) }
+            Text("VentoVPN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onAddSubscription) { Icon(Icons.Default.Add, "Добавить подписку", modifier = Modifier.size(32.dp)) }
         }
 
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color(0xFF292E78))
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(18.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+        Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+            Surface(
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = androidx.compose.ui.graphics.Color(0xFF252B78),
+                modifier = Modifier.size(174.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFF5146B8))
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Surface(shape = androidx.compose.foundation.shape.CircleShape, color = if (vpnRequested) MaterialTheme.colorScheme.secondary else androidx.compose.ui.graphics.Color(0xFF8A8DAF), modifier = Modifier.size(8.dp)) {}
-                        Text(if (vpnRequested) "ЗАПУСК VPN" else "VPN ОТКЛЮЧЁН", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                    Text(if (vpnRequested) "Подключаемся…" else "Готовы подключиться?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(vpnStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(selected?.let { it.name } ?: "Сервер не выбран", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    Text(selected?.let { "${it.server}:${it.port}" } ?: "Добавьте подписку и выберите сервер", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
-                Surface(
-                    onClick = onToggleVpn,
-                    shape = androidx.compose.foundation.shape.CircleShape,
-                    color = if (vpnRequested) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(68.dp),
-                    shadowElevation = 4.dp
-                ) {
-                    Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        Icon(
-                            if (vpnRequested) Icons.Default.Stop else Icons.Default.PowerSettingsNew,
-                            contentDescription = if (vpnRequested) "Остановить VPN" else "Включить VPN",
-                            modifier = Modifier.size(32.dp),
-                            tint = androidx.compose.ui.graphics.Color(0xFF11143D)
-                        )
+                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Surface(
+                        onClick = onToggleVpn,
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = if (vpnRequested) MaterialTheme.colorScheme.secondary else androidx.compose.ui.graphics.Color(0xFF393A91),
+                        modifier = Modifier.size(126.dp),
+                        shadowElevation = 8.dp
+                    ) {
+                        Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                            Icon(if (vpnRequested) Icons.Default.Stop else Icons.Default.PowerSettingsNew,
+                                if (vpnRequested) "Остановить VPN" else "Включить VPN",
+                                modifier = Modifier.size(58.dp),
+                                tint = androidx.compose.ui.graphics.Color(0xFF171947))
+                        }
                     }
                 }
             }
         }
+        Text(if (vpnRequested) "Подключаемся…" else "VPN отключён",
+            modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(vpnStatus, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text("Мои серверы", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("${profiles.size} сохранено", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${profiles.size} сохранено", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(onClick = { profiles = store.profiles(); selected = store.selected() }) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("Обновить")
+                Icon(Icons.Default.Refresh, null, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(4.dp)); Text("Обновить")
             }
         }
         ServerListPanel(Modifier.weight(1f), onProfilesChanged = { profiles = store.profiles(); selected = store.selected() })
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = onSubscriptions, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.ContentPaste, null); Spacer(Modifier.width(6.dp)); Text("Из буфера / ссылка")
+            }
+            OutlinedButton(onClick = onDiagnostics, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.BugReport, null); Spacer(Modifier.width(6.dp)); Text("Диагностика")
+            }
+        }
     }
 }
 
-@Composable private fun MoreScreen(
-    onRoutes: () -> Unit,
-    onSettings: () -> Unit,
-    onDiagnostics: () -> Unit
+@Composable private fun SettingsScreen(
+    onBack: () -> Unit, onRoutes: () -> Unit, onDiagnostics: () -> Unit, onSubscriptions: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Ещё", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Дополнительные разделы Vento", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Card(onClick = onRoutes, modifier = Modifier.fillMaxWidth()) {
-            ListItem(
-                headlineContent = { Text("Маршруты") },
-                supportingContent = { Text("Правила и выбор приложений") },
-                leadingContent = { Icon(Icons.Default.Route, null) },
-                trailingContent = { Icon(Icons.Default.ChevronRight, null) }
-            )
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") }
+            Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         }
-        Card(onClick = onSettings, modifier = Modifier.fillMaxWidth()) {
-            ListItem(
-                headlineContent = { Text("Настройки") },
-                supportingContent = { Text("Параметры приложения") },
-                leadingContent = { Icon(Icons.Default.Settings, null) },
-                trailingContent = { Icon(Icons.Default.ChevronRight, null) }
-            )
-        }
-        Card(onClick = onDiagnostics, modifier = Modifier.fillMaxWidth()) {
-            ListItem(
-                headlineContent = { Text("Диагностика") },
-                supportingContent = { Text("Журнал VPN, DNS и проверки соединения") },
-                leadingContent = { Icon(Icons.Default.BugReport, null) },
-                trailingContent = { Icon(Icons.Default.ChevronRight, null) }
-            )
-        }
+        Text("ПРИЛОЖЕНИЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        SettingsEntry("Подписки", "Добавление и обновление серверных списков", Icons.Default.Link, onSubscriptions)
+        SettingsEntry("Интерфейс", "Тёмная тема VentoVPN", Icons.Default.Palette) {}
+        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("НАСТРОЙКИ ТУННЕЛЯ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        SettingsEntry("Маршрутизация", "Правила и выбор приложений — пока ограниченный режим", Icons.Default.Route, onRoutes)
+        SettingsEntry("Прокси для выбранных приложений", "Функция ещё не подключена к движку", Icons.Default.Apps) {}
+        SettingsEntry("Фрагментация", "Параметр пока не поддерживается текущей конфигурацией", Icons.Default.CallSplit) {}
+        SettingsEntry("MUX", "Не включён: требуется отдельная проверка поддержки ядром", Icons.Default.AccountTree) {}
+        SettingsEntry("Предпочтительный тип IP", "Используется настройка ядра по умолчанию", Icons.Default.Language) {}
+        SettingsEntry("Xray TUN", "Неактивен: приложение использует текущую интеграцию sing-box", Icons.Default.SettingsEthernet) {}
+        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("РАСШИРЕННЫЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        SettingsEntry("Диагностика", "Журнал запуска VPN, DNS и проверок соединения", Icons.Default.BugReport, onDiagnostics)
+        Text("Неактивные параметры показаны справочно и не имитируют работающие переключатели.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable private fun SettingsEntry(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
+                                      onClick: () -> Unit = {}) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        ListItem(
+            headlineContent = { Text(title) },
+            supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
+            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+            trailingContent = { Icon(Icons.Default.ChevronRight, null) }
+        )
     }
 }
 
@@ -535,7 +508,7 @@ private fun startService(context: Context, action: String) {
     }
 }
 
-@Composable private fun SubscriptionScreen() {
+@Composable private fun SubscriptionScreen(onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val store = remember(context) { VlessProfileStore(context) }
     val diagnostics = remember(context) { DiagnosticsStore(context) }
@@ -581,7 +554,7 @@ private fun startService(context: Context, action: String) {
     }
 }
 
-@Composable private fun DiagnosticsScreen() {
+@Composable private fun DiagnosticsScreen(onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val store = remember(context) { DiagnosticsStore(context) }
     var log by remember { mutableStateOf(store.read()) }
