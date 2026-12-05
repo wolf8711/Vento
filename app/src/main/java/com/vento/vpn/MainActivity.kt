@@ -26,6 +26,9 @@ import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.*
 import com.vento.vpn.platform.VentoVpnService
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.Executors
 
 private val tabs = listOf("Главная", "Серверы", "Подписки", "Маршруты", "Настройки", "Диагностика")
 private val icons = listOf(Icons.Default.Home, Icons.Default.Dns, Icons.Default.List, Icons.Default.Route, Icons.Default.Settings, Icons.Default.BugReport)
@@ -63,7 +66,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(onClick = { startService(context, VentoVpnService.ACTION_STOP); vpnStatus = "VPN остановлен"; DiagnosticsStore(context).add("VPN: остановка запрошена") }, modifier = Modifier.fillMaxWidth()) { Text("Остановить") }
                     Text("Состояние «Подключено» не показывается, пока реальный обмен данными не подтверждён.")
                 }
-                1 -> InfoScreen("Серверы", "Список серверов формируется из импортированных VLESS-подписок. Выбрать активный сервер можно во вкладке «Подписки». Другие протоколы пока не реализованы.")
+                1 -> ServersScreen()
                 2 -> SubscriptionScreen()
                 3 -> InfoScreen("Маршруты", "Пока действует только ограниченный тестовый маршрут 10.77.0.1/32. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.")
                 4 -> InfoScreen("Настройки", "Текущий режим: собственный Android VpnService и тестовый IPv4/TCP-мост. Внешние VPN-ядра не используются. Дополнительные параметры появятся после реализации и тестирования.")
@@ -84,6 +87,113 @@ private fun startService(context: Context, action: String) {
         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(description, style = MaterialTheme.typography.bodyLarge)
         Text("Раздел доступен; функции, которые ещё не реализованы, не имитируются.")
+    }
+}
+
+
+@Composable private fun ServersScreen() {
+    val context = LocalContext.current
+    val store = remember(context) { VlessProfileStore(context) }
+    val diagnostics = remember(context) { DiagnosticsStore(context) }
+    var profiles by remember { mutableStateOf(store.profiles()) }
+    var selected by remember { mutableStateOf(store.selected()?.let { it.id + it.server + it.port }) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sorting by rememberSaveable { mutableStateOf(true) }
+    var testingAll by remember { mutableStateOf(false) }
+    val results = remember { mutableStateMapOf<String, String>() }
+    val executor = remember { Executors.newFixedThreadPool(8) }
+    DisposableEffect(executor) { onDispose { executor.shutdownNow() } }
+
+    fun key(profile: VlessProfile) = profile.id + "@" + profile.server + ":" + profile.port
+    fun runPing(profile: VlessProfile) {
+        val id = key(profile)
+        results[id] = "Проверка…"
+        executor.execute {
+            val started = System.nanoTime()
+            val outcome = try {
+                Socket().use { socket ->
+                    socket.tcpNoDelay = true
+                    socket.connect(InetSocketAddress(profile.server, profile.port), 3500)
+                }
+                val ms = (System.nanoTime() - started) / 1_000_000
+                "${ms} мс"
+            } catch (error: Exception) {
+                if (error is java.net.SocketTimeoutException) "Тайм-аут" else "Недоступен"
+            }
+            (context as? Activity)?.runOnUiThread {
+                results[id] = outcome
+                diagnostics.add("Пинг TCP ${profile.server}:${profile.port}: $outcome")
+                if (testingAll && profiles.all { results[key(it)] != null && results[key(it)] != "Проверка…" }) testingAll = false
+            }
+        }
+    }
+
+    val filtered = profiles.filter {
+        query.isBlank() || it.name.contains(query, true) || it.server.contains(query, true) ||
+            it.network.contains(query, true) || it.security.contains(query, true)
+    }.let { list ->
+        if (!sorting) list else list.sortedWith(compareBy<VlessProfile> {
+            val value = results[key(it)]
+            if (value == null || value == "Проверка…" || value == "Недоступен" || value == "Тайм-аут") Int.MAX_VALUE
+            else value.substringBefore(" ").toIntOrNull() ?: Int.MAX_VALUE
+        }.thenBy { it.name })
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.weight(1f)) {
+                Text("Серверы", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Сохранено: ${profiles.size}. Проверка TCP-доступности сервера.")
+            }
+            TextButton(onClick = { profiles = store.profiles(); selected = store.selected()?.let { it.id + it.server + it.port } }) { Text("Обновить") }
+        }
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
+            singleLine = true, label = { Text("Поиск сервера") }, leadingIcon = { Icon(Icons.Default.Search, null) }
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = profiles.isNotEmpty() && !testingAll, onClick = {
+                testingAll = true
+                profiles.forEach { runPing(it) }
+            }, modifier = Modifier.weight(1f)) { Text(if (testingAll) "Проверяю…" else "Пинг всех") }
+            OutlinedButton(onClick = { sorting = !sorting }, modifier = Modifier.weight(1f)) {
+                Text(if (sorting) "Сначала быстрые" else "Порядок подписки")
+            }
+        }
+        Text("Пинг измеряет время TCP-подключения к адресу и порту. Это не ICMP и не проверка полного VPN-туннеля.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (profiles.isEmpty()) {
+            Text("Серверов пока нет. Сначала добавьте подписку во вкладке «Подписки».")
+        } else {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(filtered, key = { key(it) }) { profile ->
+                    val id = key(profile)
+                    val active = selected == id
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(profile.name, fontWeight = FontWeight.SemiBold)
+                                    Text("${profile.server}:${profile.port}", style = MaterialTheme.typography.bodySmall)
+                                    Text("${profile.network.uppercase()} / ${profile.security.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(results[id] ?: "—", fontWeight = FontWeight.Bold, color = if (results[id]?.endsWith("мс") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { runPing(profile) }) { Text("Проверить пинг") }
+                                TextButton(onClick = {
+                                    store.select(profile)
+                                    selected = id
+                                    diagnostics.add("Профиль выбран: ${profile.server}:${profile.port}")
+                                }) { Text(if (active) "Выбран" else "Выбрать") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
