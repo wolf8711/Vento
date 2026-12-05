@@ -254,35 +254,86 @@ private fun startService(context: Context, action: String) {
     val context = LocalContext.current
     val store = remember(context) { VlessProfileStore(context) }
     val diagnostics = remember(context) { DiagnosticsStore(context) }
+    val prefs = remember(context) { context.getSharedPreferences("vento_ping_settings", Context.MODE_PRIVATE) }
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selected by remember { mutableStateOf(store.selected()?.let { it.id + it.server + it.port }) }
     var query by rememberSaveable { mutableStateOf("") }
-    var sorting by rememberSaveable { mutableStateOf(true) }
+    var pingMode by rememberSaveable { mutableStateOf(prefs.getString("mode", "TCP") ?: "TCP") }
+    var sortMode by rememberSaveable { mutableStateOf(prefs.getString("sort", "LATENCY") ?: "LATENCY") }
+    var autoRefresh by rememberSaveable { mutableStateOf(prefs.getBoolean("auto_refresh", false)) }
+    var intervalMinutes by rememberSaveable { mutableIntStateOf(prefs.getInt("interval_minutes", 15)) }
     var testingAll by remember { mutableStateOf(false) }
     val results = remember { mutableStateMapOf<String, String>() }
-    val executor = remember { Executors.newFixedThreadPool(8) }
+    val executor = remember { Executors.newFixedThreadPool(4) }
     DisposableEffect(executor) { onDispose { executor.shutdownNow() } }
 
     fun key(profile: VlessProfile) = profile.id + "@" + profile.server + ":" + profile.port
+
     fun runPing(profile: VlessProfile) {
         val id = key(profile)
         results[id] = "Проверка…"
+        val mode = pingMode
         executor.execute {
             val started = System.nanoTime()
             val outcome = try {
-                Socket().use { socket ->
-                    socket.tcpNoDelay = true
-                    socket.connect(InetSocketAddress(profile.server, profile.port), 3500)
+                when (mode) {
+                    "TCP" -> {
+                        Socket().use { socket ->
+                            socket.tcpNoDelay = true
+                            socket.connect(InetSocketAddress(profile.server, profile.port), 5000)
+                        }
+                        "\${(System.nanoTime() - started) / 1_000_000} мс"
+                    }
+                    "ICMP" -> {
+                        val address = java.net.InetAddress.getByName(profile.server)
+                        if (!address.isReachable(2500)) error("ICMP недоступен")
+                        "\${(System.nanoTime() - started) / 1_000_000} мс"
+                    }
+                    "via Proxy GET", "via Proxy HEAD" -> {
+                        val proxy = java.net.Proxy(
+                            java.net.Proxy.Type.SOCKS,
+                            InetSocketAddress("127.0.0.1", 20808)
+                        )
+                        val connection = java.net.URL("https://www.gstatic.com/generate_204")
+                            .openConnection(proxy) as java.net.HttpURLConnection
+                        try {
+                            connection.connectTimeout = 7000
+                            connection.readTimeout = 7000
+                            connection.requestMethod = if (mode.endsWith("HEAD")) "HEAD" else "GET"
+                            connection.instanceFollowRedirects = false
+                            val code = connection.responseCode
+                            if (code !in 200..399) error("HTTP $code")
+                            "\${(System.nanoTime() - started) / 1_000_000} мс · HTTP $code"
+                        } finally {
+                            connection.disconnect()
+                        }
+                    }
+                    else -> error("Неизвестный тип проверки")
                 }
-                val ms = (System.nanoTime() - started) / 1_000_000
-                "${ms} мс"
             } catch (error: Exception) {
-                if (error is java.net.SocketTimeoutException) "Тайм-аут" else "Недоступен"
+                when (error) {
+                    is java.net.SocketTimeoutException -> "Тайм-аут"
+                    else -> error.message?.take(48)?.let { "Ошибка: $it" } ?: "Недоступен"
+                }
             }
             (context as? Activity)?.runOnUiThread {
                 results[id] = outcome
-                diagnostics.add("Пинг TCP ${profile.server}:${profile.port}: $outcome")
-                if (testingAll && profiles.all { results[key(it)] != null && results[key(it)] != "Проверка…" }) testingAll = false
+                diagnostics.add("Пинг $mode \${profile.server}:\${profile.port}: $outcome")
+                if (testingAll && profiles.all { results[key(it)] != null && results[key(it)] != "Проверка…" }) {
+                    testingAll = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(autoRefresh, intervalMinutes, profiles, pingMode) {
+        if (autoRefresh) {
+            while (true) {
+                kotlinx.coroutines.delay(intervalMinutes * 60_000L)
+                if (!testingAll && profiles.isNotEmpty()) {
+                    testingAll = true
+                    profiles.forEach { runPing(it) }
+                }
             }
         }
     }
@@ -291,35 +342,116 @@ private fun startService(context: Context, action: String) {
         query.isBlank() || it.name.contains(query, true) || it.server.contains(query, true) ||
             it.network.contains(query, true) || it.security.contains(query, true)
     }.let { list ->
-        if (!sorting) list else list.sortedWith(compareBy<VlessProfile> {
-            val value = results[key(it)]
-            if (value == null || value == "Проверка…" || value == "Недоступен" || value == "Тайм-аут") Int.MAX_VALUE
-            else value.substringBefore(" ").toIntOrNull() ?: Int.MAX_VALUE
-        }.thenBy { it.name })
+        when (sortMode) {
+            "NAME" -> list.sortedBy { it.name.lowercase() }
+            "ORIGINAL" -> list
+            else -> list.sortedWith(compareBy<VlessProfile> {
+                val value = results[key(it)]
+                if (value == null || value == "Проверка…" || value == "Недоступен" ||
+                    value == "Тайм-аут" || value.startsWith("Ошибка")) Int.MAX_VALUE
+                else value.substringBefore(" ").toIntOrNull() ?: Int.MAX_VALUE
+            }.thenBy { it.name })
+        }
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) {
                 Text("Серверы", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Сохранено: ${profiles.size}. Проверка TCP-доступности сервера.")
+                Text("Сохранено: \${profiles.size}")
             }
-            TextButton(onClick = { profiles = store.profiles(); selected = store.selected()?.let { it.id + it.server + it.port } }) { Text("Обновить") }
+            TextButton(onClick = {
+                profiles = store.profiles()
+                selected = store.selected()?.let { it.id + it.server + it.port }
+            }) { Text("Обновить") }
         }
         OutlinedTextField(
             value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
             singleLine = true, label = { Text("Поиск сервера") }, leadingIcon = { Icon(Icons.Default.Search, null) }
         )
+        Text("Тип проверки", style = MaterialTheme.typography.labelLarge)
+        var modeMenu by remember { mutableStateOf(false) }
+        ExposedDropdownMenuBox(expanded = modeMenu, onExpandedChange = { modeMenu = !modeMenu }) {
+            OutlinedTextField(
+                value = pingMode, onValueChange = {}, readOnly = true,
+                modifier = Modifier.menuAnchor().fillMaxWidth(),
+                label = { Text("Метод пинга") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modeMenu) }
+            )
+            ExposedDropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                listOf("via Proxy GET", "via Proxy HEAD", "TCP", "ICMP").forEach { mode ->
+                    DropdownMenuItem(text = { Text(mode) }, onClick = {
+                        pingMode = mode
+                        prefs.edit().putString("mode", mode).apply()
+                        results.clear()
+                        modeMenu = false
+                    })
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = profiles.isNotEmpty() && !testingAll, onClick = {
                 testingAll = true
                 profiles.forEach { runPing(it) }
-            }, modifier = Modifier.weight(1f)) { Text(if (testingAll) "Проверяю…" else "Пинг всех") }
-            OutlinedButton(onClick = { sorting = !sorting }, modifier = Modifier.weight(1f)) {
-                Text(if (sorting) "Сначала быстрые" else "Порядок подписки")
+            }, modifier = Modifier.weight(1f)) { Text(if (testingAll) "Проверяю…" else "Проверить все") }
+            var sortMenu by remember { mutableStateOf(false) }
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(onClick = { sortMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(when (sortMode) {
+                        "NAME" -> "По названию"
+                        "ORIGINAL" -> "Как в подписке"
+                        else -> "По пингу"
+                    })
+                }
+                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    listOf("LATENCY" to "По пингу", "NAME" to "По названию", "ORIGINAL" to "Как в подписке").forEach { (value, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                            sortMode = value
+                            prefs.edit().putString("sort", value).apply()
+                            sortMenu = false
+                        })
+                    }
+                }
             }
         }
-        Text("Пинг измеряет время TCP-подключения к адресу и порту. Это не ICMP и не проверка полного VPN-туннеля.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.weight(1f)) {
+                Text("Автообновление пинга", fontWeight = FontWeight.Medium)
+                Text("Повторять проверку серверов", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = autoRefresh, onCheckedChange = {
+                autoRefresh = it
+                prefs.edit().putBoolean("auto_refresh", it).apply()
+            })
+        }
+        if (autoRefresh) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Интервал")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(5, 15, 30, 60).forEach { minutes ->
+                        FilterChip(
+                            selected = intervalMinutes == minutes,
+                            onClick = {
+                                intervalMinutes = minutes
+                                prefs.edit().putInt("interval_minutes", minutes).apply()
+                            },
+                            label = { Text("$minutes мин") }
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            when (pingMode) {
+                "via Proxy GET", "via Proxy HEAD" ->
+                    "Через локальный sing-box SOCKS. Требуется запущенный VPN; измеряется текущий активный прокси, а не каждый неактивный профиль."
+                "ICMP" -> "ICMP зависит от поддержки ping-ответов сервером и ограничений Android/оператора."
+                else -> "TCP проверяет прямое соединение с адресом и портом сервера. В LTE-сетях с белыми списками прямой TCP может быть заблокирован."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         if (profiles.isEmpty()) {
             Text("Серверов пока нет. Сначала добавьте подписку во вкладке «Подписки».")
         } else {
@@ -335,17 +467,18 @@ private fun startService(context: Context, action: String) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column(Modifier.weight(1f)) {
                                     Text(profile.name, fontWeight = FontWeight.SemiBold)
-                                    Text("${profile.server}:${profile.port}", style = MaterialTheme.typography.bodySmall)
-                                    Text("${profile.network.uppercase()} / ${profile.security.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("\${profile.server}:\${profile.port}", style = MaterialTheme.typography.bodySmall)
+                                    Text("\${profile.network.uppercase()} / \${profile.security.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(results[id] ?: "—", fontWeight = FontWeight.Bold, color = if (results[id]?.endsWith("мс") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                Text(results[id] ?: "—", fontWeight = FontWeight.Bold,
+                                    color = if (results[id]?.contains("мс") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { runPing(profile) }) { Text("Проверить пинг") }
+                                TextButton(onClick = { runPing(profile) }) { Text("Проверить") }
                                 TextButton(onClick = {
                                     store.select(profile)
                                     selected = id
-                                    diagnostics.add("Профиль выбран: ${profile.server}:${profile.port}")
+                                    diagnostics.add("Профиль выбран: \${profile.server}:\${profile.port}")
                                 }) { Text(if (active) "Выбран" else "Выбрать") }
                             }
                         }
