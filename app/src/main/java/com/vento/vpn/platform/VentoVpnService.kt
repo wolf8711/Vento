@@ -79,8 +79,12 @@ class VentoVpnService : VpnService() {
             onData = { key, data -> tcpBridge?.onUpstreamData(key, data) },
             onClosed = { key, error ->
                 tcpBridge?.onUpstreamClosed(key, error)
-                if (error != null) Log.w(TAG, "VLESS flow closed: " + error.message)
-                    DiagnosticsStore(this).add("VLESS/TLS: ошибка потока")
+                if (error != null) {
+                    Log.w(TAG, "VLESS flow closed: " + error.message)
+                    DiagnosticsStore(this).add("VLESS/TLS: ошибка потока (" + error.javaClass.simpleName + ")")
+                } else {
+                    DiagnosticsStore(this).add("VLESS/TLS: поток закрыт штатно")
+                }
             },
             onReady = { key ->
                 DiagnosticsStore(this).add("VLESS: upstream-соединение установлено")
