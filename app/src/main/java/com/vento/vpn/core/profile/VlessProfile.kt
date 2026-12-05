@@ -1,0 +1,127 @@
+package com.vento.vpn.core.profile
+
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+
+/**
+ * Parsed VLESS share-link data. This is a validated profile model, not an engine config.
+ * Secrets are deliberately excluded from toString() output.
+ */
+data class VlessProfile(
+    val id: String,
+    val server: String,
+    val port: Int,
+    val name: String,
+    val network: String,
+    val security: String,
+    val flow: String?,
+    val serverName: String?,
+    val fingerprint: String?,
+    val publicKey: String?,
+    val shortId: String?,
+    val spiderX: String?,
+    val path: String?,
+    val hostHeader: String?,
+    val serviceName: String?,
+    val alpn: List<String>,
+    val allowInsecure: Boolean
+) {
+    override fun toString(): String =
+        "VlessProfile(server=$server, port=$port, name=$name, network=$network, security=$security)"
+}
+
+class VlessParseException(message: String) : IllegalArgumentException(message)
+
+object VlessUriParser {
+    private val supportedNetworks = setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")
+    private val supportedSecurity = setOf("none", "tls", "reality")
+
+    fun parse(link: String): VlessProfile {
+        val value = link.trim()
+        if (value.isEmpty()) throw VlessParseException("Пустая VLESS-ссылка")
+
+        val uri = try {
+            URI(value)
+        } catch (_: Exception) {
+            throw VlessParseException("Некорректный формат ссылки")
+        }
+
+        if (!uri.scheme.equals("vless", ignoreCase = true)) {
+            throw VlessParseException("Поддерживаются только ссылки VLESS")
+        }
+
+        val id = decode(uri.rawUserInfo.orEmpty()).substringBefore(':')
+        try {
+            UUID.fromString(id)
+        } catch (_: Exception) {
+            throw VlessParseException("В ссылке указан некорректный UUID")
+        }
+
+        val server = uri.host?.takeIf { it.isNotBlank() }
+            ?: throw VlessParseException("В ссылке не указан адрес сервера")
+        val port = uri.port
+        if (port !in 1..65535) throw VlessParseException("Некорректный порт сервера")
+
+        val query = parseQuery(uri.rawQuery.orEmpty())
+        val network = query["type"].orEmpty().ifBlank { "tcp" }.lowercase()
+        if (network !in supportedNetworks) {
+            throw VlessParseException("Транспорт $network пока не поддерживается импортёром")
+        }
+
+        val security = query["security"].orEmpty().ifBlank { "none" }.lowercase()
+        if (security !in supportedSecurity) {
+            throw VlessParseException("Тип защиты $security пока не поддерживается импортёром")
+        }
+
+        val encryption = query["encryption"].orEmpty().ifBlank { "none" }
+        if (encryption != "none") {
+            throw VlessParseException("Для VLESS поддерживается только encryption=none")
+        }
+
+        val flow = query["flow"]?.takeIf { it.isNotBlank() }
+        val publicKey = query["pbk"]?.takeIf { it.isNotBlank() }
+        val shortId = query["sid"]?.takeIf { it.isNotBlank() }
+        if (security == "reality" && publicKey == null) {
+            throw VlessParseException("Для Reality в ссылке отсутствует публичный ключ (pbk)")
+        }
+
+        val path = query["path"]?.takeIf { it.isNotBlank() }
+        val serviceName = (query["serviceName"] ?: query["service_name"])
+            ?.takeIf { it.isNotBlank() }
+
+        return VlessProfile(
+            id = id,
+            server = server,
+            port = port,
+            name = decode(uri.rawFragment.orEmpty()).ifBlank { server },
+            network = network,
+            security = security,
+            flow = flow,
+            serverName = query["sni"]?.takeIf { it.isNotBlank() },
+            fingerprint = query["fp"]?.takeIf { it.isNotBlank() },
+            publicKey = publicKey,
+            shortId = shortId,
+            spiderX = query["spx"]?.takeIf { it.isNotBlank() },
+            path = path,
+            hostHeader = query["host"]?.takeIf { it.isNotBlank() },
+            serviceName = serviceName,
+            alpn = query["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
+            allowInsecure = query["allowInsecure"] == "1" || query["allowInsecure"].equals("true", true)
+        )
+    }
+
+    private fun parseQuery(rawQuery: String): Map<String, String> =
+        rawQuery.split('&')
+            .filter { it.isNotBlank() }
+            .associate { item ->
+                val separator = item.indexOf('=')
+                val key = if (separator >= 0) item.substring(0, separator) else item
+                val value = if (separator >= 0) item.substring(separator + 1) else ""
+                decode(key) to decode(value)
+            }
+
+    private fun decode(value: String): String =
+        URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+}
