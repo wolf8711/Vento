@@ -97,7 +97,6 @@ internal class SingBoxEngine(
         setProperty(options, "setWorkingPath", workDir.absolutePath)
         setProperty(options, "setTempPath", vpnService.cacheDir.absolutePath)
         setProperty(options, "setFixAndroidStack", true)
-        setProperty(options, "setLogMaxLines", 1500)
         setProperty(options, "setDebug", false)
         setProperty(options, "setCrashReportSource", "Vento")
         setProperty(options, "setAppVersion", "1")
