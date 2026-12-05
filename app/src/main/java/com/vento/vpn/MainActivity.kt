@@ -263,7 +263,14 @@ private fun startService(context: Context, action: String) {
     var autoRefresh by rememberSaveable { mutableStateOf(prefs.getBoolean("auto_refresh", false)) }
     var intervalMinutes by rememberSaveable { mutableIntStateOf(prefs.getInt("interval_minutes", 15)) }
     var testingAll by remember { mutableStateOf(false) }
-    val results = remember { mutableStateMapOf<String, String>() }
+    val results = remember {
+        mutableStateMapOf<String, String>().apply {
+            profiles.forEach { profile ->
+                val savedKey = profile.id + "@" + profile.server + ":" + profile.port
+                prefs.getString("result_$savedKey", null)?.let { put(savedKey, it) }
+            }
+        }
+    }
     val executor = remember { Executors.newFixedThreadPool(4) }
     DisposableEffect(executor) { onDispose { executor.shutdownNow() } }
 
@@ -318,6 +325,7 @@ private fun startService(context: Context, action: String) {
             }
             (context as? Activity)?.runOnUiThread {
                 results[id] = outcome
+                prefs.edit().putString("result_$id", outcome).apply()
                 diagnostics.add("Пинг $mode \${profile.server}:\${profile.port}: $outcome")
                 if (testingAll && profiles.all { results[key(it)] != null && results[key(it)] != "Проверка…" }) {
                     testingAll = false
