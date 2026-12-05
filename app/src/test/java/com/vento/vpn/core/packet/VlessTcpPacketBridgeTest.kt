@@ -94,6 +94,65 @@ class VlessTcpPacketBridgeTest {
         }
     }
 
+
+    @Test fun duplicateClientPayloadIsAcknowledgedButNotForwardedTwice() {
+        val sent = mutableListOf<ByteArray>()
+        val emitted = mutableListOf<TcpPacket>()
+        val bridge = VlessTcpPacketBridge(
+            openUpstream = { true },
+            writeUpstream = { _, bytes -> sent += bytes.copyOf(); true },
+            closeUpstream = {},
+            emitPacket = { emitted += Ipv4TcpCodec.parse(it) }
+        )
+        try {
+            bridge.onPacket(packet(30, 0, TcpPacket.FLAG_SYN))
+            val synAck = emitted.single()
+            bridge.onPacket(packet(31, synAck.sequenceNumber + 1, TcpPacket.FLAG_ACK))
+            bridge.onUpstreamReady(key)
+            val data = packet(31, synAck.sequenceNumber + 1, TcpPacket.FLAG_ACK or TcpPacket.FLAG_PSH, byteArrayOf(4, 5, 6))
+            bridge.onPacket(data)
+            bridge.onPacket(data)
+            assertEquals(1, sent.size)
+            assertArrayEquals(byteArrayOf(4, 5, 6), sent.single())
+            assertEquals(34L, emitted.last().acknowledgmentNumber)
+        } finally {
+            bridge.close()
+        }
+    }
+
+    @Test fun remoteDataWaitsForAdvertisedClientWindow() {
+        val emitted = mutableListOf<TcpPacket>()
+        val bridge = VlessTcpPacketBridge(
+            openUpstream = { true },
+            writeUpstream = { _, _ -> true },
+            closeUpstream = {},
+            emitPacket = { emitted += Ipv4TcpCodec.parse(it) }
+        )
+        try {
+            bridge.onPacket(packet(40, 0, TcpPacket.FLAG_SYN))
+            val synAck = emitted.single()
+            val handshakeAck = Ipv4TcpCodec.build(
+                client, remote, 51000, 443, 41, synAck.sequenceNumber + 1,
+                TcpPacket.FLAG_ACK, windowSize = 0
+            )
+            bridge.onPacket(handshakeAck)
+            bridge.onUpstreamReady(key)
+            val before = emitted.size
+            bridge.onUpstreamData(key, byteArrayOf(1, 2, 3, 4))
+            assertEquals(before, emitted.size)
+
+            val windowUpdate = Ipv4TcpCodec.build(
+                client, remote, 51000, 443, 41, synAck.sequenceNumber + 1,
+                TcpPacket.FLAG_ACK, windowSize = 2
+            )
+            bridge.onPacket(windowUpdate)
+            assertEquals(1, emitted.size - before)
+            assertArrayEquals(byteArrayOf(1, 2), emitted.last().payload)
+        } finally {
+            bridge.close()
+        }
+    }
+
     private fun packet(seq: Long, ack: Long, flags: Int, payload: ByteArray = byteArrayOf()) =
         Ipv4TcpCodec.build(client, remote, 51000, 443, seq, ack, flags, payload = payload)
 }
