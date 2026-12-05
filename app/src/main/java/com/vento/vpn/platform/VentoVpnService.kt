@@ -91,6 +91,7 @@ class VentoVpnService : VpnService() {
             openUpstream = { key -> flowDispatcher?.open(key) == true },
             writeUpstream = { key, data -> flowDispatcher?.send(key, data) == true },
             closeUpstream = { key -> flowDispatcher?.closeFlow(key) },
+            halfCloseUpstream = { key -> flowDispatcher?.shutdownOutput(key) },
             emitPacket = { response ->
                 try {
                     packetPump?.writePacket(response)
@@ -129,9 +130,9 @@ class VentoVpnService : VpnService() {
     }
 
     /**
-     * First live integration point: every packet delivered by Android TUN is
-     * now read and validated. This stage intentionally does not claim forwarding:
-     * TCP SYN handling and VLESS stream dispatch are the next implementation step.
+     * Reads IPv4/TCP packets from the test route and passes them through the
+     * VLESS TCP bridge. The default route remains disabled until device-level
+     * end-to-end verification is complete.
      */
     private fun inspectTunPacket(packet: ByteArray) {
         try {
