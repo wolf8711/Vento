@@ -28,6 +28,7 @@ internal object VlessConnectivityCheck {
         val tlsPassed: Boolean,
         val httpStatus: Int?,
         val responseBytes: Int,
+        val failedStage: String? = null,
         val error: String? = null
     )
 
@@ -37,20 +38,29 @@ internal object VlessConnectivityCheck {
         var tlsPassed = false
         var status: Int? = null
         var responseBytes = 0
+        var stage = "LOCAL_PROXY_CONNECT"
         try {
-            Socket().use { tunnel ->
-                tunnel.connect(InetSocketAddress(SOCKS_HOST, SOCKS_PORT), 5_000)
-                tunnel.soTimeout = TIMEOUT_MS
-                val input = BufferedInputStream(tunnel.getInputStream())
-                val output = BufferedOutputStream(tunnel.getOutputStream())
-
-                // SOCKS5 greeting: one supported method, no authentication.
-                output.write(byteArrayOf(0x05, 0x01, 0x00))
-                output.flush()
-                val greeting = readExact(input, 2)
-                check(greeting[0] == 0x05.toByte() && greeting[1] == 0x00.toByte()) {
-                    "SOCKS5 handshake rejected"
-                }
+            // libbox may report service started just before its inbound accepts
+            // connections. Retry the loopback SOCKS greeting with fresh sockets.
+            var lastError: Exception? = null
+            repeat(6) { attempt ->
+                if (dnsPassed || lastError == null && attempt == 0) {
+                    try {
+                        Socket().use { tunnel ->
+                            tunnel.connect(InetSocketAddress(SOCKS_HOST, SOCKS_PORT), 2_000)
+                            tunnel.soTimeout = 4_000
+                            val input = BufferedInputStream(tunnel.getInputStream())
+                            val output = BufferedOutputStream(tunnel.getOutputStream())
+                            stage = "SOCKS5_GREETING"
+                            output.write(byteArrayOf(0x05, 0x01, 0x00))
+                            output.flush()
+                            val greeting = readExact(input, 2)
+                            check(greeting[0] == 0x05.toByte() && greeting[1] == 0x00.toByte()) {
+                                "SOCKS5 handshake rejected"
+                            }
+                            lastError = null
+                            // Keep this socket and continue the remote CONNECT/TLS test.
+                            stage = "SOCKS5_REMOTE_CONNECT"
 
                 // CONNECT using ATYP=DOMAINNAME; DNS resolution is performed by sing-box.
                 val hostBytes = TARGET_HOST.toByteArray(Charsets.US_ASCII)
@@ -103,13 +113,20 @@ internal object VlessConnectivityCheck {
                 check(status == 200) { "HTTPS returned HTTP $status instead of 200" }
                 check(responseBytes > 0) { "HTTPS response body is empty" }
                 ssl.close()
+                        }
+                    } catch (error: Exception) {
+                        lastError = error
+                        if (attempt < 5) Thread.sleep(500)
+                    }
+                }
             }
+            if (lastError != null) throw lastError
             return Result(dnsPassed, tcpPassed, tlsPassed, status, responseBytes)
         } catch (error: Exception) {
-            Log.w(TAG, "VLESS connectivity probe failed", error)
+            Log.w(TAG, "VLESS connectivity probe failed at $stage", error)
             return Result(
                 dnsPassed, tcpPassed, tlsPassed, status, responseBytes,
-                "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
+                stage, "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
             )
         }
     }
