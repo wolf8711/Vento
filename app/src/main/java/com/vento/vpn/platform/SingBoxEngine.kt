@@ -87,7 +87,8 @@ internal class SingBoxEngine(
         closeTun()
     }
 
-    private fun setupLibbox() {
+    private fun setupLibbox() = synchronized(SETUP_LOCK) {
+        if (libboxSetup) return@synchronized
         val libbox = Class.forName("io.nekohasekai.libbox.Libbox")
         val setupClass = Class.forName("io.nekohasekai.libbox.SetupOptions")
         val options = setupClass.getDeclaredConstructor().newInstance()
@@ -102,6 +103,7 @@ internal class SingBoxEngine(
         setProperty(options, "setAppVersion", "1")
         setProperty(options, "setAppMarketingVersion", "0.1.0")
         invokeStatic(libbox, "setup", options)
+        libboxSetup = true
     }
 
     private inner class PlatformHandler : InvocationHandler {
@@ -339,5 +341,7 @@ internal class SingBoxEngine(
 
     companion object {
         private const val TAG = "VentoSingBox"
+        private val SETUP_LOCK = Any()
+        @Volatile private var libboxSetup = false
     }
 }
