@@ -67,12 +67,13 @@ object VlessSingBoxConfig {
             outbound.put("tls", tls)
         }
 
+        // Android's local DNS server uses the platform's active network.
+        // Do not set detour="direct": sing-box 1.14 rejects detouring to an
+        // empty direct outbound and the VLESS server hostname needs bootstrap
+        // resolution outside the proxy tunnel.
         val bootstrapDns = JSONObject()
-            .put("type", "udp")
+            .put("type", "local")
             .put("tag", "bootstrap-dns")
-            .put("server", DNS_RESOLVER)
-            .put("server_port", 53)
-            .put("detour", "direct")
 
         val dnsServer = JSONObject()
             .put("type", "udp")
