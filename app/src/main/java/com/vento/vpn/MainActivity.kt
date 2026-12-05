@@ -11,6 +11,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -560,15 +563,88 @@ private fun startService(context: Context, action: String) {
     val context = LocalContext.current
     val store = remember(context) { DiagnosticsStore(context) }
     var log by remember { mutableStateOf(store.read()) }
+    var showLogWindow by rememberSaveable { mutableStateOf(false) }
+
+    fun copyLog() {
+        val content = log.ifBlank { "Журнал диагностики пуст." }
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("VentoVPN diagnostics", content))
+        android.widget.Toast.makeText(context, "Журнал скопирован", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Диагностика", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("События импорта, VPN и сетевого моста. UUID и полные VLESS-ссылки не записываются.")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { log = store.read() }) { Text("Обновить") }
             OutlinedButton(onClick = { store.clear(); log = "" }) { Text("Очистить") }
+            Button(onClick = { copyLog() }, enabled = log.isNotBlank()) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Копировать")
+            }
         }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
-            Text(log.ifBlank { "Журнал пока пуст. Запустите VPN или импортируйте подписку — события появятся здесь." }, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = {
+            log = store.read()
+            showLogWindow = true
+        }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Article, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Открыть журнал в отдельном окне")
         }
+        Surface(
+            Modifier.fillMaxSize().weight(1f),
+            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.medium
+        ) {
+            SelectionContainer {
+                Text(
+                    log.ifBlank { "Журнал пока пуст. Запустите VPN или импортируйте подписку — события появятся здесь." },
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+
+    if (showLogWindow) {
+        AlertDialog(
+            onDismissRequest = { showLogWindow = false },
+            title = {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Журнал диагностики")
+                    Text("\${log.lines().size} строк", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            text = {
+                Surface(
+                    Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 520.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    SelectionContainer {
+                        Text(
+                            log.ifBlank { "Журнал пока пуст." },
+                            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { log = store.read() }) { Text("Обновить") }
+                    Button(onClick = { copyLog() }, enabled = log.isNotBlank()) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Копировать")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogWindow = false }) { Text("Закрыть") }
+            }
+        )
     }
 }
