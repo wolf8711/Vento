@@ -1,0 +1,102 @@
+package com.vento.vpn.core.protocol.vless
+
+import com.vento.vpn.core.profile.VlessProfile
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Converts the UI/import profile into a sing-box 1.14.x configuration.
+ *
+ * The first rollout intentionally captures only the DNS resolver route. It
+ * exercises the VLESS outbound and Reality/TLS handshake without redirecting
+ * the phone's complete default route before device verification.
+ */
+object VlessSingBoxConfig {
+    private const val DNS_RESOLVER = "1.1.1.1"
+
+    fun create(profile: VlessProfile): String {
+        require(profile.network == "tcp") {
+            "Для первого запуска sing-box поддерживается только VLESS TCP; получено: ${profile.network}"
+        }
+        require(profile.security in setOf("none", "tls", "reality")) {
+            "Неподдерживаемая защита VLESS: ${profile.security}"
+        }
+        require(profile.flow.isNullOrBlank() || profile.flow == "xtls-rprx-vision") {
+            "Неподдерживаемый VLESS flow: ${profile.flow}"
+        }
+        if (profile.security == "reality") {
+            require(!profile.publicKey.isNullOrBlank()) { "Для Reality отсутствует pbk" }
+        }
+        if (profile.flow == "xtls-rprx-vision") {
+            require(profile.security == "reality" || profile.security == "tls") {
+                "xtls-rprx-vision требует TLS или Reality"
+            }
+        }
+
+        val outbound = JSONObject()
+            .put("type", "vless")
+            .put("tag", "proxy")
+            .put("server", profile.server)
+            .put("server_port", profile.port)
+            .put("uuid", profile.id)
+
+        if (!profile.flow.isNullOrBlank()) outbound.put("flow", profile.flow)
+
+        if (profile.security == "tls" || profile.security == "reality") {
+            val tls = JSONObject()
+                .put("enabled", true)
+                .put("server_name", profile.serverName?.takeIf { it.isNotBlank() } ?: profile.server)
+            if (profile.alpn.isNotEmpty()) tls.put("alpn", JSONArray(profile.alpn))
+            if (!profile.fingerprint.isNullOrBlank()) {
+                tls.put(
+                    "utls",
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("fingerprint", profile.fingerprint)
+                )
+            }
+            if (profile.security == "reality") {
+                val reality = JSONObject()
+                    .put("enabled", true)
+                    .put("public_key", profile.publicKey)
+                if (!profile.shortId.isNullOrBlank()) reality.put("short_id", profile.shortId)
+                tls.put("reality", reality)
+            }
+            if (profile.allowInsecure) tls.put("insecure", true)
+            outbound.put("tls", tls)
+        }
+
+        val dnsServer = JSONObject()
+            .put("type", "udp")
+            .put("tag", "remote-dns")
+            .put("server", DNS_RESOLVER)
+            .put("server_port", 53)
+            .put("detour", "proxy")
+
+        val tun = JSONObject()
+            .put("type", "tun")
+            .put("tag", "vento-tun")
+            .put("interface_name", "vento0")
+            .put("address", JSONArray().put("172.19.0.1/30"))
+            .put("mtu", 1500)
+            .put("auto_route", true)
+            .put("strict_route", true)
+            // Deliberately limited: DNS only. Do not add a default route here.
+            .put("route_address", JSONArray().put("$DNS_RESOLVER/32"))
+
+        return JSONObject()
+            .put("log", JSONObject().put("level", "info").put("timestamp", true))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(dnsServer))
+                .put("final", "remote-dns")
+                .put("strategy", "prefer_ipv4"))
+            .put("inbounds", JSONArray().put(tun))
+            .put("outbounds", JSONArray()
+                .put(outbound)
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
+            .put("route", JSONObject()
+                .put("final", "proxy")
+                .put("auto_detect_interface", false))
+            .toString()
+    }
+}
