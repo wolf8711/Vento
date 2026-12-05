@@ -125,7 +125,7 @@ private fun startService(context: Context, action: String) {
                 val entries = VlessSubscriptionParser.parseEntries(direct)
                 val count = store.saveAll(entries); profiles = store.profiles(); selected = store.selected()?.let { it.server + ":" + it.port }
                 message = "Сохранено профилей: $count"; diagnostics.add("Импорт: добавлено профилей: $count"); direct = ""
-            } catch (error: Exception) { message = error.message ?: "Ошибка импорта"; diagnostics.add("Импорт: ошибка разбора профиля") }
+            } catch (error: Exception) { val reason = error.message ?: "неизвестная ошибка"; message = reason; diagnostics.add("Импорт: ошибка разбора профиля — $reason") }
         }, modifier = Modifier.fillMaxWidth()) { Text("Импортировать ссылки") }
         Text(message, style = MaterialTheme.typography.bodySmall)
         Text("Сохранённые профили (${profiles.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
