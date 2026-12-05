@@ -271,7 +271,7 @@ private fun startService(context: Context, action: String) {
             }
         }
     }
-    val executor = remember { Executors.newFixedThreadPool(4) }
+    val executor = remember { Executors.newFixedThreadPool(10) }
     DisposableEffect(executor) { onDispose { executor.shutdownNow() } }
 
     fun key(profile: VlessProfile) = profile.id + "@" + profile.server + ":" + profile.port
