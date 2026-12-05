@@ -34,6 +34,7 @@ class VlessTcpFlowDispatcherTest {
         val key = TcpFlowKey("10.77.0.2", 51000, "1.1.1.1", 443)
         val connected = CountDownLatch(1)
         val received = CountDownLatch(1)
+        val closed = CountDownLatch(1)
         val opens = AtomicInteger()
         var delivered = byteArrayOf()
         var destination = ""
@@ -59,12 +60,14 @@ class VlessTcpFlowDispatcherTest {
             onData = { _, bytes ->
                 delivered = bytes
                 received.countDown()
-            }
+            },
+            onClosed = { _, _ -> closed.countDown() }
         )
         try {
             assertTrue(dispatcher.open(key))
             assertTrue(connected.await(2, TimeUnit.SECONDS))
             assertTrue(received.await(2, TimeUnit.SECONDS))
+            assertTrue(closed.await(2, TimeUnit.SECONDS))
             assertEquals(1, opens.get())
             assertEquals("1.1.1.1:443", destination)
             assertArrayEquals("reply".toByteArray(), delivered)
