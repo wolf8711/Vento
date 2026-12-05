@@ -336,10 +336,13 @@ private fun startService(context: Context, action: String) {
                     else -> error("Неизвестный тип проверки")
                 }
             } catch (error: Exception) {
-                when (error) {
-                    is java.net.SocketTimeoutException -> "Тайм-аут"
-                    else -> if (mode.startsWith("via Proxy") && !VlessConnectivityCheck.isProxyReady()) "Прокси не запущен"
-                    else -> error.message?.take(48)?.let { "Ошибка: $it" } ?: "Недоступен"
+                if (mode.startsWith("via Proxy") && !VlessConnectivityCheck.isProxyReady()) {
+                    "Прокси не запущен"
+                } else {
+                    when (error) {
+                        is java.net.SocketTimeoutException -> "Тайм-аут"
+                        else -> error.message?.take(48)?.let { "Ошибка: $it" } ?: "Недоступен"
+                    }
                 }
             }
             (context as? Activity)?.runOnUiThread {
