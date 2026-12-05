@@ -38,15 +38,22 @@ class VlessTcpTlsClient(
             rawSocket.connect(InetSocketAddress(profile.server, profile.port), connectTimeoutMs)
 
             val factory = SSLContext.getDefault().socketFactory
+            // The TCP connection goes to profile.server, while TLS SNI and
+            // certificate hostname verification must use the configured SNI name
+            // when the subscription provides one.
+            val tlsPeerHost = profile.serverName?.takeIf { it.isNotBlank() } ?: profile.server
             tlsSocket = factory.createSocket(
                 rawSocket,
-                profile.server,
+                tlsPeerHost,
                 profile.port,
                 true
             ) as SSLSocket
             tlsSocket.soTimeout = readTimeoutMs
             val parameters = tlsSocket.sslParameters
             parameters.endpointIdentificationAlgorithm = "HTTPS"
+            if (profile.alpn.isNotEmpty()) {
+                parameters.applicationProtocols = profile.alpn.toTypedArray()
+            }
             tlsSocket.sslParameters = parameters
             tlsSocket.startHandshake()
 
@@ -54,6 +61,11 @@ class VlessTcpTlsClient(
             tlsSocket.outputStream.write(request)
             tlsSocket.outputStream.flush()
             readResponseHeader(tlsSocket)
+
+            // The timeout above protects the handshake/header only. An idle but
+            // otherwise healthy TCP stream must remain open; the bridge owns its
+            // own idle-flow timeout and closes the socket when appropriate.
+            tlsSocket.soTimeout = 0
             return tlsSocket
         } catch (error: Exception) {
             try {
