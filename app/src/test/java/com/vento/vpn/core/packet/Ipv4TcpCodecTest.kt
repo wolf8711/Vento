@@ -50,4 +50,16 @@ class Ipv4TcpCodecTest {
     @Test fun sequenceNumbersWrapAtUnsigned32BitBoundary() {
         assertEquals(0L, TcpFlowState.add32(0xFFFF_FFFFL, 1))
     }
+
+    @Test fun tcpHandshakeAndClientFinAdvanceFlowState() {
+        val key = TcpFlowKey("10.0.0.2", 53000, "1.1.1.1", 443)
+        val flow = TcpFlowState(key, 100, 200)
+        val ack = TcpPacket(client, server, 53000, 443, 101, 201,
+            TcpPacket.FLAG_ACK, 65535, byteArrayOf(), 1, 64)
+        assertEquals(TcpConnectionState.ESTABLISHED, flow.acceptClientSegment(ack))
+        val fin = TcpPacket(client, server, 53000, 443, 101, 201,
+            TcpPacket.FLAG_ACK or TcpPacket.FLAG_FIN, 65535, byteArrayOf(), 2, 64)
+        assertEquals(TcpConnectionState.CLOSE_WAIT, flow.acceptClientSegment(fin))
+        assertEquals(102L, flow.nextClientSequence)
+    }
 }
