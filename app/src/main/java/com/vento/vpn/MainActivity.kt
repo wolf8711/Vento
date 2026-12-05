@@ -317,22 +317,20 @@ private fun startService(context: Context, action: String) {
                         "${(System.nanoTime() - started) / 1_000_000} мс"
                     }
                     "via Proxy GET", "via Proxy HEAD" -> {
-                        val proxy = java.net.Proxy(
-                            java.net.Proxy.Type.SOCKS,
-                            InetSocketAddress("127.0.0.1", 20808)
-                        )
-                        val connection = java.net.URL("https://www.gstatic.com/generate_204")
-                            .openConnection(proxy) as java.net.HttpURLConnection
-                        try {
-                            connection.connectTimeout = 7000
-                            connection.readTimeout = 7000
-                            connection.requestMethod = if (mode.endsWith("HEAD")) "HEAD" else "GET"
-                            connection.instanceFollowRedirects = false
-                            val code = connection.responseCode
-                            if (code !in 200..399) error("HTTP $code")
-                            "${(System.nanoTime() - started) / 1_000_000} мс · HTTP $code"
-                        } finally {
-                            connection.disconnect()
+                        if (!VlessConnectivityCheck.isProxyReady()) {
+                            "Прокси не запущен"
+                        } else {
+                            val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", 20808))
+                            val connection = java.net.URL("https://www.gstatic.com/generate_204").openConnection(proxy) as java.net.HttpURLConnection
+                            try {
+                                connection.connectTimeout = 7000
+                                connection.readTimeout = 7000
+                                connection.requestMethod = if (mode.endsWith("HEAD")) "HEAD" else "GET"
+                                connection.instanceFollowRedirects = false
+                                val code = connection.responseCode
+                                if (code !in 200..399) error("HTTP $code")
+                                "${(System.nanoTime() - started) / 1_000_000} мс · HTTP $code"
+                            } finally { connection.disconnect() }
                         }
                     }
                     else -> error("Неизвестный тип проверки")
@@ -340,6 +338,7 @@ private fun startService(context: Context, action: String) {
             } catch (error: Exception) {
                 when (error) {
                     is java.net.SocketTimeoutException -> "Тайм-аут"
+                    else -> if (mode.startsWith("via Proxy") && !VlessConnectivityCheck.isProxyReady()) "Прокси не запущен"
                     else -> error.message?.take(48)?.let { "Ошибка: $it" } ?: "Недоступен"
                 }
             }
@@ -415,7 +414,7 @@ private fun startService(context: Context, action: String) {
                 Icon(Icons.Default.ArrowDropDown, contentDescription = "Выбрать тип пинга")
             }
             DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
-                listOf("via Proxy GET", "via Proxy HEAD", "TCP", "ICMP").forEach { mode ->
+                listOf("TCP", "via Proxy GET", "via Proxy HEAD", "ICMP").forEach { mode ->
                     DropdownMenuItem(text = { Text(mode) }, onClick = {
                         pingMode = mode
                         prefs.edit().putString("mode", mode).apply()
@@ -481,7 +480,7 @@ private fun startService(context: Context, action: String) {
         Text(
             when (pingMode) {
                 "via Proxy GET", "via Proxy HEAD" ->
-                    "Через локальный sing-box SOCKS. Требуется запущенный VPN; измеряется текущий активный прокси, а не каждый неактивный профиль."
+                    "VLESS через локальный sing-box SOCKS (127.0.0.1:20808). Сначала проверяется готовность прокси; результат относится к активному туннелю, а не к каждому профилю отдельно."
                 "ICMP" -> "ICMP зависит от поддержки ping-ответов сервером и ограничений Android/оператора."
                 else -> "TCP проверяет прямое соединение с адресом и портом сервера. В LTE-сетях с белыми списками прямой TCP может быть заблокирован."
             },
