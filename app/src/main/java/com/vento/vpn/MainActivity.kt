@@ -234,9 +234,12 @@ private fun startService(context: Context, action: String) {
     else context.startService(intent)
 }
 
-@Composable private fun InfoScreen(title: String, description: String) {
+@Composable private fun InfoScreen(title: String, description: String, onBack: () -> Unit = {}) {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
+            Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        }
         Text(description, style = MaterialTheme.typography.bodyLarge)
         Text("Раздел доступен; функции, которые ещё не реализованы, не имитируются.")
     }
