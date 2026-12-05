@@ -109,7 +109,7 @@ class VlessTcpPacketBridge(
         synchronized(flow) {
             if (closed || flow.upstreamReady) return
             flow.upstreamReady = true
-            emit(flow, TcpPacket.FLAG_SYN or TcpPacket.FLAG_ACK)
+            emit(flow, TcpPacket.FLAG_SYN or TcpPacket.FLAG_ACK, sequenceOverride = flow.serverIsn)
             while (flow.pending.isNotEmpty()) {
                 val bytes = flow.pending.removeFirst()
                 flow.queuedBytes -= bytes.size
@@ -181,14 +181,14 @@ class VlessTcpPacketBridge(
 
     private fun sendAck(flow: Flow) = emit(flow, TcpPacket.FLAG_ACK)
 
-    private fun emit(flow: Flow, flags: Int, payload: ByteArray = byteArrayOf()) {
+    private fun emit(flow: Flow, flags: Int, payload: ByteArray = byteArrayOf(), sequenceOverride: Long = flow.serverNext) {
         emitPacket(
             Ipv4TcpCodec.build(
                 sourceAddress = flow.remoteAddress,
                 destinationAddress = flow.clientAddress,
                 sourcePort = flow.remotePort,
                 destinationPort = flow.clientPort,
-                sequenceNumber = flow.serverNext,
+                sequenceNumber = sequenceOverride,
                 acknowledgmentNumber = flow.clientNext,
                 flags = flags,
                 payload = payload
@@ -197,7 +197,7 @@ class VlessTcpPacketBridge(
     }
 
     private fun emitReset(packet: TcpPacket) {
-        val consumes = packet.payload.size + if (packet.syn) 1 else 0 + if (packet.fin) 1 else 0
+        val consumes = packet.payload.size + (if (packet.syn) 1 else 0) + (if (packet.fin) 1 else 0)
         emitPacket(
             Ipv4TcpCodec.build(
                 packet.destinationAddress, packet.sourceAddress,
