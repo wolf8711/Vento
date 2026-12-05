@@ -85,6 +85,7 @@ class VlessTcpFlowDispatcher(
         try {
             val profile = profileProvider() ?: throw IOException("Не выбран VLESS-профиль")
             val destination = InetAddress.getByAddress(parseIpv4(key.remoteAddress)).hostAddress
+                ?: throw IOException("Не удалось определить IPv4-адрес назначения")
             val connection = connectionFactory.open(profile, destination, key.remotePort)
             if (entry.closed.get() || stopped.get()) {
                 connection.close()
