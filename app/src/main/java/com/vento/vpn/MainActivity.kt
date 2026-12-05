@@ -340,7 +340,12 @@ private fun startService(context: Context, action: String) {
         }
     }
 
+    var listTab by rememberSaveable { mutableIntStateOf(0) }
     Column(modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        TabRow(selectedTabIndex = listTab) {
+            Tab(selected = listTab == 0, onClick = { listTab = 0 }, text = { Text("Серверы") }, icon = { Icon(Icons.Default.Dns, null) })
+            Tab(selected = listTab == 1, onClick = { listTab = 1 }, text = { Text("Проверка пинга") }, icon = { Icon(Icons.Default.Speed, null) })
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) {
                 Text("Серверы", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -351,10 +356,14 @@ private fun startService(context: Context, action: String) {
                 selected = store.selected()?.let { it.id + it.server + it.port }
             }) { Text("Обновить") }
         }
-        OutlinedTextField(
-            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-            singleLine = true, label = { Text("Поиск сервера") }, leadingIcon = { Icon(Icons.Default.Search, null) }
-        )
+        if (listTab == 0) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
+                singleLine = true, label = { Text("Поиск сервера") }, leadingIcon = { Icon(Icons.Default.Search, null) }
+            )
+        } else {
+            Text("Проверка доступности серверов", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        }
         Text("Тип проверки", style = MaterialTheme.typography.labelLarge)
         var modeMenu by remember { mutableStateOf(false) }
         Box(Modifier.fillMaxWidth()) {
@@ -483,7 +492,6 @@ private fun startService(context: Context, action: String) {
     var direct by rememberSaveable { mutableStateOf("") }
     var message by rememberSaveable { mutableStateOf("Добавьте HTTPS-ссылку на подписку или одну/несколько vless:// ссылок.") }
     var profiles by remember { mutableStateOf(store.profiles()) }
-    var selected by remember { mutableStateOf(store.selected()?.let { it.server + ":" + it.port }) }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("Подписки и VLESS-серверы", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -499,7 +507,7 @@ private fun startService(context: Context, action: String) {
                     val count = store.saveAll(entries)
                     diagnostics.add("Подписка: импортировано профилей: $count")
                     val refreshed = store.profiles()
-                    (context as? Activity)?.runOnUiThread { profiles = refreshed; selected = store.selected()?.let { it.server + ":" + it.port }; message = "Импортировано и сохранено: $count профилей"; busy = false }
+                    (context as? Activity)?.runOnUiThread { profiles = refreshed; message = "Импортировано и сохранено: $count профилей"; busy = false }
                 } catch (error: Exception) {
                     diagnostics.add("Подписка: ошибка импорта — ${error.message ?: "неизвестная ошибка"}")
                     (context as? Activity)?.runOnUiThread { message = error.message ?: "Ошибка импорта"; busy = false }
@@ -510,26 +518,14 @@ private fun startService(context: Context, action: String) {
         OutlinedButton(enabled = direct.isNotBlank(), onClick = {
             try {
                 val entries = VlessSubscriptionParser.parseEntries(direct)
-                val count = store.saveAll(entries); profiles = store.profiles(); selected = store.selected()?.let { it.server + ":" + it.port }
+                val count = store.saveAll(entries); profiles = store.profiles()
                 message = "Сохранено профилей: $count"; diagnostics.add("Импорт: добавлено профилей: $count"); direct = ""
             } catch (error: Exception) { val reason = error.message ?: "неизвестная ошибка"; message = reason; diagnostics.add("Импорт: ошибка разбора профиля — $reason") }
         }, modifier = Modifier.fillMaxWidth()) { Text("Импортировать ссылки") }
         Text(message, style = MaterialTheme.typography.bodySmall)
-        Text("Сохранённые профили (${profiles.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(profiles, key = { it.id + it.server + it.port }) { profile ->
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f)) {
-                            Text(profile.name, fontWeight = FontWeight.SemiBold)
-                            Text("${profile.server}:${profile.port} · ${profile.network.uppercase()} · ${profile.security.uppercase()}", style = MaterialTheme.typography.bodySmall)
-                            if (selected == profile.server + ":" + profile.port) Text("Активный профиль", color = MaterialTheme.colorScheme.primary)
-                        }
-                        TextButton(onClick = { store.select(profile); selected = profile.server + ":" + profile.port; message = "Выбран ${profile.name}"; diagnostics.add("Профиль выбран: ${profile.server}:${profile.port}") }) { Text("Выбрать") }
-                    }
-                }
-            }
-        }
+        Text("Сохранено серверов: ${profiles.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Список серверов, выбор и проверка пинга находятся на главном экране.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
