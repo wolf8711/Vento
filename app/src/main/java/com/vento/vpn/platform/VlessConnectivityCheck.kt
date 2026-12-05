@@ -10,8 +10,7 @@ import javax.net.ssl.SSLSocketFactory
 
 /**
  * End-to-end probe through sing-box's loopback-only SOCKS endpoint.
- * SOCKS5 remote-DNS mode sends the hostname to sing-box; the app never
- * resolves the target hostname outside the VLESS outbound.
+ * The target hostname is sent as SOCKS5 DOMAINNAME so sing-box resolves it.
  */
 internal object VlessConnectivityCheck {
     private const val TAG = "VentoConnectivity"
@@ -40,29 +39,23 @@ internal object VlessConnectivityCheck {
         var responseBytes = 0
         var stage = "LOCAL_PROXY_CONNECT"
         try {
-            // libbox may report service started just before its inbound accepts
-            // connections. Retry the loopback SOCKS greeting with fresh sockets.
-            var lastError: Exception? = null
-            repeat(6) { attempt ->
-                if (dnsPassed || lastError == null && attempt == 0) {
-                    try {
-                        Socket().use { tunnel ->
-                            tunnel.connect(InetSocketAddress(SOCKS_HOST, SOCKS_PORT), 2_000)
-                            tunnel.soTimeout = 4_000
-                            val input = BufferedInputStream(tunnel.getInputStream())
-                            val output = BufferedOutputStream(tunnel.getOutputStream())
-                            stage = "SOCKS5_GREETING"
-                            output.write(byteArrayOf(0x05, 0x01, 0x00))
-                            output.flush()
-                            val greeting = readExact(input, 2)
-                            check(greeting[0] == 0x05.toByte() && greeting[1] == 0x00.toByte()) {
-                                "SOCKS5 handshake rejected"
-                            }
-                            lastError = null
-                            // Keep this socket and continue the remote CONNECT/TLS test.
-                            stage = "SOCKS5_REMOTE_CONNECT"
+            // Give libbox a short moment to finish binding its local inbound.
+            Thread.sleep(500)
+            Socket().use { tunnel ->
+                tunnel.connect(InetSocketAddress(SOCKS_HOST, SOCKS_PORT), 5_000)
+                tunnel.soTimeout = TIMEOUT_MS
+                val input = BufferedInputStream(tunnel.getInputStream())
+                val output = BufferedOutputStream(tunnel.getOutputStream())
 
-                // CONNECT using ATYP=DOMAINNAME; DNS resolution is performed by sing-box.
+                stage = "SOCKS5_GREETING"
+                output.write(byteArrayOf(0x05, 0x01, 0x00))
+                output.flush()
+                val greeting = readExact(input, 2)
+                check(greeting[0] == 0x05.toByte() && greeting[1] == 0x00.toByte()) {
+                    "SOCKS5 handshake rejected"
+                }
+
+                stage = "SOCKS5_REMOTE_DNS_AND_TCP"
                 val hostBytes = TARGET_HOST.toByteArray(Charsets.US_ASCII)
                 output.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()))
                 output.write(hostBytes)
@@ -71,21 +64,23 @@ internal object VlessConnectivityCheck {
 
                 val reply = readExact(input, 4)
                 check(reply[0] == 0x05.toByte()) { "Invalid SOCKS5 response" }
-                check(reply[1] == 0x00.toByte()) {
-                    "SOCKS5 CONNECT failed, reply=${reply[1].toInt() and 0xff}"
-                }
+                val replyCode = reply[1].toInt() and 0xff
+                check(replyCode == 0) { "SOCKS5 CONNECT failed, reply=$replyCode" }
                 when (reply[3].toInt() and 0xff) {
-                    0x01 -> readExact(input, 4 + 2)
+                    0x01 -> readExact(input, 6)
                     0x03 -> {
                         val length = readExact(input, 1)[0].toInt() and 0xff
                         readExact(input, length + 2)
                     }
-                    0x04 -> readExact(input, 16 + 2)
+                    0x04 -> readExact(input, 18)
                     else -> error("Unknown SOCKS5 address type")
                 }
+                // A successful SOCKS CONNECT with a domain name confirms that
+                // sing-box resolved the hostname and opened the remote TCP socket.
                 dnsPassed = true
                 tcpPassed = true
 
+                stage = "TLS_HANDSHAKE"
                 val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                     .createSocket(tunnel, TARGET_HOST, TARGET_PORT, true) as SSLSocket
                 ssl.soTimeout = TIMEOUT_MS
@@ -95,32 +90,26 @@ internal object VlessConnectivityCheck {
                 ssl.startHandshake()
                 tlsPassed = true
 
-                val request = "GET $TARGET_PATH HTTP/1.1\r\n" +
-                    "Host: $TARGET_HOST\r\n" +
-                    "User-Agent: Vento-Connectivity-Check/1.0\r\n" +
-                    "Accept: */*\r\n" +
-                    "Connection: close\r\n\r\n"
+                stage = "HTTPS_REQUEST_AND_RESPONSE"
+                val request = "GET $TARGET_PATH HTTP/1.1\\r\\n" +
+                    "Host: $TARGET_HOST\\r\\n" +
+                    "User-Agent: Vento-Connectivity-Check/1.0\\r\\n" +
+                    "Accept: */*\\r\\n" +
+                    "Connection: close\\r\\n\\r\\n"
                 ssl.outputStream.write(request.toByteArray(Charsets.US_ASCII))
                 ssl.outputStream.flush()
 
                 val response = ssl.inputStream.readBytes()
                 responseBytes = response.size
                 val headerText = response.toString(Charsets.ISO_8859_1)
-                val firstLine = headerText.substringBefore("\r\n")
-                status = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
+                val firstLine = headerText.substringBefore("\\r\\n")
+                status = Regex("^HTTP/\\\\d(?:\\\\.\\\\d)?\\\\s+(\\\\d{3})")
                     .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
                 check(status != null) { "HTTPS response has no valid HTTP status" }
                 check(status == 200) { "HTTPS returned HTTP $status instead of 200" }
                 check(responseBytes > 0) { "HTTPS response body is empty" }
                 ssl.close()
-                        }
-                    } catch (error: Exception) {
-                        lastError = error
-                        if (attempt < 5) Thread.sleep(500)
-                    }
-                }
             }
-            if (lastError != null) throw lastError
             return Result(dnsPassed, tcpPassed, tlsPassed, status, responseBytes)
         } catch (error: Exception) {
             Log.w(TAG, "VLESS connectivity probe failed at $stage", error)
