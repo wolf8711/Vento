@@ -36,7 +36,7 @@ class VlessDnsTcpRelay(
     fun submit(query: UdpPacket) {
         if (closed.get()) return
         if (query.payload.size !in DNS_HEADER_SIZE..MAX_DNS_MESSAGE ||
-            query.payload[2].toInt() and 0x80 != 0) {
+            (query.payload[2].toInt() and 0x80) != 0) {
             onFailure(IOException("Некорректный DNS-запрос"))
             return
         }
@@ -72,9 +72,9 @@ class VlessDnsTcpRelay(
             }
             val response = ByteArray(responseLength)
             readFully(connection, response)
-            val requestId = (request[0].toInt() and 0xFF shl 8) or (request[1].toInt() and 0xFF)
-            val responseId = (response[0].toInt() and 0xFF shl 8) or (response[1].toInt() and 0xFF)
-            if (responseId != requestId || response[2].toInt() and 0x80 == 0) {
+            val requestId = ((request[0].toInt() and 0xFF) shl 8) or (request[1].toInt() and 0xFF)
+            val responseId = ((response[0].toInt() and 0xFF) shl 8) or (response[1].toInt() and 0xFF)
+            if (responseId != requestId || (response[2].toInt() and 0x80) == 0) {
                 throw IOException("DNS-ответ не соответствует запросу")
             }
             if (!closed.get()) onResponse(query, response)
@@ -88,16 +88,12 @@ class VlessDnsTcpRelay(
     private fun readFully(connection: VlessDuplexConnection, target: ByteArray) {
         var offset = 0
         while (offset < target.size) {
-            val count = connection.read(target.copyOfRange(offset, target.size))
+            val chunk = ByteArray(target.size - offset)
+            val count = connection.read(chunk)
             if (count < 0) throw EOFException("Соединение DNS закрыто до полного ответа")
             if (count == 0) continue
-            // read() receives a temporary slice, so copy the returned prefix back.
-            // Use a fresh slice to keep the stream API independent of buffer offsets.
-            // The connection's read method fills the provided array from index zero.
-            val chunk = ByteArray(count)
-            // The actual bytes are read directly into the target by the helper below.
-            // This branch is replaced by readInto() in the adapter contract.
-            throw IOException("Внутренняя ошибка чтения DNS")
+            chunk.copyInto(target, offset, 0, count)
+            offset += count
         }
     }
 
