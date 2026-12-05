@@ -96,11 +96,13 @@ internal class SingBoxEngine(
         setProperty(options, "setBasePath", vpnService.filesDir.absolutePath)
         setProperty(options, "setWorkingPath", workDir.absolutePath)
         setProperty(options, "setTempPath", vpnService.cacheDir.absolutePath)
-        setProperty(options, "setFixAndroidStack", true)
-        setProperty(options, "setDebug", false)
-        setProperty(options, "setCrashReportSource", "Vento")
-        setProperty(options, "setAppVersion", "1")
-        setProperty(options, "setAppMarketingVersion", "0.1.0")
+        // These metadata/debug setters vary between libbox wrapper revisions.
+        // They are optional; missing methods must never abort VPN startup.
+        setOptionalProperty(options, "setFixAndroidStack", true)
+        setOptionalProperty(options, "setDebug", false)
+        setOptionalProperty(options, "setCrashReportSource", "Vento")
+        setOptionalProperty(options, "setAppVersion", "1")
+        setOptionalProperty(options, "setAppMarketingVersion", "0.1.0")
         invokeStatic(libbox, "setup", options)
         libboxSetup = true
     }
@@ -286,6 +288,14 @@ internal class SingBoxEngine(
 
     private fun setProperty(target: Any, setter: String, value: Any) {
         invoke(target, setter, value)
+    }
+
+    private fun setOptionalProperty(target: Any, setter: String, value: Any) {
+        val exists = target.javaClass.methods.any {
+            it.name == setter && it.parameterTypes.size == 1 &&
+                boxed(it.parameterTypes[0]).isAssignableFrom(value.javaClass)
+        }
+        if (exists) invoke(target, setter, value)
     }
 
     private fun property(target: Any, getter: String): Any? =
