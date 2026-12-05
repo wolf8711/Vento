@@ -80,7 +80,7 @@ internal class SingBoxEngine(
             diagnostics.add(
                 "Проверка HTTPS: HTTP ${probe.httpStatus ?: "нет ответа"}, получено ${probe.responseBytes} байт"
             )
-            if (probe.error != null) diagnostics.add("Проверка VLESS: ${probe.error}")
+            if (probe.error != null) diagnostics.add("Проверка VLESS: этап ${probe.failedStage ?: "неизвестен"}; ${probe.error}")
         } catch (error: Exception) {
             runCatching { invoke(server, "closeService") }
             runCatching { invoke(server, "close") }
