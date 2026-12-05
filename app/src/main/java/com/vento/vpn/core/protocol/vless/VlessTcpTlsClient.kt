@@ -8,10 +8,8 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 /**
- * Minimal VLESS-over-TCP-over-TLS client.
- *
- * Call from a worker thread. The returned socket is authenticated with the
- * platform trust store and hostname verification. The caller owns its lifetime.
+ * Minimal VLESS-over-TCP client supporting both plain TCP (security=none)
+ * and authenticated TLS (security=tls). Call from a worker thread.
  */
 class VlessTcpTlsClient(
     private val protectSocket: (Socket) -> Boolean,
@@ -22,62 +20,71 @@ class VlessTcpTlsClient(
         profile: VlessProfile,
         destinationHost: String,
         destinationPort: Int
-    ): SSLSocket {
+    ): Socket {
         require(profile.network == "tcp") { "На этом этапе поддерживается только транспорт TCP" }
-        require(profile.security == "tls") { "На этом этапе требуется security=tls" }
         require(profile.flow.isNullOrBlank()) { "VLESS flow пока не реализован" }
-        require(!profile.allowInsecure) { "Небезопасный режим TLS запрещён" }
+        require(profile.security == "none" || profile.security == "tls") {
+            if (profile.security == "reality") {
+                "VLESS Reality пока не реализован: требуется отдельный Reality/TLS handshake"
+            } else {
+                "Неподдерживаемый тип защиты VLESS: ${profile.security}"
+            }
+        }
+        if (profile.security == "tls") {
+            require(!profile.allowInsecure) { "Небезопасный режим TLS запрещён" }
+        }
 
         val rawSocket = Socket()
-        var tlsSocket: SSLSocket? = null
+        var activeSocket: Socket = rawSocket
         try {
             check(protectSocket(rawSocket)) {
                 "Не удалось исключить транспортный сокет из VPN-маршрутизации"
             }
             rawSocket.tcpNoDelay = true
             rawSocket.connect(InetSocketAddress(profile.server, profile.port), connectTimeoutMs)
+            rawSocket.soTimeout = readTimeoutMs
 
-            val factory = SSLContext.getDefault().socketFactory
-            // The TCP connection goes to profile.server, while TLS SNI and
-            // certificate hostname verification must use the configured SNI name
-            // when the subscription provides one.
-            val tlsPeerHost = profile.serverName?.takeIf { it.isNotBlank() } ?: profile.server
-            tlsSocket = factory.createSocket(
-                rawSocket,
-                tlsPeerHost,
-                profile.port,
-                true
-            ) as SSLSocket
-            tlsSocket.soTimeout = readTimeoutMs
-            val parameters = tlsSocket.sslParameters
-            parameters.endpointIdentificationAlgorithm = "HTTPS"
-            if (profile.alpn.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                parameters.applicationProtocols = profile.alpn.toTypedArray()
+            if (profile.security == "tls") {
+                val tlsPeerHost = profile.serverName?.takeIf { it.isNotBlank() } ?: profile.server
+                val tlsSocket = SSLContext.getDefault().socketFactory.createSocket(
+                    rawSocket,
+                    tlsPeerHost,
+                    profile.port,
+                    true
+                ) as SSLSocket
+                activeSocket = tlsSocket
+                val parameters = tlsSocket.sslParameters
+                parameters.endpointIdentificationAlgorithm = "HTTPS"
+                if (profile.alpn.isNotEmpty() &&
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+                ) {
+                    parameters.applicationProtocols = profile.alpn.toTypedArray()
+                }
+                tlsSocket.sslParameters = parameters
+                tlsSocket.soTimeout = readTimeoutMs
+                tlsSocket.startHandshake()
             }
-            tlsSocket.sslParameters = parameters
-            tlsSocket.startHandshake()
 
             val request = VlessRequestEncoder.encode(profile, destinationHost, destinationPort)
-            tlsSocket.outputStream.write(request)
-            tlsSocket.outputStream.flush()
-            readResponseHeader(tlsSocket)
+            activeSocket.outputStream.write(request)
+            activeSocket.outputStream.flush()
+            readResponseHeader(activeSocket)
 
-            // The timeout above protects the handshake/header only. An idle but
-            // otherwise healthy TCP stream must remain open; the bridge owns its
-            // own idle-flow timeout and closes the socket when appropriate.
-            tlsSocket.soTimeout = 0
-            return tlsSocket
+            // Timeout protects connect/handshake/header only. The flow owner
+            // closes the socket on lifecycle events or transport failures.
+            activeSocket.soTimeout = 0
+            return activeSocket
         } catch (error: Exception) {
             try {
-                tlsSocket?.close() ?: rawSocket.close()
+                activeSocket.close()
             } catch (_: Exception) {
-                // Preserve the original connection error.
+                try { rawSocket.close() } catch (_: Exception) {}
             }
             throw error
         }
     }
 
-    private fun readResponseHeader(socket: SSLSocket) {
+    private fun readResponseHeader(socket: Socket) {
         val input = socket.inputStream
         val version = input.read()
         if (version < 0) throw EOFException("Сервер закрыл соединение до ответа VLESS")
