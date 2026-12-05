@@ -1,10 +1,16 @@
 package com.vento.vpn
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,11 +27,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -39,6 +46,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,13 +58,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.vento.vpn.platform.VentoVpnService
 
 private data class NavigationTab(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
 private val navigationTabs = listOf(
     NavigationTab("Главная", Icons.Default.Home),
     NavigationTab("Серверы", Icons.Default.Language),
-    NavigationTab("Подписки", Icons.Default.List),
+    NavigationTab("Подписки", Icons.AutoMirrored.Filled.List),
     NavigationTab("Маршруты", Icons.Default.Route),
     NavigationTab("Настройки", Icons.Default.Settings)
 )
@@ -83,6 +93,17 @@ private fun VentoApp() {
     val swipeThresholdPx = with(density) { 72.dp.toPx() }
     val isLowRamDevice = remember(context) {
         (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice
+    }
+    var vpnStatus by rememberSaveable { mutableStateOf("VPN не запущен") }
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            startVentoService(context)
+            vpnStatus = "TUN запущен · передача трафика ещё не реализована"
+        } else {
+            vpnStatus = "Разрешение VPN не предоставлено"
+        }
     }
 
     MaterialTheme(colorScheme = VentoColors) {
@@ -126,7 +147,20 @@ private fun VentoApp() {
                     }
             ) {
                 if (isLowRamDevice) {
-                    TabContent(selectedTab)
+                    TabContent(selectedTab, vpnStatus, onConnect = {
+                        val permissionIntent = VpnService.prepare(context)
+                        if (permissionIntent == null) {
+                            startVentoService(context)
+                            vpnStatus = "TUN запущен · передача трафика ещё не реализована"
+                        } else {
+                            vpnPermissionLauncher.launch(permissionIntent)
+                        }
+                    }, onDisconnect = {
+                        context.startService(
+                            Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
+                        )
+                        vpnStatus = "VPN остановлен"
+                    })
                 } else {
                     AnimatedContent(
                         targetState = selectedTab,
@@ -136,7 +170,20 @@ private fun VentoApp() {
                         },
                         label = "navigation-content"
                     ) { tab ->
-                        TabContent(tab)
+                        TabContent(tab, vpnStatus, onConnect = {
+                            val permissionIntent = VpnService.prepare(context)
+                            if (permissionIntent == null) {
+                                startVentoService(context)
+                                vpnStatus = "TUN запущен · передача трафика ещё не реализована"
+                            } else {
+                                vpnPermissionLauncher.launch(permissionIntent)
+                            }
+                        }, onDisconnect = {
+                            context.startService(
+                                Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
+                            )
+                            vpnStatus = "VPN остановлен"
+                        })
                     }
                 }
             }
@@ -144,16 +191,30 @@ private fun VentoApp() {
     }
 }
 
+private fun startVentoService(context: Context) {
+    val intent = Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        ContextCompat.startForegroundService(context, intent)
+    } else {
+        context.startService(intent)
+    }
+}
+
 @Composable
-private fun TabContent(selectedTab: Int) {
+private fun TabContent(
+    selectedTab: Int,
+    vpnStatus: String,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit
+) {
     when (selectedTab) {
-        0 -> HomeScreen()
+        0 -> HomeScreen(vpnStatus, onConnect, onDisconnect)
         else -> PlaceholderScreen(navigationTabs[selectedTab].title)
     }
 }
 
 @Composable
-private fun HomeScreen() {
+private fun HomeScreen(vpnStatus: String, onConnect: () -> Unit, onDisconnect: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -177,15 +238,21 @@ private fun HomeScreen() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("VPN ещё не настроен", style = MaterialTheme.typography.titleLarge)
+                Text(vpnStatus, style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Сейчас это стартовая оболочка. Движок подключения ещё не интегрирован, поэтому приложение не имитирует соединение.",
+                    "Сейчас создаётся тестовый TUN-интерфейс с ограниченным маршрутом. Интернет-трафик через сервер пока не передаётся.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
+                    Text("Разрешить VPN и запустить TUN")
+                }
+                Button(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) {
+                    Text("Остановить")
+                }
                 Surface(color = Color(0xFFE9EEFF), shape = RoundedCornerShape(18.dp)) {
                     Text(
-                        "Свайпай влево или вправо, чтобы переключать вкладки",
+                        "Не включайте полный маршрут: сетевой движок ещё не готов",
                         modifier = Modifier.padding(14.dp),
                         color = Color(0xFF2448B8),
                         style = MaterialTheme.typography.labelLarge
@@ -195,7 +262,7 @@ private fun HomeScreen() {
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            "Этап 1 из 6 · Создание собственной основы",
+            "Основа VpnService · тестовый режим",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -210,7 +277,7 @@ private fun PlaceholderScreen(title: String) {
     ) {
         Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(
-            "Раздел подготовлен в навигации. Реальные функции будут добавляться поэтапно после подключения соответствующих модулей.",
+            "Раздел подготовлен в навигации. Реальные функции будут добавляться после подключения соответствующих модулей.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
