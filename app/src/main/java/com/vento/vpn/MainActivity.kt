@@ -29,6 +29,7 @@ import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.*
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.platform.VlessConnectivityCheck
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -485,7 +486,7 @@ private fun startService(context: Context, action: String) {
                 "via Proxy GET", "via Proxy HEAD" ->
                     "VLESS через локальный sing-box SOCKS (127.0.0.1:20808). Сначала проверяется готовность прокси; результат относится к активному туннелю, а не к каждому профилю отдельно."
                 "ICMP" -> "ICMP зависит от поддержки ping-ответов сервером и ограничений Android/оператора."
-                else -> "TCP проверяет прямое соединение с адресом и портом сервера. В LTE-сетях с белыми списками прямой TCP может быть заблокирован."
+                "TCP" -> "TCP сервера: прямое соединение с адресом и портом профиля. Это не проверка VLESS-туннеля; в LTE-сетях прямой TCP может блокироваться."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
