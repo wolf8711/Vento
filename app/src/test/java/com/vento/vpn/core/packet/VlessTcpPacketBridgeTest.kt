@@ -1,0 +1,98 @@
+package com.vento.vpn.core.packet
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class VlessTcpPacketBridgeTest {
+    private val client = byteArrayOf(10, 77, 0, 2)
+    private val remote = byteArrayOf(1, 1, 1, 1)
+    private val key = TcpFlowKey("10.77.0.2", 51000, "1.1.1.1", 443)
+
+    @Test fun completesHandshakeAndBridgesBothDirections() {
+        val sentUpstream = mutableListOf<ByteArray>()
+        val emitted = mutableListOf<TcpPacket>()
+        var opened = 0
+        var closed = 0
+        val bridge = VlessTcpPacketBridge(
+            openUpstream = { opened++; true },
+            writeUpstream = { _, bytes -> sentUpstream += bytes.copyOf(); true },
+            closeUpstream = { closed++ },
+            emitPacket = { emitted += Ipv4TcpCodec.parse(it) }
+        )
+        try {
+            bridge.onPacket(packet(100, 0, TcpPacket.FLAG_SYN))
+            assertEquals(1, opened)
+            assertEquals(0, emitted.size)
+
+            bridge.onUpstreamReady(key)
+            val synAck = emitted.single()
+            assertTrue(synAck.syn && synAck.ack)
+            assertEquals(101L, synAck.acknowledgmentNumber)
+            val clientAck = synAck.sequenceNumber + 1
+            bridge.onPacket(packet(101, clientAck, TcpPacket.FLAG_ACK))
+            bridge.onPacket(packet(101, clientAck, TcpPacket.FLAG_ACK or TcpPacket.FLAG_PSH, "hello".toByteArray()))
+            assertEquals(1, sentUpstream.size)
+            assertArrayEquals("hello".toByteArray(), sentUpstream.single())
+            assertEquals(106L, emitted.last().acknowledgmentNumber)
+
+            bridge.onUpstreamData(key, "world".toByteArray())
+            val downstream = emitted.last()
+            assertArrayEquals("world".toByteArray(), downstream.payload)
+            assertEquals(TcpPacket.FLAG_ACK or TcpPacket.FLAG_PSH, downstream.flags)
+            assertEquals(106L, downstream.sequenceNumber)
+            assertEquals(106L, downstream.acknowledgmentNumber)
+        } finally {
+            bridge.close()
+        }
+        assertEquals(1, closed)
+        assertEquals(0, bridge.activeFlowCount())
+    }
+
+    @Test fun queuesClientPayloadUntilVlessHandshakeCompletes() {
+        val sent = mutableListOf<ByteArray>()
+        val emitted = mutableListOf<TcpPacket>()
+        val bridge = VlessTcpPacketBridge(
+            openUpstream = { true },
+            writeUpstream = { _, bytes -> sent += bytes.copyOf(); true },
+            closeUpstream = {},
+            emitPacket = { emitted += Ipv4TcpCodec.parse(it) }
+        )
+        try {
+            bridge.onPacket(packet(7, 0, TcpPacket.FLAG_SYN))
+            bridge.onPacket(packet(8, 0, TcpPacket.FLAG_ACK or TcpPacket.FLAG_PSH, byteArrayOf(1, 2, 3)))
+            assertTrue(sent.isEmpty())
+            bridge.onUpstreamReady(key)
+            assertEquals(1, sent.size)
+            assertArrayEquals(byteArrayOf(1, 2, 3), sent.single())
+            assertTrue(emitted.first().syn)
+        } finally {
+            bridge.close()
+        }
+    }
+
+    @Test fun rejectsNewFlowWhenCapacityIsReached() {
+        var resetCount = 0
+        val bridge = VlessTcpPacketBridge(
+            openUpstream = { true },
+            writeUpstream = { _, _ -> true },
+            closeUpstream = {},
+            emitPacket = {
+                val parsed = Ipv4TcpCodec.parse(it)
+                if (parsed.rst) resetCount++
+            },
+            maxFlows = 1
+        )
+        try {
+            bridge.onPacket(packet(1, 0, TcpPacket.FLAG_SYN))
+            val second = Ipv4TcpCodec.build(client, remote, 51001, 443, 5, 0, TcpPacket.FLAG_SYN)
+            bridge.onPacket(second)
+            assertEquals(1, bridge.activeFlowCount())
+            assertEquals(1, resetCount)
+        } finally {
+            bridge.close()
+        }
+    }
+
+    private fun packet(seq: Long, ack: Long, flags: Int, payload: ByteArray = byteArrayOf()) =
+        Ipv4TcpCodec.build(client, remote, 51000, 443, seq, ack, flags, payload = payload)
+}
