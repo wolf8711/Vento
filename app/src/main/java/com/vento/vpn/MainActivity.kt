@@ -10,7 +10,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -75,6 +79,8 @@ private val VentoColors = lightColorScheme(
 private fun VentoApp() {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 72.dp.toPx() }
     val isLowRamDevice = remember(context) {
         (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice
     }
@@ -95,19 +101,43 @@ private fun VentoApp() {
                 }
             }
         ) { padding ->
-            val contentModifier = Modifier.padding(padding)
-            if (isLowRamDevice) {
-                TabContent(selectedTab, contentModifier)
-            } else {
-                AnimatedContent(
-                    targetState = selectedTab,
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(150)) togetherWith
-                            fadeOut(animationSpec = tween(100))
-                    },
-                    label = "navigation-content"
-                ) { tab ->
-                    TabContent(tab, contentModifier)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .pointerInput(selectedTab, swipeThresholdPx) {
+                        var horizontalDistance = 0f
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, dragAmount ->
+                                horizontalDistance += dragAmount
+                                change.consume()
+                            },
+                            onDragEnd = {
+                                when {
+                                    horizontalDistance <= -swipeThresholdPx ->
+                                        selectedTab = (selectedTab + 1).coerceAtMost(navigationTabs.lastIndex)
+                                    horizontalDistance >= swipeThresholdPx ->
+                                        selectedTab = (selectedTab - 1).coerceAtLeast(0)
+                                }
+                                horizontalDistance = 0f
+                            },
+                            onDragCancel = { horizontalDistance = 0f }
+                        )
+                    }
+            ) {
+                if (isLowRamDevice) {
+                    TabContent(selectedTab)
+                } else {
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            fadeIn(animationSpec = tween(150)) togetherWith
+                                fadeOut(animationSpec = tween(100))
+                        },
+                        label = "navigation-content"
+                    ) { tab ->
+                        TabContent(tab)
+                    }
                 }
             }
         }
@@ -115,17 +145,17 @@ private fun VentoApp() {
 }
 
 @Composable
-private fun TabContent(selectedTab: Int, modifier: Modifier = Modifier) {
+private fun TabContent(selectedTab: Int) {
     when (selectedTab) {
-        0 -> HomeScreen(modifier)
-        else -> PlaceholderScreen(navigationTabs[selectedTab].title, modifier)
+        0 -> HomeScreen()
+        else -> PlaceholderScreen(navigationTabs[selectedTab].title)
     }
 }
 
 @Composable
-private fun HomeScreen(modifier: Modifier = Modifier) {
+private fun HomeScreen() {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 22.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -149,13 +179,13 @@ private fun HomeScreen(modifier: Modifier = Modifier) {
             ) {
                 Text("VPN ещё не настроен", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Сейчас это стартовая оболочка. Движок подключения ещё не подключён, поэтому приложение не имитирует соединение.",
+                    "Сейчас это стартовая оболочка. Движок подключения ещё не интегрирован, поэтому приложение не имитирует соединение.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Surface(color = Color(0xFFE9EEFF), shape = RoundedCornerShape(18.dp)) {
                     Text(
-                        "Подключение станет доступно после интеграции и проверки VPN-движка",
+                        "Свайпай влево или вправо, чтобы переключать вкладки",
                         modifier = Modifier.padding(14.dp),
                         color = Color(0xFF2448B8),
                         style = MaterialTheme.typography.labelLarge
@@ -173,9 +203,9 @@ private fun HomeScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun PlaceholderScreen(title: String, modifier: Modifier = Modifier) {
+private fun PlaceholderScreen(title: String) {
     Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
