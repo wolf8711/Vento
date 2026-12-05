@@ -62,9 +62,25 @@ internal class SingBoxEngine(
             invoke(server, "startOrReloadService", config, overrideOptions)
             commandServer = server
             started = true
-            DiagnosticsStore(vpnService).add(
+            val diagnostics = DiagnosticsStore(vpnService)
+            diagnostics.add(
                 "sing-box: ядро запущено; VLESS TCP/${profile.security}, DNS-маршрут ограничен 1.1.1.1"
             )
+            diagnostics.add("Проверка VLESS: DNS/TCP/TLS/HTTPS через локальный прокси")
+            val probe = VlessConnectivityCheck.run()
+            diagnostics.add(
+                "Проверка DNS через VLESS: ${if (probe.dnsPassed) "УСПЕХ" else "ОШИБКА"}"
+            )
+            diagnostics.add(
+                "Проверка TCP через Reality: ${if (probe.tcpPassed) "УСПЕХ" else "ОШИБКА"}"
+            )
+            diagnostics.add(
+                "Проверка TLS через VLESS: ${if (probe.tlsPassed) "УСПЕХ" else "ОШИБКА"}"
+            )
+            diagnostics.add(
+                "Проверка HTTPS: HTTP ${probe.httpStatus ?: "нет ответа"}, получено ${probe.responseBytes} байт"
+            )
+            if (probe.error != null) diagnostics.add("Проверка VLESS: ${probe.error}")
         } catch (error: Exception) {
             runCatching { invoke(server, "closeService") }
             runCatching { invoke(server, "close") }
