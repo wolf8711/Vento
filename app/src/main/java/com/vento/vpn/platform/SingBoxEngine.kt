@@ -7,7 +7,7 @@ import android.util.Log
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
-import java.io.File
+import java.net.InetAddress
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -212,7 +212,7 @@ internal class SingBoxEngine(
             val address = member(item, "address", "getAddress")?.toString() ?: continue
             val prefix = (member(item, "prefix", "getPrefix") as? Number)?.toInt() ?: continue
             if (exclude) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) builder.excludeRoute(android.net.IpPrefix(address, prefix))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) builder.excludeRoute(android.net.IpPrefix(InetAddress.getByName(address), prefix))
             } else {
                 builder.addRoute(address, prefix)
             }
