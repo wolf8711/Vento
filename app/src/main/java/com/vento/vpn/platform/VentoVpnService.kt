@@ -86,7 +86,7 @@ class VentoVpnService : VpnService() {
                 tcpBridge?.onUpstreamClosed(key, error)
                 if (error != null) {
                     Log.w(TAG, "VLESS flow closed: " + error.message)
-                    DiagnosticsStore(this).add("VLESS/TLS: ошибка потока (" + error.javaClass.simpleName + ")")
+                    DiagnosticsStore(this).add("VLESS/TLS: " + error.javaClass.simpleName + ": " + (error.message ?: "без описания"))
                 } else {
                     DiagnosticsStore(this).add("VLESS/TLS: поток закрыт штатно")
                 }
@@ -120,7 +120,7 @@ class VentoVpnService : VpnService() {
             },
             onFailure = { error ->
                 Log.w(TAG, "VLESS DNS relay failed", error)
-                DiagnosticsStore(this).add("DNS через VLESS: ошибка (" + error.javaClass.simpleName + ")")
+                DiagnosticsStore(this).add("DNS через VLESS: " + error.javaClass.simpleName + ": " + (error.message ?: "без описания"))
             }
         )
         tcpBridge = VlessTcpPacketBridge(
