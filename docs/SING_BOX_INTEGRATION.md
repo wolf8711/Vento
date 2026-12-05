@@ -31,7 +31,7 @@ Vento's existing `VlessProfile` remains the subscription/UI model. A dedicated c
 
 ## Compatibility and licensing
 
-The initial dependency is pinned so a future upstream update cannot silently change the binding API. Verify the library's supported Android API level and ABI packaging in CI before changing `minSdk` or promising older-device support.
+The initial dependency is pinned so a future upstream update cannot silently change the binding API. libbox 1.14.7 declares Android API 24 as its minimum. Vento's `minSdk` is therefore set to 24 (Android 7.0); Android 6.0 / API 23 is not supported by this engine version. Verify ABI packaging in CI before promising support for additional device architectures.
 
 The libbox Android wrapper is GPL-3.0. Before distributing Vento with this linked engine, review and satisfy the applicable GPL source, notice, and license obligations for the combined application. Keep upstream license and copyright notices with the project.
 
