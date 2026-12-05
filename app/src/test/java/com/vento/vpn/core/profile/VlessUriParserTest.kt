@@ -1,0 +1,55 @@
+package com.vento.vpn.core.profile
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class VlessUriParserTest {
+    private val uuid = "123e4567-e89b-12d3-a456-426614174000"
+
+    @Test
+    fun parsesBasicTcpTlsLink() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?encryption=none&security=tls&sni=cdn.example.com#Main%20server"
+        )
+
+        assertEquals(uuid, profile.id)
+        assertEquals("example.com", profile.server)
+        assertEquals(443, profile.port)
+        assertEquals("Main server", profile.name)
+        assertEquals("tcp", profile.network)
+        assertEquals("tls", profile.security)
+        assertEquals("cdn.example.com", profile.serverName)
+    }
+
+    @Test
+    fun parsesRealityWebSocketLink() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:8443?type=ws&security=reality&pbk=publicKey&sid=abcd&path=%2Fedge&host=cdn.example.com#Reality"
+        )
+
+        assertEquals("ws", profile.network)
+        assertEquals("reality", profile.security)
+        assertEquals("publicKey", profile.publicKey)
+        assertEquals("abcd", profile.shortId)
+        assertEquals("/edge", profile.path)
+        assertEquals("cdn.example.com", profile.hostHeader)
+    }
+
+    @Test
+    fun rejectsNonVlessAndInvalidPort() {
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse("vmess://$uuid@example.com:443")
+        }
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse("vless://$uuid@example.com:70000")
+        }
+    }
+
+    @Test
+    fun doesNotExposeUuidInToString() {
+        val profile = VlessUriParser.parse("vless://$uuid@example.com:443#Private")
+        assertFalse(profile.toString().contains(uuid))
+    }
+}
