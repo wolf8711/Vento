@@ -26,7 +26,7 @@ class VentoVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 closeTun()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                removeForegroundNotification()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -36,7 +36,7 @@ class VentoVpnService : VpnService() {
                     establishTestTunnel()
                 } catch (_: Exception) {
                     closeTun()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    removeForegroundNotification()
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
@@ -65,6 +65,15 @@ class VentoVpnService : VpnService() {
     fun protectSocket(socket: Socket): Boolean = protect(socket)
 
     fun currentTunFileDescriptor(): ParcelFileDescriptor? = tunInterface
+
+    private fun removeForegroundNotification() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+    }
 
     private fun closeTun() {
         try {
