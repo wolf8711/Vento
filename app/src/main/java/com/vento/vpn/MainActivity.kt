@@ -250,6 +250,7 @@ private fun startService(context: Context, action: String) {
 }
 
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable private fun ServersScreen() {
     val context = LocalContext.current
     val store = remember(context) { VlessProfileStore(context) }
@@ -289,12 +290,12 @@ private fun startService(context: Context, action: String) {
                             socket.tcpNoDelay = true
                             socket.connect(InetSocketAddress(profile.server, profile.port), 5000)
                         }
-                        "\${(System.nanoTime() - started) / 1_000_000} мс"
+                        "${(System.nanoTime() - started) / 1_000_000} мс"
                     }
                     "ICMP" -> {
                         val address = java.net.InetAddress.getByName(profile.server)
                         if (!address.isReachable(2500)) error("ICMP недоступен")
-                        "\${(System.nanoTime() - started) / 1_000_000} мс"
+                        "${(System.nanoTime() - started) / 1_000_000} мс"
                     }
                     "via Proxy GET", "via Proxy HEAD" -> {
                         val proxy = java.net.Proxy(
@@ -310,7 +311,7 @@ private fun startService(context: Context, action: String) {
                             connection.instanceFollowRedirects = false
                             val code = connection.responseCode
                             if (code !in 200..399) error("HTTP $code")
-                            "\${(System.nanoTime() - started) / 1_000_000} мс · HTTP $code"
+                            "${(System.nanoTime() - started) / 1_000_000} мс · HTTP $code"
                         } finally {
                             connection.disconnect()
                         }
@@ -326,7 +327,7 @@ private fun startService(context: Context, action: String) {
             (context as? Activity)?.runOnUiThread {
                 results[id] = outcome
                 prefs.edit().putString("result_$id", outcome).apply()
-                diagnostics.add("Пинг $mode \${profile.server}:\${profile.port}: $outcome")
+                diagnostics.add("Пинг $mode ${profile.server}:${profile.port}: $outcome")
                 if (testingAll && profiles.all { results[key(it)] != null && results[key(it)] != "Проверка…" }) {
                     testingAll = false
                 }
@@ -366,7 +367,7 @@ private fun startService(context: Context, action: String) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) {
                 Text("Серверы", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Сохранено: \${profiles.size}")
+                Text("Сохранено: ${profiles.size}")
             }
             TextButton(onClick = {
                 profiles = store.profiles()
@@ -474,8 +475,8 @@ private fun startService(context: Context, action: String) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column(Modifier.weight(1f)) {
                                     Text(profile.name, fontWeight = FontWeight.SemiBold)
-                                    Text("\${profile.server}:\${profile.port}", style = MaterialTheme.typography.bodySmall)
-                                    Text("\${profile.network.uppercase()} / \${profile.security.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${profile.server}:${profile.port}", style = MaterialTheme.typography.bodySmall)
+                                    Text("${profile.network.uppercase()} / ${profile.security.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Text(results[id] ?: "—", fontWeight = FontWeight.Bold,
                                     color = if (results[id]?.contains("мс") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
@@ -485,7 +486,7 @@ private fun startService(context: Context, action: String) {
                                 TextButton(onClick = {
                                     store.select(profile)
                                     selected = id
-                                    diagnostics.add("Профиль выбран: \${profile.server}:\${profile.port}")
+                                    diagnostics.add("Профиль выбран: ${profile.server}:${profile.port}")
                                 }) { Text(if (active) "Выбран" else "Выбрать") }
                             }
                         }
