@@ -30,6 +30,16 @@ class VlessRequestEncoderTest {
     }
 
     @Test
+    fun encodesLiteralIpv4RequestWithoutDomainLength() {
+        val bytes = VlessRequestEncoder.encode(profile, "1.1.1.1", 443)
+        assertEquals(1, bytes[21].toInt() and 0xFF)
+        assertEquals(1, bytes[22].toInt() and 0xFF)
+        assertEquals(1, bytes[23].toInt() and 0xFF)
+        assertEquals(1, bytes[24].toInt() and 0xFF)
+        assertEquals(1, bytes[25].toInt() and 0xFF)
+    }
+
+    @Test
     fun rejectsInvalidDestinationPort() {
         assertThrows(IllegalArgumentException::class.java) {
             VlessRequestEncoder.encode(profile, "example.org", 0)
