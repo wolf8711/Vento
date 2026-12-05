@@ -469,12 +469,15 @@ private fun startService(context: Context, action: String) {
                                     color = if (results[id]?.contains("мс") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { runPing(profile) }) { Text("Проверить") }
+                                TextButton(onClick = { runPing(profile) }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)) { Text("Пинг", style = MaterialTheme.typography.labelMedium) }
                                 TextButton(onClick = {
                                     store.select(profile)
                                     selected = id
                                     diagnostics.add("Профиль выбран: ${profile.server}:${profile.port}")
-                                }) { Text(if (active) "Выбран" else "Выбрать") }
+                                    onProfilesChanged()
+                                }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)) {
+                                    Text(if (active) "Выбран" else "Выбрать", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
