@@ -64,6 +64,11 @@ class VentoVpnService : VpnService() {
 
     private fun establishTestTunnel() {
         closeTun()
+        val selectedProfile = VlessProfileStore(this).selected()
+            ?: throw IOException("Не выбран VLESS-профиль")
+        DiagnosticsStore(this).add(
+            "Профиль: transport=${selectedProfile.network}, security=${selectedProfile.security}, flow=${selectedProfile.flow ?: "none"}"
+        )
         DiagnosticsStore(this).add("VPN: создание тестового TUN")
         val descriptor = Builder()
             .setSession("Vento · подготовка TUN")
