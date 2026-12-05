@@ -22,7 +22,7 @@ class VlessTcpTlsClient(
         destinationPort: Int
     ): Socket {
         require(profile.network == "tcp") { "На этом этапе поддерживается только транспорт TCP" }
-        require(profile.flow.isNullOrBlank()) { "VLESS flow пока не реализован" }
+        require(profile.flow.isNullOrBlank()) { "VLESS flow=${profile.flow} пока не реализован; для этого профиля нужен совместимый XTLS Vision core" }
         require(profile.security == "none" || profile.security == "tls") {
             if (profile.security == "reality") {
                 "VLESS Reality пока не реализован: требуется отдельный Reality/TLS handshake"
