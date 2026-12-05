@@ -11,11 +11,13 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.vento.vpn.core.packet.IpPacketParser
 import com.vento.vpn.core.packet.Ipv4TcpCodec
+import com.vento.vpn.core.packet.Ipv4UdpCodec
 import com.vento.vpn.core.packet.VlessTcpPacketBridge
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.protocol.vless.SocketVlessConnectionFactory
 import com.vento.vpn.core.protocol.vless.VlessTcpFlowDispatcher
+import com.vento.vpn.core.protocol.vless.VlessDnsTcpRelay
 import com.vento.vpn.MainActivity
 import java.io.IOException
 import java.net.Socket
@@ -23,15 +25,16 @@ import java.net.Socket
 /**
  * Owns the Android TUN descriptor lifecycle.
  *
- * The current route is deliberately limited to a private test address. This
- * prevents the unfinished engine from black-holing the device's default route.
- * No CONNECTED state is published: packet forwarding is not implemented yet.
+ * Only the DNS resolver route is enabled while the full packet engine is unfinished.
+ * This prevents the unfinished engine from black-holing the device's default route.
+ * No CONNECTED state is published: only DNS is currently relayed through VLESS.
  */
 class VentoVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetPump: TunPacketPump? = null
     private var flowDispatcher: VlessTcpFlowDispatcher? = null
     private var tcpBridge: VlessTcpPacketBridge? = null
+    private var dnsRelay: VlessDnsTcpRelay? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -66,11 +69,13 @@ class VentoVpnService : VpnService() {
             .setSession("Vento · подготовка TUN")
             .setMtu(TUN_MTU)
             .addAddress(TUN_ADDRESS, 32)
-            // Intentionally NOT a default route. The packet engine is not ready.
+            // DNS-only route: normal device traffic remains outside this test tunnel.
+            .addDnsServer(DNS_RESOLVER)
+            .addRoute(DNS_RESOLVER, 32)
             .addRoute(TEST_ROUTE, 32)
             .establish() ?: throw IOException("Android не разрешил создать TUN-интерфейс")
         tunInterface = descriptor
-        DiagnosticsStore(this).add("VPN: тестовый TUN создан; основной трафик не перенаправляется")
+        DiagnosticsStore(this).add("VPN: TUN создан; через VLESS направляется только DNS к $DNS_RESOLVER, остальной трафик не перенаправляется")
         // Selected profile and independent VLESS streams are owned by this service.
         // TCP SYN is not acknowledged until the bidirectional TUN bridge is ready.
         flowDispatcher = VlessTcpFlowDispatcher(
@@ -89,6 +94,33 @@ class VentoVpnService : VpnService() {
             onReady = { key ->
                 DiagnosticsStore(this).add("VLESS: upstream-соединение установлено")
                 tcpBridge?.onUpstreamReady(key)
+            }
+        )
+        dnsRelay = VlessDnsTcpRelay(
+            profileProvider = { VlessProfileStore(this).selected() },
+            connectionFactory = SocketVlessConnectionFactory(::protectSocket),
+            resolverAddress = DNS_RESOLVER,
+            resolverPort = 53,
+            onResponse = { query, dnsBytes ->
+                try {
+                    val response = Ipv4UdpCodec.build(
+                        sourceAddress = query.destinationAddress,
+                        destinationAddress = query.sourceAddress,
+                        sourcePort = 53,
+                        destinationPort = query.sourcePort,
+                        payload = dnsBytes,
+                        identification = query.identification
+                    )
+                    packetPump?.writePacket(response)
+                    DiagnosticsStore(this).add("DNS через VLESS: ответ получен (" + dnsBytes.size + " байт)")
+                } catch (error: Exception) {
+                    Log.w(TAG, "Unable to return DNS response to TUN", error)
+                    DiagnosticsStore(this).add("DNS: ошибка возврата ответа (" + error.javaClass.simpleName + ")")
+                }
+            },
+            onFailure = { error ->
+                Log.w(TAG, "VLESS DNS relay failed", error)
+                DiagnosticsStore(this).add("DNS через VLESS: ошибка (" + error.javaClass.simpleName + ")")
             }
         )
         tcpBridge = VlessTcpPacketBridge(
@@ -134,15 +166,20 @@ class VentoVpnService : VpnService() {
     }
 
     /**
-     * Reads IPv4/TCP packets from the test route and passes them through the
-     * VLESS TCP bridge. The default route remains disabled until device-level
-     * end-to-end verification is complete.
+     * Reads IPv4 packets from the restricted TUN routes. TCP is passed to the VLESS
+     * stream bridge; UDP/53 is relayed as DNS-over-TCP through VLESS. The default
+     * route remains disabled until device-level end-to-end verification is complete.
      */
     private fun inspectTunPacket(packet: ByteArray) {
         try {
             val info = IpPacketParser.parse(packet)
             if (info.version == 4 && info.protocol == 6) {
                 tcpBridge?.onPacket(packet.copyOf(info.packetLength))
+            } else if (info.version == 4 && info.protocol == 17) {
+                val udp = Ipv4UdpCodec.parse(packet, info.packetLength)
+                if (udp.destinationPort == 53 && udp.destinationAddress.contentEquals(DNS_RESOLVER_BYTES)) {
+                    dnsRelay?.submit(udp)
+                }
             }
         } catch (error: IllegalArgumentException) {
             // Invalid/unsupported packets are counted by the diagnostic log only;
@@ -152,6 +189,11 @@ class VentoVpnService : VpnService() {
     }
 
     private fun closeTun() {
+        try {
+            dnsRelay?.close()
+        } finally {
+            dnsRelay = null
+        }
         try {
             tcpBridge?.close()
         } finally {
@@ -242,5 +284,7 @@ class VentoVpnService : VpnService() {
         private const val TUN_MTU = 1500
         private const val TUN_ADDRESS = "10.77.0.2"
         private const val TEST_ROUTE = "10.77.0.1"
+        private const val DNS_RESOLVER = "1.1.1.1"
+        private val DNS_RESOLVER_BYTES = byteArrayOf(1, 1, 1, 1)
     }
 }
