@@ -26,6 +26,7 @@ class VentoVpnService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
     @Volatile private var starting = false
     @Volatile private var startGeneration = 0L
+    private val lifecycleLock = Any()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -61,8 +62,11 @@ class VentoVpnService : VpnService() {
                                 stopSelf()
                             }
                         }
-                        engine = newEngine
-                        newEngine.start(profile, fullRoute = false, appRouting = appRouting)
+                        synchronized(lifecycleLock) {
+                            if (!isCurrentStart(requestGeneration)) return@Thread
+                            engine = newEngine
+                            newEngine.start(profile, fullRoute = false, appRouting = appRouting)
+                        }
                         if (!isCurrentStart(requestGeneration)) {
                             newEngine.stop()
                             return@Thread
@@ -88,8 +92,14 @@ class VentoVpnService : VpnService() {
                                     stopSelf()
                                 }
                             }
-                            engine = fullEngine
-                            fullEngine.start(profile, fullRoute = true, appRouting = appRouting)
+                            synchronized(lifecycleLock) {
+                                if (!isCurrentStart(requestGeneration)) {
+                                    newEngine.stop()
+                                    return@Thread
+                                }
+                                engine = fullEngine
+                                fullEngine.start(profile, fullRoute = true, appRouting = appRouting)
+                            }
                             if (!isCurrentStart(requestGeneration)) {
                                 fullEngine.stop()
                                 return@Thread
@@ -164,17 +174,18 @@ class VentoVpnService : VpnService() {
 
     private fun isCurrentStart(generation: Long): Boolean = startGeneration == generation
 
-    @Synchronized
     private fun stopEngine() {
-        startGeneration++
-        starting = false
-        val current = engine
-        engine = null
-        try {
-            current?.stop()
-        } catch (error: Exception) {
-            Log.w(TAG, "sing-box stop failed", error)
-            DiagnosticsStore(this).add("sing-box: ошибка остановки ${error.javaClass.simpleName}")
+        synchronized(lifecycleLock) {
+            startGeneration++
+            starting = false
+            val current = engine
+            engine = null
+            try {
+                current?.stop()
+            } catch (error: Exception) {
+                Log.w(TAG, "sing-box stop failed", error)
+                DiagnosticsStore(this).add("sing-box: ошибка остановки ${error.javaClass.simpleName}")
+            }
         }
     }
 
