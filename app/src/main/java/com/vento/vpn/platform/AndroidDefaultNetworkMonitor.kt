@@ -64,14 +64,22 @@ internal object AndroidDefaultNetworkMonitor {
         }
         callback = networkCallback
         try {
-            // NOT_VPN is essential: registerDefaultNetworkCallback may report
-            // this app's own VPN as the default network after TUN is established.
+            // Seed the snapshot before libbox asks getInterfaces(). The callback
+            // will then keep it current and enumerate other physical networks.
+            // activeNetwork can be this app's VPN, so always validate NOT_VPN.
+            val activePhysical = runCatching { cm.activeNetwork }
+                .getOrNull()
+                ?.takeIf { isPhysicalInternet(cm, it) }
+            if (activePhysical != null) physicalNetworks.add(activePhysical)
+
+            // NOT_VPN is essential: this request must never feed our own TUN
+            // back to libbox as an upstream network.
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             cm.registerNetworkCallback(request, networkCallback)
-            chooseAndPublish(cm)
+            chooseAndPublish(cm, activePhysical)
         } catch (error: Exception) {
             Log.w(TAG, "Cannot register physical network callback", error)
             physicalNetworks.clear()
