@@ -2,6 +2,8 @@ package com.vento.vpn
 
 import android.app.Activity
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -52,6 +54,20 @@ class MainActivity : ComponentActivity() {
     var vpnStatus by rememberSaveable { mutableStateOf("VPN остановлен") }
     var vpnRequested by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != VentoVpnService.ACTION_STATUS) return
+                val state = intent.getStringExtra(VentoVpnService.EXTRA_STATE)
+                vpnStatus = intent.getStringExtra(VentoVpnService.EXTRA_MESSAGE) ?: "Статус VPN обновлён"
+                vpnRequested = state == VentoVpnService.STATUS_CONNECTING || state == VentoVpnService.STATUS_CONNECTED
+            }
+        }
+        val filter = IntentFilter(VentoVpnService.ACTION_STATUS)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             startService(context, VentoVpnService.ACTION_START)
@@ -84,7 +100,7 @@ class MainActivity : ComponentActivity() {
                         if (vpnRequested) {
                             startService(context, VentoVpnService.ACTION_STOP)
                             vpnRequested = false
-                            vpnStatus = "VPN остановлен"
+                            vpnStatus = "Останавливаем VPN…"
                             DiagnosticsStore(context).add("VPN: остановка запрошена")
                         } else {
                             val intent = VpnService.prepare(context)
