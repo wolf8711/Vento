@@ -72,10 +72,10 @@ internal class SingBoxEngine(
         } catch (error: Exception) {
             commandServer = null
             activeConfig = null
-            closeTun()
             runCatching { server.close() }
             runCatching { server.closeService() }
             AndroidDefaultNetworkMonitor.stop(vpnService)
+            closeTun()
             throw unwrap(error)
         }
     }
@@ -86,14 +86,15 @@ internal class SingBoxEngine(
         commandServer = null
         activeConfig = null
         started = false
-        closeTun()
-        AndroidDefaultNetworkMonitor.stop(vpnService)
         if (server != null) {
+            // Stop the Go service before closing the descriptor it owns.
             runCatching { server.close() }
                 .onFailure { Log.w(TAG, "libbox close failed", it) }
             runCatching { server.closeService() }
                 .onFailure { Log.w(TAG, "libbox closeService failed", it) }
         }
+        AndroidDefaultNetworkMonitor.stop(vpnService)
+        closeTun()
     }
 
     private fun setupLibbox() = synchronized(SETUP_LOCK) {
@@ -120,7 +121,7 @@ internal class SingBoxEngine(
     private inner class VentoPlatformInterface : PlatformInterface {
         override fun localDNSTransport(): LocalDNSTransport? = VentoLocalDnsTransport
         override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
-        override fun autoDetectInterfaceControl(fd: Int) { check(vpnService.protect(fd)) { "VpnService.protect(fd) failed" } }
+        override fun autoDetectInterfaceControl(fd: Int) { /* libbox handles socket protection for Android TUN */ }
         override fun openTun(options: TunOptions): Int = openTun(options as Any)
         override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): ConnectionOwner {
             val uid = runCatching { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) vpnService.getSystemService(android.net.ConnectivityManager::class.java).getConnectionOwnerUid(ipProtocol, java.net.InetSocketAddress(sourceAddress, sourcePort), java.net.InetSocketAddress(destinationAddress, destinationPort)) else Libbox.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort).userId }.getOrElse { Log.w(TAG, "findConnectionOwner failed; owner unknown", it); android.os.Process.INVALID_UID }
@@ -128,7 +129,12 @@ internal class SingBoxEngine(
             val packages = runCatching { vpnService.packageManager.getPackagesForUid(uid)?.toList().orEmpty() }.getOrElse { Log.w(TAG, "getPackagesForUid failed", it); emptyList() }
             return ConnectionOwner().apply { userId = uid; userName = packages.firstOrNull() ?: ""; setAndroidPackageNames(VentoStringIterator(packages)) }
         }
-        override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.start(vpnService, listener) }
+        override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+            AndroidDefaultNetworkMonitor.start(vpnService, listener) {
+                runCatching { commandServer?.resetNetwork() }
+                    .onFailure { Log.w(TAG, "libbox resetNetwork after handover failed", it) }
+            }
+        }
         override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.stop(vpnService) }
         override fun getInterfaces(): NetworkInterfaceIterator = buildNetworkInterfaces()
         override fun underNetworkExtension(): Boolean = false
