@@ -1,6 +1,7 @@
 package com.vento.vpn.platform
 
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -117,7 +118,7 @@ internal class SingBoxEngine(
 
     /** Strongly typed Android/libbox boundary. JNI callbacks fail safe. */
     private inner class VentoPlatformInterface : PlatformInterface {
-        override fun localDNSTransport(): LocalDNSTransport? = null
+        override fun localDNSTransport(): LocalDNSTransport? = VentoLocalDnsTransport
         override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
         override fun autoDetectInterfaceControl(fd: Int) { check(vpnService.protect(fd)) { "VpnService.protect(fd) failed" } }
         override fun openTun(options: TunOptions): Int = openTun(options as Any)
@@ -133,7 +134,23 @@ internal class SingBoxEngine(
         override fun underNetworkExtension(): Boolean = false
         override fun includeAllNetworks(): Boolean = false
         override fun clearDNSCache() {}
-        override fun readWIFIState(): WIFIState? = null
+        override fun readWIFIState(): WIFIState? = runCatching {
+            @Suppress("DEPRECATION")
+            val info = (vpnService.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as WifiManager).connectionInfo
+            val rawSsid = info?.ssid ?: return@runCatching null
+            val ssid = rawSsid.removeSurrounding("\"")
+            val bssid = info.bssid.orEmpty()
+            if (ssid.isBlank() || ssid == "<unknown ssid>" || bssid.isBlank() || bssid == "02:00:00:00:00:00") {
+                null
+            } else {
+                WIFIState(ssid, bssid)
+            }
+        }.getOrElse {
+            // Wi-Fi identity is optional; missing location/Wi-Fi permissions
+            // must never crash libbox across the JNI boundary.
+            Log.d(TAG, "Wi-Fi state unavailable", it)
+            null
+        }
         override fun registerMyInterface(name: String) {}
         override fun usePlatformShell(): Boolean = false
         override fun checkPlatformShell() {}
