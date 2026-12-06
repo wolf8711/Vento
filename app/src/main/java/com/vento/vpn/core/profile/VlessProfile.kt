@@ -36,7 +36,9 @@ data class VlessProfile(
 class VlessParseException(message: String) : IllegalArgumentException(message)
 
 object VlessUriParser {
-    private val supportedNetworks = setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")
+    // sing-box represents VLESS RAW as the default TCP stream: no transport object.
+    // Normalize Xray's explicit "raw" spelling to that canonical internal value.
+    private val supportedNetworks = setOf("tcp", "raw", "ws", "grpc", "httpupgrade", "xhttp")
     private val supportedSecurity = setOf("none", "tls", "reality")
 
     fun parse(link: String): VlessProfile {
@@ -66,10 +68,11 @@ object VlessUriParser {
         if (port !in 1..65535) throw VlessParseException("Некорректный порт сервера")
 
         val query = parseQuery(uri.rawQuery.orEmpty())
-        val network = query["type"].orEmpty().ifBlank { "tcp" }.lowercase()
-        if (network !in supportedNetworks) {
-            throw VlessParseException("Транспорт $network пока не поддерживается импортёром")
+        val rawNetwork = query["type"].orEmpty().ifBlank { "tcp" }.lowercase()
+        if (rawNetwork !in supportedNetworks) {
+            throw VlessParseException("Транспорт $rawNetwork пока не поддерживается импортёром")
         }
+        val network = if (rawNetwork == "raw") "tcp" else rawNetwork
 
         val security = query["security"].orEmpty().ifBlank { "none" }.lowercase()
         if (security !in supportedSecurity) {
