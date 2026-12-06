@@ -73,6 +73,10 @@ object ProtocolSingBoxConfig {
                 .put("service_name", p.serviceName ?: ""))
             "httpupgrade" -> outbound.put("transport", JSONObject().put("type", "httpupgrade")
                 .put("path", p.path ?: "/").apply { p.host?.let { put("host", it) } })
+            "http" -> outbound.put("transport", JSONObject().put("type", "http")
+                .put("path", p.path ?: "/").put("host", JSONArray().put(p.host ?: p.server)))
+            "http", "h2" -> outbound.put("transport", JSONObject().put("type", "http")
+                .put("path", p.path ?: "/").put("host", JSONArray().put(p.host ?: p.server)))
         }
         return outbound
     }
@@ -80,8 +84,8 @@ object ProtocolSingBoxConfig {
     private fun trojan(p: TrojanProfile): JSONObject {
         val outbound = JSONObject().put("type", "trojan").put("tag", "proxy")
             .put("server", p.server).put("server_port", p.port).put("password", p.password)
-            .put("tls", tls(p.serverName ?: p.host ?: p.server, p.fingerprint, p.alpn)
-                .put("insecure", p.allowInsecure))
+            .put("tls", if (p.tlsEnabled) tls(p.serverName ?: p.host ?: p.server, p.fingerprint, p.alpn)
+                .put("insecure", p.allowInsecure) else JSONObject().put("enabled", false))
         when (p.network) {
             "ws" -> outbound.put("transport", JSONObject().put("type", "ws")
                 .put("path", p.path ?: "/").put("headers", JSONObject().apply {
