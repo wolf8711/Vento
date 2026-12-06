@@ -34,6 +34,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val store = remember { VlessProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Нажмите «Проверить», чтобы измерить TCP-задержку серверов") }
@@ -44,7 +45,14 @@ fun PingHub(modifier: Modifier = Modifier) {
     ) {
         Text("Пинг серверов", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Реальное время установки TCP-соединения до адреса и порта каждого профиля. Это TCP-проверка, не ICMP.", color = Color(0xFF9EABC2))
-        Button(
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                profiles = store.profiles()
+                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                results = emptyMap()
+                status = "Список обновлён: ${profiles.size} серверов"
+            }) { Text("Обновить") }
+            Button(
             onClick = {
                 if (!testing && profiles.isNotEmpty()) {
                     testing = true
@@ -70,8 +78,9 @@ fun PingHub(modifier: Modifier = Modifier) {
                 }
             },
             enabled = !testing && profiles.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.weight(1f)
         ) { Text(if (testing) "Проверка…" else "Проверить все серверы") }
+        }
         Text(status, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
         if (profiles.isEmpty()) {
             Text("Нет профилей. Сначала импортируйте подписку во вкладке «Профили».", color = Color(0xFF9EABC2))
@@ -80,8 +89,13 @@ fun PingHub(modifier: Modifier = Modifier) {
                 items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
                     val key = "${profile.id}@${profile.server}:${profile.port}"
                     Card(
+                        onClick = {
+                            store.select(profile)
+                            selectedKey = key
+                            status = "Выбран сервер: ${profile.name}. Он будет использован при подключении VPN."
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF121D31))
+                        colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Color(0xFF121D31))
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -90,6 +104,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
                                 Text("${profile.server}:${profile.port}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                                if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             Text(results[key] ?: "—", color = if (results[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2))
                         }
