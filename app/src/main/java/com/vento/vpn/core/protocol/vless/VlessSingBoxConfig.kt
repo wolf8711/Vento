@@ -1,6 +1,8 @@
 package com.vento.vpn.core.protocol.vless
 
 import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.routing.AppRoutingMode
+import com.vento.vpn.core.routing.AppRoutingSettings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,7 +16,11 @@ import org.json.JSONObject
 object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
 
-    fun create(profile: VlessProfile, fullRoute: Boolean = false): String {
+    fun create(
+        profile: VlessProfile,
+        fullRoute: Boolean = false,
+        appRouting: AppRoutingSettings = AppRoutingSettings()
+    ): String {
         require(profile.network in setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")) {
             "Транспорт VLESS ${profile.network} пока не поддерживается."
         }
@@ -127,6 +133,20 @@ object VlessSingBoxConfig {
             .put("strict_route", true)
             // Deliberately limited: DNS only. Do not add a default route here.
             .put("route_address", if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0") else JSONArray().put("$DNS_RESOLVER/32"))
+        when (appRouting.mode) {
+            AppRoutingMode.ALL -> Unit
+            AppRoutingMode.INCLUDE -> {
+                require(appRouting.packages.isNotEmpty()) {
+                    "Режим «Только выбранные приложения» включён, но приложения не выбраны."
+                }
+                tun.put("include_package", JSONArray(appRouting.packages.sorted()))
+            }
+            AppRoutingMode.EXCLUDE -> {
+                if (appRouting.packages.isNotEmpty()) {
+                    tun.put("exclude_package", JSONArray(appRouting.packages.sorted()))
+                }
+            }
+        }
 
         return JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
