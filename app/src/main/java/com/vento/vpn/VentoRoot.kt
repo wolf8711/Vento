@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
@@ -25,7 +26,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun VentoRoot() {
+internal fun VentoRoot() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val profileStore = remember(context) { VlessProfileStore(context) }
     var selectedTab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
