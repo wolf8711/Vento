@@ -7,6 +7,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +40,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun VentoApp() {
-    var page by rememberSaveable { mutableStateOf("home") }
+    val pageStack = remember { mutableStateListOf("home") }
+    val page = pageStack.last()
+    fun navigate(destination: String) {
+        if (pageStack.lastOrNull() != destination) pageStack.add(destination)
+    }
+    fun goBack() {
+        if (pageStack.size > 1) pageStack.removeAt(pageStack.lastIndex)
+    }
+    BackHandler(enabled = pageStack.size > 1) { goBack() }
     var vpnStatus by rememberSaveable { mutableStateOf("VPN остановлен") }
     var vpnRequested by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
@@ -69,8 +78,8 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize().padding(padding),
                     vpnStatus = vpnStatus,
                     vpnRequested = vpnRequested,
-                    onSettings = { page = "settings" },
-                    onAddSubscription = { page = "subscriptions" },
+                    onSettings = { navigate("settings") },
+                    onAddSubscription = { navigate("subscriptions") },
                     onToggleVpn = {
                         if (vpnRequested) {
                             startService(context, VentoVpnService.ACTION_STOP)
@@ -87,23 +96,23 @@ class MainActivity : ComponentActivity() {
                             } else permission.launch(intent)
                         }
                     },
-                    onSubscriptions = { page = "subscriptions" },
-                    onDiagnostics = { page = "diagnostics" }
+                    onSubscriptions = { navigate("subscriptions") },
+                    onDiagnostics = { navigate("diagnostics") }
                 )
-                "subscriptions" -> SubscriptionScreen(onBack = { page = "home" })
+                "subscriptions" -> SubscriptionScreen(onBack = { goBack() })
                 "settings" -> SettingsScreen(
-                    onBack = { page = "home" },
-                    onRoutes = { page = "routes" },
-                    onDiagnostics = { page = "diagnostics" },
-                    onSubscriptions = { page = "subscriptions" }
+                    onBack = { goBack() },
+                    onRoutes = { navigate("routes") },
+                    onDiagnostics = { navigate("diagnostics") },
+                    onSubscriptions = { navigate("subscriptions") }
                 )
-                "routes" -> InfoScreen("Маршрутизация", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.", onBack = { page = "settings" })
-                "diagnostics" -> DiagnosticsScreen(onBack = { page = "settings" })
+                "routes" -> InfoScreen("Маршрутизация", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.", onBack = { navigate("settings") })
+                "diagnostics" -> DiagnosticsScreen(onBack = { navigate("settings") })
                 else -> HomeScreen(
                     modifier = Modifier.fillMaxSize().padding(padding),
                     vpnStatus = vpnStatus, vpnRequested = vpnRequested,
-                    onSettings = { page = "settings" }, onAddSubscription = { page = "subscriptions" },
-                    onToggleVpn = {}, onSubscriptions = { page = "subscriptions" }, onDiagnostics = { page = "diagnostics" }
+                    onSettings = { navigate("settings") }, onAddSubscription = { navigate("subscriptions") },
+                    onToggleVpn = {}, onSubscriptions = { navigate("subscriptions") }, onDiagnostics = { navigate("diagnostics") }
                 )
             }
         }
@@ -522,7 +531,10 @@ private fun startService(context: Context, action: String) {
     var profiles by remember { mutableStateOf(store.profiles()) }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Подписки и VLESS-серверы", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
+            Text("Подписки и VLESS-серверы", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS URL подписки") }, placeholder = { Text("https://.../vless.txt") }, singleLine = true)
         Button(enabled = !busy && address.startsWith("https://", true), onClick = {
@@ -571,7 +583,10 @@ private fun startService(context: Context, action: String) {
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Диагностика", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
+            Text("Диагностика", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        }
         Text("События импорта, VPN и сетевого моста. UUID и полные VLESS-ссылки не записываются.")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { log = store.read() }) { Text("Обновить") }
