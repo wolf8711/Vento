@@ -181,7 +181,24 @@ class VentoVpnService : VpnService() {
                             )
                             if (fullProbe.passed) {
                                 diagnostics.add("VPN: полный маршрут подтверждён реальным HTTPS-трафиком через TUN")
-                                publishStatus(STATUS_CONNECTED, "VPN подключён · трафик проверен")
+                                val tunCounters = TunTrafficStats.read()
+                                if (tunCounters != null) {
+                                    diagnostics.add(
+                                        "TUN-счётчики доступны: ${tunCounters.interfaceName}, " +
+                                            "RX=${tunCounters.receivedBytes}, TX=${tunCounters.transmittedBytes}"
+                                    )
+                                } else {
+                                    diagnostics.add(
+                                        "HTTPS через полный TUN подтверждён, но системные RX/TX-счётчики TUN пока недоступны"
+                                    )
+                                }
+                                // Report exactly what was verified. TUN counter visibility is
+                                // displayed separately and must not be implied by the HTTPS test.
+                                publishStatus(
+                                    STATUS_CONNECTED,
+                                    if (tunCounters != null) "VPN подключён · HTTPS проверен"
+                                    else "VPN подключён · HTTPS проверен; счётчики TUN недоступны"
+                                )
                                 updateNotification("VPN подключён")
                             } else {
                                 diagnostics.add("VPN: полный маршрут не прошёл проверку; отключаю туннель")
