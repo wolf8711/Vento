@@ -59,6 +59,14 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun preservesDecodedXhttpExtraJson() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=xhttp&security=tls&mode=packet-up&extra=%7B%22sessionPlacement%22%3A%22query%22%2C%22uplinkDataPlacement%22%3A%22cookie%22%7D"
+        )
+        assertEquals("""{"sessionPlacement":"query","uplinkDataPlacement":"cookie"}""", profile.xhttpExtra)
+    }
+
+    @Test
     fun parsesGrpcServiceNameAndHttpUpgradeTransport() {
         val grpc = VlessUriParser.parse("vless://$uuid@example.com:443?type=grpc&serviceName=tunnel&security=tls")
         assertEquals("grpc", grpc.network)
