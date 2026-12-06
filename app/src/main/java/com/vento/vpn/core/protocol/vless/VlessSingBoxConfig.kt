@@ -15,11 +15,20 @@ object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
 
     fun create(profile: VlessProfile): String {
-        require(profile.network == "tcp") {
-            "Для первого запуска sing-box поддерживается только VLESS TCP; получено: ${profile.network}"
+        require(profile.network == "tcp" || profile.network == "xhttp") {
+            "Транспорт VLESS ${profile.network} пока не поддерживается. Доступны TCP и XHTTP."
         }
         require(profile.security in setOf("none", "tls", "reality")) {
             "Неподдерживаемая защита VLESS: ${profile.security}"
+        }
+        if (profile.network == "xhttp") {
+            require(profile.flow.isNullOrBlank()) {
+                "XHTTP несовместим с flow=xtls-rprx-vision. Удалите flow в настройках сервера."
+            }
+            val mode = profile.transportMode ?: "auto"
+            require(mode in setOf("auto", "packet-up", "stream-up", "stream-one")) {
+                "Неподдерживаемый режим XHTTP: $mode"
+            }
         }
         require(profile.flow.isNullOrBlank() || profile.flow == "xtls-rprx-vision") {
             "Неподдерживаемый VLESS flow: ${profile.flow}"
@@ -42,6 +51,15 @@ object VlessSingBoxConfig {
             .put("domain_resolver", "bootstrap-dns")
 
         if (!profile.flow.isNullOrBlank()) outbound.put("flow", profile.flow)
+
+        if (profile.network == "xhttp") {
+            val transport = JSONObject()
+                .put("type", "xhttp")
+                .put("mode", profile.transportMode ?: "auto")
+            profile.path?.let { transport.put("path", it) }
+            profile.hostHeader?.let { transport.put("host", it) }
+            outbound.put("transport", transport)
+        }
 
         if (profile.security == "tls" || profile.security == "reality") {
             val tls = JSONObject()
