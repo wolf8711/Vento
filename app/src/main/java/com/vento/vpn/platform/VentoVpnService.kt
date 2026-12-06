@@ -12,6 +12,7 @@ import android.util.Log
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.platform.VlessConnectivityCheck
 
 /**
@@ -43,6 +44,8 @@ class VentoVpnService : VpnService() {
                     try {
                         val profile = VlessProfileStore(this).selected()
                             ?: throw IllegalStateException("Не выбран VLESS-профиль")
+                        val appRouting = AppRoutingStore(this).load()
+                        DiagnosticsStore(this).add("Маршрутизация приложений: режим=" + appRouting.mode + ", выбрано=" + appRouting.packages.size)
                         DiagnosticsStore(this).add(
                             "sing-box: запуск VLESS ${profile.network}/${profile.security}, flow=${profile.flow ?: "none"}"
                         )
@@ -56,7 +59,7 @@ class VentoVpnService : VpnService() {
                             }
                         }
                         engine = newEngine
-                        newEngine.start(profile, fullRoute = false)
+                        newEngine.start(profile, fullRoute = false, appRouting = appRouting)
                         val diagnostics = DiagnosticsStore(this)
                         diagnostics.add("Проверка VLESS: выполняются DNS, TCP, TLS и HTTPS через локальный прокси")
                         val probe = VlessConnectivityCheck.run()
@@ -74,7 +77,7 @@ class VentoVpnService : VpnService() {
                                 }
                             }
                             engine = fullEngine
-                            fullEngine.start(profile, fullRoute = true)
+                            fullEngine.start(profile, fullRoute = true, appRouting = appRouting)
                             diagnostics.add("VPN: полный маршрут включён; проверяю системный DNS и реальный трафик приложения через TUN")
                             val fullProbe = FullRouteConnectivityCheck.run()
                             diagnostics.add(
