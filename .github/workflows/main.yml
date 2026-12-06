@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -40,12 +40,24 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Download sing-box-lx Android core (XHTTP enabled)
+        shell: bash
+        run: |
+          mkdir -p app/libs
+          curl --fail --location --retry 3 \
+            "https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar" \
+            -o app/libs/libbox-1.14.7-lx.48.aar
+          echo "ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
 
-      - name: Upload debug APK
+      - name: Run unit tests
+        run: gradle --no-daemon clean :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Upload ABI-specific debug APKs
         uses: actions/upload-artifact@v4
         with:
-          name: vento-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: vento-debug-apks
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+# Typed libbox adapters are validated by the same Android CI pipeline.
+# CI validation checkpoint: libbox 1.14.7-lx.48 notification callback.

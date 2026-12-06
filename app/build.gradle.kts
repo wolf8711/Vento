@@ -10,10 +10,22 @@ android {
 
     defaultConfig {
         applicationId = "com.vento.vpn"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+    }
+
+    // Build a separate APK per CPU architecture. A universal APK bundled four
+    // large libbox.so binaries (ARM + x86) and exceeded 330 MiB. Device users
+    // should download only the matching APK; Samsung SM-A325F uses arm64-v8a.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            isUniversalApk = false
+        }
     }
 
     buildTypes {
@@ -45,6 +57,7 @@ android {
 }
 
 dependencies {
+    implementation(files("libs/libbox-1.14.7-lx.48.aar"))
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.activity:activity-compose:1.12.0")
     implementation("androidx.compose.ui:ui")
@@ -52,5 +65,8 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    testImplementation("junit:junit:4.13.2")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

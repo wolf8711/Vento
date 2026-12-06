@@ -1,0 +1,246 @@
+package com.vento.vpn.platform
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import com.vento.vpn.MainActivity
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.routing.AppRoutingStore
+import com.vento.vpn.platform.VlessConnectivityCheck
+
+/**
+ * Android VPN lifecycle. sing-box/libbox owns the packet engine and the TUN
+ * descriptor. The old hand-written TCP/DNS packet bridge is no longer started.
+ *
+ * Starts with DNS-only routing, verifies real VLESS/Reality traffic through
+ * the local proxy, and enables IPv4/IPv6 default routes only after success.
+ */
+class VentoVpnService : VpnService() {
+    @Volatile private var engine: SingBoxEngine? = null
+    @Volatile private var starting = false
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopEngine()
+                publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
+                removeForegroundNotification()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                if (starting || engine != null) return START_NOT_STICKY
+                starting = true
+                publishStatus(STATUS_CONNECTING, "Запуск VPN…")
+                startForeground(NOTIFICATION_ID, buildNotification("Проверка VLESS/Reality"))
+                Thread({
+                    try {
+                        val profile = VlessProfileStore(this).selected()
+                            ?: throw IllegalStateException("Не выбран VLESS-профиль")
+                        val appRouting = AppRoutingStore(this).load()
+                        DiagnosticsStore(this).add("Маршрутизация приложений: режим=" + appRouting.mode + ", выбрано=" + appRouting.packages.size)
+                        DiagnosticsStore(this).add(
+                            "sing-box: запуск VLESS ${profile.network}/${profile.security}, flow=${profile.flow ?: "none"}"
+                        )
+                        val newEngine = SingBoxEngine(this) {
+                            runOnUiThread {
+                                DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
+                                stopEngine()
+                                publishStatus(STATUS_DISCONNECTED, "VPN остановлен ядром")
+                                removeForegroundNotification()
+                                stopSelf()
+                            }
+                        }
+                        engine = newEngine
+                        newEngine.start(profile, fullRoute = false, appRouting = appRouting)
+                        val diagnostics = DiagnosticsStore(this)
+                        diagnostics.add("Проверка VLESS: выполняются DNS, TCP, TLS и HTTPS через локальный прокси")
+                        val probe = VlessConnectivityCheck.run()
+                        diagnostics.add("VLESS-проверка: DNS=${probe.dnsPassed}, TCP/Reality=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}")
+                        if (probe.dnsPassed && probe.tcpPassed && probe.tlsPassed &&
+                            probe.httpStatus in 200..399 && probe.responseBytes > 0) {
+                            diagnostics.add("VLESS/Reality подтверждён; переключаюсь на полный маршрут IPv4/IPv6")
+                            newEngine.stop()
+                            val fullEngine = SingBoxEngine(this) {
+                                runOnUiThread {
+                                    DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
+                                    stopEngine()
+                                    removeForegroundNotification()
+                                    stopSelf()
+                                }
+                            }
+                            engine = fullEngine
+                            fullEngine.start(profile, fullRoute = true, appRouting = appRouting)
+                            diagnostics.add("VPN: полный маршрут включён; проверяю системный DNS и реальный трафик приложения через TUN")
+                            val fullProbe = FullRouteConnectivityCheck.run()
+                            diagnostics.add(
+                                "Проверка полного TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}, bytes=${fullProbe.responseBytes}"
+                            )
+                            if (fullProbe.passed) {
+                                diagnostics.add("VPN: полный маршрут подтверждён реальным HTTPS-трафиком через TUN")
+                                publishStatus(STATUS_CONNECTED, "VPN подключён · трафик проверен")
+                                updateNotification("VPN подключён")
+                            } else {
+                                diagnostics.add("VPN: полный маршрут не прошёл проверку; отключаю туннель")
+                                if (fullProbe.error != null) diagnostics.add(
+                                    "Проверка TUN: этап ${fullProbe.failedStage ?: "неизвестен"}; ${fullProbe.error}"
+                                )
+                                stopEngine()
+                                publishStatus(STATUS_FAILED, "Ошибка: полный маршрут не передаёт трафик")
+                                removeForegroundNotification()
+                                stopSelf(startId)
+                            }
+                        } else {
+                            diagnostics.add("VPN: полный маршрут НЕ включён — проверка VLESS не пройдена; тестовый TUN закрывается")
+                            if (probe.error != null) diagnostics.add("VLESS: этап ${probe.failedStage ?: "неизвестен"}; ${probe.error}")
+                            stopEngine()
+                            publishStatus(STATUS_FAILED, "Не удалось подключиться: VLESS/Reality не прошёл проверку")
+                            removeForegroundNotification()
+                            stopSelf(startId)
+                        }
+                        starting = false
+                    } catch (error: Exception) {
+                        Log.e(TAG, "sing-box startup failed", error)
+                        DiagnosticsStore(this).add(
+                            "sing-box: ошибка запуска ${error.javaClass.simpleName}: ${error.message ?: "без описания"}"
+                        )
+                        stopEngine()
+                        publishStatus(STATUS_FAILED, "Ошибка запуска VPN: ${error.message ?: error.javaClass.simpleName}")
+                        removeForegroundNotification()
+                        stopSelf(startId)
+                        starting = false
+                    }
+                }, "Vento-sing-box-start").start()
+            }
+            else -> return START_NOT_STICKY
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun publishStatus(state: String, message: String) {
+        getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+            .putString(KEY_STATE, state)
+            .putString(KEY_MESSAGE, message)
+            .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
+            .apply()
+        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
+            .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
+    }
+
+    private fun updateNotification(message: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(message))
+    }
+
+    private fun runOnUiThread(action: () -> Unit) {
+        android.os.Handler(mainLooper).post(action)
+    }
+
+    @Synchronized
+    private fun stopEngine() {
+        starting = false
+        val current = engine
+        engine = null
+        try {
+            current?.stop()
+        } catch (error: Exception) {
+            Log.w(TAG, "sing-box stop failed", error)
+            DiagnosticsStore(this).add("sing-box: ошибка остановки ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun removeForegroundNotification() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+    }
+
+    override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
+
+    override fun onRevoke() {
+        stopEngine()
+        publishStatus(STATUS_DISCONNECTED, "VPN разрешение отозвано системой")
+        removeForegroundNotification()
+        stopSelf()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        stopEngine()
+        super.onDestroy()
+    }
+
+    private fun buildNotification(status: String): Notification {
+        createNotificationChannel()
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, VentoVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle("Vento · sing-box")
+                .setContentText(status)
+                .setContentIntent(openApp)
+                .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle("Vento · sing-box")
+                .setContentText(status)
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .build()
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "VPN service",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    companion object {
+        const val ACTION_START = "com.vento.vpn.action.START_TUN"
+        const val ACTION_STOP = "com.vento.vpn.action.STOP_TUN"
+        const val ACTION_STATUS = "com.vento.vpn.action.STATUS"
+        const val EXTRA_STATE = "state"
+        const val EXTRA_MESSAGE = "message"
+        const val STATUS_CONNECTING = "connecting"
+        const val STATUS_CONNECTED = "connected"
+        const val STATUS_FAILED = "failed"
+        const val STATUS_DISCONNECTED = "disconnected"
+        const val STATUS_PREFS = "vento_vpn_status"
+        const val KEY_STATE = "state"
+        const val KEY_MESSAGE = "message"
+        const val KEY_UPDATED_AT = "updated_at"
+        private const val TAG = "VentoVpnService"
+        private const val CHANNEL_ID = "vento_vpn"
+        private const val NOTIFICATION_ID = 7101
+    }
+}
