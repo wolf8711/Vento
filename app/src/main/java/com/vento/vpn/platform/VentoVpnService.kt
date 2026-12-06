@@ -27,19 +27,35 @@ class VentoVpnService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
     @Volatile private var starting = false
     @Volatile private var startGeneration = 0L
+    @Volatile private var userRequestedStop = false
+    private var reconnectAttempts = 0
+    private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var reconnectRunnable: Runnable? = null
     private val lifecycleLock = Any()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val requestedAction = intent?.action ?: if (
+            getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).getBoolean(KEY_DESIRED, false)
+        ) ACTION_RECONNECT else null
+        when (requestedAction) {
             ACTION_STOP -> {
+                userRequestedStop = true
+                getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
+                cancelReconnect()
                 stopEngine()
                 publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
                 removeForegroundNotification()
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_START -> {
-                if (starting || engine != null) return START_NOT_STICKY
+            ACTION_START, ACTION_RECONNECT -> {
+                if (requestedAction == ACTION_START) {
+                    userRequestedStop = false
+                    reconnectAttempts = 0
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
+                }
+                if (userRequestedStop || starting || engine != null) return START_STICKY
+                cancelReconnect()
                 starting = true
                 val requestGeneration = ++startGeneration
                 publishStatus(STATUS_CONNECTING, "Запуск VPN…")
@@ -90,13 +106,7 @@ class VentoVpnService : VpnService() {
                             }
                             diagnostics.add("WS Host A/B: запуск варианта $modeLabel")
                             val candidateEngine = SingBoxEngine(this) {
-                                runOnUiThread {
-                                    DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
-                                    stopEngine()
-                                    publishStatus(STATUS_DISCONNECTED, "VPN остановлен ядром")
-                                    removeForegroundNotification()
-                                    stopSelf()
-                                }
+                                runOnUiThread { handleUnexpectedEngineStop() }
                             }
                             synchronized(lifecycleLock) {
                                 if (!isCurrentStart(requestGeneration)) return@Thread
@@ -153,13 +163,7 @@ class VentoVpnService : VpnService() {
                             if (!isCurrentStart(requestGeneration)) return@Thread
 
                             val fullEngine = SingBoxEngine(this) {
-                                runOnUiThread {
-                                    DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
-                                    stopEngine()
-                                    publishStatus(STATUS_DISCONNECTED, "VPN остановлен ядром")
-                                    removeForegroundNotification()
-                                    stopSelf()
-                                }
+                                runOnUiThread { handleUnexpectedEngineStop() }
                             }
                             synchronized(lifecycleLock) {
                                 if (!isCurrentStart(requestGeneration)) return@Thread
@@ -234,7 +238,33 @@ class VentoVpnService : VpnService() {
             }
             else -> return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    private fun handleUnexpectedEngineStop() {
+        if (userRequestedStop) return
+        DiagnosticsStore(this).add("sing-box: неожиданная остановка ядра; запускаю автоматическое переподключение")
+        stopEngine()
+        val attempt = ++reconnectAttempts
+        val delayMillis = (2_000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(30_000L)
+        val delaySeconds = delayMillis / 1_000L
+        publishStatus(STATUS_CONNECTING, "Соединение потеряно · переподключение через ${delaySeconds} с")
+        updateNotification("Переподключение через ${delaySeconds} с")
+        DiagnosticsStore(this).add("Автопереподключение: попытка $attempt через ${delaySeconds} с")
+        cancelReconnect()
+        val task = Runnable {
+            reconnectRunnable = null
+            if (!userRequestedStop) {
+                onStartCommand(Intent(this, VentoVpnService::class.java).setAction(ACTION_RECONNECT), 0, 0)
+            }
+        }
+        reconnectRunnable = task
+        serviceHandler.postDelayed(task, delayMillis)
+    }
+
+    private fun cancelReconnect() {
+        reconnectRunnable?.let(serviceHandler::removeCallbacks)
+        reconnectRunnable = null
     }
 
     private fun publishStatus(state: String, message: String) {
@@ -284,6 +314,9 @@ class VentoVpnService : VpnService() {
     override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
 
     override fun onRevoke() {
+        userRequestedStop = true
+        getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
+        cancelReconnect()
         stopEngine()
         publishStatus(STATUS_DISCONNECTED, "VPN разрешение отозвано системой")
         removeForegroundNotification()
@@ -356,6 +389,8 @@ class VentoVpnService : VpnService() {
         const val KEY_STATE = "state"
         const val KEY_MESSAGE = "message"
         const val KEY_UPDATED_AT = "updated_at"
+        private const val KEY_DESIRED = "desired_connection"
+        const val ACTION_RECONNECT = "com.vento.vpn.action.RECONNECT"
         private const val TAG = "VentoVpnService"
         private const val CHANNEL_ID = "vento_vpn"
         private const val NOTIFICATION_ID = 7101
