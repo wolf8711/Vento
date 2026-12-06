@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
@@ -30,7 +31,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.platform.VentoVpnService
 
 private enum class VentoTab(val label: String) {
-    HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"), ROUTING("Маршрут"), MORE("Настройки")
+    HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"), ROUTING("Маршрут"), MORE("Настройки"), DIAGNOSTICS("Диагностика")
 }
 
 @Composable
@@ -143,6 +144,7 @@ fun VentoApp() {
                             VentoTab.PING -> Icons.Default.Speed
                             VentoTab.ROUTING -> Icons.Default.Route
                             VentoTab.MORE -> Icons.Default.Settings
+                            VentoTab.DIAGNOSTICS -> Icons.Default.BugReport
                         }
                         NavigationBarItem(
                             selected = tab == item,
