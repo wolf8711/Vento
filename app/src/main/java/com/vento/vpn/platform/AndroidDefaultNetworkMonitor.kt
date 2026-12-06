@@ -71,9 +71,6 @@ internal object AndroidDefaultNetworkMonitor {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             cm.registerNetworkCallback(request, networkCallback)
-            cm.allNetworks.forEach { network ->
-                if (isPhysicalInternet(cm, network)) physicalNetworks.add(network)
-            }
             chooseAndPublish(cm)
         } catch (error: Exception) {
             Log.w(TAG, "Cannot register physical network callback", error)
@@ -97,6 +94,9 @@ internal object AndroidDefaultNetworkMonitor {
         defaultNetwork = null
         physicalNetworks.clear()
     }
+
+    /** Snapshot populated by registerNetworkCallback, including currently available networks. */
+    fun physicalNetworkSnapshot(): List<Network> = physicalNetworks.toList()
 
     private fun isPhysicalInternet(cm: ConnectivityManager, network: Network): Boolean =
         runCatching {
