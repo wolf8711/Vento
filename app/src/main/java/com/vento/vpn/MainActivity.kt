@@ -325,7 +325,7 @@ private fun startService(context: Context, action: String) {
                         else if (!VlessConnectivityCheck.isProxyReady()) "VPN не запущен"
                         else {
                             val check = VlessConnectivityCheck.run()
-                            if (check.dnsPassed && check.tcpPassed && check.tlsPassed && check.httpStatus == 200)
+                            if (check.dnsPassed && check.tcpPassed && check.tlsPassed && check.httpStatus in 200..399)
                                 "VLESS OK · DNS/TCP/TLS/HTTPS"
                             else "VLESS FAIL · ${check.failedStage ?: "проверка"}"
                         }
@@ -543,6 +543,7 @@ private fun startService(context: Context, action: String) {
     var message by rememberSaveable { mutableStateOf("Добавьте HTTPS-ссылку на подписку или одну/несколько vless:// ссылок.") }
     var profiles by remember { mutableStateOf(store.profiles()) }
     var busy by remember { mutableStateOf(false) }
+    var listRefresh by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
@@ -560,7 +561,7 @@ private fun startService(context: Context, action: String) {
                     val count = store.saveAll(entries)
                     diagnostics.add("Подписка: импортировано профилей: $count")
                     val refreshed = store.profiles()
-                    (context as? Activity)?.runOnUiThread { profiles = refreshed; message = "Импортировано и сохранено: $count профилей"; busy = false }
+                    (context as? Activity)?.runOnUiThread { profiles = refreshed; listRefresh++; message = "Импортировано и сохранено: $count профилей"; busy = false }
                 } catch (error: Exception) {
                     diagnostics.add("Подписка: ошибка импорта — ${error.message ?: "неизвестная ошибка"}")
                     (context as? Activity)?.runOnUiThread { message = error.message ?: "Ошибка импорта"; busy = false }
@@ -571,14 +572,15 @@ private fun startService(context: Context, action: String) {
         OutlinedButton(enabled = direct.isNotBlank(), onClick = {
             try {
                 val entries = VlessSubscriptionParser.parseEntries(direct)
-                val count = store.saveAll(entries); profiles = store.profiles()
+                val count = store.saveAll(entries); profiles = store.profiles(); listRefresh++
                 message = "Сохранено профилей: $count"; diagnostics.add("Импорт: добавлено профилей: $count"); direct = ""
             } catch (error: Exception) { val reason = error.message ?: "неизвестная ошибка"; message = reason; diagnostics.add("Импорт: ошибка разбора профиля — $reason") }
         }, modifier = Modifier.fillMaxWidth()) { Text("Импортировать ссылки") }
         Text(message, style = MaterialTheme.typography.bodySmall)
         Text("Сохранено серверов: ${profiles.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Список серверов, выбор и проверка пинга находятся на главном экране.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        key(listRefresh) {
+            ServerListPanel(Modifier.weight(1f))
+        }
     }
 }
 
@@ -587,6 +589,14 @@ private fun startService(context: Context, action: String) {
     val store = remember(context) { DiagnosticsStore(context) }
     var log by remember { mutableStateOf(store.read()) }
     var showLogWindow by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(store) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            val latest = store.read()
+            if (latest != log) log = latest
+        }
+    }
 
     fun copyLog() {
         val content = log.ifBlank { "Журнал диагностики пуст." }
