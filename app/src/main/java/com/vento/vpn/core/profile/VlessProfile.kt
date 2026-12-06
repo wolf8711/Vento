@@ -27,7 +27,9 @@ data class VlessProfile(
     val transportMode: String? = null,
     val serviceName: String?,
     val alpn: List<String>,
-    val allowInsecure: Boolean
+    val allowInsecure: Boolean,
+    /** Raw decoded XHTTP extra JSON from the share link; retained for engine mapping. */
+    val xhttpExtra: String? = null
 ) {
     override fun toString(): String =
         "VlessProfile(server=$server, port=$port, name=$name, network=$network, security=$security)"
