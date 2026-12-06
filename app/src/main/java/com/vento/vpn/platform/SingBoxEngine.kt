@@ -12,6 +12,8 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.profile.VpnProfile
+import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
 import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
 import com.vento.vpn.core.protocol.vless.VlessWsHostMode
@@ -81,6 +83,40 @@ internal class SingBoxEngine(
             val diagnostics = DiagnosticsStore(vpnService)
             diagnostics.add(
                 "sing-box: ядро запущено; VLESS TCP/${profile.security}; маршрут=${if (fullRoute) "весь трафик" else "только DNS"}"
+            )
+        } catch (error: Exception) {
+            commandServer = null
+            activeConfig = null
+            runCatching { server.close() }
+            runCatching { server.closeService() }
+            AndroidDefaultNetworkMonitor.stop(vpnService)
+            closeTun()
+            throw unwrap(error)
+        }
+    }
+
+    @Synchronized
+    fun startProfile(
+        profile: VpnProfile,
+        fullRoute: Boolean = false,
+        appRouting: AppRoutingSettings = AppRoutingSettings()
+    ) {
+        check(!started) { "sing-box уже запущен" }
+        stopping = false
+        check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
+        val config = ProtocolSingBoxConfig.create(profile, fullRoute, appRouting)
+        setupLibbox()
+        val platform = VentoPlatformInterface()
+        val handler = VentoCommandServerHandler()
+        val server = CommandServer(handler, platform)
+        try {
+            server.start()
+            commandServer = server
+            activeConfig = config
+            server.startOrReloadService(config, OverrideOptions())
+            started = true
+            DiagnosticsStore(vpnService).add(
+                "sing-box: ядро запущено; ${profile.protocol}; маршрут=${if (fullRoute) "весь трафик" else "только DNS"}"
             )
         } catch (error: Exception) {
             commandServer = null
