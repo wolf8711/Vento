@@ -55,15 +55,18 @@ class MainActivity : ComponentActivity() {
         if (pageStack.size > 1) pageStack.removeAt(pageStack.lastIndex)
     }
     BackHandler(enabled = pageStack.size > 1) { goBack() }
-    var vpnStatus by rememberSaveable { mutableStateOf("VPN остановлен") }
-    var vpnRequested by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    val vpnPrefs = remember(context) { context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE) }
+    var vpnState by rememberSaveable { mutableStateOf(vpnPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) ?: VentoVpnService.STATUS_DISCONNECTED) }
+    var vpnStatus by rememberSaveable { mutableStateOf(vpnPrefs.getString(VentoVpnService.KEY_MESSAGE, "VPN остановлен") ?: "VPN остановлен") }
+    var vpnRequested by rememberSaveable { mutableStateOf(vpnState == VentoVpnService.STATUS_CONNECTING || vpnState == VentoVpnService.STATUS_CONNECTED) }
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != VentoVpnService.ACTION_STATUS) return
-                val state = intent.getStringExtra(VentoVpnService.EXTRA_STATE)
+                val state = intent.getStringExtra(VentoVpnService.EXTRA_STATE) ?: VentoVpnService.STATUS_FAILED
+                vpnState = state
                 vpnStatus = intent.getStringExtra(VentoVpnService.EXTRA_MESSAGE) ?: "Статус VPN обновлён"
                 vpnRequested = state == VentoVpnService.STATUS_CONNECTING || state == VentoVpnService.STATUS_CONNECTED
             }
@@ -76,10 +79,12 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK) {
             startService(context, VentoVpnService.ACTION_START)
             vpnRequested = true
+            vpnState = VentoVpnService.STATUS_CONNECTING
             vpnStatus = "Запуск VPN…"
             DiagnosticsStore(context).add("VPN: разрешение Android получено, TUN запускается")
         } else {
             vpnRequested = false
+            vpnState = VentoVpnService.STATUS_FAILED
             vpnStatus = "Разрешение VPN отклонено"
             DiagnosticsStore(context).add("VPN: разрешение VPN отклонено")
         }
@@ -88,6 +93,7 @@ class MainActivity : ComponentActivity() {
         if (vpnRequested) {
             startService(context, VentoVpnService.ACTION_STOP)
             vpnRequested = false
+            vpnState = VentoVpnService.STATUS_DISCONNECTED
             vpnStatus = "Останавливаем VPN…"
             DiagnosticsStore(context).add("VPN: остановка запрошена")
         } else {
@@ -95,6 +101,7 @@ class MainActivity : ComponentActivity() {
             if (intent == null) {
                 startService(context, VentoVpnService.ACTION_START)
                 vpnRequested = true
+                vpnState = VentoVpnService.STATUS_CONNECTING
                 vpnStatus = "Запуск VPN…"
                 DiagnosticsStore(context).add("VPN: запрос запуска TUN")
             } else permission.launch(intent)
@@ -126,7 +133,7 @@ class MainActivity : ComponentActivity() {
             when (page) {
                 "home" -> HomeScreen(
                     modifier = Modifier.fillMaxSize().padding(padding),
-                    vpnStatus = vpnStatus, vpnRequested = vpnRequested,
+                    vpnStatus = vpnStatus, vpnRequested = vpnRequested, vpnState = vpnState,
                     onSettings = { navigate("settings") },
                     onAddSubscription = { navigate("subscriptions") },
                     onToggleVpn = toggleVpn,
@@ -154,6 +161,7 @@ class MainActivity : ComponentActivity() {
     modifier: Modifier = Modifier,
     vpnStatus: String,
     vpnRequested: Boolean,
+    vpnState: String,
     onSettings: () -> Unit,
     onAddSubscription: () -> Unit,
     onToggleVpn: () -> Unit,
@@ -198,7 +206,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        Text(if (vpnRequested) "Подключаемся…" else "VPN отключён",
+        Text(when (vpnState) {
+            VentoVpnService.STATUS_CONNECTING -> "Подключение…"
+            VentoVpnService.STATUS_CONNECTED -> "Подключено"
+            VentoVpnService.STATUS_FAILED -> "Ошибка подключения"
+            else -> "Отключено"
+        },
             modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(vpnStatus, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
