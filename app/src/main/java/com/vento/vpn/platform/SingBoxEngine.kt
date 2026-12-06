@@ -122,8 +122,8 @@ internal class SingBoxEngine(
         val mode = transport.optString("mode", "unspecified")
         val pathState = if (transport.has("path")) "present" else "absent"
         val hostState = if (transport.has("host")) "present" else "absent"
-        "XHTTP config: type=xhttp, mode=$mode, path=$pathState, host=$hostState, fields=\${safeKeys.joinToString(",")}"
-    }.getOrElse { "XHTTP config: summary failed (\${it.javaClass.simpleName})" }
+        "XHTTP config: type=xhttp, mode=$mode, path=$pathState, host=$hostState, fields=${safeKeys.joinToString(",")}"
+    }.getOrElse { "XHTTP config: summary failed (${it.javaClass.simpleName})" }
 
     private fun setupLibbox() = synchronized(SETUP_LOCK) {
         if (libboxSetup) return@synchronized
