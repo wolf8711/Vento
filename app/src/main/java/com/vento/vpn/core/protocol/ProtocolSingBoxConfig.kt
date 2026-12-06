@@ -73,8 +73,6 @@ object ProtocolSingBoxConfig {
                 .put("service_name", p.serviceName ?: ""))
             "httpupgrade" -> outbound.put("transport", JSONObject().put("type", "httpupgrade")
                 .put("path", p.path ?: "/").apply { p.host?.let { put("host", it) } })
-            "http" -> outbound.put("transport", JSONObject().put("type", "http")
-                .put("path", p.path ?: "/").put("host", JSONArray().put(p.host ?: p.server)))
             "http", "h2" -> outbound.put("transport", JSONObject().put("type", "http")
                 .put("path", p.path ?: "/").put("host", JSONArray().put(p.host ?: p.server)))
         }
@@ -95,6 +93,8 @@ object ProtocolSingBoxConfig {
                 .put("service_name", p.serviceName ?: ""))
             "httpupgrade" -> outbound.put("transport", JSONObject().put("type", "httpupgrade")
                 .put("path", p.path ?: "/").apply { p.host?.let { put("host", it) } })
+            "http" -> outbound.put("transport", JSONObject().put("type", "http")
+                .put("path", p.path ?: "/").put("host", JSONArray().put(p.host ?: p.server)))
         }
         return outbound
     }
