@@ -19,7 +19,7 @@ object TunTrafficStats {
                 val separator = line.indexOf(':')
                 if (separator <= 0) continue
                 val name = line.substring(0, separator).trim()
-                if (!name.startsWith("tun")) continue
+                if (!name.startsWith("tun") && !name.startsWith("vento")) continue
                 val fields = line.substring(separator + 1).trim().split(Regex("\\s+"))
                 if (fields.size < 16) continue
                 received += fields[0].toLongOrNull() ?: continue
