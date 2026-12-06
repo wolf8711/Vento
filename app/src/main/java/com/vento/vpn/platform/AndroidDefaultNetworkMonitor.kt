@@ -5,6 +5,9 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
@@ -74,11 +77,27 @@ internal object AndroidDefaultNetworkMonitor {
 
             // NOT_VPN is essential: this request must never feed our own TUN
             // back to libbox as an upstream network.
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-            cm.registerNetworkCallback(request, networkCallback)
+            val request = NetworkRequest.Builder().apply {
+                addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.M) {
+                    removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    removeCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+                }
+            }.build()
+            val mainHandler = Handler(Looper.getMainLooper())
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    cm.registerBestMatchingNetworkCallback(request, networkCallback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                    cm.requestNetwork(request, networkCallback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ->
+                    cm.registerDefaultNetworkCallback(networkCallback)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+                    cm.registerDefaultNetworkCallback(networkCallback, mainHandler)
+                else -> cm.requestNetwork(request, networkCallback)
+            }
             chooseAndPublish(cm, activePhysical)
         } catch (error: Exception) {
             Log.w(TAG, "Cannot register physical network callback", error)
