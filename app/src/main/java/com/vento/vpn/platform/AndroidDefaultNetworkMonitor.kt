@@ -28,6 +28,24 @@ internal object AndroidDefaultNetworkMonitor {
     @Volatile var defaultNetwork: Network? = null
         private set
     private val physicalNetworks = CopyOnWriteArraySet<Network>()
+    private val networkChanged = Object()
+
+    fun awaitDefaultNetwork(timeoutMillis: Long = 8_000L): Network? {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
+        synchronized(networkChanged) {
+            while (true) {
+                defaultNetwork?.let { return it }
+                val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                if (remaining <= 0L) return null
+                try {
+                    networkChanged.wait(remaining)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                }
+            }
+        }
+    }
     private val resetScheduler = Executors.newSingleThreadScheduledExecutor { runnable -> Thread(runnable, "Vento-NetworkReset").apply { isDaemon = true } }
     private var resetTask: ScheduledFuture<*>? = null
     private var lastInterfaceName: String? = null
@@ -135,6 +153,7 @@ internal object AndroidDefaultNetworkMonitor {
         resetTask = null
         lastInterfaceName = null
         defaultNetwork = null
+        synchronized(networkChanged) { networkChanged.notifyAll() }
         physicalNetworks.clear()
     }
 
@@ -158,6 +177,7 @@ internal object AndroidDefaultNetworkMonitor {
             }
         }
         defaultNetwork = chosen
+        synchronized(networkChanged) { networkChanged.notifyAll() }
         if (chosen == null) return publishUnavailable()
         publish(cm, chosen)
     }
@@ -168,7 +188,12 @@ internal object AndroidDefaultNetworkMonitor {
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return publishUnavailable()
             val props = cm.getLinkProperties(network) ?: return publishUnavailable()
             val name = props.interfaceName ?: return publishUnavailable()
-            val ni = NetworkInterface.getByName(name) ?: return publishUnavailable()
+            val interfaceIndex = NetworkInterface.getByName(name)?.index
+                ?: runCatching { android.system.Os.if_nametoindex(name) }.getOrDefault(0)
+            if (interfaceIndex <= 0) {
+                Log.w(TAG, "Physical network $network has interface $name but no kernel index yet")
+                return publishUnavailable()
+            }
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             val previous = lastInterfaceName
             if (!previous.isNullOrBlank() && previous != name) {
@@ -179,7 +204,7 @@ internal object AndroidDefaultNetworkMonitor {
                 }, 1500, TimeUnit.MILLISECONDS)
             }
             lastInterfaceName = name
-            notifyListener(name, ni.index, metered, false)
+            notifyListener(name, interfaceIndex, metered, false)
         } catch (error: Exception) {
             Log.w(TAG, "Unable to publish default interface", error)
             publishUnavailable()
