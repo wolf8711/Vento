@@ -75,9 +75,25 @@ class VentoVpnService : VpnService() {
                             }
                             engine = fullEngine
                             fullEngine.start(profile, fullRoute = true)
-                            diagnostics.add("VPN: включена маршрутизация всего трафика через VLESS")
-                            publishStatus(STATUS_CONNECTED, "VPN подключён")
-                            updateNotification("VPN подключён")
+                            diagnostics.add("VPN: полный маршрут включён; проверяю системный DNS и реальный трафик приложения через TUN")
+                            val fullProbe = FullRouteConnectivityCheck.run()
+                            diagnostics.add(
+                                "Проверка полного TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}, bytes=${fullProbe.responseBytes}"
+                            )
+                            if (fullProbe.passed) {
+                                diagnostics.add("VPN: полный маршрут подтверждён реальным HTTPS-трафиком через TUN")
+                                publishStatus(STATUS_CONNECTED, "VPN подключён · трафик проверен")
+                                updateNotification("VPN подключён")
+                            } else {
+                                diagnostics.add("VPN: полный маршрут не прошёл проверку; отключаю туннель")
+                                if (fullProbe.error != null) diagnostics.add(
+                                    "Проверка TUN: этап ${fullProbe.failedStage ?: "неизвестен"}; ${fullProbe.error}"
+                                )
+                                stopEngine()
+                                publishStatus(STATUS_FAILED, "Ошибка: полный маршрут не передаёт трафик")
+                                removeForegroundNotification()
+                                stopSelf(startId)
+                            }
                         } else {
                             diagnostics.add("VPN: полный маршрут НЕ включён — проверка VLESS не пройдена; тестовый TUN закрывается")
                             if (probe.error != null) diagnostics.add("VLESS: этап ${probe.failedStage ?: "неизвестен"}; ${probe.error}")
