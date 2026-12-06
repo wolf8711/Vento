@@ -32,6 +32,7 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.net.InetAddress
+import org.json.JSONObject
 
 /**
  * Thin Android host for the official sing-box libbox Android binding.
@@ -58,6 +59,9 @@ internal class SingBoxEngine(
         check(!started) { "sing-box уже запущен" }
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
         val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting)
+        if (profile.network == "xhttp") {
+            DiagnosticsStore(vpnService).add(describeXhttpConfig(config))
+        }
         setupLibbox()
 
         val platform = VentoPlatformInterface()
@@ -102,6 +106,25 @@ internal class SingBoxEngine(
         closeTun()
     }
 
+    /**
+     * Reports the effective XHTTP transport shape without logging credentials,
+     * session keys, padding keys, path contents, host names or raw extra JSON.
+     */
+    private fun describeXhttpConfig(config: String): String = runCatching {
+        val root = JSONObject(config)
+        val outbound = root.getJSONArray("outbounds").getJSONObject(0)
+        val transport = outbound.optJSONObject("transport")
+            ?: return@runCatching "XHTTP config: transport object MISSING"
+        val keys = mutableListOf<String>()
+        val iterator = transport.keys()
+        while (iterator.hasNext()) keys += iterator.next()
+        val safeKeys = keys.filterNot { it in setOf("path", "host", "headers") }.sorted()
+        val mode = transport.optString("mode", "unspecified")
+        val pathState = if (transport.has("path")) "present" else "absent"
+        val hostState = if (transport.has("host")) "present" else "absent"
+        "XHTTP config: type=xhttp, mode=$mode, path=$pathState, host=$hostState, fields=\${safeKeys.joinToString(",")}"
+    }.getOrElse { "XHTTP config: summary failed (\${it.javaClass.simpleName})" }
+
     private fun setupLibbox() = synchronized(SETUP_LOCK) {
         if (libboxSetup) return@synchronized
         val libbox = Class.forName("io.nekohasekai.libbox.Libbox")
@@ -114,7 +137,7 @@ internal class SingBoxEngine(
         // These metadata/debug setters vary between libbox wrapper revisions.
         // They are optional; missing methods must never abort VPN startup.
         setOptionalProperty(options, "setFixAndroidStack", true)
-        setOptionalProperty(options, "setDebug", false)
+        setOptionalProperty(options, "setDebug", true)
         setOptionalProperty(options, "setCrashReportSource", "Vento")
         setOptionalProperty(options, "setAppVersion", "1")
         setOptionalProperty(options, "setAppMarketingVersion", "0.1.0")
@@ -251,7 +274,13 @@ internal class SingBoxEngine(
         override fun triggerNativeCrash() {}
         override fun writeDebugMessage(message: String) {
             if (message.isBlank()) return
-            val safeMessage = message.replace(Regex("(?i)(uuid|password|token)=?[^\\s,;]+"), "$1=<скрыто>").take(500)
+            val safeMessage = message
+                .replace(Regex("(?i)vless://[^\\s]+"), "vless://[скрыто]")
+                .replace(
+                    Regex("(?i)(uuid|password|token|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie)([\\s:=]+)([^\\s,;\\\"}]+)"),
+                    "$1$2<скрыто>"
+                )
+                .take(500)
             Log.d(TAG, safeMessage)
             runCatching { DiagnosticsStore(vpnService).add("sing-box: $safeMessage") }
         }
