@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [ main, feature/vless-import-foundation ]
+    branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -50,10 +50,7 @@ jobs:
           echo "ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
 
       - name: Run unit tests
-        run: gradle --no-daemon :app:testDebugUnitTest
-
-      - name: Build ABI-specific debug APKs
-        run: gradle --no-daemon :app:assembleDebug
+        run: gradle --no-daemon clean :app:testDebugUnitTest :app:assembleDebug
 
       - name: Upload ABI-specific debug APKs
         uses: actions/upload-artifact@v4
