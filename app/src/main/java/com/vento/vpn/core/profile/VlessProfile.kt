@@ -24,6 +24,7 @@ data class VlessProfile(
     val spiderX: String?,
     val path: String?,
     val hostHeader: String?,
+    val transportMode: String?,
     val serviceName: String?,
     val alpn: List<String>,
     val allowInsecure: Boolean
@@ -106,6 +107,7 @@ object VlessUriParser {
             spiderX = query["spx"]?.takeIf { it.isNotBlank() },
             path = path,
             hostHeader = query["host"]?.takeIf { it.isNotBlank() },
+            transportMode = query["mode"]?.takeIf { it.isNotBlank() }?.lowercase(),
             serviceName = serviceName,
             alpn = query["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
             allowInsecure = query["allowInsecure"] == "1" || query["allowInsecure"].equals("true", true)
