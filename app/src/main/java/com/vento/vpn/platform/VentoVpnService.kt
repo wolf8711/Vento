@@ -29,6 +29,7 @@ class VentoVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopEngine()
+                publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
                 removeForegroundNotification()
                 stopSelf()
                 return START_NOT_STICKY
@@ -36,7 +37,8 @@ class VentoVpnService : VpnService() {
             ACTION_START -> {
                 if (starting || engine != null) return START_NOT_STICKY
                 starting = true
-                startForeground(NOTIFICATION_ID, buildNotification("Запуск sing-box"))
+                publishStatus(STATUS_CONNECTING, "Запуск VPN…")
+                startForeground(NOTIFICATION_ID, buildNotification("Проверка VLESS/Reality"))
                 Thread({
                     try {
                         val profile = VlessProfileStore(this).selected()
@@ -72,9 +74,15 @@ class VentoVpnService : VpnService() {
                             engine = fullEngine
                             fullEngine.start(profile, fullRoute = true)
                             diagnostics.add("VPN: включена маршрутизация всего трафика через VLESS")
+                            publishStatus(STATUS_CONNECTED, "VPN подключён")
+                            updateNotification("VPN подключён")
                         } else {
-                            diagnostics.add("VPN: полный маршрут НЕ включён — проверка VLESS не пройдена; оставлен DNS-only режим")
+                            diagnostics.add("VPN: полный маршрут НЕ включён — проверка VLESS не пройдена; тестовый TUN закрывается")
                             if (probe.error != null) diagnostics.add("VLESS: этап ${probe.failedStage ?: "неизвестен"}; ${probe.error}")
+                            stopEngine()
+                            publishStatus(STATUS_FAILED, "Не удалось подключиться: VLESS/Reality не прошёл проверку")
+                            removeForegroundNotification()
+                            stopSelf(startId)
                         }
                         starting = false
                     } catch (error: Exception) {
@@ -83,6 +91,7 @@ class VentoVpnService : VpnService() {
                             "sing-box: ошибка запуска ${error.javaClass.simpleName}: ${error.message ?: "без описания"}"
                         )
                         stopEngine()
+                        publishStatus(STATUS_FAILED, "Ошибка запуска VPN: ${error.message ?: error.javaClass.simpleName}")
                         removeForegroundNotification()
                         stopSelf(startId)
                         starting = false
@@ -92,6 +101,15 @@ class VentoVpnService : VpnService() {
             else -> return START_NOT_STICKY
         }
         return START_NOT_STICKY
+    }
+
+    private fun publishStatus(state: String, message: String) {
+        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
+            .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
+    }
+
+    private fun updateNotification(message: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(message))
     }
 
     private fun runOnUiThread(action: () -> Unit) {
@@ -182,6 +200,13 @@ class VentoVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.vento.vpn.action.START_TUN"
         const val ACTION_STOP = "com.vento.vpn.action.STOP_TUN"
+        const val ACTION_STATUS = "com.vento.vpn.action.STATUS"
+        const val EXTRA_STATE = "state"
+        const val EXTRA_MESSAGE = "message"
+        const val STATUS_CONNECTING = "connecting"
+        const val STATUS_CONNECTED = "connected"
+        const val STATUS_FAILED = "failed"
+        const val STATUS_DISCONNECTED = "disconnected"
         private const val TAG = "VentoVpnService"
         private const val CHANNEL_ID = "vento_vpn"
         private const val NOTIFICATION_ID = 7101
