@@ -262,9 +262,9 @@ private fun startService(context: Context, action: String) {
     val diagnostics = remember(context) { DiagnosticsStore(context) }
     val prefs = remember(context) { context.getSharedPreferences("vento_ping_settings", Context.MODE_PRIVATE) }
     var profiles by remember { mutableStateOf(store.profiles()) }
-    var selected by remember { mutableStateOf(store.selected()?.let { it.id + it.server + it.port }) }
+    var selected by remember { mutableStateOf(store.selected()?.let { it.id + "@" + it.server + ":" + it.port }) }
     var query by rememberSaveable { mutableStateOf("") }
-    var pingMode by rememberSaveable { mutableStateOf(prefs.getString("mode", "TCP") ?: "TCP") }
+    var pingMode by rememberSaveable { mutableStateOf((prefs.getString("mode", "TCP") ?: "TCP").takeIf { it == "TCP" || it == "VLESS / Reality" } ?: "TCP") }
     var sortMode by rememberSaveable { mutableStateOf(prefs.getString("sort", "LATENCY") ?: "LATENCY") }
     var autoRefresh by rememberSaveable { mutableStateOf(prefs.getBoolean("auto_refresh", false)) }
     var intervalMinutes by rememberSaveable { mutableIntStateOf(prefs.getInt("interval_minutes", 15)) }
