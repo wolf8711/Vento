@@ -142,7 +142,7 @@ fun HomeDashboard(
             QuickCard("Профили", "Подписки и импорт", Icons.Default.Folder, onOpenProfiles, Modifier.weight(1f))
         }
         PanelCard {
-            Text("Передача данных через TUN", fontWeight = FontWeight.SemiBold)
+            Text("Трафик VPN", fontWeight = FontWeight.SemiBold)
             if (tunCounters == null) {
                 Text(if (vpnRunning) "Ожидаю сетевой интерфейс TUN…" else "Счётчики появятся после запуска VPN", color = Muted)
             } else {
