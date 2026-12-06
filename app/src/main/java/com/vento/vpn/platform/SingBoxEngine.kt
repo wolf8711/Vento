@@ -319,11 +319,18 @@ internal class SingBoxEngine(
     private fun buildNetworkInterfaces(): NetworkInterfaceIterator = runCatching {
         val connectivity = vpnService.getSystemService(android.net.ConnectivityManager::class.java)
         val systemInterfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-        val entries = AndroidDefaultNetworkMonitor.physicalNetworkSnapshot().mapNotNull { network ->
+        // Do not depend on the monitor's callback timing here: libbox may ask
+        // getInterfaces() before startDefaultInterfaceMonitor has populated its
+        // snapshot. Query Android's live network table and explicitly exclude
+        // VPN networks so the app's own TUN can never become its upstream.
+        val networks = runCatching { connectivity.allNetworks.toList() }
+            .getOrElse { AndroidDefaultNetworkMonitor.physicalNetworkSnapshot() }
+        val entries = networks.mapNotNull { network ->
             val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
             val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
-            // Do not feed our own TUN back as an upstream interface.
-            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            // Only usable physical Internet networks are upstream candidates.
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
             val name = link.interfaceName ?: return@mapNotNull null
             val system = systemInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
             LibboxNetworkInterface().apply {
