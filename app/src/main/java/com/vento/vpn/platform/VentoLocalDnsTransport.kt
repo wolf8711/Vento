@@ -76,7 +76,7 @@ internal object VentoLocalDnsTransport : LocalDNSTransport {
     }
 
     override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
-        val upstream = AndroidDefaultNetworkMonitor.defaultNetwork
+        val upstream = AndroidDefaultNetworkMonitor.awaitDefaultNetwork()
         if (upstream == null) {
             Log.w(TAG, "DNS lookup failed: no physical Android network became available")
             ctx.errorCode(RCODE_SERVFAIL)
