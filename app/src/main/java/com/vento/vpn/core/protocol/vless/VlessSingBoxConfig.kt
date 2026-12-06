@@ -15,8 +15,8 @@ object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
 
     fun create(profile: VlessProfile, fullRoute: Boolean = false): String {
-        require(profile.network == "tcp" || profile.network == "xhttp") {
-            "Транспорт VLESS ${profile.network} пока не поддерживается. Доступны TCP и XHTTP."
+        require(profile.network in setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")) {
+            "Транспорт VLESS ${profile.network} пока не поддерживается."
         }
         require(profile.security in setOf("none", "tls", "reality")) {
             "Неподдерживаемая защита VLESS: ${profile.security}"
@@ -52,13 +52,30 @@ object VlessSingBoxConfig {
 
         if (!profile.flow.isNullOrBlank()) outbound.put("flow", profile.flow)
 
-        if (profile.network == "xhttp") {
-            val transport = JSONObject()
-                .put("type", "xhttp")
-                .put("mode", profile.transportMode ?: "auto")
-            profile.path?.let { transport.put("path", it) }
-            profile.hostHeader?.let { transport.put("host", it) }
-            outbound.put("transport", transport)
+        when (profile.network) {
+            "ws" -> {
+                val transport = JSONObject().put("type", "ws")
+                profile.path?.let { transport.put("path", it) }
+                profile.hostHeader?.let { host -> transport.put("headers", JSONObject().put("Host", host)) }
+                outbound.put("transport", transport)
+            }
+            "grpc" -> {
+                val transport = JSONObject().put("type", "grpc")
+                profile.serviceName?.let { transport.put("service_name", it) }
+                outbound.put("transport", transport)
+            }
+            "httpupgrade" -> {
+                val transport = JSONObject().put("type", "httpupgrade")
+                profile.path?.let { transport.put("path", it) }
+                profile.hostHeader?.let { transport.put("host", it) }
+                outbound.put("transport", transport)
+            }
+            "xhttp" -> {
+                val transport = JSONObject().put("type", "xhttp").put("mode", profile.transportMode ?: "auto")
+                profile.path?.let { transport.put("path", it) }
+                profile.hostHeader?.let { transport.put("host", it) }
+                outbound.put("transport", transport)
+            }
         }
 
         if (profile.security == "tls" || profile.security == "reality") {
