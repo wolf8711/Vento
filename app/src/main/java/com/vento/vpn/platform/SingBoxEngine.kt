@@ -8,6 +8,21 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
+import io.nekohasekai.libbox.ShellSession
+import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
 import java.net.InetAddress
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
@@ -24,7 +39,7 @@ internal class SingBoxEngine(
     private val vpnService: VpnService,
     private val onStopped: () -> Unit
 ) {
-    private var commandServer: Any? = null
+    private var commandServer: CommandServer? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
     private var started = false
 
@@ -39,32 +54,13 @@ internal class SingBoxEngine(
         val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting)
         setupLibbox()
 
-        val platformClass = Class.forName("io.nekohasekai.libbox.PlatformInterface")
-        val handlerClass = Class.forName("io.nekohasekai.libbox.CommandServerHandler")
-        val platform = Proxy.newProxyInstance(
-            platformClass.classLoader,
-            arrayOf(platformClass),
-            PlatformHandler()
-        )
-        val handler = Proxy.newProxyInstance(
-            handlerClass.classLoader,
-            arrayOf(handlerClass),
-            HandlerProxy()
-        )
-
-        val serverClass = Class.forName("io.nekohasekai.libbox.CommandServer")
-        val server = serverClass.constructors.firstOrNull { constructor ->
-            val types = constructor.parameterTypes
-            types.size == 2 && types[0].isAssignableFrom(handlerClass) &&
-                types[1].isAssignableFrom(platformClass)
-        }?.newInstance(handler, platform)
-            ?: throw IllegalStateException("Не найден конструктор libbox CommandServer")
+        val platform = VentoPlatformInterface()
+        val handler = VentoCommandServerHandler()
+        val server = CommandServer(handler, platform)
 
         try {
-            invoke(server, "start")
-            val overrideClass = Class.forName("io.nekohasekai.libbox.OverrideOptions")
-            val overrideOptions = overrideClass.getDeclaredConstructor().newInstance()
-            invoke(server, "startOrReloadService", config, overrideOptions)
+            server.start()
+            server.startOrReloadService(config, OverrideOptions())
             commandServer = server
             started = true
             val diagnostics = DiagnosticsStore(vpnService)
@@ -72,8 +68,8 @@ internal class SingBoxEngine(
                 "sing-box: ядро запущено; VLESS TCP/${profile.security}; маршрут=${if (fullRoute) "весь трафик" else "только DNS"}"
             )
         } catch (error: Exception) {
-            runCatching { invoke(server, "closeService") }
-            runCatching { invoke(server, "close") }
+            runCatching { server.closeService() }
+            runCatching { server.close() }
             closeTun()
             throw unwrap(error)
         }
@@ -85,9 +81,9 @@ internal class SingBoxEngine(
         commandServer = null
         started = false
         if (server != null) {
-            runCatching { invoke(server, "closeService") }
+            runCatching { server.closeService() }
                 .onFailure { Log.w(TAG, "libbox closeService failed", it) }
-            runCatching { invoke(server, "close") }
+            runCatching { server.close() }
                 .onFailure { Log.w(TAG, "libbox close failed", it) }
         }
         closeTun()
@@ -113,76 +109,68 @@ internal class SingBoxEngine(
         libboxSetup = true
     }
 
-    private inner class PlatformHandler : InvocationHandler {
-        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
-            val values = args ?: emptyArray()
-            return when (method.name) {
-                "toString" -> "VentoSingBoxPlatform"
-                "hashCode" -> System.identityHashCode(proxy)
-                "equals" -> proxy === values.firstOrNull()
-                "usePlatformAutoDetectInterfaceControl" -> true
-                "autoDetectInterfaceControl" -> {
-                    val fd = (values.firstOrNull() as? Number)?.toInt()
-                        ?: throw IllegalArgumentException("libbox supplied an invalid socket fd")
-                    if (!vpnService.protect(fd)) throw IllegalStateException("VpnService.protect(fd) failed")
-                    null
-                }
-                "openTun" -> openTun(values.firstOrNull()
-                    ?: throw IllegalArgumentException("libbox supplied no TunOptions"))
-                "startDefaultInterfaceMonitor" -> {
-                    AndroidDefaultNetworkMonitor.start(vpnService, values.firstOrNull())
-                    null
-                }
-                "closeDefaultInterfaceMonitor" -> {
-                    AndroidDefaultNetworkMonitor.stop(vpnService)
-                    null
-                }
-                "clearDNSCache", "startNeighborMonitor", "closeNeighborMonitor",
-                "registerMyInterface" -> null
-                "underNetworkExtension", "includeAllNetworks" -> false
-                "usePlatformShell", "usePlatformBridge", "usePlatformAutoRedirect" -> false
-                "findConnectionOwner" -> defaultObject(method.returnType)
-                "getInterfaces" -> buildNetworkInterfaces(method.returnType)
-                "readWIFIState", "localDNSTransport", "createBridge", "createAutoRedirect" -> null
-                "connectSSHAgent" -> -1
-                "checkPlatformShell" -> null
-                "sendNotification", "cancelNotification" -> null
-                else -> defaultValue(method.returnType)
-            }
+    /** Strongly typed Android/libbox boundary. JNI callbacks fail safe. */
+    private inner class VentoPlatformInterface : PlatformInterface {
+        override fun localDNSTransport(): LocalDNSTransport? = null
+        override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+        override fun autoDetectInterfaceControl(fd: Int) { check(vpnService.protect(fd)) { "VpnService.protect(fd) failed" } }
+        override fun openTun(options: TunOptions): Int = openTun(options as Any)
+        override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): ConnectionOwner {
+            val uid = runCatching { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) vpnService.getSystemService(android.net.ConnectivityManager::class.java).getConnectionOwnerUid(ipProtocol, java.net.InetSocketAddress(sourceAddress, sourcePort), java.net.InetSocketAddress(destinationAddress, destinationPort)) else Libbox.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort).userId }.getOrElse { Log.w(TAG, "findConnectionOwner failed; owner unknown", it); android.os.Process.INVALID_UID }
+            if (uid == android.os.Process.INVALID_UID) return ConnectionOwner().apply { userId = android.os.Process.INVALID_UID }
+            val packages = runCatching { vpnService.packageManager.getPackagesForUid(uid)?.toList().orEmpty() }.getOrElse { Log.w(TAG, "getPackagesForUid failed", it); emptyList() }
+            return ConnectionOwner().apply { userId = uid; userName = packages.firstOrNull() ?: ""; setAndroidPackageNames(VentoStringIterator(packages)) }
+        }
+        override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.start(vpnService, listener) }
+        override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.stop(vpnService) }
+        override fun getInterfaces(): NetworkInterfaceIterator = runCatching { buildNetworkInterfaces(NetworkInterfaceIterator::class.java) as NetworkInterfaceIterator }.getOrElse { Log.w(TAG, "getInterfaces failed", it); VentoNetworkInterfaceIterator(emptyList()) }
+        override fun underNetworkExtension(): Boolean = false
+        override fun includeAllNetworks(): Boolean = false
+        override fun clearDNSCache() {}
+        override fun readWIFIState(): WIFIState? = null
+        override fun registerMyInterface(name: String) {}
+        override fun usePlatformShell(): Boolean = false
+        override fun checkPlatformShell() {}
+        override fun lookupUser(username: String): PlatformUser = PlatformUser()
+        override fun lookupSFTPServer(): String = ""
+        override fun readSystemSSHHostKey(): String = ""
+        override fun tailscaleHostname(): String = ""
+        override fun openShellSession(user: PlatformUser, command: String, env: StringIterator, termType: String, width: Int, height: Int): ShellSession = throw UnsupportedOperationException("shell not supported on Android")
+        override fun startNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener) {}
+        override fun closeNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener) {}
+        override fun usePlatformBridge(): Boolean = false
+        override fun cancelNotification(identifier: String, typeID: Int) {}
+        override fun createBridge(options: io.nekohasekai.libbox.BridgeOptions): io.nekohasekai.libbox.BridgeSession = throw UnsupportedOperationException("platform bridge not used on Android")
+    }
+
+    private inner class VentoCommandServerHandler : CommandServerHandler {
+        override fun serviceReload() { Log.w(TAG, "libbox requested reload; profile restart is required") }
+        override fun serviceStop() { DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку"); onStopped() }
+        override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
+        override fun setSystemProxyEnabled(isEnabled: Boolean) { Log.d(TAG, "System proxy request ignored; Android VPN TUN owns routing") }
+        override fun connectSSHAgent(): Int = throw UnsupportedOperationException("SSH agent not supported on Android")
+        override fun triggerNativeCrash() {}
+        override fun writeDebugMessage(message: String) {
+            if (message.isBlank()) return
+            val safeMessage = message.replace(Regex("(?i)(uuid|password|token)=?[^\\s,;]+"), "$1=<скрыто>").take(500)
+            Log.d(TAG, safeMessage)
+            runCatching { DiagnosticsStore(vpnService).add("sing-box: $safeMessage") }
         }
     }
 
-    private inner class HandlerProxy : InvocationHandler {
-        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
-            val values = args ?: emptyArray()
-            return when (method.name) {
-                "toString" -> "VentoSingBoxCommandHandler"
-                "hashCode" -> System.identityHashCode(proxy)
-                "equals" -> proxy === values.firstOrNull()
-                "serviceStop" -> {
-                    DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку")
-                    onStopped()
-                    null
-                }
-                "writeDebugMessage" -> {
-                    val message = values.firstOrNull()?.toString().orEmpty()
-                    if (message.isNotBlank()) {
-                        val safeMessage = message
-                            .replace(Regex("(?i)(uuid|password|token)=?[^\\s,;]+"), "$1=<скрыто>")
-                            .take(500)
-                        Log.d(TAG, safeMessage)
-                        DiagnosticsStore(vpnService).add("sing-box: $safeMessage")
-                    }
-                    null
-                }
-                "connectSSHAgent" -> -1
-                "getSystemProxyStatus" -> null
-                "setSystemProxyEnabled", "serviceReload", "triggerNativeCrash" -> null
-                else -> defaultValue(method.returnType)
-            }
-        }
+    private class VentoStringIterator(values: List<String>) : StringIterator {
+        private val iterator = values.iterator()
+        private val count = values.size
+        override fun hasNext(): Boolean = iterator.hasNext()
+        override fun next(): String = if (iterator.hasNext()) iterator.next() else ""
+        override fun len(): Int = count
     }
 
+    private class VentoNetworkInterfaceIterator(values: List<io.nekohasekai.libbox.NetworkInterface>) : NetworkInterfaceIterator {
+        private val iterator = values.iterator()
+        override fun hasNext(): Boolean = iterator.hasNext()
+        override fun next(): io.nekohasekai.libbox.NetworkInterface = if (iterator.hasNext()) iterator.next() else io.nekohasekai.libbox.NetworkInterface()
+    }
     /**
      * Report Android's physical interfaces to libbox. Returning an empty iterator
      * here makes interface selection/network routing unreliable on Android.
