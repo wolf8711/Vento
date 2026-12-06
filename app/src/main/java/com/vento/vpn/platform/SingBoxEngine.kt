@@ -193,6 +193,9 @@ internal class SingBoxEngine(
             val entries = connectivity.allNetworks.mapNotNull { network ->
                 val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
                 val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+                // Never advertise this VPN's own TUN interface back to sing-box:
+                // doing so can select the tunnel as its own upstream and loop traffic.
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
                 val name = link.interfaceName ?: return@mapNotNull null
                 val system = systemInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
                 val item = interfaceClass.getDeclaredConstructor().newInstance()
@@ -258,11 +261,14 @@ internal class SingBoxEngine(
 
     private fun stringIterator(type: Class<*>, values: List<String>): Any {
         val iterator = values.iterator()
+        val size = values.size
         return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
             when (method.name) {
                 "hasNext" -> iterator.hasNext()
                 "next" -> if (iterator.hasNext()) iterator.next() else ""
-                "len" -> 0
+                // libbox uses Len() to size/copy iterator contents. Returning 0
+                // silently discarded every DNS server passed by Android.
+                "len" -> size
                 "toString" -> "VentoStringIterator"
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
