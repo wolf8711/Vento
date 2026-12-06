@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
 import java.net.InetAddress
 import java.lang.reflect.InvocationHandler
@@ -28,10 +29,14 @@ internal class SingBoxEngine(
     private var started = false
 
     @Synchronized
-    fun start(profile: VlessProfile, fullRoute: Boolean = false) {
+    fun start(
+        profile: VlessProfile,
+        fullRoute: Boolean = false,
+        appRouting: AppRoutingSettings = AppRoutingSettings()
+    ) {
         check(!started) { "sing-box уже запущен" }
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = VlessSingBoxConfig.create(profile, fullRoute)
+        val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting)
         setupLibbox()
 
         val platformClass = Class.forName("io.nekohasekai.libbox.PlatformInterface")
