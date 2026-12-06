@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
                     onDiagnostics = { navigate("diagnostics") },
                     onSubscriptions = { navigate("subscriptions") }
                 )
-                "routes" -> InfoScreen("Маршрутизация", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.", onBack = { navigate("settings") })
+                "routes" -> InfoScreen("Маршрутизация", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.", onBack = { goBack() })
                 "diagnostics" -> DiagnosticsScreen(onBack = { navigate("settings") })
                 else -> HomeScreen(
                     modifier = Modifier.fillMaxSize().padding(padding),
