@@ -16,39 +16,96 @@ import org.json.JSONObject
 object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
 
+    /**
+     * Maps the Xray XHTTP "extra" object to the sing-box-lx transport schema.
+     * Only fields supported by the bundled libbox core are emitted. Unknown
+     * server-side metadata (for example browser request headers) is not copied
+     * into sing-box's transport object.
+     */
     private fun applyXhttpExtra(transport: JSONObject, rawExtra: String?) {
         if (rawExtra.isNullOrBlank()) return
         val extra = try { JSONObject(rawExtra) } catch (_: Exception) { return }
 
-        // Xray/extended share-link names -> sing-box XHTTP transport names.
-        // Server-only tuning fields are deliberately not forwarded to a client outbound.
-        val aliases = linkedMapOf(
-            "sessionPlacement" to "session_placement",
-            "sessionIDPlacement" to "session_placement",
-            "sessionKey" to "session_key",
-            "sessionIDKey" to "session_key",
-            "seqPlacement" to "seq_placement",
-            "seqKey" to "seq_key",
-            "sessionIDTable" to "session_table",
-            "sessionIDLength" to "session_length",
-            "uplinkDataPlacement" to "uplink_data_placement",
-            "uplinkDataKey" to "uplink_data_key",
-            "uplinkChunkSize" to "uplink_chunk_size",
-            "uplinkHTTPMethod" to "uplink_http_method",
-            "xPaddingBytes" to "x_padding_bytes",
-            "xPaddingObfsMode" to "x_padding_obfs_mode",
-            "xPaddingPlacement" to "x_padding_placement",
-            "xPaddingKey" to "x_padding_key",
-            "xPaddingHeader" to "x_padding_header",
-            "noGRPCHeader" to "no_grpc_header"
-        )
-        aliases.forEach { (source, target) ->
-            if (extra.has(source) && !extra.isNull(source)) {
-                transport.put(target, extra.get(source))
+        fun value(vararg names: String): Any? {
+            for (name in names) {
+                if (extra.has(name) && !extra.isNull(name)) return extra.get(name)
             }
+            return null
         }
-        val headers = extra.optJSONObject("headers")
-        if (headers != null) transport.put("headers", headers)
+
+        fun putString(target: String, vararg names: String) {
+            val item = value(*names) ?: return
+            val text = when (item) {
+                is String -> item
+                is Number -> item.toString().removeSuffix(".0")
+                else -> return
+            }
+            if (text.isNotBlank()) transport.put(target, text)
+        }
+
+        fun putEnum(target: String, allowed: Set<String>, vararg names: String) {
+            val item = value(*names) as? String ?: return
+            if (item in allowed) transport.put(target, item)
+        }
+
+        fun putBoolean(target: String, vararg names: String) {
+            val item = value(*names) ?: return
+            val parsed = when (item) {
+                is Boolean -> item
+                is String -> when (item.lowercase()) {
+                    "true", "1" -> true
+                    "false", "0" -> false
+                    else -> null
+                }
+                else -> null
+            }
+            if (parsed != null && parsed) transport.put(target, true)
+        }
+
+        fun putInt(target: String, vararg names: String) {
+            val item = value(*names) ?: return
+            val parsed = when (item) {
+                is Number -> item.toInt()
+                is String -> item.toIntOrNull()
+                else -> null
+            }
+            if (parsed != null && parsed >= 0) transport.put(target, parsed)
+        }
+
+        // Canonical snake_case keys take precedence over Xray camelCase aliases.
+        putEnum("session_placement", setOf("path", "query", "header", "cookie"),
+            "session_placement", "sessionPlacement", "sessionIDPlacement")
+        putString("session_key", "session_key", "sessionKey", "sessionIDKey")
+        putString("session_table", "session_table", "sessionTable", "sessionIDTable")
+        putString("session_length", "session_length", "sessionLength", "sessionIDLength")
+        putEnum("seq_placement", setOf("path", "query", "header", "cookie"),
+            "seq_placement", "seqPlacement")
+        putString("seq_key", "seq_key", "seqKey")
+        putEnum("uplink_data_placement", setOf("body", "auto", "header", "cookie"),
+            "uplink_data_placement", "uplinkDataPlacement")
+        putString("uplink_data_key", "uplink_data_key", "uplinkDataKey")
+        putString("uplink_chunk_size", "uplink_chunk_size", "uplinkChunkSize")
+        putString("uplink_http_method", "uplink_http_method", "uplinkHTTPMethod")
+        putString("x_padding_bytes", "x_padding_bytes", "xPaddingBytes")
+        putBoolean("x_padding_obfs_mode", "x_padding_obfs_mode", "xPaddingObfsMode")
+        putString("x_padding_key", "x_padding_key", "xPaddingKey")
+        putString("x_padding_header", "x_padding_header", "xPaddingHeader")
+        putEnum("x_padding_placement", setOf("cookie", "header", "query", "queryInHeader"),
+            "x_padding_placement", "xPaddingPlacement")
+        putEnum("x_padding_method", setOf("repeat-x", "tokenish"),
+            "x_padding_method", "xPaddingMethod")
+        putString("sc_max_each_post_bytes", "sc_max_each_post_bytes", "scMaxEachPostBytes")
+        putString("sc_min_posts_interval_ms", "sc_min_posts_interval_ms", "scMinPostsIntervalMs")
+        putString("sc_stream_up_server_secs", "sc_stream_up_server_secs", "scStreamUpServerSecs")
+        putInt("sc_max_buffered_posts", "sc_max_buffered_posts", "scMaxBufferedPosts")
+        putBoolean("no_grpc_header", "no_grpc_header", "noGRPCHeader")
+        putBoolean("no_sse_header", "no_sse_header", "noSSEHeader")
+
+        // Xray's xmux is a nested object. Pass it only when the bundled
+        // sing-box-lx transport schema can consume it as an object.
+        value("xmux")?.let { xmux ->
+            if (xmux is JSONObject) transport.put("xmux", xmux)
+        }
     }
 
     fun create(
