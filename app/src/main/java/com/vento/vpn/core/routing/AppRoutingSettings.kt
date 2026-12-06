@@ -12,13 +12,17 @@ data class AppRoutingSettings(
 )
 
 class AppRoutingStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun load(): AppRoutingSettings {
         val mode = runCatching {
             AppRoutingMode.valueOf(prefs.getString(KEY_MODE, AppRoutingMode.ALL.name) ?: AppRoutingMode.ALL.name)
         }.getOrDefault(AppRoutingMode.ALL)
-        return AppRoutingSettings(mode, prefs.getStringSet(KEY_PACKAGES, emptySet())?.toSet().orEmpty())
+        val installed = prefs.getStringSet(KEY_PACKAGES, emptySet())?.filter { packageName ->
+            runCatching { appContext.packageManager.getApplicationInfo(packageName, 0) }.isSuccess
+        }?.toSet().orEmpty()
+        return AppRoutingSettings(mode, installed)
     }
 
     fun save(settings: AppRoutingSettings) {
