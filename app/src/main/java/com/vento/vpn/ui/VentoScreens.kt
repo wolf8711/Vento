@@ -1,0 +1,179 @@
+package com.vento.vpn.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+private val Panel = Color(0xFF121D31)
+private val Muted = Color(0xFF9EABC2)
+private val Accent = Color(0xFF9A8CFF)
+
+@Composable
+private fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun Header(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Muted)
+    }
+}
+
+@Composable
+private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel)
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@Composable
+fun HomeDashboard(
+    modifier: Modifier,
+    vpnState: String,
+    vpnMessage: String,
+    onToggleVpn: () -> Unit,
+    onOpenServers: () -> Unit,
+    onOpenProfiles: () -> Unit
+) {
+    val isConnected = vpnState == "connected"
+    ScreenColumn(modifier) {
+        Header("VENTO VPN", "Защищённое соединение")
+        PanelCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (isConnected) "Подключено" else "Соединение", color = Muted)
+                    Text(vpnMessage, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                }
+                Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(42.dp))
+            }
+            Button(onClick = onToggleVpn, modifier = Modifier.fillMaxWidth().height(54.dp)) {
+                Icon(if (isConnected) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (isConnected) "Отключить VPN" else "Подключить VPN")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickCard("Серверы", "Выбрать узел", Icons.Default.Dns, onOpenServers, Modifier.weight(1f))
+            QuickCard("Профили", "Подписки и импорт", Icons.Default.Folder, onOpenProfiles, Modifier.weight(1f))
+        }
+        PanelCard {
+            Text("Передача данных", fontWeight = FontWeight.SemiBold)
+            Text("Статистика трафика будет подключена к состоянию ядра L×Box после переноса сервиса.", color = Muted)
+        }
+    }
+}
+
+@Composable
+fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) {
+    ScreenColumn(modifier) {
+        Header(if (showPing) "Пинг серверов" else "Серверы", "Управление узлами подключения")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !showPing, onClick = { if (showPing) onTogglePing() }, label = { Text("Список") })
+            FilterChip(selected = showPing, onClick = { if (!showPing) onTogglePing() }, label = { Text("Пинг") })
+        }
+        PanelCard {
+            Icon(if (showPing) Icons.Default.Speed else Icons.Default.Dns, null, tint = Accent, modifier = Modifier.size(30.dp))
+            Text(if (showPing) "Проверка задержки" else "Список серверов", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                if (showPing)
+                    "Экран подготовлен. Реальные ICMP/TCP проверки и сортировка будут подключены к сервису тестирования серверов; фиктивные значения не показываются."
+                else
+                    "Новый список будет получать профили из единого хранилища и показывать протокол, страну, задержку и состояние узла.",
+                color = Muted
+            )
+            Text("Модуль ожидает перенос репозитория серверов и ping-движка.", color = Color(0xFFFFC875), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+fun ProfilesHub(modifier: Modifier) {
+    ScreenColumn(modifier) {
+        Header("Профили", "Подписки и конфигурации")
+        PanelCard {
+            Icon(Icons.Default.FolderOpen, null, tint = Accent, modifier = Modifier.size(30.dp))
+            Text("Единое управление профилями", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Импорт VLESS/VMess/Trojan/SS и подписок, WireGuard-конфигурации, обновление и удаление профилей будут связаны с новым хранилищем.", color = Muted)
+            Text("Импорт пока не подключён к этому новому экрану.", color = Color(0xFFFFC875), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+fun RoutingHub(modifier: Modifier) {
+    ScreenColumn(modifier) {
+        Header("Маршрутизация", "Правила трафика приложений")
+        PanelCard {
+            Icon(Icons.Default.Route, null, tint = Accent, modifier = Modifier.size(30.dp))
+            Text("Маршрутизация по приложениям", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Белый список, чёрный список и исключения будут применяться при создании Android TUN через libbox.", color = Muted)
+            Text("Пока интерфейс не меняет системные правила — подключение к TunOptions ещё предстоит.", color = Color(0xFFFFC875), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit) {
+    ScreenColumn(modifier) {
+        Header("Настройки", "Центр управления Vento")
+        PanelCard {
+            Text("VPN-движок", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            SettingRow("sing-box-lx", "Версия libbox 1.14.7-lx.48")
+            SettingRow("Протоколы", "Доступность зависит от ядра и конфигурации")
+            SettingRow("Системная сеть", "Android VPNService и TUN")
+        }
+        PanelCard {
+            Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = onOpenPing, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Speed, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Проверка пинга серверов")
+            }
+            SettingRow("Диагностика", "Журнал и проверка соединения — следующий модуль")
+        }
+    }
+}
+
+@Composable
+private fun SettingRow(title: String, detail: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun QuickCard(title: String, detail: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Card(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Icon(icon, null, tint = Accent)
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
