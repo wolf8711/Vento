@@ -100,6 +100,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
     val context = LocalContext.current
     val store = remember { VlessProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
@@ -112,6 +113,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
             Spacer(Modifier.weight(1f))
             TextButton(onClick = {
                 profiles = store.profiles()
+                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
                 status = "Список обновлён: ${profiles.size} серверов"
             }) { Text("Обновить") }
         }
@@ -164,9 +166,14 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                 items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
                     val key = "${profile.id}@${profile.server}:${profile.port}"
                     Card(
+                        onClick = {
+                            store.select(profile)
+                            selectedKey = key
+                            status = "Выбран сервер: ${profile.name}. Он будет использован при подключении VPN."
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Panel)
+                        colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Panel)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -176,6 +183,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
                                 Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
                                 Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             Text(
                                 results[key] ?: "Не проверен",
