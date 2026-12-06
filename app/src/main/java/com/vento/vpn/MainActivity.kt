@@ -573,10 +573,23 @@ private fun startService(context: Context, action: String) {
                                     TextButton(onClick = { runPing(profile) }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)) { Text("Проверить", style = MaterialTheme.typography.labelMedium) }
                                 }
                                 TextButton(onClick = {
-                                    store.select(profile)
-                                    selected = id
-                                    diagnostics.add("Профиль выбран: ${profile.server}:${profile.port}")
-                                    onProfilesChanged()
+                                    val vpnState = context.getSharedPreferences(
+                                        VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE
+                                    ).getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                                    if (vpnState == VentoVpnService.STATUS_CONNECTED ||
+                                        vpnState == VentoVpnService.STATUS_CONNECTING) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Сначала отключите VPN. Новый сервер применяется при следующем подключении.",
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                        diagnostics.add("Выбор сервера отклонён: сначала требуется отключить VPN")
+                                    } else {
+                                        store.select(profile)
+                                        selected = id
+                                        diagnostics.add("Выбран сервер для следующего подключения: ${profile.server}:${profile.port}")
+                                        onProfilesChanged()
+                                    }
                                 }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)) {
                                     Text(if (active) "Выбран" else "Выбрать", style = MaterialTheme.typography.labelMedium)
                                 }
