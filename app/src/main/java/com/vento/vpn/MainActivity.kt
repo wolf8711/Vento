@@ -215,42 +215,42 @@ class MainActivity : ComponentActivity() {
 @Composable private fun SettingsScreen(
     onBack: () -> Unit, onRoutes: () -> Unit, onDiagnostics: () -> Unit, onSubscriptions: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") }
             Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         }
-        Text("ПРИЛОЖЕНИЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        SettingsEntry("Подписки", "Добавление и обновление серверных списков", Icons.Default.Link, onSubscriptions)
-        SettingsEntry("Интерфейс", "Тёмная тема VentoVPN", Icons.Default.Palette) {}
-        Divider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("НАСТРОЙКИ ТУННЕЛЯ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        SettingsEntry("Маршрутизация", "Правила и выбор приложений — пока ограниченный режим", Icons.Default.Route, onRoutes)
-        SettingsEntry("Прокси для выбранных приложений", "Функция ещё не подключена к движку", Icons.Default.Apps) {}
-        SettingsEntry("Фрагментация", "Параметр пока не поддерживается текущей конфигурацией", Icons.Default.CallSplit) {}
-        SettingsEntry("MUX", "Не включён: требуется отдельная проверка поддержки ядром", Icons.Default.AccountTree) {}
-        SettingsEntry("Предпочтительный тип IP", "Используется настройка ядра по умолчанию", Icons.Default.Language) {}
-        SettingsEntry("Xray TUN", "Неактивен: приложение использует текущую интеграцию sing-box", Icons.Default.SettingsEthernet) {}
-        Divider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("РАСШИРЕННЫЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        Text("РАБОЧИЕ РАЗДЕЛЫ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        SettingsEntry("Подписки и серверы", "Добавление, импорт и обновление VLESS-профилей", Icons.Default.Link, onSubscriptions)
         SettingsEntry("Диагностика", "Журнал запуска VPN, DNS и проверок соединения", Icons.Default.BugReport, onDiagnostics)
-        Text("Неактивные параметры показаны справочно и не имитируют работающие переключатели.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("ФУНКЦИИ В РАЗРАБОТКЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        DisabledSettingsEntry("Маршрутизация приложений", "Пока не подключена к рабочему сценарию запуска ядра", Icons.Default.Route)
+        DisabledSettingsEntry("Белые списки", "Нельзя включить, пока не реализовано применение правил к TUN", Icons.Default.Apps)
+        DisabledSettingsEntry("Фрагментация / MUX / Noise", "Не показываем фиктивные переключатели до проверки поддержки ядром", Icons.Default.CallSplit)
+        DisabledSettingsEntry("Выбор ядра", "Сейчас используется интеграция sing-box; переключение на Xray/TUN не реализовано", Icons.Default.SettingsEthernet)
+        Text(
+            "Неработающие переключатели убраны: доступный пункт меню должен выполнять действие, а не выглядеть рабочей настройкой.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
-@Composable private fun SettingsEntry(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
-                                      onClick: () -> Unit = {}) {
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        ListItem(
-            headlineContent = { Text(title) },
-            supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
-            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-            trailingContent = { Icon(Icons.Default.ChevronRight, null) }
-        )
-    }
+@Composable private fun DisabledSettingsEntry(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector
+) {
+    ListItem(
+        headlineContent = { Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        trailingContent = { Text("Позже", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    )
 }
 
 private fun startService(context: Context, action: String) {
