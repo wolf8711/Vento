@@ -79,6 +79,7 @@ class VentoVpnService : VpnService() {
                         }
                         var selectedWsHostMode = VlessWsHostMode.PROFILE
                         var probe: VlessConnectivityCheck.Result? = null
+                        var successfulProbe: VlessConnectivityCheck.Result? = null
                         for (mode in wsHostModes) {
                             if (!isCurrentStart(requestGeneration)) return@Thread
                             val modeLabel = when (mode) {
@@ -127,9 +128,11 @@ class VentoVpnService : VpnService() {
                                 if (currentProbe.dnsPassed && currentProbe.tcpPassed &&
                                     currentProbe.tlsPassed && currentProbe.httpStatus in 200..399 &&
                                     currentProbe.responseBytes > 0) {
-                                    selectedWsHostMode = mode
-                                    diagnostics.add("WS Host A/B: вариант $modeLabel прошёл проверку")
-                                    break
+                                    if (successfulProbe == null) {
+                                        selectedWsHostMode = mode
+                                        successfulProbe = currentProbe
+                                    }
+                                    diagnostics.add("WS Host A/B: вариант $modeLabel прошёл проверку; продолжу сравнение")
                                 }
                             } finally {
                                 candidateEngine.stop()
@@ -138,7 +141,7 @@ class VentoVpnService : VpnService() {
                                 }
                             }
                         }
-                        val finalProbe = probe
+                        val finalProbe = successfulProbe ?: probe
                             ?: throw IllegalStateException("Не удалось выполнить ни один вариант проверки VLESS")
                         diagnostics.add("WS Host A/B: выбран режим $selectedWsHostMode")
                         if (!isCurrentStart(requestGeneration)) return@Thread
