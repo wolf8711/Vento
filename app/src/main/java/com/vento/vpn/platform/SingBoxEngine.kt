@@ -2,6 +2,11 @@ package com.vento.vpn.platform
 
 import android.net.VpnService
 import android.net.wifi.WifiManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -168,8 +173,61 @@ internal class SingBoxEngine(
         override fun startNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener) {}
         override fun closeNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener) {}
         override fun usePlatformBridge(): Boolean = false
-        override fun cancelNotification(identifier: String, typeID: Int) {}
-        override fun sendNotification(notification: Notification) { Log.d(TAG, "libbox notification received") }
+        override fun cancelNotification(identifier: String, typeID: Int) {
+            runCatching {
+                vpnService.getSystemService(NotificationManager::class.java).cancel(typeID)
+            }.onFailure { Log.w(TAG, "Cannot cancel libbox notification $identifier/$typeID", it) }
+        }
+
+        override fun sendNotification(notification: Notification) {
+            runCatching {
+                val manager = vpnService.getSystemService(NotificationManager::class.java)
+                val channelId = notification.identifier.takeIf { it.isNotBlank() } ?: "vento-libbox-core"
+                val channelName = notification.typeName.takeIf { it.isNotBlank() } ?: "Vento · уведомления ядра"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    manager.createNotificationChannel(
+                        NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_HIGH)
+                    )
+                }
+
+                val contentIntent = notification.openURL
+                    .takeIf { it.isNotBlank() }
+                    ?.let { rawUrl ->
+                        runCatching {
+                            val uri = Uri.parse(rawUrl)
+                            val scheme = uri.scheme?.lowercase()
+                            require(scheme == "https" || scheme == "http") { "Unsupported notification URL scheme" }
+                            PendingIntent.getActivity(
+                                vpnService,
+                                notification.typeID,
+                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                            )
+                        }.onFailure { Log.w(TAG, "Invalid libbox notification link", it) }.getOrNull()
+                    }
+
+                val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.app.Notification.Builder(vpnService, channelId)
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.app.Notification.Builder(vpnService)
+                }
+                builder
+                    .setSmallIcon(android.R.drawable.ic_lock_lock)
+                    .setContentTitle(notification.title.orEmpty())
+                    .setContentText(notification.body.orEmpty())
+                    .setAutoCancel(true)
+                    .setPriority(android.app.Notification.PRIORITY_HIGH)
+                notification.subtitle.orEmpty().takeIf { it.isNotBlank() }?.let(builder::setSubText)
+                contentIntent?.let(builder::setContentIntent)
+                manager.notify(notification.typeID, builder.build())
+                Log.d(TAG, "Displayed libbox notification id=${notification.typeID}")
+            }.onFailure {
+                // Android 13+ may deny POST_NOTIFICATIONS. Never let a UI permission
+                // failure unwind through the libbox/JNI callback.
+                Log.w(TAG, "Cannot display libbox notification", it)
+            }
+        }
         override fun createBridge(options: io.nekohasekai.libbox.BridgeOptions): io.nekohasekai.libbox.BridgeSession = throw UnsupportedOperationException("platform bridge not used on Android")
     }
 
