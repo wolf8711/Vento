@@ -209,17 +209,19 @@ object VlessSingBoxConfig {
             .put("type", "local")
             .put("tag", "bootstrap-dns")
 
-        // Use DNS-over-TCP, not UDP. The previous UDP resolver was detoured
-        // through VLESS; WS/TLS carriers commonly cannot carry arbitrary UDP
-        // and the device log showed HTTP 503 for outbound UDP :53. TCP DNS
-        // remains a normal stream and is carried by the configured VLESS
-        // transport. The resolver is an IP literal, so no bootstrap lookup
-        // is needed for this DNS server.
+        // Use DNS-over-HTTPS, not UDP. The device log showed HTTP 503 for
+        // UDP :53 sent as a VLESS packet connection. DoH is ordinary TCP/TLS
+        // traffic over the selected VLESS transport and uses Cloudflare's
+        // certificate name while dialing the resolver's stable IP address.
         val dnsServer = JSONObject()
-            .put("type", "tcp")
+            .put("type", "https")
             .put("tag", "remote-dns")
             .put("server", DNS_RESOLVER)
-            .put("server_port", 53)
+            .put("server_port", 443)
+            .put("path", "/dns-query")
+            .put("tls", JSONObject()
+                .put("enabled", true)
+                .put("server_name", "cloudflare-dns.com"))
             .put("detour", "proxy")
 
         val tun = JSONObject()
