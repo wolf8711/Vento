@@ -45,7 +45,10 @@ class VlessProfileStore(context: Context) {
         }
         persist(remaining)
         val selected = preferences.getString(KEY_SELECTED, null)
-        if (selected != null && try { key(VlessUriParser.parse(selected)) == key(profile) } catch (_: Exception) { false }) {
+        val selectedMatches = selected?.let { raw ->
+            runCatching { key(VlessUriParser.parse(raw)) == key(profile) }.getOrDefault(false)
+        } ?: false
+        if (selectedMatches) {
             preferences.edit().putString(KEY_SELECTED, remaining.firstOrNull()).commit()
         }
     }
