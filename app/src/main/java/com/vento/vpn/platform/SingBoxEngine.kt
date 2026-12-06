@@ -28,10 +28,10 @@ internal class SingBoxEngine(
     private var started = false
 
     @Synchronized
-    fun start(profile: VlessProfile) {
+    fun start(profile: VlessProfile, fullRoute: Boolean = false) {
         check(!started) { "sing-box уже запущен" }
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = VlessSingBoxConfig.create(profile)
+        val config = VlessSingBoxConfig.create(profile, fullRoute)
         setupLibbox()
 
         val platformClass = Class.forName("io.nekohasekai.libbox.PlatformInterface")
@@ -64,23 +64,8 @@ internal class SingBoxEngine(
             started = true
             val diagnostics = DiagnosticsStore(vpnService)
             diagnostics.add(
-                "sing-box: ядро запущено; VLESS TCP/${profile.security}, DNS-маршрут ограничен 1.1.1.1"
+                "sing-box: ядро запущено; VLESS TCP/${profile.security}; маршрут=${if (fullRoute) "весь трафик" else "только DNS"}"
             )
-            diagnostics.add("Проверка VLESS: DNS/TCP/TLS/HTTPS через локальный прокси")
-            val probe = VlessConnectivityCheck.run()
-            diagnostics.add(
-                "Проверка DNS через VLESS: ${if (probe.dnsPassed) "УСПЕХ" else "ОШИБКА"}"
-            )
-            diagnostics.add(
-                "Проверка TCP через Reality: ${if (probe.tcpPassed) "УСПЕХ" else "ОШИБКА"}"
-            )
-            diagnostics.add(
-                "Проверка TLS через VLESS: ${if (probe.tlsPassed) "УСПЕХ" else "ОШИБКА"}"
-            )
-            diagnostics.add(
-                "Проверка HTTPS: HTTP ${probe.httpStatus ?: "нет ответа"}, получено ${probe.responseBytes} байт"
-            )
-            if (probe.error != null) diagnostics.add("Проверка VLESS: этап ${probe.failedStage ?: "неизвестен"}; ${probe.error}")
         } catch (error: Exception) {
             runCatching { invoke(server, "closeService") }
             runCatching { invoke(server, "close") }
