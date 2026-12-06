@@ -348,41 +348,57 @@ class MainActivity : ComponentActivity() {
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("ПРОСТРАНСТВО VENTO", color = MaterialTheme.colorScheme.secondary,
-                style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-            Text("Ещё", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
-            Text("Управление подключением и приложением", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("VENTO CONTROL CENTER", color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
+                Text("Настройки", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+                Text("Управляйте серверами, проверками и маршрутизацией",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), modifier = Modifier.size(52.dp)) {
+                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(27.dp))
+                }
+            }
         }
-        Text("УПРАВЛЕНИЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.labelMedium)
-        MenuActionCard("Серверы", "Список, выбор и сортировка профилей", Icons.Default.Dns, onServers)
-        MenuActionCard("Проверка пинга", "Задержка и проверка соединения", Icons.Default.Speed, onPing)
-        MenuActionCard("Подписки и импорт", "Добавление и обновление профилей", Icons.Default.Link, onSubscriptions)
-        MenuActionCard("Диагностика", "Журнал событий VPN и импорта", Icons.Default.BugReport, onDiagnostics)
-
-        Text("МАРШРУТИЗАЦИЯ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
-        MenuActionCard("Приложения и белый список", "Выбери, какие приложения используют VPN", Icons.Default.Route, onAppRouting)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp))
+        Card(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("ПОДКЛЮЧЕНИЕ", color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text("Всё управление в одном месте", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
+                Text("Выбирайте сервер, обновляйте подписки и проверяйте качество соединения.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Text("СЕРВЕРЫ И ДИАГНОСТИКА", color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold)
+        MenuActionCard("Список серверов", "Выбор, поиск и сортировка профилей", Icons.Default.Dns, onServers)
+        MenuActionCard("Проверка задержки", "Проверка доступности и качества соединения", Icons.Default.Speed, onPing)
+        MenuActionCard("Подписки и импорт", "Добавление ссылок и управление профилями", Icons.Default.Link, onSubscriptions)
+        MenuActionCard("Журнал диагностики", "События VPN, подключения и импорта", Icons.Default.BugReport, onDiagnostics)
+        Text("МАРШРУТИЗАЦИЯ", color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold)
+        MenuActionCard("Маршрутизация приложений", "Белый список и исключения из VPN", Icons.Default.Route, onAppRouting)
+        Card(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Icon(Icons.Default.BuildCircle, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(25.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Расширенные параметры", fontWeight = FontWeight.SemiBold)
-                    Text("MUX, Noise и выбор ядра появятся после подтверждения поддержки в VPN-движке.",
+                    Text("Расширенные параметры ядра", fontWeight = FontWeight.SemiBold)
+                    Text("MUX, Noise и выбор движка станут доступны после интеграции и проверки поддержки.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text("Скоро", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text("Не готово", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall)
             }
         }
