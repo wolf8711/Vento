@@ -209,8 +209,14 @@ object VlessSingBoxConfig {
             .put("type", "local")
             .put("tag", "bootstrap-dns")
 
+        // Use DNS-over-TCP, not UDP. The previous UDP resolver was detoured
+        // through VLESS; WS/TLS carriers commonly cannot carry arbitrary UDP
+        // and the device log showed HTTP 503 for outbound UDP :53. TCP DNS
+        // remains a normal stream and is carried by the configured VLESS
+        // transport. The resolver is an IP literal, so no bootstrap lookup
+        // is needed for this DNS server.
         val dnsServer = JSONObject()
-            .put("type", "udp")
+            .put("type", "tcp")
             .put("tag", "remote-dns")
             .put("server", DNS_RESOLVER)
             .put("server_port", 53)
