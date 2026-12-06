@@ -214,7 +214,7 @@ internal class SingBoxEngine(
     private fun buildNetworkInterfaces(): NetworkInterfaceIterator = runCatching {
         val connectivity = vpnService.getSystemService(android.net.ConnectivityManager::class.java)
         val systemInterfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-        val entries = connectivity.allNetworks.mapNotNull { network ->
+        val entries = AndroidDefaultNetworkMonitor.physicalNetworkSnapshot().mapNotNull { network ->
             val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
             val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
             // Do not feed our own TUN back as an upstream interface.
