@@ -24,6 +24,15 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun normalizesRawTransportToDefaultTcp() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=raw&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        )
+        assertEquals("tcp", profile.network)
+        assertEquals("reality", profile.security)
+    }
+
+    @Test
     fun parsesRealityWebSocketLink() {
         val profile = VlessUriParser.parse(
             "vless://$uuid@example.com:8443?type=ws&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&path=%2Fedge&host=cdn.example.com#Reality"
