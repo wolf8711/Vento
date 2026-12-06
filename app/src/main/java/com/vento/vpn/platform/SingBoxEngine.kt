@@ -15,6 +15,7 @@ import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
@@ -145,6 +146,7 @@ internal class SingBoxEngine(
         override fun closeNeighborMonitor(listener: io.nekohasekai.libbox.NeighborUpdateListener) {}
         override fun usePlatformBridge(): Boolean = false
         override fun cancelNotification(identifier: String, typeID: Int) {}
+        override fun sendNotification(notification: Notification) { Log.d(TAG, "libbox notification received") }
         override fun createBridge(options: io.nekohasekai.libbox.BridgeOptions): io.nekohasekai.libbox.BridgeSession = throw UnsupportedOperationException("platform bridge not used on Android")
     }
 
