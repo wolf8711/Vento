@@ -13,6 +13,8 @@ import org.json.JSONObject
  * exercises the VLESS outbound and Reality/TLS handshake without redirecting
  * the phone's complete default route before device verification.
  */
+enum class VlessWsHostMode { PROFILE, OMIT, SNI_FALLBACK }
+
 object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
 
@@ -111,7 +113,8 @@ object VlessSingBoxConfig {
     fun create(
         profile: VlessProfile,
         fullRoute: Boolean = false,
-        appRouting: AppRoutingSettings = AppRoutingSettings()
+        appRouting: AppRoutingSettings = AppRoutingSettings(),
+        wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE
     ): String {
         require(profile.network in setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")) {
             "Транспорт VLESS ${profile.network} пока не поддерживается."
@@ -154,7 +157,12 @@ object VlessSingBoxConfig {
             "ws" -> {
                 val transport = JSONObject().put("type", "ws")
                 profile.path?.let { transport.put("path", it) }
-                profile.hostHeader?.let { host -> transport.put("headers", JSONObject().put("Host", host)) }
+                val wsHost = when (wsHostMode) {
+                    VlessWsHostMode.PROFILE -> profile.hostHeader
+                    VlessWsHostMode.OMIT -> null
+                    VlessWsHostMode.SNI_FALLBACK -> profile.serverName?.takeIf { it.isNotBlank() } ?: profile.server
+                }
+                wsHost?.let { host -> transport.put("headers", JSONObject().put("Host", host)) }
                 outbound.put("transport", transport)
             }
             "grpc" -> {
