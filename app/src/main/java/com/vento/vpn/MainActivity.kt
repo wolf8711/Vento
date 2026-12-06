@@ -273,7 +273,8 @@ private fun startService(context: Context, action: String) {
         mutableStateMapOf<String, String>().apply {
             profiles.forEach { profile ->
                 val savedKey = profile.id + "@" + profile.server + ":" + profile.port
-                prefs.getString("result_$savedKey", null)?.let { put(savedKey, it) }
+                prefs.getString("result_${savedKey}_TCP", null)?.let { put("${savedKey}|TCP", it) }
+                prefs.getString("result_${savedKey}_VLESS", null)?.let { put("${savedKey}|VLESS / Reality", it) }
             }
         }
     }
@@ -284,7 +285,7 @@ private fun startService(context: Context, action: String) {
 
     fun runPing(profile: VlessProfile) {
         val id = key(profile)
-        results[id] = "Проверка…"
+        results["$id|$mode"] = "Проверка…"
         val mode = pingMode
         executor.execute {
             val started = System.nanoTime()
@@ -326,8 +327,9 @@ private fun startService(context: Context, action: String) {
                 }
             }
             (context as? Activity)?.runOnUiThread {
-                results[id] = outcome
-                prefs.edit().putString("result_$id", outcome).apply()
+                results["$id|$mode"] = outcome
+                val savedMode = if (mode == "VLESS / Reality") "VLESS" else "TCP"
+                prefs.edit().putString("result_${id}_$savedMode", outcome).apply()
                 diagnostics.add("Пинг $mode ${profile.server}:${profile.port}: $outcome")
                 testingSelected = false
             }
@@ -356,9 +358,10 @@ private fun startService(context: Context, action: String) {
             "ORIGINAL" -> list
             else -> list.sortedWith(compareBy<VlessProfile> {
                 val value = results[key(it)]
-                if (value == null || value == "Проверка…" || value == "Недоступен" ||
-                    value == "Тайм-аут" || value.startsWith("Ошибка")) Int.MAX_VALUE
-                else value.substringBefore(" ").toIntOrNull() ?: Int.MAX_VALUE
+                val tcpValue = results["${key(it)}|TCP"]
+                if (tcpValue == null || tcpValue == "Проверка…" || tcpValue == "Недоступен" ||
+                    tcpValue == "Тайм-аут" || tcpValue.startsWith("Ошибка")) Int.MAX_VALUE
+                else tcpValue.substringBefore(" ").toIntOrNull() ?: Int.MAX_VALUE
             }.thenBy { it.name })
         }
     }
@@ -487,8 +490,13 @@ private fun startService(context: Context, action: String) {
                                     Text("${profile.server}:${profile.port}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                     Text("${profile.network.uppercase()} / ${profile.security.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(results[id] ?: "—", fontWeight = FontWeight.Bold,
-                                    color = if (results[id]?.contains("мс") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                                    Text("TCP: ${results["$id|TCP"] ?: "—"}", style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold)
+                                    Text("VLESS: ${results["$id|VLESS / Reality"] ?: "—"}", style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (results["$id|VLESS / Reality"]?.startsWith("VLESS OK") == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                }
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 if (listTab == 1) {
