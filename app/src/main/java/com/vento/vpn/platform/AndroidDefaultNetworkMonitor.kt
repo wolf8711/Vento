@@ -3,21 +3,25 @@ package com.vento.vpn.platform
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
-import io.nekohasekai.libbox.InterfaceUpdateListener
-import android.os.Build
 import android.util.Log
+import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * Bridges Android's default physical-network changes to libbox.
- * Callbacks are deliberately no-throw because they cross the Go/JNI boundary.
+ * Tracks physical (non-VPN) Android networks for libbox and the local DNS
+ * transport. A VPN network is never accepted as an upstream to avoid DNS loops.
  */
 internal object AndroidDefaultNetworkMonitor {
     private const val TAG = "VentoNetwork"
     private var manager: ConnectivityManager? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var listener: InterfaceUpdateListener? = null
+    @Volatile var defaultNetwork: Network? = null
+        private set
+    private val physicalNetworks = CopyOnWriteArraySet<Network>()
 
     @Synchronized
     fun start(service: VpnService, updateListener: InterfaceUpdateListener?) {
@@ -27,32 +31,46 @@ internal object AndroidDefaultNetworkMonitor {
         val cm = service.getSystemService(ConnectivityManager::class.java)
         manager = cm
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = publish(cm, network)
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
-                publish(cm, network)
+            override fun onAvailable(network: Network) {
+                if (isPhysicalInternet(cm, network)) {
+                    physicalNetworks.add(network)
+                    chooseAndPublish(cm, network)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    physicalNetworks.remove(network)
+                    chooseAndPublish(cm)
+                } else {
+                    physicalNetworks.add(network)
+                    chooseAndPublish(cm, network)
+                }
+            }
+
             override fun onLost(network: Network) {
-                val current = runCatching { cm.activeNetwork }.getOrNull()
-                if (current == null || current == network) publishUnavailable()
-                else publish(cm, current)
+                physicalNetworks.remove(network)
+                chooseAndPublish(cm)
             }
         }
         callback = networkCallback
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                cm.registerDefaultNetworkCallback(networkCallback)
-            } else {
-                @Suppress("DEPRECATION")
-                cm.registerNetworkCallback(
-                    android.net.NetworkRequest.Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                        .build(),
-                    networkCallback
-                )
+            // NOT_VPN is essential: registerDefaultNetworkCallback may report
+            // this app's own VPN as the default network after TUN is established.
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(request, networkCallback)
+            cm.allNetworks.forEach { network ->
+                if (isPhysicalInternet(cm, network)) physicalNetworks.add(network)
             }
-            cm.activeNetwork?.let { publish(cm, it) } ?: publishUnavailable()
+            chooseAndPublish(cm)
         } catch (error: Exception) {
-            Log.w(TAG, "Cannot register default network callback", error)
+            Log.w(TAG, "Cannot register physical network callback", error)
+            physicalNetworks.clear()
+            defaultNetwork = null
             publishUnavailable()
         }
     }
@@ -64,12 +82,35 @@ internal object AndroidDefaultNetworkMonitor {
         callback = null
         manager = null
         listener = null
+        defaultNetwork = null
+        physicalNetworks.clear()
+    }
+
+    private fun isPhysicalInternet(cm: ConnectivityManager, network: Network): Boolean =
+        runCatching {
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+
+    private fun chooseAndPublish(cm: ConnectivityManager, preferred: Network? = null) {
+        val chosen = when {
+            preferred != null && physicalNetworks.contains(preferred) -> preferred
+            else -> {
+                val active = runCatching { cm.activeNetwork }.getOrNull()
+                active?.takeIf { physicalNetworks.contains(it) }
+                    ?: physicalNetworks.firstOrNull()
+            }
+        }
+        defaultNetwork = chosen
+        if (chosen == null) return publishUnavailable()
+        publish(cm, chosen)
     }
 
     private fun publish(cm: ConnectivityManager, network: Network) {
         try {
             val caps = cm.getNetworkCapabilities(network) ?: return publishUnavailable()
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return publishUnavailable()
             val props = cm.getLinkProperties(network) ?: return publishUnavailable()
             val name = props.interfaceName ?: return publishUnavailable()
             val ni = NetworkInterface.getByName(name) ?: return publishUnavailable()
