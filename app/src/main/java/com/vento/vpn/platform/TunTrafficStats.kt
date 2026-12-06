@@ -3,34 +3,66 @@ package com.vento.vpn.platform
 import java.io.File
 
 /**
- * Reads byte counters from Android's VPN TUN network interface.
- * Returns null when no tun* interface is currently exposed by the kernel.
+ * Reads byte counters from Android VPN TUN interfaces.
+ * /proc/net/dev is preferred; sysfs is used as a fallback on Android builds
+ * where the proc view is restricted or incomplete.
  */
 object TunTrafficStats {
-    data class Counters(val receivedBytes: Long, val transmittedBytes: Long)
+    data class Counters(
+        val interfaceName: String,
+        val receivedBytes: Long,
+        val transmittedBytes: Long
+    )
 
     fun read(): Counters? {
-        return try {
-            val lines = File("/proc/net/dev").readLines()
-            var received = 0L
-            var transmitted = 0L
-            var found = false
-            for (line in lines.drop(2)) {
-                val separator = line.indexOf(':')
-                if (separator <= 0) continue
-                val name = line.substring(0, separator).trim()
-                if (!name.startsWith("tun") && !name.startsWith("vento")) continue
-                val fields = line.substring(separator + 1).trim().split(Regex("\\s+"))
-                if (fields.size < 16) continue
-                received += fields[0].toLongOrNull() ?: continue
-                transmitted += fields[8].toLongOrNull() ?: continue
-                found = true
-            }
-            if (found) Counters(received, transmitted) else null
-        } catch (_: Exception) {
-            null
-        }
+        readProcNetDev()?.let { return it }
+        return readSysfs()
     }
+
+    private fun readProcNetDev(): Counters? = runCatching {
+        val totals = linkedMapOf<String, LongArray>()
+        File("/proc/net/dev").useLines { lines ->
+            lines.drop(2).forEach { line ->
+                val separator = line.indexOf(':')
+                if (separator <= 0) return@forEach
+                val name = line.substring(0, separator).trim()
+                if (!isTunInterface(name)) return@forEach
+                val fields = line.substring(separator + 1).trim().split(Regex("\\s+"))
+                if (fields.size < 16) return@forEach
+                val rx = fields[0].toLongOrNull() ?: return@forEach
+                val tx = fields[8].toLongOrNull() ?: return@forEach
+                totals[name] = longArrayOf(rx, tx)
+            }
+        }
+        totals.takeIf { it.isNotEmpty() }?.let { values ->
+            Counters(
+                interfaceName = values.keys.sorted().joinToString(","),
+                receivedBytes = values.values.sumOf { it[0] },
+                transmittedBytes = values.values.sumOf { it[1] }
+            )
+        }
+    }.getOrNull()
+
+    private fun readSysfs(): Counters? = runCatching {
+        val interfaces = File("/sys/class/net").listFiles()
+            ?.filter { isTunInterface(it.name) }
+            .orEmpty()
+        val counters = interfaces.mapNotNull { iface ->
+            val rx = File(iface, "statistics/rx_bytes").readText().trim().toLongOrNull()
+                ?: return@mapNotNull null
+            val tx = File(iface, "statistics/tx_bytes").readText().trim().toLongOrNull()
+                ?: return@mapNotNull null
+            iface.name to longArrayOf(rx, tx)
+        }
+        if (counters.isEmpty()) null else Counters(
+            interfaceName = counters.map { it.first }.sorted().joinToString(","),
+            receivedBytes = counters.sumOf { it.second[0] },
+            transmittedBytes = counters.sumOf { it.second[1] }
+        )
+    }.getOrNull()
+
+    private fun isTunInterface(name: String): Boolean =
+        name.startsWith("tun") || name.startsWith("vento")
 
     fun formatRate(bytesPerSecond: Long): String {
         val value = bytesPerSecond.coerceAtLeast(0)
