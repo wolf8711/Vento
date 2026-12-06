@@ -122,7 +122,7 @@ internal class SingBoxEngine(
         override fun localDNSTransport(): LocalDNSTransport? = VentoLocalDnsTransport
         override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
         override fun autoDetectInterfaceControl(fd: Int) { /* libbox handles socket protection for Android TUN */ }
-        override fun openTun(options: TunOptions): Int = openTun(options as Any)
+        override fun openTun(options: TunOptions): Int = openTunTyped(options)
         override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): ConnectionOwner {
             val uid = runCatching { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) vpnService.getSystemService(android.net.ConnectivityManager::class.java).getConnectionOwnerUid(ipProtocol, java.net.InetSocketAddress(sourceAddress, sourcePort), java.net.InetSocketAddress(destinationAddress, destinationPort)) else Libbox.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort).userId }.getOrElse { Log.w(TAG, "findConnectionOwner failed; owner unknown", it); android.os.Process.INVALID_UID }
             if (uid == android.os.Process.INVALID_UID) return ConnectionOwner().apply { userId = android.os.Process.INVALID_UID }
@@ -247,95 +247,111 @@ internal class SingBoxEngine(
         Log.w(TAG, "Cannot enumerate Android network interfaces; using empty list", it)
         VentoNetworkInterfaceIterator(emptyList())
     }
-    private fun openTun(options: Any): Int {
-        closeTun()
-        val mtu = numberProperty(options, "getMtu", 1500)
+    /**
+     * Typed libbox 1.14 TUN adapter. Keep the PFD alive while the Go service
+     * owns its duplicated descriptor; replace/close it only after establish().
+     */
+    private fun openTunTyped(options: TunOptions): Int {
         val builder = vpnService.Builder()
             .setSession("Vento · sing-box")
-            .setMtu(mtu)
+            .setMtu(options.mtu)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
 
-        addAddressIterator(builder, options, "getInet4Address")
-        addAddressIterator(builder, options, "getInet6Address")
-        addStringIterator(builder, options, "getDnsServerAddress", "dns")
+        val inet4 = options.inet4Address
+        while (inet4.hasNext()) {
+            val address = inet4.next()
+            builder.addAddress(address.address(), address.prefix())
+        }
+        val inet6 = options.inet6Address
+        while (inet6.hasNext()) {
+            val address = inet6.next()
+            builder.addAddress(address.address(), address.prefix())
+        }
 
-        if (booleanProperty(options, "getAutoRoute", false)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                addPrefixIterator(builder, options, "getInet4RouteAddress", false)
-                addPrefixIterator(builder, options, "getInet6RouteAddress", false)
-                addPrefixIterator(builder, options, "getInet4RouteExcludeAddress", true)
-                addPrefixIterator(builder, options, "getInet6RouteExcludeAddress", true)
-            } else {
-                addAddressIterator(builder, options, "getInet4RouteRange", route = true)
-                addAddressIterator(builder, options, "getInet6RouteRange", route = true)
+        if (options.autoRoute) {
+            val dnsServers = options.dnsServerAddress
+            while (dnsServers.hasNext()) {
+                val dns = dnsServers.next()
+                if (dns.isNotBlank()) builder.addDnsServer(dns)
             }
-            addPackageIterator(builder, options, "getIncludePackage", true)
-            addPackageIterator(builder, options, "getExcludePackage", false)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val routes4 = options.inet4RouteAddress
+                var hasRoute4 = false
+                while (routes4.hasNext()) {
+                    val route = routes4.next()
+                    builder.addRoute(android.net.IpPrefix(InetAddress.getByName(route.address()), route.prefix()))
+                    hasRoute4 = true
+                }
+                if (!hasRoute4 && options.inet4Address.hasNext()) builder.addRoute("0.0.0.0", 0)
+
+                val routes6 = options.inet6RouteAddress
+                var hasRoute6 = false
+                while (routes6.hasNext()) {
+                    val route = routes6.next()
+                    builder.addRoute(android.net.IpPrefix(InetAddress.getByName(route.address()), route.prefix()))
+                    hasRoute6 = true
+                }
+                if (!hasRoute6 && options.inet6Address.hasNext()) builder.addRoute("::", 0)
+
+                val excluded4 = options.inet4RouteExcludeAddress
+                while (excluded4.hasNext()) {
+                    val route = excluded4.next()
+                    builder.excludeRoute(android.net.IpPrefix(InetAddress.getByName(route.address()), route.prefix()))
+                }
+                val excluded6 = options.inet6RouteExcludeAddress
+                while (excluded6.hasNext()) {
+                    val route = excluded6.next()
+                    builder.excludeRoute(android.net.IpPrefix(InetAddress.getByName(route.address()), route.prefix()))
+                }
+            } else {
+                val routes4 = options.inet4RouteRange
+                while (routes4.hasNext()) {
+                    val route = routes4.next()
+                    builder.addRoute(route.address(), route.prefix())
+                }
+                val routes6 = options.inet6RouteRange
+                while (routes6.hasNext()) {
+                    val route = routes6.next()
+                    builder.addRoute(route.address(), route.prefix())
+                }
+            }
+
+            val includePackages = options.includePackage
+            while (includePackages.hasNext()) {
+                val packageName = includePackages.next()
+                if (packageName.isNotBlank()) {
+                    try {
+                        builder.addAllowedApplication(packageName)
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Cannot allow VPN package $packageName", error)
+                    }
+                }
+            }
+            val excludePackages = options.excludePackage
+            while (excludePackages.hasNext()) {
+                val packageName = excludePackages.next()
+                if (packageName.isNotBlank()) {
+                    try {
+                        builder.addDisallowedApplication(packageName)
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Cannot exclude VPN package $packageName", error)
+                    }
+                }
+            }
         }
 
         val descriptor = builder.establish()
             ?: throw IllegalStateException("Android не создал TUN для sing-box")
+        val previous = tunDescriptor
         tunDescriptor = descriptor
-        DiagnosticsStore(vpnService).add("sing-box: Android TUN создан")
+        if (previous !== descriptor) {
+            runCatching { previous?.close() }
+                .onFailure { Log.w(TAG, "Previous TUN descriptor close failed", it) }
+        }
+        DiagnosticsStore(vpnService).add("sing-box: Android TUN создан fd=${descriptor.fd}")
         return descriptor.fd
-    }
-
-    private fun addAddressIterator(builder: VpnService.Builder, options: Any, getter: String, route: Boolean = false) {
-        val iterator = property(options, getter) ?: return
-        while (hasNext(iterator)) {
-            val item = next(iterator) ?: continue
-            val address = member(item, "address", "getAddress")?.toString() ?: continue
-            val prefix = (member(item, "prefix", "getPrefix") as? Number)?.toInt() ?: continue
-            if (route) builder.addRoute(address, prefix) else builder.addAddress(address, prefix)
-        }
-    }
-
-    private fun addPrefixIterator(builder: VpnService.Builder, options: Any, getter: String, exclude: Boolean) {
-        val iterator = property(options, getter) ?: return
-        while (hasNext(iterator)) {
-            val item = next(iterator) ?: continue
-            val address = member(item, "address", "getAddress")?.toString() ?: continue
-            val prefix = (member(item, "prefix", "getPrefix") as? Number)?.toInt() ?: continue
-            if (exclude) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) builder.excludeRoute(android.net.IpPrefix(InetAddress.getByName(address), prefix))
-            } else {
-                builder.addRoute(address, prefix)
-            }
-        }
-    }
-
-    private fun addStringIterator(builder: VpnService.Builder, options: Any, getter: String, kind: String) {
-        val iterator = property(options, getter) ?: return
-        while (hasNext(iterator)) {
-            val value = next(iterator)?.toString()?.takeIf { it.isNotBlank() } ?: continue
-            if (kind == "dns") builder.addDnsServer(value)
-        }
-    }
-
-    private fun addPackageIterator(builder: VpnService.Builder, options: Any, getter: String, allowed: Boolean) {
-        val iterator = property(options, getter) ?: return
-        while (hasNext(iterator)) {
-            val packageName = next(iterator)?.toString()?.takeIf { it.isNotBlank() } ?: continue
-            try {
-                if (allowed) builder.addAllowedApplication(packageName) else builder.addDisallowedApplication(packageName)
-            } catch (error: Exception) {
-                Log.w(TAG, "Cannot apply per-app VPN rule for $packageName", error)
-            }
-        }
-    }
-
-    private fun emptyIterator(returnType: Class<*>): Any =
-        VentoNetworkInterfaceIterator(emptyList())
-
-    private fun closeTun() {
-        try {
-            tunDescriptor?.close()
-        } catch (error: Exception) {
-            Log.w(TAG, "TUN close failed", error)
-        } finally {
-            tunDescriptor = null
-        }
     }
 
     private fun invoke(target: Any, name: String, vararg args: Any?): Any? {
