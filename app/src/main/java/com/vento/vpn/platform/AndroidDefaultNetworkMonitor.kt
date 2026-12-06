@@ -3,6 +3,7 @@ package com.vento.vpn.platform
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.LinkProperties
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
@@ -27,6 +28,86 @@ internal object AndroidDefaultNetworkMonitor {
     @Volatile private var listener: InterfaceUpdateListener? = null
     @Volatile var defaultNetwork: Network? = null
         private set
+    @Volatile private var publishedInterfaceName: String? = null
+    @Volatile private var publishedInterfaceIndex: Int = 0
+
+    data class PhysicalInterface(
+        val network: Network,
+        val name: String,
+        val index: Int,
+        val dnsServers: List<String>,
+        val addresses: List<String>,
+        val mtu: Int,
+        val metered: Boolean
+    ) {
+        fun diagnostic(): String =
+            "$name#$index, DNS=${dnsServers.joinToString(",").ifBlank { "нет" }}, MTU=$mtu, IP=${addresses.joinToString(",")}"
+    }
+
+    /**
+     * Synchronous preflight performed before CommandServer starts. Only a
+     * physical INTERNET network with LinkProperties and a live kernel index
+     * qualifies; the app VPN/TUN is explicitly excluded.
+     */
+    fun awaitPhysicalInterface(service: VpnService, timeoutMillis: Long = 12_000L): PhysicalInterface? {
+        val cm = service.getSystemService(ConnectivityManager::class.java)
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
+        do {
+            val all = runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
+            val active = runCatching { cm.activeNetwork }.getOrNull()
+            val candidates = buildList {
+                active?.let { add(it) }
+                all.filterNot { it == active }.forEach(::add)
+            }
+            candidates.firstNotNullOfOrNull { resolvePhysicalInterface(cm, it) }?.let { found ->
+                Log.i(TAG, "Preflight physical interface ready: ${found.diagnostic()}")
+                return found
+            }
+            try { Thread.sleep(250L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+        } while (android.os.SystemClock.elapsedRealtime() < deadline)
+        Log.e(TAG, "Preflight failed: no usable physical Wi-Fi/mobile interface")
+        return null
+    }
+
+    fun awaitPublishedInterface(timeoutMillis: Long = 8_000L): Boolean {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
+        synchronized(networkChanged) {
+            while (publishedInterfaceName.isNullOrBlank() || publishedInterfaceIndex <= 0) {
+                val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                if (remaining <= 0L) return false
+                try { networkChanged.wait(remaining) } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private fun resolvePhysicalInterface(cm: ConnectivityManager, network: Network): PhysicalInterface? =
+        runCatching {
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@runCatching null
+            val props = cm.getLinkProperties(network) ?: return@runCatching null
+            val name = props.interfaceName?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            val index = runCatching { android.system.Os.if_nametoindex(name) }.getOrDefault(0)
+            if (index <= 0) return@runCatching null
+            PhysicalInterface(
+                network = network,
+                name = name,
+                index = index,
+                dnsServers = props.dnsServers.mapNotNull { it.hostAddress },
+                addresses = props.linkAddresses.mapNotNull { address ->
+                    address.address?.hostAddress?.let { "$it/${address.prefixLength}" }
+                },
+                mtu = props.mtu,
+                metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            )
+        }.getOrNull()
     private val physicalNetworks = CopyOnWriteArraySet<Network>()
     private val networkChanged = Object()
 
@@ -78,7 +159,7 @@ internal object AndroidDefaultNetworkMonitor {
                 }
             }
 
-            override fun onLost(network: Network) {
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {\n                if (physicalNetworks.contains(network)) chooseAndPublish(cm, network)\n            }\n\n            override fun onLost(network: Network) {
                 physicalNetworks.remove(network)
                 chooseAndPublish(cm)
             }
@@ -153,7 +234,7 @@ internal object AndroidDefaultNetworkMonitor {
         resetTask = null
         lastInterfaceName = null
         defaultNetwork = null
-        synchronized(networkChanged) { networkChanged.notifyAll() }
+        publishedInterfaceName = null\n        publishedInterfaceIndex = 0\n        synchronized(networkChanged) { networkChanged.notifyAll() }
         physicalNetworks.clear()
     }
 
@@ -168,46 +249,40 @@ internal object AndroidDefaultNetworkMonitor {
         }.getOrDefault(false)
 
     private fun chooseAndPublish(cm: ConnectivityManager, preferred: Network? = null) {
-        val chosen = when {
-            preferred != null && physicalNetworks.contains(preferred) -> preferred
-            else -> {
-                val active = runCatching { cm.activeNetwork }.getOrNull()
-                active?.takeIf { physicalNetworks.contains(it) }
-                    ?: physicalNetworks.firstOrNull()
-            }
+        val active = runCatching { cm.activeNetwork }.getOrNull()
+        val candidates = buildList {
+            preferred?.takeIf { physicalNetworks.contains(it) }?.let(::add)
+            active?.takeIf { physicalNetworks.contains(it) && it !in this }?.let(::add)
+            physicalNetworks.filterNot { it in this }.forEach(::add)
         }
-        defaultNetwork = chosen
+        val published = candidates.firstOrNull { publish(cm, it) }
+        defaultNetwork = published
+        if (published == null) publishUnavailable()
         synchronized(networkChanged) { networkChanged.notifyAll() }
-        if (chosen == null) return publishUnavailable()
-        publish(cm, chosen)
     }
 
-    private fun publish(cm: ConnectivityManager, network: Network) {
+    private fun publish(cm: ConnectivityManager, network: Network): Boolean {
         try {
-            val caps = cm.getNetworkCapabilities(network) ?: return publishUnavailable()
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return publishUnavailable()
-            val props = cm.getLinkProperties(network) ?: return publishUnavailable()
-            val name = props.interfaceName ?: return publishUnavailable()
-            val interfaceIndex = NetworkInterface.getByName(name)?.index
-                ?: runCatching { android.system.Os.if_nametoindex(name) }.getOrDefault(0)
-            if (interfaceIndex <= 0) {
-                Log.w(TAG, "Physical network $network has interface $name but no kernel index yet")
-                return publishUnavailable()
-            }
-            val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            val previous = lastInterfaceName
-            if (!previous.isNullOrBlank() && previous != name) {
+            val resolved = resolvePhysicalInterface(cm, network) ?: return false
+            val previousName = lastInterfaceName
+            if (!previousName.isNullOrBlank() && previousName != resolved.name) {
                 resetTask?.cancel(false)
                 resetTask = resetScheduler.schedule({
                     runCatching { onNetworkSwitch?.invoke() }
                         .onFailure { Log.w(TAG, "libbox resetNetwork callback failed", it) }
                 }, 1500, TimeUnit.MILLISECONDS)
+                Log.i(TAG, "Physical network handover: $previousName -> ${resolved.name}")
             }
-            lastInterfaceName = name
-            notifyListener(name, interfaceIndex, metered, false)
+            lastInterfaceName = resolved.name
+            if (!notifyListener(resolved.name, resolved.index, resolved.metered, false)) return false
+            publishedInterfaceName = resolved.name
+            publishedInterfaceIndex = resolved.index
+            Log.i(TAG, "Published physical interface: ${resolved.diagnostic()}")
+            synchronized(networkChanged) { networkChanged.notifyAll() }
+            return true
         } catch (error: Exception) {
             Log.w(TAG, "Unable to publish default interface", error)
-            publishUnavailable()
+            return false
         }
     }
 
