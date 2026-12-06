@@ -14,6 +14,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
+import com.vento.vpn.core.protocol.vless.VlessWsHostMode
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
@@ -54,11 +55,12 @@ internal class SingBoxEngine(
     fun start(
         profile: VlessProfile,
         fullRoute: Boolean = false,
-        appRouting: AppRoutingSettings = AppRoutingSettings()
+        appRouting: AppRoutingSettings = AppRoutingSettings(),
+        wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE
     ) {
         check(!started) { "sing-box уже запущен" }
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting)
+        val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode)
         if (profile.network == "xhttp") {
             DiagnosticsStore(vpnService).add(describeXhttpConfig(config))
         }
