@@ -354,6 +354,13 @@ internal class SingBoxEngine(
         return descriptor.fd
     }
 
+    private fun closeTun() {
+        val descriptor = tunDescriptor
+        tunDescriptor = null
+        runCatching { descriptor?.close() }
+            .onFailure { Log.w(TAG, "TUN descriptor close failed", it) }
+    }
+
     private fun invoke(target: Any, name: String, vararg args: Any?): Any? {
         val method = target.javaClass.methods.firstOrNull {
             it.name == name && it.parameterTypes.size == args.size &&
