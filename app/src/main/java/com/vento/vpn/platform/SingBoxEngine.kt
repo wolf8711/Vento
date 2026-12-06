@@ -149,7 +149,18 @@ internal class SingBoxEngine(
     private inner class VentoPlatformInterface : PlatformInterface {
         override fun localDNSTransport(): LocalDNSTransport? = VentoLocalDnsTransport
         override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
-        override fun autoDetectInterfaceControl(fd: Int) { /* libbox handles socket protection for Android TUN */ }
+        override fun autoDetectInterfaceControl(fd: Int) {
+            // Exclude libbox upstream sockets from this VPN, otherwise outbound
+            // connections can loop back into the TUN instead of using the
+            // physical network.
+            val protected = runCatching { vpnService.protect(fd) }.getOrDefault(false)
+            if (!protected) {
+                Log.w(TAG, "Unable to protect libbox upstream socket fd=$fd")
+                runCatching {
+                    DiagnosticsStore(vpnService).add("Сеть: не удалось защитить upstream-сокет от VPN (fd=$fd)")
+                }
+            }
+        }
         override fun openTun(options: TunOptions): Int = openTunTyped(options)
         override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): ConnectionOwner {
             val uid = runCatching { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) vpnService.getSystemService(android.net.ConnectivityManager::class.java).getConnectionOwnerUid(ipProtocol, java.net.InetSocketAddress(sourceAddress, sourcePort), java.net.InetSocketAddress(destinationAddress, destinationPort)) else Libbox.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort).userId }.getOrElse { Log.w(TAG, "findConnectionOwner failed; owner unknown", it); android.os.Process.INVALID_UID }
