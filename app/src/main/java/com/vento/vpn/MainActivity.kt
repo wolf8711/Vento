@@ -36,6 +36,8 @@ import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.VlessConnectivityCheck
+import com.vento.vpn.platform.TunTrafficStats
+import kotlinx.coroutines.delay
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -222,6 +224,28 @@ class MainActivity : ComponentActivity() {
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(vpnStatus, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var trafficText by remember { mutableStateOf("Ожидание статистики TUN") }
+        LaunchedEffect(vpnState) {
+            if (vpnState != VentoVpnService.STATUS_CONNECTED) {
+                trafficText = "Статистика появится после подключения"
+            } else {
+                var previous = TunTrafficStats.read()
+                while (true) {
+                    delay(1000)
+                    val current = TunTrafficStats.read()
+                    if (previous != null && current != null) {
+                        val down = (current.receivedBytes - previous.receivedBytes).coerceAtLeast(0)
+                        val up = (current.transmittedBytes - previous.transmittedBytes).coerceAtLeast(0)
+                        trafficText = "↓ " + TunTrafficStats.formatRate(down) + "    ↑ " + TunTrafficStats.formatRate(up)
+                    } else if (current == null) {
+                        trafficText = "Счётчики TUN пока недоступны"
+                    }
+                    previous = current
+                }
+            }
+        }
+        Text(trafficText, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
