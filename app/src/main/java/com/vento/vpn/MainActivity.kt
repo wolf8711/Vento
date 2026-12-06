@@ -268,7 +268,7 @@ private fun startService(context: Context, action: String) {
     var sortMode by rememberSaveable { mutableStateOf(prefs.getString("sort", "LATENCY") ?: "LATENCY") }
     var autoRefresh by rememberSaveable { mutableStateOf(prefs.getBoolean("auto_refresh", false)) }
     var intervalMinutes by rememberSaveable { mutableIntStateOf(prefs.getInt("interval_minutes", 15)) }
-    var testingAll by remember { mutableStateOf(false) }
+    var testingSelected by remember { mutableStateOf(false) }
     val results = remember {
         mutableStateMapOf<String, String>().apply {
             profiles.forEach { profile ->
@@ -277,7 +277,7 @@ private fun startService(context: Context, action: String) {
             }
         }
     }
-    val executor = remember { Executors.newFixedThreadPool(10) }
+    val executor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(executor) { onDispose { executor.shutdownNow() } }
 
     fun key(profile: VlessProfile) = profile.id + "@" + profile.server + ":" + profile.port
@@ -302,28 +302,22 @@ private fun startService(context: Context, action: String) {
                         if (!address.isReachable(2500)) error("ICMP недоступен")
                         "${(System.nanoTime() - started) / 1_000_000} мс"
                     }
-                    "via Proxy GET", "via Proxy HEAD" -> {
-                        if (!VlessConnectivityCheck.isProxyReady()) {
-                            "Прокси не запущен"
-                        } else {
-                            val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", 20808))
-                            val connection = java.net.URL("https://www.gstatic.com/generate_204").openConnection(proxy) as java.net.HttpURLConnection
-                            try {
-                                connection.connectTimeout = 7000
-                                connection.readTimeout = 7000
-                                connection.requestMethod = if (mode.endsWith("HEAD")) "HEAD" else "GET"
-                                connection.instanceFollowRedirects = false
-                                val code = connection.responseCode
-                                if (code !in 200..399) error("HTTP $code")
-                                "${(System.nanoTime() - started) / 1_000_000} мс · HTTP $code"
-                            } finally { connection.disconnect() }
+                    "VLESS / Reality" -> {
+                        val active = store.selected()
+                        if (active == null || key(active) != id) "Сначала выберите этот сервер"
+                        else if (!VlessConnectivityCheck.isProxyReady()) "VPN не запущен"
+                        else {
+                            val check = VlessConnectivityCheck.run()
+                            if (check.dnsPassed && check.tcpPassed && check.tlsPassed && check.httpStatus == 200)
+                                "VLESS OK · DNS/TCP/TLS/HTTPS"
+                            else "VLESS FAIL · ${check.failedStage ?: "проверка"}"
                         }
                     }
                     else -> error("Неизвестный тип проверки")
                 }
             } catch (error: Exception) {
-                if (mode.startsWith("via Proxy") && !VlessConnectivityCheck.isProxyReady()) {
-                    "Прокси не запущен"
+                if (mode == "VLESS / Reality" && !VlessConnectivityCheck.isProxyReady()) {
+                    "VPN не запущен"
                 } else {
                     when (error) {
                         is java.net.SocketTimeoutException -> "Тайм-аут"
@@ -335,9 +329,7 @@ private fun startService(context: Context, action: String) {
                 results[id] = outcome
                 prefs.edit().putString("result_$id", outcome).apply()
                 diagnostics.add("Пинг $mode ${profile.server}:${profile.port}: $outcome")
-                if (testingAll && profiles.all { results[key(it)] != null && results[key(it)] != "Проверка…" }) {
-                    testingAll = false
-                }
+                testingSelected = false
             }
         }
     }
@@ -346,9 +338,10 @@ private fun startService(context: Context, action: String) {
         if (autoRefresh) {
             while (true) {
                 kotlinx.coroutines.delay(intervalMinutes * 60_000L)
-                if (!testingAll && profiles.isNotEmpty()) {
-                    testingAll = true
-                    profiles.forEach { runPing(it) }
+                val activeProfile = profiles.firstOrNull { key(it) == selected }
+                if (!testingSelected && activeProfile != null) {
+                    testingSelected = true
+                    runPing(activeProfile)
                 }
             }
         }
@@ -403,7 +396,7 @@ private fun startService(context: Context, action: String) {
                 Icon(Icons.Default.ArrowDropDown, contentDescription = "Выбрать тип пинга")
             }
             DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
-                listOf("TCP", "via Proxy GET", "via Proxy HEAD", "ICMP").forEach { mode ->
+                listOf("TCP", "VLESS / Reality").forEach { mode ->
                     DropdownMenuItem(text = { Text(mode) }, onClick = {
                         pingMode = mode
                         prefs.edit().putString("mode", mode).apply()
@@ -414,10 +407,10 @@ private fun startService(context: Context, action: String) {
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = profiles.isNotEmpty() && !testingAll, onClick = {
-                testingAll = true
-                profiles.forEach { runPing(it) }
-            }, modifier = Modifier.weight(1f)) { Text(if (testingAll) "Проверяю…" else "Проверить все") }
+            val selectedProfile = profiles.firstOrNull { key(it) == selected }
+            Button(enabled = selectedProfile != null && !testingSelected, onClick = {
+                selectedProfile?.let { testingSelected = true; runPing(it) }
+            }, modifier = Modifier.weight(1f)) { Text(if (testingSelected) "Проверяю…" else "Проверить выбранный") }
             var sortMenu by remember { mutableStateOf(false) }
             Box(Modifier.weight(1f)) {
                 OutlinedButton(onClick = { sortMenu = true }, modifier = Modifier.fillMaxWidth()) {
@@ -468,11 +461,9 @@ private fun startService(context: Context, action: String) {
         }
         Text(
             when (pingMode) {
-                "via Proxy GET", "via Proxy HEAD" ->
-                    "VLESS через локальный sing-box SOCKS (127.0.0.1:20808). Сначала проверяется готовность прокси; результат относится к активному туннелю, а не к каждому профилю отдельно."
-                "ICMP" -> "ICMP зависит от поддержки ping-ответов сервером и ограничений Android/оператора."
-                "TCP" -> "TCP сервера: прямое соединение с адресом и портом профиля. Это не проверка VLESS-туннеля; в LTE-сетях прямой TCP может блокироваться."
-                else -> "Выберите режим проверки: TCP сервера или VLESS через прокси."
+                "VLESS / Reality" ->
+                    "Проверка активного выбранного профиля через sing-box: DNS, VLESS TCP, TLS и HTTPS. Это не обычный TCP-пинг порта."
+                else -> "TCP проверяет только доступность адреса и порта напрямую. Успешный TCP не означает, что VLESS/Reality прошёл рукопожатие."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
