@@ -159,7 +159,11 @@ internal object AndroidDefaultNetworkMonitor {
                 }
             }
 
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {\n                if (physicalNetworks.contains(network)) chooseAndPublish(cm, network)\n            }\n\n            override fun onLost(network: Network) {
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (physicalNetworks.contains(network)) chooseAndPublish(cm, network)
+            }
+
+            override fun onLost(network: Network) {
                 physicalNetworks.remove(network)
                 chooseAndPublish(cm)
             }
@@ -234,7 +238,9 @@ internal object AndroidDefaultNetworkMonitor {
         resetTask = null
         lastInterfaceName = null
         defaultNetwork = null
-        publishedInterfaceName = null\n        publishedInterfaceIndex = 0\n        synchronized(networkChanged) { networkChanged.notifyAll() }
+        publishedInterfaceName = null
+        publishedInterfaceIndex = 0
+        synchronized(networkChanged) { networkChanged.notifyAll() }
         physicalNetworks.clear()
     }
 
