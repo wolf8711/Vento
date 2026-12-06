@@ -87,6 +87,19 @@ object VlessUriParser {
         if (security == "reality" && publicKey == null) {
             throw VlessParseException("Для Reality в ссылке отсутствует публичный ключ (pbk)")
         }
+        if (security == "reality") {
+            val decodedKey = try {
+                java.util.Base64.getUrlDecoder().decode(publicKey)
+            } catch (_: IllegalArgumentException) {
+                throw VlessParseException("Некорректный Reality pbk: ожидается Base64URL-ключ")
+            }
+            if (decodedKey.size != 32) {
+                throw VlessParseException("Некорректный Reality pbk: ключ должен содержать 32 байта")
+            }
+            if (shortId != null && (shortId.length > 16 || !shortId.matches(Regex("[0-9a-fA-F]*")))) {
+                throw VlessParseException("Некорректный Reality sid: допускается до 16 шестнадцатеричных символов")
+            }
+        }
 
         val path = query["path"]?.takeIf { it.isNotBlank() }
         val serviceName = (query["serviceName"] ?: query["service_name"])
@@ -101,7 +114,7 @@ object VlessUriParser {
             security = security,
             flow = flow,
             serverName = query["sni"]?.takeIf { it.isNotBlank() },
-            fingerprint = query["fp"]?.takeIf { it.isNotBlank() },
+            fingerprint = query["fp"]?.takeIf { it.isNotBlank() } ?: if (security == "reality") "chrome" else null,
             publicKey = publicKey,
             shortId = shortId,
             spiderX = query["spx"]?.takeIf { it.isNotBlank() },
