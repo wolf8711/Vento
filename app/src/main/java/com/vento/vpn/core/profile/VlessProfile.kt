@@ -24,7 +24,7 @@ data class VlessProfile(
     val spiderX: String?,
     val path: String?,
     val hostHeader: String?,
-    val transportMode: String?,
+    val transportMode: String? = null,
     val serviceName: String?,
     val alpn: List<String>,
     val allowInsecure: Boolean
