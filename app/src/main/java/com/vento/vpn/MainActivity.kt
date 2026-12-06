@@ -334,7 +334,7 @@ private fun startService(context: Context, action: String) {
         }
     }
 
-    LaunchedEffect(autoRefresh, intervalMinutes, profiles, pingMode) {
+    LaunchedEffect(autoRefresh, intervalMinutes, profiles, pingMode, selected) {
         if (autoRefresh) {
             while (true) {
                 kotlinx.coroutines.delay(intervalMinutes * 60_000L)
