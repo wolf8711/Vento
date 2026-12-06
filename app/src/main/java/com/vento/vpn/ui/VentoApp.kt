@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
@@ -33,7 +34,6 @@ private enum class VentoTab(val label: String) {
 fun VentoApp() {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
-    var serverSubpage by rememberSaveable { mutableStateOf(false) }
     var vpnState by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -95,8 +95,8 @@ fun VentoApp() {
         DiagnosticsStore(context).add(if (connected) "VPN: запрошена остановка" else "VPN: запрошено подключение")
     }
 
-    BackHandler(enabled = tab != VentoTab.HOME || serverSubpage) {
-        if (serverSubpage) serverSubpage = false else tab = VentoTab.HOME
+    BackHandler(enabled = tab != VentoTab.HOME) {
+        tab = VentoTab.HOME
     }
 
     MaterialTheme(
@@ -119,12 +119,13 @@ fun VentoApp() {
                             VentoTab.HOME -> Icons.Default.Dashboard
                             VentoTab.SERVERS -> Icons.Default.Dns
                             VentoTab.PROFILES -> Icons.Default.Folder
+                            VentoTab.PING -> Icons.Default.Speed
                             VentoTab.ROUTING -> Icons.Default.Route
                             VentoTab.MORE -> Icons.Default.Settings
                         }
                         NavigationBarItem(
                             selected = tab == item,
-                            onClick = { tab = item; serverSubpage = false },
+                            onClick = { tab = item },
                             icon = { Icon(icon, contentDescription = item.label) },
                             label = { Text(item.label) }
                         )
