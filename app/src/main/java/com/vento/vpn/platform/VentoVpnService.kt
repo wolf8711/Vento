@@ -50,6 +50,7 @@ class VentoVpnService : VpnService() {
                             runOnUiThread {
                                 DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
                                 stopEngine()
+                                publishStatus(STATUS_DISCONNECTED, "VPN остановлен ядром")
                                 removeForegroundNotification()
                                 stopSelf()
                             }
@@ -60,7 +61,8 @@ class VentoVpnService : VpnService() {
                         diagnostics.add("Проверка VLESS: выполняются DNS, TCP, TLS и HTTPS через локальный прокси")
                         val probe = VlessConnectivityCheck.run()
                         diagnostics.add("VLESS-проверка: DNS=${probe.dnsPassed}, TCP/Reality=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}")
-                        if (probe.dnsPassed && probe.tcpPassed && probe.tlsPassed && probe.httpStatus == 200 && probe.responseBytes > 0) {
+                        if (probe.dnsPassed && probe.tcpPassed && probe.tlsPassed &&
+                            probe.httpStatus in 200..399 && probe.responseBytes > 0) {
                             diagnostics.add("VLESS/Reality подтверждён; переключаюсь на полный маршрут IPv4/IPv6")
                             newEngine.stop()
                             val fullEngine = SingBoxEngine(this) {
@@ -104,6 +106,11 @@ class VentoVpnService : VpnService() {
     }
 
     private fun publishStatus(state: String, message: String) {
+        getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+            .putString(KEY_STATE, state)
+            .putString(KEY_MESSAGE, message)
+            .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
+            .apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
             .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
     }
@@ -142,6 +149,8 @@ class VentoVpnService : VpnService() {
 
     override fun onRevoke() {
         stopEngine()
+        publishStatus(STATUS_DISCONNECTED, "VPN разрешение отозвано системой")
+        removeForegroundNotification()
         stopSelf()
         super.onRevoke()
     }
@@ -207,6 +216,10 @@ class VentoVpnService : VpnService() {
         const val STATUS_CONNECTED = "connected"
         const val STATUS_FAILED = "failed"
         const val STATUS_DISCONNECTED = "disconnected"
+        const val STATUS_PREFS = "vento_vpn_status"
+        const val KEY_STATE = "state"
+        const val KEY_MESSAGE = "message"
+        const val KEY_UPDATED_AT = "updated_at"
         private const val TAG = "VentoVpnService"
         private const val CHANNEL_ID = "vento_vpn"
         private const val NOTIFICATION_ID = 7101
