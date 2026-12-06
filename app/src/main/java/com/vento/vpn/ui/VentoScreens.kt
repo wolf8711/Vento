@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.atomic.AtomicInteger
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VlessSubscriptionClient
@@ -124,25 +125,30 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                         testing = true
                         status = "Проверяю TCP-доступность ${profiles.size} серверов…"
                         val snapshot = profiles
-                        Thread({
-                            val measured = snapshot.associate { profile ->
+                        results = emptyMap()
+                        val completed = AtomicInteger(0)
+                        snapshot.forEach { profile ->
+                            Thread({
                                 val key = "${profile.id}@${profile.server}:${profile.port}"
                                 val started = System.nanoTime()
                                 val value = runCatching {
                                     java.net.Socket().use { socket ->
-                                        socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 5000)
+                                        socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 2500)
                                     }
                                     "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
                                 }.getOrElse { "Нет связи (${it.javaClass.simpleName})" }
-                                key to value
-                            }
-                            Handler(Looper.getMainLooper()).post {
-                                results = measured
-                                testing = false
-                                val reachable = measured.values.count { it.endsWith("мс") }
-                                status = "Проверка завершена: доступно ${reachable} из ${measured.size}"
-                            }
-                        }, "Vento-servers-tcp-check").start()
+                                Handler(Looper.getMainLooper()).post {
+                                    results = results + (key to value)
+                                    val done = completed.incrementAndGet()
+                                    status = "Проверено: $done из ${snapshot.size}"
+                                    if (done == snapshot.size) {
+                                        testing = false
+                                        val reachable = results.values.count { it.endsWith("мс") }
+                                        status = "Готово: доступно $reachable из ${snapshot.size} серверов"
+                                    }
+                                }
+                            }, "Vento-tcp-${profile.id}").start()
+                        }
                     }
                 },
                 enabled = !testing && profiles.isNotEmpty()
