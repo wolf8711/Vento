@@ -261,7 +261,7 @@ object VlessSingBoxConfig {
                 .put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", JSONObject()
                 .put("final", "proxy")
-                .put("auto_detect_interface", false))
+                .put("auto_detect_interface", true))
             .toString()
     }
 }
