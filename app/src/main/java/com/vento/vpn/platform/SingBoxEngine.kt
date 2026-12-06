@@ -237,7 +237,14 @@ internal class SingBoxEngine(
             runCatching { commandServer?.startOrReloadService(config, OverrideOptions()) }
                 .onFailure { Log.e(TAG, "libbox requested service reload failed", it) }
         }
-        override fun serviceStop() { DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку"); onStopped() }
+        override fun serviceStop() {
+            // This callback crosses the Go/JNI boundary: never let an app-side
+            // exception unwind into libbox and abort the process.
+            runCatching {
+                DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку")
+                onStopped()
+            }.onFailure { Log.e(TAG, "libbox serviceStop callback failed", it) }
+        }
         override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
         override fun setSystemProxyEnabled(isEnabled: Boolean) { Log.d(TAG, "System proxy request ignored; Android VPN TUN owns routing") }
         override fun connectSSHAgent(): Int = throw UnsupportedOperationException("SSH agent not supported on Android")
