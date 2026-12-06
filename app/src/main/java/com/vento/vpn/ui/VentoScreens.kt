@@ -459,7 +459,7 @@ fun RoutingHub(modifier: Modifier) {
                 Text("Android не вернул список приложений с ярлыками запуска.", color = Muted)
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 430.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(apps, key = { it.packageName }) { app ->
