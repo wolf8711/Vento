@@ -45,7 +45,7 @@ android {
 }
 
 dependencies {
-    implementation("com.github.singbox-android:libbox:1.14.7")
+    implementation(files("libs/libbox-1.14.7-lx.48.aar"))
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.activity:activity-compose:1.12.0")
     implementation("androidx.compose.ui:ui")
