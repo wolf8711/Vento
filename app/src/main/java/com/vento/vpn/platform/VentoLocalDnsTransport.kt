@@ -12,6 +12,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Resolves DNS against the physical network underneath Vento's VPN.
@@ -40,31 +41,36 @@ internal object VentoLocalDnsTransport : LocalDNSTransport {
         }
         val signal = CancellationSignal()
         val completed = CountDownLatch(1)
+        val finished = AtomicBoolean(false)
         ctx.onCancel { signal.cancel() }
         try {
             DnsResolver.getInstance().rawQuery(
                 network, message, DnsResolver.FLAG_NO_RETRY, executor, signal,
                 object : DnsResolver.Callback<ByteArray> {
                     override fun onAnswer(answer: ByteArray, rcode: Int) {
-                        runCatching {
-                            if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
+                        if (finished.compareAndSet(false, true)) {
+                            runCatching {
+                                if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
+                            }
+                            completed.countDown()
                         }
-                        completed.countDown()
                     }
 
                     override fun onError(error: DnsResolver.DnsException) {
-                        reportError(ctx, error)
-                        completed.countDown()
+                        if (finished.compareAndSet(false, true)) {
+                            reportError(ctx, error)
+                            completed.countDown()
+                        }
                     }
                 }
             )
             if (!completed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 signal.cancel()
-                ctx.errorCode(RCODE_SERVFAIL)
+                if (finished.compareAndSet(false, true)) ctx.errorCode(RCODE_SERVFAIL)
             }
         } catch (error: Exception) {
             Log.w(TAG, "Raw DNS exchange failed", error)
-            ctx.errorCode(RCODE_SERVFAIL)
+            if (finished.compareAndSet(false, true)) ctx.errorCode(RCODE_SERVFAIL)
         }
     }
 
@@ -88,22 +94,27 @@ internal object VentoLocalDnsTransport : LocalDNSTransport {
 
         val signal = CancellationSignal()
         val completed = CountDownLatch(1)
+        val finished = AtomicBoolean(false)
         ctx.onCancel { signal.cancel() }
         val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
             override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
-                runCatching {
-                    if (rcode == 0) {
-                        ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
-                    } else {
-                        ctx.errorCode(rcode)
+                if (finished.compareAndSet(false, true)) {
+                    runCatching {
+                        if (rcode == 0) {
+                            ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
+                        } else {
+                            ctx.errorCode(rcode)
+                        }
                     }
+                    completed.countDown()
                 }
-                completed.countDown()
             }
 
             override fun onError(error: DnsResolver.DnsException) {
-                reportError(ctx, error)
-                completed.countDown()
+                if (finished.compareAndSet(false, true)) {
+                    reportError(ctx, error)
+                    completed.countDown()
+                }
             }
         }
         try {
@@ -123,11 +134,11 @@ internal object VentoLocalDnsTransport : LocalDNSTransport {
             }
             if (!completed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 signal.cancel()
-                ctx.errorCode(RCODE_SERVFAIL)
+                if (finished.compareAndSet(false, true)) ctx.errorCode(RCODE_SERVFAIL)
             }
         } catch (error: Exception) {
             Log.w(TAG, "DNS lookup failed", error)
-            ctx.errorCode(RCODE_SERVFAIL)
+            if (finished.compareAndSet(false, true)) ctx.errorCode(RCODE_SERVFAIL)
         }
     }
 
