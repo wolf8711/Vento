@@ -1,6 +1,5 @@
 package com.vento.vpn.core.profile
 
-import android.util.Base64
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -29,7 +28,7 @@ object VpnShareLinkParser {
         val jsonText = try {
             val normalized = encoded.replace('-', '+').replace('_', '/')
             val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-            String(Base64.decode(padded, Base64.DEFAULT), StandardCharsets.UTF_8)
+            String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
         } catch (_: Exception) {
             throw VpnShareLinkParseException("Не удалось декодировать VMess Base64")
         }
@@ -49,8 +48,7 @@ object VpnShareLinkParser {
         try { UUID.fromString(uuid) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный UUID VMess")
         }
-        val alterId = text("aid")?.toIntOrNull()
-            ?.takeIf { it >= 0 } ?: throw VpnShareLinkParseException("Некорректный VMess alterId")
+        val alterId = text("aid")?.toIntOrNull()?.takeIf { it >= 0 } ?: 0
         val network = (text("net", "type") ?: "tcp").lowercase()
         if (network !in setOf("tcp", "ws", "grpc", "httpupgrade")) {
             throw VpnShareLinkParseException("Транспорт VMess $network пока не поддерживается")
