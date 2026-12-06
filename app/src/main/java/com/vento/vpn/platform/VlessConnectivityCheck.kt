@@ -90,8 +90,8 @@ internal object VlessConnectivityCheck {
             // response from independent providers instead of waiting for EOF.
             val targets = listOf(
                 TARGET_HOST to TARGET_PATH,
-                "connectivitycheck.gstatic.com" to "/generate_204",
-                "www.google.com" to "/generate_204"
+                "www.google.com" to "/robots.txt",
+                "example.com" to "/"
             )
             var lastStage = "PROXY_DNS_AND_TCP"
             for ((host, path) in targets) {
