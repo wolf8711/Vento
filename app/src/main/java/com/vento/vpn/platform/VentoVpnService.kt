@@ -48,6 +48,17 @@ class VentoVpnService : VpnService() {
                         if (!isCurrentStart(requestGeneration)) return@Thread
                         val profile = VlessProfileStore(this).selected()
                             ?: throw IllegalStateException("Не выбран VLESS-профиль")
+
+                        // Do not create the libbox command server or start a VLESS
+                        // probe until Android exposes a real physical upstream.
+                        val upstream = AndroidDefaultNetworkMonitor.awaitPhysicalInterface(this)
+                            ?: throw IllegalStateException(
+                                "Нет готовой физической сети Wi-Fi/мобильной связи: интерфейс, индекс или LinkProperties недоступны"
+                            )
+                        DiagnosticsStore(this).add(
+                            "Физическая сеть до sing-box: ${upstream.diagnostic()}"
+                        )
+
                         val appRouting = AppRoutingStore(this).load()
                         DiagnosticsStore(this).add("Маршрутизация приложений: режим=" + appRouting.mode + ", выбрано=" + appRouting.packages.size)
                         DiagnosticsStore(this).add(
@@ -72,7 +83,14 @@ class VentoVpnService : VpnService() {
                             return@Thread
                         }
                         val diagnostics = DiagnosticsStore(this)
-                        diagnostics.add("Проверка VLESS: выполняются DNS, TCP, TLS и HTTPS через локальный прокси")
+                        if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
+                            throw IllegalStateException(
+                                "sing-box не подтвердил физический интерфейс через InterfaceUpdateListener; проверка VLESS отменена"
+                            )
+                        }
+                        diagnostics.add(
+                            "Физический интерфейс передан libbox; запускаю проверку VLESS: DNS, TCP, TLS и HTTPS"
+                        )
                         val probe = VlessConnectivityCheck.run()
                         if (!isCurrentStart(requestGeneration)) {
                             newEngine.stop()
