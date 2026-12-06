@@ -49,10 +49,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // java.util.Base64 is used by VMess/subscription parsing and is absent
+        // from Android API 24-25 unless Java API desugaring is enabled.
+        isCoreLibraryDesugaringEnabled = true
     }
-
 }
- 
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -68,6 +70,8 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     testImplementation("junit:junit:4.13.2")
     // Use a real JSON implementation in local JVM tests; Android SDK org.json stubs throw "Method ... not mocked".
