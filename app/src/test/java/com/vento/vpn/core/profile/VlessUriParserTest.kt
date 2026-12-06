@@ -38,6 +38,18 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun parsesVlessXhttpRealityAndMode() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=xhttp&security=reality&pbk=publicKey&sid=abcd&sni=cdn.example.com&fp=chrome&path=%2Fedge&host=front.example.com&mode=packet-up#XHTTP"
+        )
+        assertEquals("xhttp", profile.network)
+        assertEquals("reality", profile.security)
+        assertEquals("/edge", profile.path)
+        assertEquals("front.example.com", profile.hostHeader)
+        assertEquals("packet-up", profile.transportMode)
+    }
+
+    @Test
     fun rejectsNonVlessAndInvalidPort() {
         assertThrows(VlessParseException::class.java) {
             VlessUriParser.parse("vmess://$uuid@example.com:443")
