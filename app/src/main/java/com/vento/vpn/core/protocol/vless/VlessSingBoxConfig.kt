@@ -16,6 +16,41 @@ import org.json.JSONObject
 object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
 
+    private fun applyXhttpExtra(transport: JSONObject, rawExtra: String?) {
+        if (rawExtra.isNullOrBlank()) return
+        val extra = try { JSONObject(rawExtra) } catch (_: Exception) { return }
+
+        // Xray/extended share-link names -> sing-box XHTTP transport names.
+        // Server-only tuning fields are deliberately not forwarded to a client outbound.
+        val aliases = linkedMapOf(
+            "sessionPlacement" to "session_placement",
+            "sessionIDPlacement" to "session_placement",
+            "sessionKey" to "session_key",
+            "sessionIDKey" to "session_key",
+            "seqPlacement" to "seq_placement",
+            "seqKey" to "seq_key",
+            "sessionIDTable" to "session_table",
+            "sessionIDLength" to "session_length",
+            "uplinkDataPlacement" to "uplink_data_placement",
+            "uplinkDataKey" to "uplink_data_key",
+            "uplinkChunkSize" to "uplink_chunk_size",
+            "uplinkHTTPMethod" to "uplink_http_method",
+            "xPaddingBytes" to "x_padding_bytes",
+            "xPaddingObfsMode" to "x_padding_obfs_mode",
+            "xPaddingPlacement" to "x_padding_placement",
+            "xPaddingKey" to "x_padding_key",
+            "xPaddingHeader" to "x_padding_header",
+            "noGRPCHeader" to "no_grpc_header"
+        )
+        aliases.forEach { (source, target) ->
+            if (extra.has(source) && !extra.isNull(source)) {
+                transport.put(target, extra.get(source))
+            }
+        }
+        val headers = extra.optJSONObject("headers")
+        if (headers != null) transport.put("headers", headers)
+    }
+
     fun create(
         profile: VlessProfile,
         fullRoute: Boolean = false,
@@ -80,6 +115,7 @@ object VlessSingBoxConfig {
                 val transport = JSONObject().put("type", "xhttp").put("mode", profile.transportMode ?: "auto")
                 profile.path?.let { transport.put("path", it) }
                 profile.hostHeader?.let { transport.put("host", it) }
+                applyXhttpExtra(transport, profile.xhttpExtra)
                 outbound.put("transport", transport)
             }
         }
