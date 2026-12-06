@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.profile.VmessProfile
@@ -174,11 +175,10 @@ fun HomeDashboard(
 @Composable
 fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) {
     val context = LocalContext.current
-    val store = remember { VlessProfileStore(context) }
+    val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
-    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var lastSuccess by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
 
@@ -190,7 +190,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
             Spacer(Modifier.weight(1f))
             TextButton(onClick = {
                 profiles = store.profiles()
-                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                selectedKey = store.selected()?.identity
                 status = "Список обновлён: ${profiles.size} серверов"
             }) { Text("Обновить") }
         }
@@ -204,46 +204,35 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                         val completed = AtomicInteger(0)
                         snapshot.forEach { profile ->
                             Thread({
-                                val key = "${profile.id}@${profile.server}:${profile.port}"
-                                val started = System.nanoTime()
                                 val attempt = runCatching {
+                                    val started = System.nanoTime()
                                     java.net.Socket().use { socket ->
                                         socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 4000)
                                     }
                                     "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
                                 }
                                 Handler(Looper.getMainLooper()).post {
-                                    if (attempt.isSuccess) {
-                                        val latency = attempt.getOrThrow()
-                                        lastSuccess = lastSuccess + (key to latency)
-                                        results = results + (key to latency)
-                                    } else {
-                                        val reason = attempt.exceptionOrNull()?.javaClass?.simpleName ?: "ошибка"
-                                        results = results + (key to "Сбой новой проверки ($reason)")
-                                    }
+                                    results = results + (profile.identity to attempt.getOrElse {
+                                        "Сбой TCP-проверки (${it.javaClass.simpleName})"
+                                    })
                                     val done = completed.incrementAndGet()
-                                    status = "Проверено: $done из ${snapshot.size}; последнее успешное значение сохраняется"
-                                    if (done == snapshot.size) {
-                                        testing = false
-                                        val reachable = snapshot.count { lastSuccess["${it.id}@${it.server}:${it.port}"] != null }
-                                        val failed = snapshot.size - reachable
-                                        status = "Проверка завершена. Успешный замер есть у $reachable из ${snapshot.size}; сбоев сейчас: $failed. Сбой замера не означает, что сервер отключён."
-                                    }
+                                    status = "Проверено: $done из ${snapshot.size}"
+                                    if (done == snapshot.size) testing = false
                                 }
-                            }, "Vento-tcp-${profile.id}").start()
+                            }, "Vento-tcp-${profile.protocol}").start()
                         }
                     }
                 },
                 enabled = !testing && profiles.isNotEmpty()
             ) { Text(if (testing) "Проверяю…" else "Проверить пинг") }
-            Text("TCP-проверка порта, не ICMP и не тест VLESS-туннеля", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("TCP-проверка порта, не ICMP и не проверка VPN-туннеля", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
         if (profiles.isEmpty()) {
             PanelCard {
                 Icon(Icons.Default.Dns, null, tint = Accent, modifier = Modifier.size(30.dp))
                 Text("Список серверов пуст", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Импортируйте HTTPS-подписку или VLESS-ссылку во вкладке «Профили», затем нажмите «Обновить».", color = Muted)
+                Text("Импортируйте профиль во вкладке «Профили», затем нажмите «Обновить».", color = Muted)
             }
         } else {
             Text("Серверы · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
@@ -252,38 +241,26 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
-                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                items(profiles, key = { it.identity }) { profile ->
+                    val key = profile.identity
                     Card(
                         onClick = {
                             store.select(profile)
                             selectedKey = key
-                            status = "Выбран сервер: ${profile.name}. Он будет использован при подключении VPN."
+                            status = "Выбран сервер: ${profile.name} (${profile.protocol})"
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Panel)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
                                 Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                                Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                Text("${profile.protocol} · ${profile.transportLabel()}", color = Accent, style = MaterialTheme.typography.labelSmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    lastSuccess[key]?.let { "Последний: $it" } ?: "Нет успешного замера",
-                                    color = if (lastSuccess[key] != null) Color(0xFF62E0CF) else Muted,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                results[key]?.takeIf { !it.endsWith("мс") }?.let {
-                                    Text(it, color = Color(0xFFFFC875), style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
+                            Text(results[key] ?: "Нет замера", color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
