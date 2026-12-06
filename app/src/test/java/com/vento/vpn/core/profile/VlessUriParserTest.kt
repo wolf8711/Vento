@@ -31,7 +31,7 @@ class VlessUriParserTest {
 
         assertEquals("ws", profile.network)
         assertEquals("reality", profile.security)
-        assertEquals("publicKey", profile.publicKey)
+        assertEquals("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", profile.publicKey)
         assertEquals("abcd", profile.shortId)
         assertEquals("/edge", profile.path)
         assertEquals("cdn.example.com", profile.hostHeader)
