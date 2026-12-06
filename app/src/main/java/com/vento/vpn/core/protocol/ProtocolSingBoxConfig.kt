@@ -1,0 +1,107 @@
+package com.vento.vpn.core.protocol
+
+import com.vento.vpn.core.profile.*
+import com.vento.vpn.core.routing.AppRoutingMode
+import com.vento.vpn.core.routing.AppRoutingSettings
+import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** sing-box 1.14.7-lx.48 compatible outbound mapping for the added protocols. */
+object ProtocolSingBoxConfig {
+    fun create(
+        profile: VpnProfile,
+        fullRoute: Boolean = false,
+        appRouting: AppRoutingSettings = AppRoutingSettings()
+    ): String {
+        if (profile is VlessVpnProfile) {
+            return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting)
+        }
+        val outbound = when (profile) {
+            is VmessProfile -> vmess(profile)
+            is TrojanProfile -> trojan(profile)
+            else -> error("Протокол ${profile.protocol} пока не поддерживается ядром Vento")
+        }
+        val tun = JSONObject()
+            .put("type", "tun").put("tag", "vento-tun")
+            .put("interface_name", "vento0")
+            .put("address", JSONArray().put("172.19.0.1/30").apply {
+                if (fullRoute) put("fdfe:dcba:9876::1/126")
+            })
+            .put("mtu", 1500).put("auto_route", true).put("strict_route", true)
+            .put("route_address", if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0")
+                else JSONArray().put("1.1.1.1/32"))
+        when (appRouting.mode) {
+            AppRoutingMode.ALL -> Unit
+            AppRoutingMode.INCLUDE -> {
+                require(appRouting.packages.isNotEmpty()) { "Не выбраны приложения для маршрутизации" }
+                tun.put("include_package", JSONArray(appRouting.packages.sorted()))
+            }
+            AppRoutingMode.EXCLUDE -> if (appRouting.packages.isNotEmpty()) {
+                tun.put("exclude_package", JSONArray(appRouting.packages.sorted()))
+            }
+        }
+        val bootstrap = JSONObject().put("type", "local").put("tag", "bootstrap-dns")
+        val remoteDns = JSONObject().put("type", "https").put("tag", "remote-dns")
+            .put("server", "1.1.1.1").put("server_port", 443).put("path", "/dns-query")
+            .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+            .put("detour", "proxy")
+        return JSONObject()
+            .put("log", JSONObject().put("level", "debug").put("timestamp", true))
+            .put("dns", JSONObject().put("servers", JSONArray().put(bootstrap).put(remoteDns))
+                .put("final", "remote-dns").put("strategy", "prefer_ipv4"))
+            .put("inbounds", JSONArray().put(tun).put(JSONObject()
+                .put("type", "mixed").put("tag", "vento-self-test")
+                .put("listen", "127.0.0.1").put("listen_port", 20808)))
+            .put("outbounds", JSONArray().put(outbound).put(JSONObject().put("type", "direct").put("tag", "direct")))
+            .put("route", JSONObject().put("final", "proxy").put("auto_detect_interface", true))
+            .toString()
+    }
+
+    private fun vmess(p: VmessProfile): JSONObject {
+        val outbound = JSONObject().put("type", "vmess").put("tag", "proxy")
+            .put("server", p.server).put("server_port", p.port)
+            .put("uuid", p.uuid).put("security", p.cipher)
+        if (p.alterId != 0) outbound.put("alter_id", p.alterId)
+        if (p.tls || p.network == "h2") outbound.put("tls", tls(p.serverName, p.fingerprint, p.alpn))
+        when (p.network) {
+            "ws" -> outbound.put("transport", JSONObject().put("type", "ws")
+                .put("path", p.path ?: "/").put("headers", JSONObject().apply {
+                    p.host?.let { put("Host", it) }
+                }))
+            "grpc" -> outbound.put("transport", JSONObject().put("type", "grpc")
+                .put("service_name", p.serviceName ?: ""))
+            "httpupgrade" -> outbound.put("transport", JSONObject().put("type", "httpupgrade")
+                .put("path", p.path ?: "/").apply { p.host?.let { put("host", it) } })
+        }
+        return outbound
+    }
+
+    private fun trojan(p: TrojanProfile): JSONObject {
+        val outbound = JSONObject().put("type", "trojan").put("tag", "proxy")
+            .put("server", p.server).put("server_port", p.port).put("password", p.password)
+            .put("tls", tls(p.serverName ?: p.host ?: p.server, p.fingerprint, p.alpn)
+                .put("insecure", p.allowInsecure))
+        when (p.network) {
+            "ws" -> outbound.put("transport", JSONObject().put("type", "ws")
+                .put("path", p.path ?: "/").put("headers", JSONObject().apply {
+                    p.host?.let { put("Host", it) }
+                }))
+            "grpc" -> outbound.put("transport", JSONObject().put("type", "grpc")
+                .put("service_name", p.serviceName ?: ""))
+            "httpupgrade" -> outbound.put("transport", JSONObject().put("type", "httpupgrade")
+                .put("path", p.path ?: "/").apply { p.host?.let { put("host", it) } })
+        }
+        return outbound
+    }
+
+    private fun tls(serverName: String?, fingerprint: String?, alpn: List<String>): JSONObject {
+        val tls = JSONObject().put("enabled", true)
+        serverName?.takeIf(String::isNotBlank)?.let { tls.put("server_name", it) }
+        if (alpn.isNotEmpty()) tls.put("alpn", JSONArray(alpn))
+        fingerprint?.takeIf(String::isNotBlank)?.let {
+            tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", it))
+        }
+        return tls
+    }
+}
