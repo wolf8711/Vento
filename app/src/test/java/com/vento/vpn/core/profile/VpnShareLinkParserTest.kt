@@ -1,6 +1,5 @@
 package com.vento.vpn.core.profile
 
-import android.util.Base64
 import org.junit.Assert.*
 import org.junit.Test
 
