@@ -174,7 +174,11 @@ fun VentoApp() {
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
-                    onOpenPing = { tab = VentoTab.PING }
+                    onOpenPing = { tab = VentoTab.PING },
+                    onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS }
+                )
+                VentoTab.DIAGNOSTICS -> DiagnosticsHub(
+                    modifier = androidx.compose.ui.Modifier.padding(padding)
                 )
             }
         }
