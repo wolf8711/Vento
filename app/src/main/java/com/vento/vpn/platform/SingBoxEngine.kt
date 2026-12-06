@@ -25,9 +25,6 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.net.InetAddress
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 
 /**
  * Thin Android host for the official sing-box libbox Android binding.
@@ -41,6 +38,7 @@ internal class SingBoxEngine(
     private val onStopped: () -> Unit
 ) {
     private var commandServer: CommandServer? = null
+    @Volatile private var activeConfig: String? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
     private var started = false
 
@@ -61,17 +59,21 @@ internal class SingBoxEngine(
 
         try {
             server.start()
-            server.startOrReloadService(config, OverrideOptions())
             commandServer = server
+            activeConfig = config
+            server.startOrReloadService(config, OverrideOptions())
             started = true
             val diagnostics = DiagnosticsStore(vpnService)
             diagnostics.add(
                 "sing-box: ядро запущено; VLESS TCP/${profile.security}; маршрут=${if (fullRoute) "весь трафик" else "только DNS"}"
             )
         } catch (error: Exception) {
-            runCatching { server.closeService() }
-            runCatching { server.close() }
+            commandServer = null
+            activeConfig = null
             closeTun()
+            runCatching { server.close() }
+            runCatching { server.closeService() }
+            AndroidDefaultNetworkMonitor.stop(vpnService)
             throw unwrap(error)
         }
     }
@@ -80,14 +82,16 @@ internal class SingBoxEngine(
     fun stop() {
         val server = commandServer
         commandServer = null
+        activeConfig = null
         started = false
+        closeTun()
+        AndroidDefaultNetworkMonitor.stop(vpnService)
         if (server != null) {
-            runCatching { server.closeService() }
-                .onFailure { Log.w(TAG, "libbox closeService failed", it) }
             runCatching { server.close() }
                 .onFailure { Log.w(TAG, "libbox close failed", it) }
+            runCatching { server.closeService() }
+                .onFailure { Log.w(TAG, "libbox closeService failed", it) }
         }
-        closeTun()
     }
 
     private fun setupLibbox() = synchronized(SETUP_LOCK) {
@@ -145,7 +149,7 @@ internal class SingBoxEngine(
     }
 
     private inner class VentoCommandServerHandler : CommandServerHandler {
-        override fun serviceReload() { Log.w(TAG, "libbox requested reload; profile restart is required") }
+        override fun serviceReload() {\n            val config = activeConfig ?: return\n            runCatching { commandServer?.startOrReloadService(config, OverrideOptions()) }\n                .onFailure { Log.e(TAG, "libbox requested service reload failed", it) }\n        }
         override fun serviceStop() { DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку"); onStopped() }
         override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
         override fun setSystemProxyEnabled(isEnabled: Boolean) { Log.d(TAG, "System proxy request ignored; Android VPN TUN owns routing") }
