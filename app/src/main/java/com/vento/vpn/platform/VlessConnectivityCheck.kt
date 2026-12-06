@@ -110,17 +110,17 @@ internal object VlessConnectivityCheck {
                         tlsPassed = true
 
                         lastStage = "HTTPS_HEADERS:$host"
-                        val request = "GET $path HTTP/1.1\\r\\n" +
-                            "Host: $host\\r\\n" +
-                            "User-Agent: Vento-Connectivity-Check/1.0\\r\\n" +
-                            "Accept: */*\\r\\n" +
-                            "Connection: close\\r\\n\\r\\n"
+                        val request = "GET $path HTTP/1.1\r\n" +
+                            "Host: $host\r\n" +
+                            "User-Agent: Vento-Connectivity-Check/1.0\r\n" +
+                            "Accept: */*\r\n" +
+                            "Connection: close\r\n\r\n"
                         ssl.outputStream.write(request.toByteArray(Charsets.US_ASCII))
                         ssl.outputStream.flush()
 
                         val header = readHttpHeaders(ssl)
                         responseBytes = header.size
-                        val firstLine = header.toString(Charsets.ISO_8859_1).substringBefore("\\r\\n")
+                        val firstLine = header.toString(Charsets.ISO_8859_1).substringBefore("\r\n")
                         val httpStatus = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
                             .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
                         check(httpStatus != null && httpStatus in 200..399) {
