@@ -92,10 +92,10 @@ internal object AndroidDefaultNetworkMonitor {
                     cm.registerBestMatchingNetworkCallback(request, networkCallback, mainHandler)
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
                     cm.requestNetwork(request, networkCallback, mainHandler)
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ->
-                    cm.registerDefaultNetworkCallback(networkCallback)
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
                     cm.registerDefaultNetworkCallback(networkCallback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ->
+                    cm.registerDefaultNetworkCallback(networkCallback)
                 else -> cm.requestNetwork(request, networkCallback)
             }
             chooseAndPublish(cm, activePhysical)
