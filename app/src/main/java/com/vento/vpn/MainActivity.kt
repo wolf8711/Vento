@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
                     onSubscriptions = { navigate("subscriptions") }
                 )
                 "routes" -> InfoScreen("Маршрутизация", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.", onBack = { goBack() })
-                "diagnostics" -> DiagnosticsScreen(onBack = { navigate("settings") })
+                "diagnostics" -> DiagnosticsScreen(onBack = { goBack() })
                 else -> HomeScreen(
                     modifier = Modifier.fillMaxSize().padding(padding),
                     vpnStatus = vpnStatus, vpnRequested = vpnRequested,
@@ -146,7 +146,7 @@ class MainActivity : ComponentActivity() {
             Surface(
                 shape = androidx.compose.foundation.shape.CircleShape,
                 color = androidx.compose.ui.graphics.Color(0xFF252B78),
-                modifier = Modifier.size(174.dp),
+                modifier = Modifier.size(132.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFF5146B8))
             ) {
                 Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
@@ -154,13 +154,13 @@ class MainActivity : ComponentActivity() {
                         onClick = onToggleVpn,
                         shape = androidx.compose.foundation.shape.CircleShape,
                         color = if (vpnRequested) MaterialTheme.colorScheme.secondary else androidx.compose.ui.graphics.Color(0xFF393A91),
-                        modifier = Modifier.size(126.dp),
+                        modifier = Modifier.size(100.dp),
                         shadowElevation = 8.dp
                     ) {
                         Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
                             Icon(if (vpnRequested) Icons.Default.Stop else Icons.Default.PowerSettingsNew,
                                 if (vpnRequested) "Остановить VPN" else "Включить VPN",
-                                modifier = Modifier.size(58.dp),
+                                modifier = Modifier.size(46.dp),
                                 tint = androidx.compose.ui.graphics.Color(0xFF171947))
                         }
                     }
