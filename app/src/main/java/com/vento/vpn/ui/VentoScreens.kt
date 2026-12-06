@@ -48,6 +48,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.profile.VpnProfile
+import com.vento.vpn.core.profile.VlessVpnProfile
+import com.vento.vpn.core.profile.VmessProfile
+import com.vento.vpn.core.profile.TrojanProfile
+import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VlessSubscriptionParser
 
@@ -289,22 +295,22 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
 @Composable
 fun ProfilesHub(modifier: Modifier) {
     val context = LocalContext.current
-    val store = remember { VlessProfileStore(context) }
+    val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
-    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
     var input by remember { mutableStateOf("https://cdn.jsdelivr.net/gh/indelingDanil/MyAppVPN-subs@output/vless.txt") }
     var loading by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("Вставьте VLESS-ссылку или HTTPS-ссылку подписки") }
+    var message by remember { mutableStateOf("Вставьте VLESS, VMess или Trojan-ссылку либо HTTPS-подписку") }
 
     ScreenColumn(modifier) {
-        Header("Профили", "Импорт VLESS и управление узлами")
+        Header("Профили", "Импорт VLESS · VMess · Trojan")
         PanelCard {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("VLESS-ссылка или URL подписки") },
-                placeholder = { Text("vless://… или https://…") },
+                label = { Text("Ссылка профиля или URL подписки") },
+                placeholder = { Text("vless://… · vmess://… · trojan://… · https://…") },
                 singleLine = true
             )
             Button(
@@ -312,13 +318,13 @@ fun ProfilesHub(modifier: Modifier) {
                     val source = input.trim()
                     if (source.isNotEmpty() && !loading) {
                         loading = true
-                        message = "Загружаю и проверяю профили…"
+                        message = "Загружаю и разбираю профили…"
                         Thread({
                             val result = runCatching {
                                 val payload = if (source.startsWith("https://", true)) {
                                     VlessSubscriptionClient().download(source)
                                 } else source
-                                val entries = VlessSubscriptionParser.parseEntries(payload)
+                                val entries = VpnSubscriptionParser.parseEntries(payload)
                                 val count = store.saveAll(entries)
                                 count to store.profiles()
                             }
@@ -326,7 +332,7 @@ fun ProfilesHub(modifier: Modifier) {
                                 loading = false
                                 result.onSuccess { (count, updated) ->
                                     profiles = updated
-                                    selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                                    selectedKey = store.selected()?.identity
                                     message = "Импортировано профилей: $count"
                                 }.onFailure { error ->
                                     message = error.message ?: "Не удалось импортировать профили"
@@ -337,9 +343,7 @@ fun ProfilesHub(modifier: Modifier) {
                 },
                 enabled = input.isNotBlank() && !loading,
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (loading) "Импорт…" else "Импортировать / обновить подписку")
-            }
+            ) { Text(if (loading) "Импорт…" else "Импортировать / обновить подписку") }
             Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
 
@@ -347,7 +351,7 @@ fun ProfilesHub(modifier: Modifier) {
             PanelCard {
                 Icon(Icons.Default.FolderOpen, null, tint = Accent, modifier = Modifier.size(30.dp))
                 Text("Профилей пока нет", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Добавьте VLESS-ссылку или HTTPS-подписку. Неподдерживаемые записи не будут сохранены как рабочие профили.", color = Muted)
+                Text("Добавьте ссылку VLESS, VMess или Trojan. Записи с неподдерживаемыми параметрами не будут сохранены.", color = Muted)
             }
         } else {
             Text("Сохранённые профили · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
@@ -356,13 +360,13 @@ fun ProfilesHub(modifier: Modifier) {
                 verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
-                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                items(profiles, key = { it.identity }) { profile ->
+                    val key = profile.identity
                     Card(
                         onClick = {
                             store.select(profile)
                             selectedKey = key
-                            message = "Выбран профиль: ${profile.name}"
+                            message = "Выбран профиль: ${profile.name} (${profile.protocol})"
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -377,23 +381,27 @@ fun ProfilesHub(modifier: Modifier) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
                                 Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                                Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                Text("${profile.protocol} · ${profile.transportLabel()}", color = Accent, style = MaterialTheme.typography.labelSmall)
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             TextButton(onClick = {
                                 store.remove(profile)
                                 profiles = store.profiles()
-                                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                                selectedKey = store.selected()?.identity
                                 message = "Профиль удалён"
-                            }) {
-                                Text("Удалить", color = Color(0xFFFF9A9A))
-                            }
+                            }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
                         }
                     }
                 }
             }
         }
     }
+}
+
+private fun VpnProfile.transportLabel(): String = when (this) {
+    is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"
+    is VmessProfile -> "${network.uppercase()} · ${if (tls) "TLS" else "без TLS"}"
+    is TrojanProfile -> "${network.uppercase()} · TLS"
 }
 
 private data class LaunchableApp(val packageName: String, val label: String)
