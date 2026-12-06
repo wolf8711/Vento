@@ -79,16 +79,16 @@ internal object FullRouteConnectivityCheck {
                         tls = true
 
                         stage = "VPN_HTTPS:$host"
-                        val request = "GET $path HTTP/1.1\\r\\n" +
-                            "Host: $host\\r\\n" +
-                            "User-Agent: Vento-FullRoute-Check/1.0\\r\\n" +
-                            "Accept: */*\\r\\n" +
-                            "Connection: close\\r\\n\\r\\n"
+                        val request = "GET $path HTTP/1.1\r\n" +
+                            "Host: $host\r\n" +
+                            "User-Agent: Vento-FullRoute-Check/1.0\r\n" +
+                            "Accept: */*\r\n" +
+                            "Connection: close\r\n\r\n"
                         secure.outputStream.write(request.toByteArray(Charsets.US_ASCII))
                         secure.outputStream.flush()
 
                         val header = readHeaders(secure)
-                        val firstLine = header.toString(Charsets.ISO_8859_1).substringBefore("\\r\\n")
+                        val firstLine = header.toString(Charsets.ISO_8859_1).substringBefore("\r\n")
                         val code = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
                             .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
                         check(code != null && code in 200..399) { "Invalid HTTPS status: $firstLine" }
