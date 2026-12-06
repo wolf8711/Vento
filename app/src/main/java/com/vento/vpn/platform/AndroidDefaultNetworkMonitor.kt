@@ -4,11 +4,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import io.nekohasekai.libbox.InterfaceUpdateListener
 import android.os.Build
 import android.util.Log
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import java.net.NetworkInterface
 
 /**
@@ -19,10 +17,10 @@ internal object AndroidDefaultNetworkMonitor {
     private const val TAG = "VentoNetwork"
     private var manager: ConnectivityManager? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
-    @Volatile private var listener: Any? = null
+    @Volatile private var listener: InterfaceUpdateListener? = null
 
     @Synchronized
-    fun start(service: VpnService, updateListener: Any?) {
+    fun start(service: VpnService, updateListener: InterfaceUpdateListener?) {
         if (updateListener == null) return
         stop(service)
         listener = updateListener
@@ -87,13 +85,7 @@ internal object AndroidDefaultNetworkMonitor {
 
     private fun notifyListener(name: String, index: Int, metered: Boolean, expensive: Boolean) {
         val target = listener ?: return
-        try {
-            val method = target.javaClass.methods.firstOrNull {
-                it.name == "updateDefaultInterface" && it.parameterTypes.size == 4
-            } ?: return
-            method.invoke(target, name, index, metered, expensive)
-        } catch (error: Exception) {
-            Log.w(TAG, "libbox default-interface callback failed", error)
-        }
+        runCatching { target.updateDefaultInterface(name, index, metered, expensive) }
+            .onFailure { Log.w(TAG, "libbox default-interface callback failed", it) }
     }
 }
