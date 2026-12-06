@@ -104,6 +104,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lastSuccess by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
 
@@ -126,26 +127,33 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                         testing = true
                         status = "Проверяю TCP-доступность ${profiles.size} серверов…"
                         val snapshot = profiles
-                        results = emptyMap()
                         val completed = AtomicInteger(0)
                         snapshot.forEach { profile ->
                             Thread({
                                 val key = "${profile.id}@${profile.server}:${profile.port}"
                                 val started = System.nanoTime()
-                                val value = runCatching {
+                                val attempt = runCatching {
                                     java.net.Socket().use { socket ->
-                                        socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 2500)
+                                        socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 4000)
                                     }
                                     "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
-                                }.getOrElse { "Нет связи (${it.javaClass.simpleName})" }
+                                }
                                 Handler(Looper.getMainLooper()).post {
-                                    results = results + (key to value)
+                                    if (attempt.isSuccess) {
+                                        val latency = attempt.getOrThrow()
+                                        lastSuccess = lastSuccess + (key to latency)
+                                        results = results + (key to latency)
+                                    } else {
+                                        val reason = attempt.exceptionOrNull()?.javaClass?.simpleName ?: "ошибка"
+                                        results = results + (key to "Сбой новой проверки ($reason)")
+                                    }
                                     val done = completed.incrementAndGet()
-                                    status = "Проверено: $done из ${snapshot.size}"
+                                    status = "Проверено: $done из ${snapshot.size}; последнее успешное значение сохраняется"
                                     if (done == snapshot.size) {
                                         testing = false
-                                        val reachable = results.values.count { it.endsWith("мс") }
-                                        status = "Готово: доступно $reachable из ${snapshot.size} серверов"
+                                        val reachable = snapshot.count { lastSuccess["${it.id}@${it.server}:${it.port}"] != null }
+                                        val failed = snapshot.size - reachable
+                                        status = "Проверка завершена. Успешный замер есть у $reachable из ${snapshot.size}; сбоев сейчас: $failed. Сбой замера не означает, что сервер отключён."
                                     }
                                 }
                             }, "Vento-tcp-${profile.id}").start()
@@ -154,7 +162,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                 },
                 enabled = !testing && profiles.isNotEmpty()
             ) { Text(if (testing) "Проверяю…" else "Проверить пинг") }
-            Text("TCP-проверка порта сервера, не ICMP", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("TCP-проверка порта, не ICMP и не тест VLESS-туннеля", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
         if (profiles.isEmpty()) {
@@ -192,11 +200,16 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                                 Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
-                            Text(
-                                results[key] ?: "Не проверен",
-                                color = if (results[key]?.endsWith("мс") == true) Color(0xFF62E0CF) else Muted,
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    lastSuccess[key]?.let { "Последний: $it" } ?: "Нет успешного замера",
+                                    color = if (lastSuccess[key] != null) Color(0xFF62E0CF) else Muted,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                results[key]?.takeIf { !it.endsWith("мс") }?.let {
+                                    Text(it, color = Color(0xFFFFC875), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
