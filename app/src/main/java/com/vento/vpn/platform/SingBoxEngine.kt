@@ -201,7 +201,7 @@ internal class SingBoxEngine(
         val descriptor = builder.establish()
             ?: throw IllegalStateException("Android не создал TUN для sing-box")
         tunDescriptor = descriptor
-        DiagnosticsStore(vpnService).add("sing-box: Android TUN создан (DNS-only route)")
+        DiagnosticsStore(vpnService).add("sing-box: Android TUN создан")
         return descriptor.fd
     }
 
