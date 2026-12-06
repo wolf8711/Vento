@@ -109,7 +109,7 @@ fun PingHub(modifier: Modifier = Modifier) {
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Проверка через VLESS", fontWeight = FontWeight.SemiBold)
-                Text("Проверяется SOCKS5-вход sing-box, TLS и реальный HTTPS-ответ через текущий активный профиль.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Проверяется SOCKS5-вход sing-box, TLS и реальный HTTPS-ответ через уже запущенный туннель. Выбранный в списке профиль не меняет действующее соединение до переподключения.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val selected = store.selected()
@@ -119,7 +119,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                             tunnelTesting = true
                             tunnelResult = "Проверяю VLESS → TLS → HTTPS…"
                             Thread({
-                                val result = runCatching { testVlessTunnel(selected) }
+                                val result = runCatching { testVlessTunnel() }
                                 Handler(Looper.getMainLooper()).post {
                                     tunnelTesting = false
                                     tunnelResult = result.fold(
@@ -169,7 +169,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     }
 }
 
-private fun testVlessTunnel(profile: VlessProfile): String {
+private fun testVlessTunnel(): String {
     val host = "www.cloudflare.com"
     Socket().use { raw ->
         raw.connect(InetSocketAddress("127.0.0.1", 20808), 3000)
@@ -217,7 +217,7 @@ private fun testVlessTunnel(profile: VlessProfile): String {
             val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
                 ?: error("Не удалось прочитать HTTP-код")
             check(code in 200..399) { "HTTPS вернул HTTP $code" }
-            return "TLS и HTTPS прошли, HTTP $code через профиль ${profile.name}"
+            return "TLS и HTTPS прошли, HTTP $code через активный VLESS-туннель"
         }
     }
 }
