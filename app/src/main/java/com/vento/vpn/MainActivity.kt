@@ -553,7 +553,7 @@ private fun startService(context: Context, action: String) {
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selected by remember { mutableStateOf(store.selected()?.let { it.id + "@" + it.server + ":" + it.port }) }
     var query by rememberSaveable { mutableStateOf("") }
-    var pingMode by rememberSaveable { mutableStateOf((prefs.getString("mode", "TCP") ?: "TCP").takeIf { it == "TCP" || it == "VLESS / Reality" } ?: "TCP") }
+    var pingMode by rememberSaveable { mutableStateOf((prefs.getString("mode", "TCP") ?: "TCP").takeIf { it == "TCP" || it == "ICMP" || it == "VLESS / Reality" } ?: "TCP") }
     var sortMode by rememberSaveable { mutableStateOf(prefs.getString("sort", "LATENCY") ?: "LATENCY") }
     var autoRefresh by rememberSaveable { mutableStateOf(prefs.getBoolean("auto_refresh", false)) }
     var intervalMinutes by rememberSaveable { mutableIntStateOf(prefs.getInt("interval_minutes", 15)) }
@@ -687,7 +687,7 @@ private fun startService(context: Context, action: String) {
                 Icon(Icons.Default.ArrowDropDown, contentDescription = "Выбрать тип пинга")
             }
             DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
-                listOf("TCP", "VLESS / Reality").forEach { mode ->
+                listOf("TCP", "ICMP", "VLESS / Reality").forEach { mode ->
                     DropdownMenuItem(text = { Text(mode) }, onClick = {
                         pingMode = mode
                         prefs.edit().putString("mode", mode).apply()
@@ -753,7 +753,7 @@ private fun startService(context: Context, action: String) {
             when (pingMode) {
                 "VLESS / Reality" ->
                     "Проверка активного выбранного профиля через sing-box: DNS, VLESS TCP, TLS и HTTPS. Это не обычный TCP-пинг порта."
-                else -> "TCP проверяет только доступность адреса и порта напрямую. Успешный TCP не означает, что VLESS/Reality прошёл рукопожатие."
+                else -> if (pingMode == "ICMP") "ICMP измеряет ответ узла на сетевой запрос; некоторые серверы и сети блокируют ICMP. Это не проверка VPN-туннеля." else "TCP проверяет только доступность адреса и порта напрямую. Успешный TCP не означает, что VLESS/Reality прошёл рукопожатие."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
