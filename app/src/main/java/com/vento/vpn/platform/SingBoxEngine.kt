@@ -226,18 +226,9 @@ internal class SingBoxEngine(
                     !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
                 item
             }
-            val cursor = entries.iterator()
-            Proxy.newProxyInstance(iteratorClass.classLoader, arrayOf(iteratorClass)) { proxy, method, args ->
-                when (method.name) {
-                    "hasNext" -> cursor.hasNext()
-                    "next" -> if (cursor.hasNext()) cursor.next() else interfaceClass.getDeclaredConstructor().newInstance()
-                    "len" -> entries.size
-                    "toString" -> "VentoNetworkInterfaceIterator"
-                    "hashCode" -> System.identityHashCode(proxy)
-                    "equals" -> proxy === args?.firstOrNull()
-                    else -> defaultValue(method.returnType)
-                }
-            }
+            VentoNetworkInterfaceIterator(
+                entries.map { it as io.nekohasekai.libbox.NetworkInterface }
+            )
         } catch (error: Exception) {
             Log.w(TAG, "Cannot enumerate Android network interfaces", error)
             emptyIterator(iteratorType)
@@ -252,23 +243,8 @@ internal class SingBoxEngine(
         method.invoke(target, value)
     }
 
-    private fun stringIterator(type: Class<*>, values: List<String>): Any {
-        val iterator = values.iterator()
-        val size = values.size
-        return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
-            when (method.name) {
-                "hasNext" -> iterator.hasNext()
-                "next" -> if (iterator.hasNext()) iterator.next() else ""
-                // libbox uses Len() to size/copy iterator contents. Returning 0
-                // silently discarded every DNS server passed by Android.
-                "len" -> size
-                "toString" -> "VentoStringIterator"
-                "hashCode" -> System.identityHashCode(proxy)
-                "equals" -> proxy === args?.firstOrNull()
-                else -> defaultValue(method.returnType)
-            }
-        }
-    }
+    private fun stringIterator(type: Class<*>, values: List<String>): Any =
+        VentoStringIterator(values)
 
     private fun openTun(options: Any): Int {
         closeTun()
@@ -348,18 +324,8 @@ internal class SingBoxEngine(
         }
     }
 
-    private fun emptyIterator(returnType: Class<*>): Any {
-        return Proxy.newProxyInstance(returnType.classLoader, arrayOf(returnType)) { proxy, method, args ->
-            when (method.name) {
-                "hasNext" -> false
-                "len" -> 0
-                "toString" -> "EmptyLibboxIterator"
-                "hashCode" -> System.identityHashCode(proxy)
-                "equals" -> proxy === args?.firstOrNull()
-                else -> defaultValue(method.returnType)
-            }
-        }
-    }
+    private fun emptyIterator(returnType: Class<*>): Any =
+        VentoNetworkInterfaceIterator(emptyList())
 
     private fun closeTun() {
         try {
