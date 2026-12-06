@@ -25,9 +25,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.net.InetSocketAddress
 import java.net.Socket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import java.util.concurrent.atomic.AtomicInteger
 
 @Composable
@@ -36,17 +42,18 @@ fun PingHub(modifier: Modifier = Modifier) {
     val store = remember { VlessProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
-    var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var lastSuccess by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var testing by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Нажмите «Проверить», чтобы измерить TCP-задержку серверов") }
+    var directResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var directTesting by remember { mutableStateOf(false) }
+    var tunnelTesting by remember { mutableStateOf(false) }
+    var tunnelResult by remember { mutableStateOf("Проверка VLESS доступна после запуска VPN") }
+    var status by remember { mutableStateOf("Прямой тест использует физическую сеть; VLESS-тест проходит через локальный прокси sing-box.") }
 
     Column(
         modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Пинг серверов", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Измеряется время TCP-подключения к адресу и порту. Это не ICMP и не проверка полного VLESS-туннеля. Ошибка нового замера не стирает последнее успешное значение.", color = Color(0xFF9EABC2))
+        Text("Два независимых теста: прямое TCP-подключение к серверу через физическую сеть и HTTPS-запрос через активный VLESS-туннель.", color = Color(0xFF9EABC2))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 profiles = store.profiles()
@@ -54,47 +61,79 @@ fun PingHub(modifier: Modifier = Modifier) {
                 status = "Список обновлён: ${profiles.size} серверов"
             }) { Text("Обновить") }
             Button(
-            onClick = {
-                if (!testing && profiles.isNotEmpty()) {
-                    testing = true
-                    status = "Выполняется проверка…"
-                    val snapshot = profiles.toList()
-                    val completed = AtomicInteger(0)
-                    snapshot.forEach { profile ->
-                        Thread({
-                            val key = "${profile.id}@${profile.server}:${profile.port}"
-                            val start = System.nanoTime()
-                            val attempt = runCatching {
-                                Socket().use { socket ->
-                                    socket.connect(InetSocketAddress(profile.server, profile.port), 4000)
-                                }
-                                "${((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)} мс"
+                onClick = {
+                    if (!directTesting && profiles.isNotEmpty()) {
+                        val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+                        if (network == null) {
+                            status = "Физическая Wi-Fi/мобильная сеть не обнаружена — прямой тест не запущен."
+                        } else {
+                            directTesting = true
+                            status = "Прямой TCP-тест через физическую сеть…"
+                            val snapshot = profiles.toList()
+                            val completed = AtomicInteger(0)
+                            snapshot.forEach { profile ->
+                                Thread({
+                                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                                    val started = System.nanoTime()
+                                    val attempt = runCatching {
+                                        val address = network.getAllByName(profile.server).firstOrNull()
+                                            ?: error("DNS не вернул адрес сервера")
+                                        network.socketFactory.createSocket().use { socket ->
+                                            socket.connect(InetSocketAddress(address, profile.port), 5000)
+                                        }
+                                        "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
+                                    }
+                                    Handler(Looper.getMainLooper()).post {
+                                        directResults = directResults + (key to attempt.fold(
+                                            onSuccess = { it },
+                                            onFailure = { "Ошибка: ${it.javaClass.simpleName}" }
+                                        ))
+                                        val done = completed.incrementAndGet()
+                                        status = "Прямая проверка: $done из ${snapshot.size}"
+                                        if (done == snapshot.size) {
+                                            directTesting = false
+                                            status = "Прямой TCP-тест завершён. Это задержка соединения до порта сервера, не ICMP-пинг."
+                                        }
+                                    }
+                                }, "Vento-direct-${profile.id}").start()
                             }
-                            Handler(Looper.getMainLooper()).post {
-                                if (attempt.isSuccess) {
-                                    val latency = attempt.getOrThrow()
-                                    lastSuccess = lastSuccess + (key to latency)
-                                    results = results + (key to latency)
-                                } else {
-                                    val reason = attempt.exceptionOrNull()?.javaClass?.simpleName ?: "ошибка"
-                                    results = results + (key to "Сбой новой проверки ($reason)")
-                                }
-                                val done = completed.incrementAndGet()
-                                status = "Проверено: $done из ${snapshot.size}; последнее успешное значение сохраняется"
-                                if (done == snapshot.size) {
-                                    testing = false
-                                    val reachable = snapshot.count { lastSuccess["${it.id}@${it.server}:${it.port}"] != null }
-                                    val failed = snapshot.size - reachable
-                                    status = "Проверка завершена. Успешный замер есть у $reachable из ${snapshot.size}; сбоев сейчас: $failed. Сбой замера не означает, что сервер отключён."
-                                }
-                            }
-                        }, "Vento-tcp-${profile.id}").start()
+                        }
                     }
-                }
-            },
-            enabled = !testing && profiles.isNotEmpty(),
-            modifier = Modifier.weight(1f)
-        ) { Text(if (testing) "Проверка…" else "Проверить все серверы") }
+                },
+                enabled = !directTesting && profiles.isNotEmpty()
+            ) { Text(if (directTesting) "Проверка…" else "Прямой TCP") }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF121D31))
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Проверка через VLESS", fontWeight = FontWeight.SemiBold)
+                Text("Проверяется SOCKS5-вход sing-box, TLS и реальный HTTPS-ответ через текущий активный профиль.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Button(
+                    onClick = {
+                        val selected = store.selected()
+                        if (selected == null) {
+                            tunnelResult = "Сначала выберите и сохраните VLESS-профиль."
+                        } else if (!tunnelTesting) {
+                            tunnelTesting = true
+                            tunnelResult = "Проверяю VLESS → TLS → HTTPS…"
+                            Thread({
+                                val result = runCatching { testVlessTunnel(selected) }
+                                Handler(Looper.getMainLooper()).post {
+                                    tunnelTesting = false
+                                    tunnelResult = result.fold(
+                                        onSuccess = { "Успешно: $it" },
+                                        onFailure = { "Не пройдено: ${it.javaClass.simpleName}: ${it.message ?: "нет ответа"}" }
+                                    )
+                                }
+                            }, "Vento-vless-probe").start()
+                        }
+                    },
+                    enabled = !tunnelTesting && profiles.isNotEmpty()
+                ) { Text(if (tunnelTesting) "Проверка VLESS…" else "Проверить VLESS-туннель") }
+                Text(tunnelResult, color = if (tunnelResult.startsWith("Успешно")) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+            }
         }
         Text(status, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
         if (profiles.isEmpty()) {
@@ -107,7 +146,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                         onClick = {
                             store.select(profile)
                             selectedKey = key
-                            status = "Выбран сервер: ${profile.name}. Он будет использован при подключении VPN."
+                            status = "Выбран сервер: ${profile.name}. Прямой тест доступен для всех серверов; VLESS-тест относится к активному соединению."
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Color(0xFF121D31))
@@ -121,16 +160,86 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 Text("${profile.server}:${profile.port}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
-                            Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(lastSuccess[key]?.let { "Последний: $it" } ?: "Нет успешного замера", color = if (lastSuccess[key] != null) Color(0xFF62E0CF) else Color(0xFF9EABC2))
-                                results[key]?.takeIf { !it.endsWith("мс") }?.let {
-                                    Text(it, color = Color(0xFFFFC875), style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
+                            Text(directResults[key] ?: "Нет замера", color = if (directResults[key]?.endsWith("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
         }
     }
+}
+
+private fun testVlessTunnel(profile: VlessProfile): String {
+    val host = "www.cloudflare.com"
+    Socket().use { raw ->
+        raw.connect(InetSocketAddress("127.0.0.1", 20808), 3000)
+        raw.soTimeout = 8000
+        val output = raw.getOutputStream()
+        val input = raw.getInputStream()
+
+        output.write(byteArrayOf(5, 1, 0))
+        output.flush()
+        val greeting = readExact(input, 2)
+        check(greeting[0].toInt() == 5 && greeting[1].toInt() == 0) {
+            "SOCKS5-прокси не принял метод без авторизации"
+        }
+
+        val hostBytes = host.toByteArray(Charsets.US_ASCII)
+        output.write(byteArrayOf(5, 1, 0, 3, hostBytes.size.toByte()))
+        output.write(hostBytes)
+        output.write(byteArrayOf(1, -69)) // port 443
+        output.flush()
+
+        val reply = readExact(input, 4)
+        check(reply[0].toInt() == 5 && reply[1].toInt() == 0) {
+            "SOCKS5 CONNECT отклонён, код=${reply[1].toInt() and 0xff}"
+        }
+        when (reply[3].toInt() and 0xff) {
+            1 -> readExact(input, 4)
+            3 -> readExact(input, readExact(input, 1)[0].toInt() and 0xff)
+            4 -> readExact(input, 16)
+            else -> error("Неизвестный тип адреса SOCKS5")
+        }
+        readExact(input, 2)
+
+        val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+            .createSocket(raw, host, 443, true) as SSLSocket
+        tls.use {
+            it.soTimeout = 8000
+            it.startHandshake()
+            it.getOutputStream().write(
+                "GET /cdn-cgi/trace HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nUser-Agent: VentoVPN\r\n\r\n"
+                    .toByteArray(Charsets.US_ASCII)
+            )
+            it.getOutputStream().flush()
+            val statusLine = readAsciiLine(it.getInputStream())
+            check(statusLine.startsWith("HTTP/1.")) { "Некорректный HTTPS-ответ: $statusLine" }
+            val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
+                ?: error("Не удалось прочитать HTTP-код")
+            check(code in 200..399) { "HTTPS вернул HTTP $code" }
+            return "TLS и HTTPS прошли, HTTP $code через профиль ${profile.name}"
+        }
+    }
+}
+
+private fun readExact(input: java.io.InputStream, size: Int): ByteArray {
+    val result = ByteArray(size)
+    var offset = 0
+    while (offset < size) {
+        val count = input.read(result, offset, size - offset)
+        if (count < 0) throw EOFException("Прокси закрыл соединение")
+        offset += count
+    }
+    return result
+}
+
+private fun readAsciiLine(input: java.io.InputStream): String {
+    val output = ByteArrayOutputStream()
+    while (output.size() < 8192) {
+        val value = input.read()
+        if (value < 0) break
+        if (value == 10) break
+        if (value != 13) output.write(value)
+    }
+    return output.toString(Charsets.US_ASCII.name())
 }
