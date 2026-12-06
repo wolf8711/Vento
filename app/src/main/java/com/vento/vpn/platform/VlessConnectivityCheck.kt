@@ -119,13 +119,20 @@ internal object VlessConnectivityCheck {
                         ssl.outputStream.flush()
 
                         val header = readHttpHeaders(ssl)
-                        responseBytes = header.size
                         val firstLine = header.toString(Charsets.ISO_8859_1).substringBefore("\r\n")
                         val httpStatus = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
                             .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
                         check(httpStatus != null && httpStatus in 200..399) {
                             "HTTPS returned invalid status: $firstLine"
                         }
+                        // Headers alone only prove a handshake. Read actual response
+                        // payload before declaring the VLESS data path operational.
+                        val bodyProbe = ByteArray(4096)
+                        val bodyBytes = ssl.inputStream.read(bodyProbe)
+                        check(bodyBytes > 0) {
+                            "HTTPS returned headers but no response payload (status=$httpStatus)"
+                        }
+                        responseBytes = bodyBytes
                         status = httpStatus
                         ssl.close()
                     }
