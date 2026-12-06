@@ -97,23 +97,95 @@ fun HomeDashboard(
 
 @Composable
 fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember { VlessProfileStore(context) }
+    var profiles by remember { mutableStateOf(store.profiles()) }
+    var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var testing by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
+
     ScreenColumn(modifier) {
         Header(if (showPing) "Пинг серверов" else "Серверы", "Управление узлами подключения")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !showPing, onClick = { if (showPing) onTogglePing() }, label = { Text("Список") })
             FilterChip(selected = showPing, onClick = { if (!showPing) onTogglePing() }, label = { Text("Пинг") })
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = {
+                profiles = store.profiles()
+                status = "Список обновлён: ${profiles.size} серверов"
+            }) { Text("Обновить") }
         }
-        PanelCard {
-            Icon(if (showPing) Icons.Default.Speed else Icons.Default.Dns, null, tint = Accent, modifier = Modifier.size(30.dp))
-            Text(if (showPing) "Проверка задержки" else "Список серверов", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(
-                if (showPing)
-                    "Экран подготовлен. Реальные ICMP/TCP проверки и сортировка будут подключены к сервису тестирования серверов; фиктивные значения не показываются."
-                else
-                    "Новый список будет получать профили из единого хранилища и показывать протокол, страну, задержку и состояние узла.",
-                color = Muted
-            )
-            Text("Модуль ожидает перенос репозитория серверов и ping-движка.", color = Color(0xFFFFC875), style = MaterialTheme.typography.labelMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    if (!testing && profiles.isNotEmpty()) {
+                        testing = true
+                        status = "Проверяю TCP-доступность ${profiles.size} серверов…"
+                        val snapshot = profiles
+                        Thread({
+                            val measured = snapshot.associate { profile ->
+                                val key = "${profile.id}@${profile.server}:${profile.port}"
+                                val started = System.nanoTime()
+                                val value = runCatching {
+                                    java.net.Socket().use { socket ->
+                                        socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 5000)
+                                    }
+                                    "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
+                                }.getOrElse { "Нет связи (${it.javaClass.simpleName})" }
+                                key to value
+                            }
+                            Handler(Looper.getMainLooper()).post {
+                                results = measured
+                                testing = false
+                                val reachable = measured.values.count { it.endsWith("мс") }
+                                status = "Проверка завершена: доступно ${reachable} из ${measured.size}"
+                            }
+                        }, "Vento-servers-tcp-check").start()
+                    }
+                },
+                enabled = !testing && profiles.isNotEmpty()
+            ) { Text(if (testing) "Проверяю…" else "Проверить пинг") }
+            Text("TCP-проверка порта сервера, не ICMP", color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (profiles.isEmpty()) {
+            PanelCard {
+                Icon(Icons.Default.Dns, null, tint = Accent, modifier = Modifier.size(30.dp))
+                Text("Список серверов пуст", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Импортируйте HTTPS-подписку или VLESS-ссылку во вкладке «Профили», затем нажмите «Обновить».", color = Muted)
+            }
+        } else {
+            Text("Серверы · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
+                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Panel)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(profile.name, fontWeight = FontWeight.SemiBold)
+                                Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                results[key] ?: "Не проверен",
+                                color = if (results[key]?.endsWith("мс") == true) Color(0xFF62E0CF) else Muted,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
