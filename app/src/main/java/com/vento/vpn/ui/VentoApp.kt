@@ -27,7 +27,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.platform.VentoVpnService
 
 private enum class VentoTab(val label: String) {
-    HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), ROUTING("Маршрут"), MORE("Ещё")
+    HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"), ROUTING("Маршрут"), MORE("Настройки")
 }
 
 @Composable
@@ -143,14 +143,15 @@ fun VentoApp() {
                 )
                 VentoTab.SERVERS -> ServersHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
-                    showPing = serverSubpage,
-                    onTogglePing = { serverSubpage = !serverSubpage }
+                    showPing = false,
+                    onTogglePing = { tab = VentoTab.PING }
                 )
                 VentoTab.PROFILES -> ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
-                    onOpenPing = { tab = VentoTab.SERVERS; serverSubpage = true }
+                    onOpenPing = { tab = VentoTab.PING }
                 )
             }
         }
