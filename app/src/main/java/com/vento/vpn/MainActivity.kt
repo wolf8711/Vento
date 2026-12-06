@@ -285,8 +285,8 @@ private fun startService(context: Context, action: String) {
 
     fun runPing(profile: VlessProfile) {
         val id = key(profile)
-        results["$id|$mode"] = "Проверка…"
         val mode = pingMode
+        results["$id|$mode"] = "Проверка…"
         executor.execute {
             val started = System.nanoTime()
             val outcome = try {
@@ -357,7 +357,6 @@ private fun startService(context: Context, action: String) {
             "NAME" -> list.sortedBy { it.name.lowercase() }
             "ORIGINAL" -> list
             else -> list.sortedWith(compareBy<VlessProfile> {
-                val value = results[key(it)]
                 val tcpValue = results["${key(it)}|TCP"]
                 if (tcpValue == null || tcpValue == "Проверка…" || tcpValue == "Недоступен" ||
                     tcpValue == "Тайм-аут" || tcpValue.startsWith("Ошибка")) Int.MAX_VALUE
@@ -376,7 +375,7 @@ private fun startService(context: Context, action: String) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = {
                     profiles = store.profiles()
-                    selected = store.selected()?.let { it.id + it.server + it.port }
+                    selected = store.selected()?.let { it.id + "@" + it.server + ":" + it.port }
                     onProfilesChanged()
                 }) { Text("Обновить список") }
             }
@@ -403,7 +402,6 @@ private fun startService(context: Context, action: String) {
                     DropdownMenuItem(text = { Text(mode) }, onClick = {
                         pingMode = mode
                         prefs.edit().putString("mode", mode).apply()
-                        results.clear()
                         modeMenu = false
                     })
                 }
