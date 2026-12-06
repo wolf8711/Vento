@@ -88,6 +88,7 @@ class VentoVpnService : VpnService() {
                                 runOnUiThread {
                                     DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
                                     stopEngine()
+                                    publishStatus(STATUS_DISCONNECTED, "VPN остановлен ядром")
                                     removeForegroundNotification()
                                     stopSelf()
                                 }
