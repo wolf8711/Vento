@@ -121,7 +121,7 @@ internal object VlessConnectivityCheck {
                         val header = readHttpHeaders(ssl)
                         responseBytes = header.size
                         val firstLine = header.toString(Charsets.ISO_8859_1).substringBefore("\\r\\n")
-                        val httpStatus = Regex("^HTTP/\\\\d(?:\\\\.\\\\d)?\\\\s+(\\\\d{3})")
+                        val httpStatus = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
                             .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
                         check(httpStatus != null && httpStatus in 200..399) {
                             "HTTPS returned invalid status: $firstLine"
