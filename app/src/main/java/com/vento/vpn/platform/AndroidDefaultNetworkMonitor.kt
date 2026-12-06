@@ -286,11 +286,18 @@ internal object AndroidDefaultNetworkMonitor {
         }
     }
 
-    private fun publishUnavailable() = notifyListener("", -1, false, false)
+    private fun publishUnavailable() {
+        publishedInterfaceName = null
+        publishedInterfaceIndex = 0
+        notifyListener("", -1, false, false)
+        synchronized(networkChanged) { networkChanged.notifyAll() }
+    }
 
-    private fun notifyListener(name: String, index: Int, metered: Boolean, expensive: Boolean) {
-        val target = listener ?: return
-        runCatching { target.updateDefaultInterface(name, index, metered, expensive) }
-            .onFailure { Log.w(TAG, "libbox default-interface callback failed", it) }
+    private fun notifyListener(name: String, index: Int, metered: Boolean, expensive: Boolean): Boolean {
+        val target = listener ?: return false
+        return runCatching {
+            target.updateDefaultInterface(name, index, metered, expensive)
+            true
+        }.onFailure { Log.w(TAG, "libbox default-interface callback failed", it) }.getOrDefault(false)
     }
 }
