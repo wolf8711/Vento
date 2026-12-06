@@ -62,6 +62,13 @@ class VentoVpnService : VpnService() {
                         val appRouting = AppRoutingStore(this).load()
                         DiagnosticsStore(this).add("Маршрутизация приложений: режим=" + appRouting.mode + ", выбрано=" + appRouting.packages.size)
                         DiagnosticsStore(this).add(
+                            "VLESS-профиль: ${profile.server}:${profile.port}, transport=${profile.network}, " +
+                                "security=${profile.security}, flow=${profile.flow ?: "none"}, " +
+                                "sni=${profile.serverName ?: "не задан"}, hostHeader=${if (profile.hostHeader.isNullOrBlank()) "нет" else "есть"}, " +
+                                "path=${if (profile.path.isNullOrBlank()) "нет" else "есть"}, " +
+                                "alpn=${profile.alpn.joinToString(",").ifBlank { "default" }}, fp=${profile.fingerprint ?: "default"}"
+                        )
+                        DiagnosticsStore(this).add(
                             "sing-box: запуск VLESS ${profile.network}/${profile.security}, flow=${profile.flow ?: "none"}"
                         )
                         val newEngine = SingBoxEngine(this) {
