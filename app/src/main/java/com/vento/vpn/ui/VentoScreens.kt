@@ -1,0 +1,648 @@
+package com.vento.vpn.ui
+
+import com.vento.vpn.platform.TunTrafficStats
+
+import com.vento.vpn.core.routing.AppRoutingStore
+
+import com.vento.vpn.core.routing.AppRoutingSettings
+
+import com.vento.vpn.core.routing.AppRoutingMode
+
+import kotlinx.coroutines.delay
+
+import androidx.compose.runtime.LaunchedEffect
+
+import android.content.Intent
+
+import android.content.Context
+
+import androidx.compose.foundation.background
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import android.widget.Toast
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.atomic.AtomicInteger
+import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.profile.VlessSubscriptionClient
+import com.vento.vpn.core.profile.VlessSubscriptionParser
+
+private val Panel = Color(0xFF121D31)
+private val Muted = Color(0xFF9EABC2)
+private val Accent = Color(0xFF9A8CFF)
+
+@Composable
+private fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun Header(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Muted)
+    }
+}
+
+@Composable
+private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel)
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@Composable
+fun HomeDashboard(
+    modifier: Modifier,
+    vpnState: String,
+    vpnMessage: String,
+    onToggleVpn: () -> Unit,
+    onOpenServers: () -> Unit,
+    onOpenProfiles: () -> Unit
+) {
+    val isConnected = vpnState == "connected"
+    val isConnecting = vpnState == "connecting"
+    val vpnRunning = isConnected || isConnecting
+    var tunCounters by remember { mutableStateOf(TunTrafficStats.read()) }
+    var downloadRate by remember { mutableStateOf(0L) }
+    var uploadRate by remember { mutableStateOf(0L) }
+    LaunchedEffect(vpnRunning) {
+        if (!vpnRunning) {
+            tunCounters = null
+            downloadRate = 0L
+            uploadRate = 0L
+        } else {
+            var previous = TunTrafficStats.read()
+            tunCounters = previous
+            while (true) {
+                delay(1000L)
+                val current = TunTrafficStats.read()
+                if (current != null && previous != null) {
+                    downloadRate = (current.receivedBytes - previous.receivedBytes).coerceAtLeast(0L)
+                    uploadRate = (current.transmittedBytes - previous.transmittedBytes).coerceAtLeast(0L)
+                } else if (current == null) {
+                    downloadRate = 0L
+                    uploadRate = 0L
+                }
+                tunCounters = current
+                previous = current
+            }
+        }
+    }
+    ScreenColumn(modifier) {
+        Header("VENTO VPN", "Защищённое соединение")
+        PanelCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (isConnecting) "Подключение" else if (isConnected) "Подключено" else "Соединение", color = Muted)
+                    Text(vpnMessage, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                }
+                Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(42.dp))
+            }
+            Button(onClick = onToggleVpn, modifier = Modifier.fillMaxWidth().height(54.dp)) {
+                Icon(if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (isConnecting) "Отменить подключение" else if (isConnected) "Отключить VPN" else "Подключить VPN")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickCard("Серверы", "Выбрать узел", Icons.Default.Dns, onOpenServers, Modifier.weight(1f))
+            QuickCard("Профили", "Подписки и импорт", Icons.Default.Folder, onOpenProfiles, Modifier.weight(1f))
+        }
+        PanelCard {
+            Text("Трафик VPN", fontWeight = FontWeight.SemiBold)
+            if (tunCounters == null) {
+                Text(if (vpnRunning) "Ожидаю сетевой интерфейс TUN…" else "Счётчики появятся после запуска VPN", color = Muted)
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Получено", color = Muted, style = MaterialTheme.typography.labelMedium)
+                        Text(formatTrafficBytes(tunCounters!!.receivedBytes), fontWeight = FontWeight.SemiBold)
+                        Text(TunTrafficStats.formatRate(downloadRate), color = Color(0xFF62E0CF), style = MaterialTheme.typography.bodySmall)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Отправлено", color = Muted, style = MaterialTheme.typography.labelMedium)
+                        Text(formatTrafficBytes(tunCounters!!.transmittedBytes), fontWeight = FontWeight.SemiBold)
+                        Text(TunTrafficStats.formatRate(uploadRate), color = Accent, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("Интерфейс: ${tunCounters!!.interfaceName}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                Text("Источник: ${tunCounters!!.sourceDescription}", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember { VlessProfileStore(context) }
+    var profiles by remember { mutableStateOf(store.profiles()) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
+    var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lastSuccess by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var testing by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
+
+    ScreenColumn(modifier) {
+        Header(if (showPing) "Пинг серверов" else "Серверы", "Управление узлами подключения")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !showPing, onClick = { if (showPing) onTogglePing() }, label = { Text("Список") })
+            FilterChip(selected = showPing, onClick = { if (!showPing) onTogglePing() }, label = { Text("Пинг") })
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = {
+                profiles = store.profiles()
+                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                status = "Список обновлён: ${profiles.size} серверов"
+            }) { Text("Обновить") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    if (!testing && profiles.isNotEmpty()) {
+                        testing = true
+                        status = "Проверяю TCP-доступность ${profiles.size} серверов…"
+                        val snapshot = profiles
+                        val completed = AtomicInteger(0)
+                        snapshot.forEach { profile ->
+                            Thread({
+                                val key = "${profile.id}@${profile.server}:${profile.port}"
+                                val started = System.nanoTime()
+                                val attempt = runCatching {
+                                    java.net.Socket().use { socket ->
+                                        socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 4000)
+                                    }
+                                    "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
+                                }
+                                Handler(Looper.getMainLooper()).post {
+                                    if (attempt.isSuccess) {
+                                        val latency = attempt.getOrThrow()
+                                        lastSuccess = lastSuccess + (key to latency)
+                                        results = results + (key to latency)
+                                    } else {
+                                        val reason = attempt.exceptionOrNull()?.javaClass?.simpleName ?: "ошибка"
+                                        results = results + (key to "Сбой новой проверки ($reason)")
+                                    }
+                                    val done = completed.incrementAndGet()
+                                    status = "Проверено: $done из ${snapshot.size}; последнее успешное значение сохраняется"
+                                    if (done == snapshot.size) {
+                                        testing = false
+                                        val reachable = snapshot.count { lastSuccess["${it.id}@${it.server}:${it.port}"] != null }
+                                        val failed = snapshot.size - reachable
+                                        status = "Проверка завершена. Успешный замер есть у $reachable из ${snapshot.size}; сбоев сейчас: $failed. Сбой замера не означает, что сервер отключён."
+                                    }
+                                }
+                            }, "Vento-tcp-${profile.id}").start()
+                        }
+                    }
+                },
+                enabled = !testing && profiles.isNotEmpty()
+            ) { Text(if (testing) "Проверяю…" else "Проверить пинг") }
+            Text("TCP-проверка порта, не ICMP и не тест VLESS-туннеля", color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (profiles.isEmpty()) {
+            PanelCard {
+                Icon(Icons.Default.Dns, null, tint = Accent, modifier = Modifier.size(30.dp))
+                Text("Список серверов пуст", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Импортируйте HTTPS-подписку или VLESS-ссылку во вкладке «Профили», затем нажмите «Обновить».", color = Muted)
+            }
+        } else {
+            Text("Серверы · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
+                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                    Card(
+                        onClick = {
+                            store.select(profile)
+                            selectedKey = key
+                            status = "Выбран сервер: ${profile.name}. Он будет использован при подключении VPN."
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Panel)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(profile.name, fontWeight = FontWeight.SemiBold)
+                                Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
+                            }
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    lastSuccess[key]?.let { "Последний: $it" } ?: "Нет успешного замера",
+                                    color = if (lastSuccess[key] != null) Color(0xFF62E0CF) else Muted,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                results[key]?.takeIf { !it.endsWith("мс") }?.let {
+                                    Text(it, color = Color(0xFFFFC875), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfilesHub(modifier: Modifier) {
+    val context = LocalContext.current
+    val store = remember { VlessProfileStore(context) }
+    var profiles by remember { mutableStateOf(store.profiles()) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
+    var input by remember { mutableStateOf("https://cdn.jsdelivr.net/gh/indelingDanil/MyAppVPN-subs@output/vless.txt") }
+    var loading by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("Вставьте VLESS-ссылку или HTTPS-ссылку подписки") }
+
+    ScreenColumn(modifier) {
+        Header("Профили", "Импорт VLESS и управление узлами")
+        PanelCard {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("VLESS-ссылка или URL подписки") },
+                placeholder = { Text("vless://… или https://…") },
+                singleLine = true
+            )
+            Button(
+                onClick = {
+                    val source = input.trim()
+                    if (source.isNotEmpty() && !loading) {
+                        loading = true
+                        message = "Загружаю и проверяю профили…"
+                        Thread({
+                            val result = runCatching {
+                                val payload = if (source.startsWith("https://", true)) {
+                                    VlessSubscriptionClient().download(source)
+                                } else source
+                                val entries = VlessSubscriptionParser.parseEntries(payload)
+                                val count = store.saveAll(entries)
+                                count to store.profiles()
+                            }
+                            Handler(Looper.getMainLooper()).post {
+                                loading = false
+                                result.onSuccess { (count, updated) ->
+                                    profiles = updated
+                                    selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                                    message = "Импортировано профилей: $count"
+                                }.onFailure { error ->
+                                    message = error.message ?: "Не удалось импортировать профили"
+                                }
+                            }
+                        }, "Vento-profile-import").start()
+                    }
+                },
+                enabled = input.isNotBlank() && !loading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (loading) "Импорт…" else "Импортировать / обновить подписку")
+            }
+            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+
+        if (profiles.isEmpty()) {
+            PanelCard {
+                Icon(Icons.Default.FolderOpen, null, tint = Accent, modifier = Modifier.size(30.dp))
+                Text("Профилей пока нет", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Добавьте VLESS-ссылку или HTTPS-подписку. Неподдерживаемые записи не будут сохранены как рабочие профили.", color = Muted)
+            }
+        } else {
+            Text("Сохранённые профили · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
+                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                    Card(
+                        onClick = {
+                            store.select(profile)
+                            selectedKey = key
+                            message = "Выбран профиль: ${profile.name}"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selectedKey == key) Color(0xFF243451) else Panel
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(profile.name, fontWeight = FontWeight.SemiBold)
+                                Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = {
+                                store.remove(profile)
+                                profiles = store.profiles()
+                                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                                message = "Профиль удалён"
+                            }) {
+                                Text("Удалить", color = Color(0xFFFF9A9A))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class LaunchableApp(val packageName: String, val label: String)
+
+@Suppress("DEPRECATION")
+private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return context.packageManager.queryIntentActivities(launcherIntent, 0)
+        .mapNotNull { resolved ->
+            val activity = resolved.activityInfo ?: return@mapNotNull null
+            LaunchableApp(activity.packageName, resolved.loadLabel(context.packageManager).toString())
+        }
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase() }
+}
+
+@Composable
+fun RoutingHub(modifier: Modifier) {
+    val context = LocalContext.current
+    val store = remember { AppRoutingStore(context) }
+    val apps = remember(context) { loadLaunchableApps(context) }
+    var settings by remember { mutableStateOf(store.load()) }
+    var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
+
+    fun save(next: AppRoutingSettings) {
+        settings = next
+        store.save(next)
+        message = "Сохранено. Переподключите VPN, чтобы применить новые правила."
+    }
+
+    ScreenColumn(modifier) {
+        Header("Маршрутизация", "Выберите приложения, трафик которых проходит через VPN")
+        PanelCard {
+            Text("Режим маршрутизации", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = settings.mode == AppRoutingMode.ALL,
+                    onClick = { save(settings.copy(mode = AppRoutingMode.ALL)) },
+                    label = { Text("Все") }
+                )
+                FilterChip(
+                    selected = settings.mode == AppRoutingMode.INCLUDE,
+                    onClick = { save(settings.copy(mode = AppRoutingMode.INCLUDE)) },
+                    label = { Text("Белый список") }
+                )
+                FilterChip(
+                    selected = settings.mode == AppRoutingMode.EXCLUDE,
+                    onClick = { save(settings.copy(mode = AppRoutingMode.EXCLUDE)) },
+                    label = { Text("Чёрный список") }
+                )
+            }
+            Text(
+                when (settings.mode) {
+                    AppRoutingMode.ALL -> "Весь трафик приложений направляется через VPN."
+                    AppRoutingMode.INCLUDE -> "Через VPN идут только отмеченные приложения."
+                    AppRoutingMode.EXCLUDE -> "Через VPN идут все приложения, кроме отмеченных."
+                },
+                color = Muted,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
+            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        PanelCard {
+            Text("Приложения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (apps.isEmpty()) {
+                Text("Android не вернул список приложений с ярлыками запуска.", color = Muted)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(apps, key = { it.packageName }) { app ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(app.label, fontWeight = FontWeight.Medium)
+                                Text(app.packageName, color = Muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Checkbox(
+                                checked = app.packageName in settings.packages,
+                                onCheckedChange = { checked ->
+                                    val nextPackages = settings.packages.toMutableSet().apply {
+                                        if (checked) add(app.packageName) else remove(app.packageName)
+                                    }
+                                    save(settings.copy(packages = nextPackages))
+                                }
+                            )
+                        }
+                        Divider(color = Color(0xFF26334A))
+                    }
+                }
+            }
+        }
+        Text("Android применяет белый/чёрный список при создании TUN. Изменение списка во время активного туннеля не перенастраивает уже созданный интерфейс — выполните переподключение.", color = Muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit, onOpenDiagnostics: () -> Unit) {
+    ScreenColumn(modifier) {
+        Header("Настройки", "Центр управления Vento")
+        PanelCard {
+            Text("VPN-движок", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            SettingRow("sing-box-lx", "Версия libbox 1.14.7-lx.48")
+            SettingRow("Протоколы", "Доступность зависит от ядра и конфигурации")
+            SettingRow("Системная сеть", "Android VPNService и TUN")
+        }
+        PanelCard {
+            Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = onOpenPing, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Speed, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Проверка пинга серверов")
+            }
+            OutlinedButton(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.BugReport, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Открыть журнал диагностики")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingRow(title: String, detail: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun QuickCard(title: String, detail: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Card(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Icon(icon, null, tint = Accent)
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+
+@Composable
+fun DiagnosticsHub(modifier: Modifier) {
+    val context = LocalContext.current
+    val store = remember { DiagnosticsStore(context) }
+    val clipboard = LocalClipboardManager.current
+    var log by remember { mutableStateOf(store.read()) }
+    val saveTxt = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) {
+            Toast.makeText(context, "Сохранение отменено", Toast.LENGTH_SHORT).show()
+        } else {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                    it.write(log)
+                } ?: error("Не удалось открыть TXT-файл")
+            }.onSuccess {
+                Toast.makeText(context, "Журнал сохранён в TXT", Toast.LENGTH_LONG).show()
+            }.onFailure { error ->
+                Toast.makeText(context, "Ошибка сохранения: ${error.localizedMessage ?: "неизвестно"}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    ScreenColumn(modifier) {
+        Header("Диагностика", "Журнал запуска VPN и ошибок sing-box")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = { log = store.read() }) {
+                Icon(Icons.Default.Refresh, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Обновить")
+            }
+            OutlinedButton(
+                onClick = { if (log.isNotBlank()) clipboard.setText(AnnotatedString(log)) },
+                enabled = log.isNotBlank()
+            ) {
+                Icon(Icons.Default.ContentCopy, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Копировать")
+            }
+            OutlinedButton(
+                onClick = { if (log.isNotBlank()) saveTxt.launch("vento-diagnostics.txt") },
+                enabled = log.isNotBlank()
+            ) {
+                Icon(Icons.Default.SaveAlt, null)
+                Spacer(Modifier.width(6.dp))
+                Text("TXT")
+            }
+        }
+        PanelCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Журнал событий", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("${log.lineSequence().count { it.isNotBlank() }} строк", color = Muted, style = MaterialTheme.typography.labelSmall)
+                TextButton(onClick = {
+                    store.clear()
+                    log = ""
+                }) {
+                    Icon(Icons.Default.Delete, null)
+                    Text("Очистить")
+                }
+            }
+            if (log.isBlank()) {
+                Text("Записей пока нет. Нажмите «Обновить» после попытки подключения VPN.", color = Muted)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 480.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(Color(0xFF0B1424), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        log,
+                        color = Color(0xFFD8E1F2),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+        Text(
+            "«Копировать» помещает журнал в буфер обмена. «TXT» сохраняет его в выбранное место как обычный текстовый файл. UUID и секретные ключи скрываются автоматически.",
+            color = Muted,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+private fun formatTrafficBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}

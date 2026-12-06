@@ -33,6 +33,15 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun parsesAlternateTlsServerNameAndInsecureAliases() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?security=tls&servername=front.example.com&insecure=1"
+        )
+        assertEquals("front.example.com", profile.serverName)
+        org.junit.Assert.assertEquals(true, profile.allowInsecure)
+    }
+
+    @Test
     fun parsesRealityWebSocketLink() {
         val profile = VlessUriParser.parse(
             "vless://$uuid@example.com:8443?type=ws&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&path=%2Fedge&host=cdn.example.com#Reality"
@@ -56,6 +65,14 @@ class VlessUriParserTest {
         assertEquals("/edge", profile.path)
         assertEquals("front.example.com", profile.hostHeader)
         assertEquals("packet-up", profile.transportMode)
+    }
+
+    @Test
+    fun preservesDecodedXhttpExtraJson() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=xhttp&security=tls&mode=packet-up&extra=%7B%22sessionPlacement%22%3A%22query%22%2C%22uplinkDataPlacement%22%3A%22cookie%22%7D"
+        )
+        assertEquals("""{"sessionPlacement":"query","uplinkDataPlacement":"cookie"}""", profile.xhttpExtra)
     }
 
     @Test

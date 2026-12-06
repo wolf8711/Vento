@@ -27,7 +27,9 @@ data class VlessProfile(
     val transportMode: String? = null,
     val serviceName: String?,
     val alpn: List<String>,
-    val allowInsecure: Boolean
+    val allowInsecure: Boolean,
+    /** Raw decoded XHTTP extra JSON from the share link; retained for engine mapping. */
+    val xhttpExtra: String? = null
 ) {
     override fun toString(): String =
         "VlessProfile(server=$server, port=$port, name=$name, network=$network, security=$security)"
@@ -105,6 +107,8 @@ object VlessUriParser {
         }
 
         val path = query["path"]?.takeIf { it.isNotBlank() }
+        // Keep the decoded JSON intact; the engine maps only supported XHTTP fields.
+        val xhttpExtra = query["extra"]?.takeIf { it.isNotBlank() }
         val serviceName = (query["serviceName"] ?: query["service_name"])
             ?.takeIf { it.isNotBlank() }
 
@@ -116,7 +120,11 @@ object VlessUriParser {
             network = network,
             security = security,
             flow = flow,
-            serverName = query["sni"]?.takeIf { it.isNotBlank() },
+            // Xray share links normally use sni; some generators emit
+            // serverName/servername. Preserve the explicit TLS name in all
+            // three forms instead of silently falling back to the dial host.
+            serverName = (query["sni"] ?: query["serverName"] ?: query["servername"])
+                ?.takeIf { it.isNotBlank() },
             fingerprint = query["fp"]?.takeIf { it.isNotBlank() } ?: if (security == "reality") "chrome" else null,
             publicKey = publicKey,
             shortId = shortId,
@@ -126,7 +134,10 @@ object VlessUriParser {
             transportMode = query["mode"]?.takeIf { it.isNotBlank() }?.lowercase(),
             serviceName = serviceName,
             alpn = query["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
-            allowInsecure = query["allowInsecure"] == "1" || query["allowInsecure"].equals("true", true)
+            allowInsecure = listOf("allowInsecure", "insecure").any { key ->
+                query[key] == "1" || query[key].equals("true", true)
+            },
+            xhttpExtra = if (network == "xhttp") xhttpExtra else null
         )
     }
 

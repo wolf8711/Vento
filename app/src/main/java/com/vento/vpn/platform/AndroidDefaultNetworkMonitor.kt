@@ -1,58 +1,252 @@
 package com.vento.vpn.platform
 
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.LinkProperties
+import android.net.NetworkRequest
 import android.net.VpnService
-import io.nekohasekai.libbox.InterfaceUpdateListener
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
- * Bridges Android's default physical-network changes to libbox.
- * Callbacks are deliberately no-throw because they cross the Go/JNI boundary.
+ * Tracks physical (non-VPN) Android networks for libbox and the local DNS
+ * transport. A VPN network is never accepted as an upstream to avoid DNS loops.
  */
 internal object AndroidDefaultNetworkMonitor {
     private const val TAG = "VentoNetwork"
     private var manager: ConnectivityManager? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var listener: InterfaceUpdateListener? = null
+    @Volatile var defaultNetwork: Network? = null
+        private set
+    @Volatile private var publishedInterfaceName: String? = null
+    @Volatile private var publishedInterfaceIndex: Int = 0
+
+    data class PhysicalInterface(
+        val network: Network,
+        val name: String,
+        val index: Int,
+        val dnsServers: List<String>,
+        val addresses: List<String>,
+        val mtu: Int,
+        val metered: Boolean
+    ) {
+        fun diagnostic(): String =
+            "$name#$index, DNS=${dnsServers.joinToString(",").ifBlank { "нет" }}, MTU=$mtu, IP=${addresses.joinToString(",")}"
+    }
+
+    /**
+     * Returns a validated physical INTERNET network, never the app's VPN.
+     * Network.socketFactory created from this handle bypasses the VPN routing
+     * table and is suitable for direct server latency measurements.
+     */
+    fun findPhysicalNetwork(context: Context): Network? {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        val candidates = buildList {
+            defaultNetwork?.let(::add)
+            runCatching { cm.activeNetwork }.getOrNull()?.let { if (it !in this) add(it) }
+            runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
+                .filterNot { it in this }.forEach(::add)
+        }
+        return candidates.firstOrNull { network ->
+            runCatching {
+                val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Synchronous preflight performed before CommandServer starts. Only a
+     * physical INTERNET network with LinkProperties and a live kernel index
+     * qualifies; the app VPN/TUN is explicitly excluded.
+     */
+    fun awaitPhysicalInterface(service: VpnService, timeoutMillis: Long = 12_000L): PhysicalInterface? {
+        val cm = service.getSystemService(ConnectivityManager::class.java)
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
+        do {
+            val all = runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
+            val active = runCatching { cm.activeNetwork }.getOrNull()
+            val candidates = buildList {
+                active?.let { add(it) }
+                all.filterNot { it == active }.forEach(::add)
+            }
+            candidates.firstNotNullOfOrNull { resolvePhysicalInterface(cm, it) }?.let { found ->
+                Log.i(TAG, "Preflight physical interface ready: ${found.diagnostic()}")
+                return found
+            }
+            try { Thread.sleep(250L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+        } while (android.os.SystemClock.elapsedRealtime() < deadline)
+        Log.e(TAG, "Preflight failed: no usable physical Wi-Fi/mobile interface")
+        return null
+    }
+
+    fun awaitPublishedInterface(timeoutMillis: Long = 8_000L): Boolean {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
+        synchronized(networkChanged) {
+            while (publishedInterfaceName.isNullOrBlank() || publishedInterfaceIndex <= 0) {
+                val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                if (remaining <= 0L) return false
+                try { networkChanged.wait(remaining) } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private fun resolvePhysicalInterface(cm: ConnectivityManager, network: Network): PhysicalInterface? =
+        runCatching {
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@runCatching null
+            val props = cm.getLinkProperties(network) ?: return@runCatching null
+            val name = props.interfaceName?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            val index = runCatching { android.system.Os.if_nametoindex(name) }.getOrDefault(0)
+            if (index <= 0) return@runCatching null
+            PhysicalInterface(
+                network = network,
+                name = name,
+                index = index,
+                dnsServers = props.dnsServers.mapNotNull { it.hostAddress },
+                addresses = props.linkAddresses.mapNotNull { address ->
+                    address.address?.hostAddress?.let { "$it/${address.prefixLength}" }
+                },
+                mtu = props.mtu,
+                metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            )
+        }.getOrNull()
+    private val physicalNetworks = CopyOnWriteArraySet<Network>()
+    private val networkChanged = Object()
+
+    fun awaitDefaultNetwork(timeoutMillis: Long = 8_000L): Network? {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
+        synchronized(networkChanged) {
+            while (true) {
+                defaultNetwork?.let { return it }
+                val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                if (remaining <= 0L) return null
+                try {
+                    networkChanged.wait(remaining)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                }
+            }
+        }
+    }
+    private val resetScheduler = Executors.newSingleThreadScheduledExecutor { runnable -> Thread(runnable, "Vento-NetworkReset").apply { isDaemon = true } }
+    private var resetTask: ScheduledFuture<*>? = null
+    private var lastInterfaceName: String? = null
+    private var lastNetwork: Network? = null
+    private var lastLinkSignature: String? = null
+    private var onNetworkSwitch: (() -> Unit)? = null
 
     @Synchronized
-    fun start(service: VpnService, updateListener: InterfaceUpdateListener?) {
+    fun start(service: VpnService, updateListener: InterfaceUpdateListener?, onSwitch: (() -> Unit)? = null) {
         if (updateListener == null) return
         stop(service)
         listener = updateListener
+        onNetworkSwitch = onSwitch
         val cm = service.getSystemService(ConnectivityManager::class.java)
         manager = cm
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = publish(cm, network)
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
-                publish(cm, network)
+            override fun onAvailable(network: Network) {
+                if (isPhysicalInternet(cm, network)) {
+                    physicalNetworks.add(network)
+                    chooseAndPublish(cm, network)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    physicalNetworks.remove(network)
+                    chooseAndPublish(cm)
+                } else {
+                    physicalNetworks.add(network)
+                    chooseAndPublish(cm, network)
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (physicalNetworks.contains(network)) chooseAndPublish(cm, network)
+            }
+
             override fun onLost(network: Network) {
-                val current = runCatching { cm.activeNetwork }.getOrNull()
-                if (current == null || current == network) publishUnavailable()
-                else publish(cm, current)
+                physicalNetworks.remove(network)
+                chooseAndPublish(cm)
             }
         }
         callback = networkCallback
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                cm.registerDefaultNetworkCallback(networkCallback)
-            } else {
-                @Suppress("DEPRECATION")
-                cm.registerNetworkCallback(
-                    android.net.NetworkRequest.Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                        .build(),
-                    networkCallback
-                )
+            // Seed the snapshot before libbox asks getInterfaces(). The callback
+            // will then keep it current and enumerate other physical networks.
+            // activeNetwork can be this app's VPN, so always validate NOT_VPN.
+            val activePhysical = runCatching { cm.activeNetwork }
+                .getOrNull()
+                ?.takeIf { isPhysicalInternet(cm, it) }
+
+            // During VPN startup activeNetwork may already resolve to this VPN.
+            // Seed all available physical networks so libbox has an upstream
+            // interface before the first asynchronous callback arrives.
+            val availablePhysical = runCatching { cm.allNetworks.toList() }
+                .getOrDefault(emptyList())
+                .filter { isPhysicalInternet(cm, it) }
+            physicalNetworks.addAll(availablePhysical)
+            if (activePhysical != null) physicalNetworks.add(activePhysical)
+
+            // NOT_VPN is essential: this request must never feed our own TUN
+            // back to libbox as an upstream network.
+            val request = NetworkRequest.Builder().apply {
+                addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.M) {
+                    removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    removeCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+                }
+            }.build()
+            val mainHandler = Handler(Looper.getMainLooper())
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    cm.registerBestMatchingNetworkCallback(request, networkCallback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                    cm.requestNetwork(request, networkCallback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+                    cm.registerDefaultNetworkCallback(networkCallback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ->
+                    cm.registerDefaultNetworkCallback(networkCallback)
+                else -> cm.requestNetwork(request, networkCallback)
             }
-            cm.activeNetwork?.let { publish(cm, it) } ?: publishUnavailable()
+            val initial = activePhysical
+                ?: availablePhysical.firstOrNull { network ->
+                    runCatching {
+                        cm.getNetworkCapabilities(network)
+                            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                    }.getOrDefault(false)
+                }
+                ?: availablePhysical.firstOrNull()
+            chooseAndPublish(cm, initial)
         } catch (error: Exception) {
-            Log.w(TAG, "Cannot register default network callback", error)
+            Log.w(TAG, "Cannot register physical network callback", error)
+            physicalNetworks.clear()
+            defaultNetwork = null
             publishUnavailable()
         }
     }
@@ -64,28 +258,107 @@ internal object AndroidDefaultNetworkMonitor {
         callback = null
         manager = null
         listener = null
+        onNetworkSwitch = null
+        resetTask?.cancel(false)
+        resetTask = null
+        lastInterfaceName = null
+        lastNetwork = null
+        lastLinkSignature = null
+        defaultNetwork = null
+        publishedInterfaceName = null
+        publishedInterfaceIndex = 0
+        synchronized(networkChanged) { networkChanged.notifyAll() }
+        physicalNetworks.clear()
     }
 
-    private fun publish(cm: ConnectivityManager, network: Network) {
+    /** Snapshot populated by registerNetworkCallback, including currently available networks. */
+    fun physicalNetworkSnapshot(): List<Network> = physicalNetworks.toList()
+
+    private fun isPhysicalInternet(cm: ConnectivityManager, network: Network): Boolean =
+        runCatching {
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+
+    private fun chooseAndPublish(cm: ConnectivityManager, preferred: Network? = null) {
+        val active = runCatching { cm.activeNetwork }.getOrNull()
+        val candidates = buildList {
+            preferred?.takeIf { physicalNetworks.contains(it) }?.let(::add)
+            active?.takeIf { physicalNetworks.contains(it) && it !in this }?.let(::add)
+            physicalNetworks.filterNot { it in this }.forEach(::add)
+        }
+        val published = candidates.firstOrNull { publish(cm, it) }
+        defaultNetwork = published
+        if (published == null) publishUnavailable()
+        synchronized(networkChanged) { networkChanged.notifyAll() }
+    }
+
+    private fun publish(cm: ConnectivityManager, network: Network): Boolean {
         try {
-            val caps = cm.getNetworkCapabilities(network) ?: return publishUnavailable()
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
-            val props = cm.getLinkProperties(network) ?: return publishUnavailable()
-            val name = props.interfaceName ?: return publishUnavailable()
-            val ni = NetworkInterface.getByName(name) ?: return publishUnavailable()
-            val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            notifyListener(name, ni.index, metered, false)
+            val resolved = resolvePhysicalInterface(cm, network) ?: return false
+            val previousName = lastInterfaceName
+            val previousNetwork = lastNetwork
+            val linkSignature = buildString {
+                append(resolved.dnsServers.sorted().joinToString(","))
+                append('|')
+                append(resolved.addresses.sorted().joinToString(","))
+                append('|')
+                append(resolved.mtu)
+            }
+            val changed = previousNetwork != null &&
+                (previousNetwork != network ||
+                    previousName != resolved.name ||
+                    publishedInterfaceIndex != resolved.index ||
+                    lastLinkSignature != linkSignature)
+            if (changed) {
+                scheduleNetworkReset()
+                Log.i(
+                    TAG,
+                    "Physical network changed: ${previousName ?: "unknown"}#${publishedInterfaceIndex} -> " +
+                        "${resolved.name}#${resolved.index}; networkChanged=${previousNetwork != network}"
+                )
+            }
+            lastInterfaceName = resolved.name
+            lastNetwork = network
+            lastLinkSignature = linkSignature
+            if (!notifyListener(resolved.name, resolved.index, resolved.metered, false)) return false
+            publishedInterfaceName = resolved.name
+            publishedInterfaceIndex = resolved.index
+            Log.i(TAG, "Published physical interface: ${resolved.diagnostic()}")
+            synchronized(networkChanged) { networkChanged.notifyAll() }
+            return true
         } catch (error: Exception) {
             Log.w(TAG, "Unable to publish default interface", error)
-            publishUnavailable()
+            return false
         }
     }
 
-    private fun publishUnavailable() = notifyListener("", -1, false, false)
+    private fun publishUnavailable() {
+        val wasPublished = !publishedInterfaceName.isNullOrBlank()
+        publishedInterfaceName = null
+        publishedInterfaceIndex = 0
+        notifyListener("", -1, false, false)
+        if (wasPublished) {
+            Log.w(TAG, "Physical upstream unavailable; resetting libbox network")
+            scheduleNetworkReset()
+        }
+        synchronized(networkChanged) { networkChanged.notifyAll() }
+    }
 
-    private fun notifyListener(name: String, index: Int, metered: Boolean, expensive: Boolean) {
-        val target = listener ?: return
-        runCatching { target.updateDefaultInterface(name, index, metered, expensive) }
-            .onFailure { Log.w(TAG, "libbox default-interface callback failed", it) }
+    private fun scheduleNetworkReset() {
+        resetTask?.cancel(false)
+        resetTask = resetScheduler.schedule({
+            runCatching { onNetworkSwitch?.invoke() }
+                .onFailure { Log.w(TAG, "libbox resetNetwork callback failed", it) }
+        }, 1200, TimeUnit.MILLISECONDS)
+    }
+
+    private fun notifyListener(name: String, index: Int, metered: Boolean, expensive: Boolean): Boolean {
+        val target = listener ?: return false
+        return runCatching {
+            target.updateDefaultInterface(name, index, metered, expensive)
+            true
+        }.onFailure { Log.w(TAG, "libbox default-interface callback failed", it) }.getOrDefault(false)
     }
 }

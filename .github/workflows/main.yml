@@ -2,9 +2,9 @@ name: Android CI
 
 on:
   push:
-    branches: [ main, feature/vless-import-foundation ]
+    branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, feature/vless-import-foundation ]
   workflow_dispatch:
 
 permissions:
@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -36,7 +36,7 @@ jobs:
           "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.13"
 
@@ -49,11 +49,11 @@ jobs:
             -o app/libs/libbox-1.14.7-lx.48.aar
           echo "ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
 
-      - name: Clean, run unit tests and build ABI-specific debug APKs
+      - name: Run unit tests
         run: gradle --no-daemon clean :app:testDebugUnitTest :app:assembleDebug
 
       - name: Upload ABI-specific debug APKs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vento-debug-apks
           path: app/build/outputs/apk/debug/*.apk

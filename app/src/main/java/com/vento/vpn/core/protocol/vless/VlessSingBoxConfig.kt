@@ -13,13 +13,108 @@ import org.json.JSONObject
  * exercises the VLESS outbound and Reality/TLS handshake without redirecting
  * the phone's complete default route before device verification.
  */
+enum class VlessWsHostMode { PROFILE, OMIT, SNI_FALLBACK }
+
 object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
+
+    /**
+     * Maps the Xray XHTTP "extra" object to the sing-box-lx transport schema.
+     * Only fields supported by the bundled libbox core are emitted. Unknown
+     * server-side metadata (for example browser request headers) is not copied
+     * into sing-box's transport object.
+     */
+    private fun applyXhttpExtra(transport: JSONObject, rawExtra: String?) {
+        if (rawExtra.isNullOrBlank()) return
+        val extra = try { JSONObject(rawExtra) } catch (_: Exception) { return }
+
+        fun value(vararg names: String): Any? {
+            for (name in names) {
+                if (extra.has(name) && !extra.isNull(name)) return extra.get(name)
+            }
+            return null
+        }
+
+        fun putString(target: String, vararg names: String) {
+            val item = value(*names) ?: return
+            val text = when (item) {
+                is String -> item
+                is Number -> item.toString().removeSuffix(".0")
+                else -> return
+            }
+            if (text.isNotBlank()) transport.put(target, text)
+        }
+
+        fun putEnum(target: String, allowed: Set<String>, vararg names: String) {
+            val item = value(*names) as? String ?: return
+            if (item in allowed) transport.put(target, item)
+        }
+
+        fun putBoolean(target: String, vararg names: String) {
+            val item = value(*names) ?: return
+            val parsed = when (item) {
+                is Boolean -> item
+                is String -> when (item.lowercase()) {
+                    "true", "1" -> true
+                    "false", "0" -> false
+                    else -> null
+                }
+                else -> null
+            }
+            if (parsed != null && parsed) transport.put(target, true)
+        }
+
+        fun putInt(target: String, vararg names: String) {
+            val item = value(*names) ?: return
+            val parsed = when (item) {
+                is Number -> item.toInt()
+                is String -> item.toIntOrNull()
+                else -> null
+            }
+            if (parsed != null && parsed >= 0) transport.put(target, parsed)
+        }
+
+        // Canonical snake_case keys take precedence over Xray camelCase aliases.
+        putEnum("session_placement", setOf("path", "query", "header", "cookie"),
+            "session_placement", "sessionPlacement", "sessionIDPlacement")
+        putString("session_key", "session_key", "sessionKey", "sessionIDKey")
+        putString("session_table", "session_table", "sessionTable", "sessionIDTable")
+        putString("session_length", "session_length", "sessionLength", "sessionIDLength")
+        putEnum("seq_placement", setOf("path", "query", "header", "cookie"),
+            "seq_placement", "seqPlacement")
+        putString("seq_key", "seq_key", "seqKey")
+        putEnum("uplink_data_placement", setOf("body", "auto", "header", "cookie"),
+            "uplink_data_placement", "uplinkDataPlacement")
+        putString("uplink_data_key", "uplink_data_key", "uplinkDataKey")
+        putString("uplink_chunk_size", "uplink_chunk_size", "uplinkChunkSize")
+        putString("uplink_http_method", "uplink_http_method", "uplinkHTTPMethod")
+        putString("x_padding_bytes", "x_padding_bytes", "xPaddingBytes")
+        putBoolean("x_padding_obfs_mode", "x_padding_obfs_mode", "xPaddingObfsMode")
+        putString("x_padding_key", "x_padding_key", "xPaddingKey")
+        putString("x_padding_header", "x_padding_header", "xPaddingHeader")
+        putEnum("x_padding_placement", setOf("cookie", "header", "query", "queryInHeader"),
+            "x_padding_placement", "xPaddingPlacement")
+        putEnum("x_padding_method", setOf("repeat-x", "tokenish"),
+            "x_padding_method", "xPaddingMethod")
+        putString("sc_max_each_post_bytes", "sc_max_each_post_bytes", "scMaxEachPostBytes")
+        putString("sc_min_posts_interval_ms", "sc_min_posts_interval_ms", "scMinPostsIntervalMs")
+        putString("sc_stream_up_server_secs", "sc_stream_up_server_secs", "scStreamUpServerSecs")
+        putInt("sc_max_buffered_posts", "sc_max_buffered_posts", "scMaxBufferedPosts")
+        putBoolean("no_grpc_header", "no_grpc_header", "noGRPCHeader")
+        putBoolean("no_sse_header", "no_sse_header", "noSSEHeader")
+
+        // Xray's xmux is a nested object. Pass it only when the bundled
+        // sing-box-lx transport schema can consume it as an object.
+        value("xmux")?.let { xmux ->
+            if (xmux is JSONObject) transport.put("xmux", xmux)
+        }
+    }
 
     fun create(
         profile: VlessProfile,
         fullRoute: Boolean = false,
-        appRouting: AppRoutingSettings = AppRoutingSettings()
+        appRouting: AppRoutingSettings = AppRoutingSettings(),
+        wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE
     ): String {
         require(profile.network in setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")) {
             "Транспорт VLESS ${profile.network} пока не поддерживается."
@@ -62,7 +157,12 @@ object VlessSingBoxConfig {
             "ws" -> {
                 val transport = JSONObject().put("type", "ws")
                 profile.path?.let { transport.put("path", it) }
-                profile.hostHeader?.let { host -> transport.put("headers", JSONObject().put("Host", host)) }
+                val wsHost = when (wsHostMode) {
+                    VlessWsHostMode.PROFILE -> profile.hostHeader
+                    VlessWsHostMode.OMIT -> null
+                    VlessWsHostMode.SNI_FALLBACK -> profile.serverName?.takeIf { it.isNotBlank() } ?: profile.server
+                }
+                wsHost?.let { host -> transport.put("headers", JSONObject().put("Host", host)) }
                 outbound.put("transport", transport)
             }
             "grpc" -> {
@@ -80,6 +180,7 @@ object VlessSingBoxConfig {
                 val transport = JSONObject().put("type", "xhttp").put("mode", profile.transportMode ?: "auto")
                 profile.path?.let { transport.put("path", it) }
                 profile.hostHeader?.let { transport.put("host", it) }
+                applyXhttpExtra(transport, profile.xhttpExtra)
                 outbound.put("transport", transport)
             }
         }
@@ -116,11 +217,19 @@ object VlessSingBoxConfig {
             .put("type", "local")
             .put("tag", "bootstrap-dns")
 
+        // Use DNS-over-HTTPS, not UDP. The device log showed HTTP 503 for
+        // UDP :53 sent as a VLESS packet connection. DoH is ordinary TCP/TLS
+        // traffic over the selected VLESS transport and uses Cloudflare's
+        // certificate name while dialing the resolver's stable IP address.
         val dnsServer = JSONObject()
-            .put("type", "udp")
+            .put("type", "https")
             .put("tag", "remote-dns")
             .put("server", DNS_RESOLVER)
-            .put("server_port", 53)
+            .put("server_port", 443)
+            .put("path", "/dns-query")
+            .put("tls", JSONObject()
+                .put("enabled", true)
+                .put("server_name", "cloudflare-dns.com"))
             .put("detour", "proxy")
 
         val tun = JSONObject()
@@ -168,7 +277,7 @@ object VlessSingBoxConfig {
                 .put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", JSONObject()
                 .put("final", "proxy")
-                .put("auto_detect_interface", false))
+                .put("auto_detect_interface", true))
             .toString()
     }
 }
