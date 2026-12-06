@@ -149,7 +149,11 @@ internal class SingBoxEngine(
     }
 
     private inner class VentoCommandServerHandler : CommandServerHandler {
-        override fun serviceReload() {\n            val config = activeConfig ?: return\n            runCatching { commandServer?.startOrReloadService(config, OverrideOptions()) }\n                .onFailure { Log.e(TAG, "libbox requested service reload failed", it) }\n        }
+        override fun serviceReload() {
+            val config = activeConfig ?: return
+            runCatching { commandServer?.startOrReloadService(config, OverrideOptions()) }
+                .onFailure { Log.e(TAG, "libbox requested service reload failed", it) }
+        }
         override fun serviceStop() { DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку"); onStopped() }
         override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
         override fun setSystemProxyEnabled(isEnabled: Boolean) { Log.d(TAG, "System proxy request ignored; Android VPN TUN owns routing") }
