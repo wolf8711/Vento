@@ -1,6 +1,9 @@
 package com.vento.vpn.ui
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -80,17 +83,35 @@ fun VentoApp() {
         }
     }
 
+    val beginVpnConnection = {
+        val permission = VpnService.prepare(context)
+        if (permission == null) {
+            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+            vpnState = VentoVpnService.STATUS_CONNECTING
+            vpnMessage = "Запуск VPN…"
+        } else permissionLauncher.launch(permission)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        // VPN connection itself is still allowed if notifications are denied.
+        beginVpnConnection()
+    }
+
     val toggleVpn = {
         if (connected) {
             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
             vpnMessage = "Остановка VPN…"
         } else {
-            val permission = VpnService.prepare(context)
-            if (permission == null) {
-                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-                vpnState = VentoVpnService.STATUS_CONNECTING
-                vpnMessage = "Запуск VPN…"
-            } else permissionLauncher.launch(permission)
+            val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            if (needsNotificationPermission) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                beginVpnConnection()
+            }
         }
         DiagnosticsStore(context).add(if (connected) "VPN: запрошена остановка" else "VPN: запрошено подключение")
     }
