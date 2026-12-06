@@ -1,5 +1,21 @@
 package com.vento.vpn.ui
 
+import com.vento.vpn.platform.TunTrafficStats
+
+import com.vento.vpn.core.routing.AppRoutingStore
+
+import com.vento.vpn.core.routing.AppRoutingSettings
+
+import com.vento.vpn.core.routing.AppRoutingMode
+
+import kotlinx.coroutines.delay
+
+import androidx.compose.runtime.LaunchedEffect
+
+import android.content.Intent
+
+import android.content.Context
+
 import androidx.compose.foundation.background
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,20 +93,45 @@ fun HomeDashboard(
     onOpenProfiles: () -> Unit
 ) {
     val isConnected = vpnState == "connected"
+    val isConnecting = vpnState == "connecting"
+    val vpnRunning = isConnected || isConnecting
+    var tunCounters by remember { mutableStateOf(TunTrafficStats.read()) }
+    var downloadRate by remember { mutableStateOf(0L) }
+    var uploadRate by remember { mutableStateOf(0L) }
+    LaunchedEffect(vpnRunning) {
+        if (!vpnRunning) {
+            tunCounters = null
+            downloadRate = 0L
+            uploadRate = 0L
+        } else {
+            var previous = TunTrafficStats.read()
+            tunCounters = previous
+            while (true) {
+                delay(1000L)
+                val current = TunTrafficStats.read()
+                if (current != null && previous != null) {
+                    downloadRate = (current.receivedBytes - previous.receivedBytes).coerceAtLeast(0L)
+                    uploadRate = (current.transmittedBytes - previous.transmittedBytes).coerceAtLeast(0L)
+                }
+                tunCounters = current
+                previous = current
+            }
+        }
+    }
     ScreenColumn(modifier) {
         Header("VENTO VPN", "Защищённое соединение")
         PanelCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(if (isConnected) "Подключено" else "Соединение", color = Muted)
+                    Text(if (isConnecting) "Подключение" else if (isConnected) "Подключено" else "Соединение", color = Muted)
                     Text(vpnMessage, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 }
                 Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(42.dp))
             }
             Button(onClick = onToggleVpn, modifier = Modifier.fillMaxWidth().height(54.dp)) {
-                Icon(if (isConnected) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow, null)
+                Icon(if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow, null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (isConnected) "Отключить VPN" else "Подключить VPN")
+                Text(if (isConnecting) "Отменить подключение" else if (isConnected) "Отключить VPN" else "Подключить VPN")
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -98,8 +139,24 @@ fun HomeDashboard(
             QuickCard("Профили", "Подписки и импорт", Icons.Default.Folder, onOpenProfiles, Modifier.weight(1f))
         }
         PanelCard {
-            Text("Передача данных", fontWeight = FontWeight.SemiBold)
-            Text("Статистика трафика будет подключена к состоянию ядра L×Box после переноса сервиса.", color = Muted)
+            Text("Передача данных через TUN", fontWeight = FontWeight.SemiBold)
+            if (tunCounters == null) {
+                Text(if (vpnRunning) "Ожидаю сетевой интерфейс TUN…" else "Счётчики появятся после запуска VPN", color = Muted)
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Получено", color = Muted, style = MaterialTheme.typography.labelMedium)
+                        Text(formatTrafficBytes(tunCounters!!.receivedBytes), fontWeight = FontWeight.SemiBold)
+                        Text(TunTrafficStats.formatRate(downloadRate), color = Color(0xFF62E0CF), style = MaterialTheme.typography.bodySmall)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Отправлено", color = Muted, style = MaterialTheme.typography.labelMedium)
+                        Text(formatTrafficBytes(tunCounters!!.transmittedBytes), fontWeight = FontWeight.SemiBold)
+                        Text(TunTrafficStats.formatRate(uploadRate), color = Accent, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("Счётчики читаются из /proc/net/dev для интерфейса tun*. Это реальные байты сетевого интерфейса, а не расчётная анимация.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
@@ -335,16 +392,101 @@ fun ProfilesHub(modifier: Modifier) {
     }
 }
 
+private data class LaunchableApp(val packageName: String, val label: String)
+
+@Suppress("DEPRECATION")
+private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return context.packageManager.queryIntentActivities(launcherIntent, 0)
+        .mapNotNull { resolved ->
+            val activity = resolved.activityInfo ?: return@mapNotNull null
+            LaunchableApp(activity.packageName, resolved.loadLabel(context.packageManager).toString())
+        }
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase() }
+}
+
 @Composable
 fun RoutingHub(modifier: Modifier) {
+    val context = LocalContext.current
+    val store = remember { AppRoutingStore(context) }
+    val apps = remember(context) { loadLaunchableApps(context) }
+    var settings by remember { mutableStateOf(store.load()) }
+    var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
+
+    fun save(next: AppRoutingSettings) {
+        settings = next
+        store.save(next)
+        message = "Сохранено. Переподключите VPN, чтобы применить новые правила."
+    }
+
     ScreenColumn(modifier) {
-        Header("Маршрутизация", "Правила трафика приложений")
+        Header("Маршрутизация", "Выберите приложения, трафик которых проходит через VPN")
         PanelCard {
-            Icon(Icons.Default.Route, null, tint = Accent, modifier = Modifier.size(30.dp))
-            Text("Маршрутизация по приложениям", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("Белый список, чёрный список и исключения будут применяться при создании Android TUN через libbox.", color = Muted)
-            Text("Пока интерфейс не меняет системные правила — подключение к TunOptions ещё предстоит.", color = Color(0xFFFFC875), style = MaterialTheme.typography.labelMedium)
+            Text("Режим маршрутизации", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = settings.mode == AppRoutingMode.ALL,
+                    onClick = { save(settings.copy(mode = AppRoutingMode.ALL)) },
+                    label = { Text("Все") }
+                )
+                FilterChip(
+                    selected = settings.mode == AppRoutingMode.INCLUDE,
+                    onClick = { save(settings.copy(mode = AppRoutingMode.INCLUDE)) },
+                    label = { Text("Белый список") }
+                )
+                FilterChip(
+                    selected = settings.mode == AppRoutingMode.EXCLUDE,
+                    onClick = { save(settings.copy(mode = AppRoutingMode.EXCLUDE)) },
+                    label = { Text("Чёрный список") }
+                )
+            }
+            Text(
+                when (settings.mode) {
+                    AppRoutingMode.ALL -> "Весь трафик приложений направляется через VPN."
+                    AppRoutingMode.INCLUDE -> "Через VPN идут только отмеченные приложения."
+                    AppRoutingMode.EXCLUDE -> "Через VPN идут все приложения, кроме отмеченных."
+                },
+                color = Muted,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
+            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
+        PanelCard {
+            Text("Приложения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (apps.isEmpty()) {
+                Text("Android не вернул список приложений с ярлыками запуска.", color = Muted)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 430.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(apps, key = { it.packageName }) { app ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(app.label, fontWeight = FontWeight.Medium)
+                                Text(app.packageName, color = Muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Checkbox(
+                                checked = app.packageName in settings.packages,
+                                onCheckedChange = { checked ->
+                                    val nextPackages = settings.packages.toMutableSet().apply {
+                                        if (checked) add(app.packageName) else remove(app.packageName)
+                                    }
+                                    save(settings.copy(packages = nextPackages))
+                                }
+                            )
+                        }
+                        Divider(color = Color(0xFF26334A))
+                    }
+                }
+            }
+        }
+        Text("Android применяет белый/чёрный список при создании TUN. Изменение списка во время активного туннеля не перенастраивает уже созданный интерфейс — выполните переподключение.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -492,4 +634,11 @@ fun DiagnosticsHub(modifier: Modifier) {
             style = MaterialTheme.typography.bodySmall
         )
     }
+}
+
+private fun formatTrafficBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
 }
