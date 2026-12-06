@@ -79,7 +79,7 @@ internal fun VentoShell(
         containerColor = VentoBackground,
         bottomBar = {
             NavigationBar(containerColor = Color(0xFF0D1524), tonalElevation = 0.dp) {
-                val tabs = listOf(VentoTab.HOME, VentoTab.SERVERS, VentoTab.PING, VentoTab.PROFILES, VentoTab.SETTINGS)
+                val tabs = listOf(VentoTab.HOME, VentoTab.SERVERS, VentoTab.PING, VentoTab.PROFILES, VentoTab.ROUTING, VentoTab.SETTINGS)
                 tabs.forEach { tab ->
                     val icon = when (tab) {
                         VentoTab.HOME -> Icons.Default.Home
