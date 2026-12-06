@@ -37,6 +37,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lastSuccess by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Нажмите «Проверить», чтобы измерить TCP-задержку серверов") }
 
@@ -45,12 +46,11 @@ fun PingHub(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Пинг серверов", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Реальное время установки TCP-соединения до адреса и порта каждого профиля. Это TCP-проверка, не ICMP.", color = Color(0xFF9EABC2))
+        Text("Измеряется время TCP-подключения к адресу и порту. Это не ICMP и не проверка полного VLESS-туннеля. Ошибка нового замера не стирает последнее успешное значение.", color = Color(0xFF9EABC2))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 profiles = store.profiles()
                 selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
-                results = emptyMap()
                 status = "Список обновлён: ${profiles.size} серверов"
             }) { Text("Обновить") }
             Button(
@@ -58,27 +58,34 @@ fun PingHub(modifier: Modifier = Modifier) {
                 if (!testing && profiles.isNotEmpty()) {
                     testing = true
                     status = "Выполняется проверка…"
-                    results = emptyMap()
                     val snapshot = profiles.toList()
                     val completed = AtomicInteger(0)
                     snapshot.forEach { profile ->
                         Thread({
                             val key = "${profile.id}@${profile.server}:${profile.port}"
                             val start = System.nanoTime()
-                            val value = runCatching {
+                            val attempt = runCatching {
                                 Socket().use { socket ->
-                                    socket.connect(InetSocketAddress(profile.server, profile.port), 2500)
+                                    socket.connect(InetSocketAddress(profile.server, profile.port), 4000)
                                 }
                                 "${((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)} мс"
-                            }.getOrElse { "Нет связи (${it.javaClass.simpleName})" }
+                            }
                             Handler(Looper.getMainLooper()).post {
-                                results = results + (key to value)
+                                if (attempt.isSuccess) {
+                                    val latency = attempt.getOrThrow()
+                                    lastSuccess = lastSuccess + (key to latency)
+                                    results = results + (key to latency)
+                                } else {
+                                    val reason = attempt.exceptionOrNull()?.javaClass?.simpleName ?: "ошибка"
+                                    results = results + (key to "Сбой новой проверки ($reason)")
+                                }
                                 val done = completed.incrementAndGet()
-                                status = "Проверено: $done из ${snapshot.size}"
+                                status = "Проверено: $done из ${snapshot.size}; последнее успешное значение сохраняется"
                                 if (done == snapshot.size) {
                                     testing = false
-                                    val reachable = results.values.count { it.endsWith("мс") }
-                                    status = "Готово: доступно $reachable из ${snapshot.size} серверов"
+                                    val reachable = snapshot.count { lastSuccess["${it.id}@${it.server}:${it.port}"] != null }
+                                    val failed = snapshot.size - reachable
+                                    status = "Проверка завершена. Успешный замер есть у $reachable из ${snapshot.size}; сбоев сейчас: $failed. Сбой замера не означает, что сервер отключён."
                                 }
                             }
                         }, "Vento-tcp-${profile.id}").start()
@@ -114,7 +121,12 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 Text("${profile.server}:${profile.port}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
-                            Text(results[key] ?: "—", color = if (results[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2))
+                            Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(lastSuccess[key]?.let { "Последний: $it" } ?: "Нет успешного замера", color = if (lastSuccess[key] != null) Color(0xFF62E0CF) else Color(0xFF9EABC2))
+                                results[key]?.takeIf { !it.endsWith("мс") }?.let {
+                                    Text(it, color = Color(0xFFFFC875), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
