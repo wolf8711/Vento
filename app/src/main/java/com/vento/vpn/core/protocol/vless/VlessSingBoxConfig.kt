@@ -14,7 +14,7 @@ import org.json.JSONObject
 object VlessSingBoxConfig {
     private const val DNS_RESOLVER = "1.1.1.1"
 
-    fun create(profile: VlessProfile): String {
+    fun create(profile: VlessProfile, fullRoute: Boolean = false): String {
         require(profile.network == "tcp" || profile.network == "xhttp") {
             "Транспорт VLESS ${profile.network} пока не поддерживается. Доступны TCP и XHTTP."
         }
@@ -104,12 +104,12 @@ object VlessSingBoxConfig {
             .put("type", "tun")
             .put("tag", "vento-tun")
             .put("interface_name", "vento0")
-            .put("address", JSONArray().put("172.19.0.1/30"))
+            .put("address", JSONArray().put("172.19.0.1/30").apply { if (fullRoute) put("fdfe:dcba:9876::1/126") })
             .put("mtu", 1500)
             .put("auto_route", true)
             .put("strict_route", true)
             // Deliberately limited: DNS only. Do not add a default route here.
-            .put("route_address", JSONArray().put("$DNS_RESOLVER/32"))
+            .put("route_address", if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0") else JSONArray().put("$DNS_RESOLVER/32"))
 
         return JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
