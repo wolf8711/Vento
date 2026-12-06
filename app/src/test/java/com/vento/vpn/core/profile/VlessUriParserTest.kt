@@ -33,6 +33,15 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun parsesAlternateTlsServerNameAndInsecureAliases() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?security=tls&servername=front.example.com&insecure=1"
+        )
+        assertEquals("front.example.com", profile.serverName)
+        org.junit.Assert.assertEquals(true, profile.allowInsecure)
+    }
+
+    @Test
     fun parsesRealityWebSocketLink() {
         val profile = VlessUriParser.parse(
             "vless://$uuid@example.com:8443?type=ws&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&path=%2Fedge&host=cdn.example.com#Reality"
