@@ -159,7 +159,7 @@ fun HomeDashboard(
                     }
                 }
                 Text("Интерфейс: ${tunCounters!!.interfaceName}", color = Muted, style = MaterialTheme.typography.labelSmall)
-                Text("Реальные системные счётчики TUN: /proc/net/dev или /sys/class/net/*/statistics.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text("Источник: ${tunCounters!!.sourceDescription}", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
