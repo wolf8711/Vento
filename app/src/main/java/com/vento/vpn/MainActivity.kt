@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.*
+import com.vento.vpn.core.routing.AppRoutingMode
+import com.vento.vpn.core.routing.AppRoutingSettings
+import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.VlessConnectivityCheck
 import java.net.InetSocketAddress
@@ -125,7 +128,7 @@ class MainActivity : ComponentActivity() {
                         icon = { Icon(Icons.Default.Dns, null) }, label = { Text("Серверы") })
                     NavigationBarItem(selected = page == "subscriptions", onClick = { selectTab("subscriptions") },
                         icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("Профили") })
-                    NavigationBarItem(selected = page == "settings" || page == "diagnostics" || page == "ping",
+                    NavigationBarItem(selected = page == "settings" || page == "diagnostics" || page == "ping" || page == "app-routing",
                         onClick = { selectTab("settings") },
                         icon = { Icon(Icons.Default.MoreHoriz, null) }, label = { Text("Ещё") })
                 }
@@ -149,8 +152,10 @@ class MainActivity : ComponentActivity() {
                     onServers = { navigate("servers") },
                     onPing = { navigate("ping") },
                     onDiagnostics = { navigate("diagnostics") },
-                    onSubscriptions = { navigate("subscriptions") }
+                    onSubscriptions = { navigate("subscriptions") },
+                    onAppRouting = { navigate("app-routing") }
                 )
+                "app-routing" -> AppRoutingScreen(onBack = { goBack() })
                 "diagnostics" -> DiagnosticsScreen(onBack = { goBack() })
                 else -> selectTab("home")
             }
@@ -246,7 +251,8 @@ class MainActivity : ComponentActivity() {
     onServers: () -> Unit,
     onPing: () -> Unit,
     onDiagnostics: () -> Unit,
-    onSubscriptions: () -> Unit
+    onSubscriptions: () -> Unit,
+    onAppRouting: () -> Unit
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -263,11 +269,70 @@ class MainActivity : ComponentActivity() {
         MenuActionCard("Диагностика", "Просмотр, обновление и копирование журнала", Icons.Default.BugReport, onDiagnostics)
 
         Divider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("НЕ ПОДКЛЮЧЕНО К ДВИЖКУ", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
-        DisabledSettingsEntry("Маршрутизация приложений", "Правила пока не применяются к VPN-маршруту", Icons.Default.Route)
-        DisabledSettingsEntry("Белые списки", "Применение исключений ещё не реализовано", Icons.Default.Apps)
+        Text("МАРШРУТИЗАЦИЯ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        MenuActionCard("Приложения и белый список", "Выбрать приложения, которые идут через VPN или обходят его", Icons.Default.Route, onAppRouting)
         DisabledSettingsEntry("MUX / Noise / расширенные параметры", "Не активируем настройки без подтверждённой поддержки в конфигурации", Icons.Default.Tune)
         DisabledSettingsEntry("Выбор VPN-ядра", "В этой версии используется sing-box; альтернативное переключение не реализовано", Icons.Default.SettingsEthernet)
+    }
+}
+
+@Composable private fun AppRoutingScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember(context) { AppRoutingStore(context) }
+    var settings by remember { mutableStateOf(store.load()) }
+    val apps = remember(context) {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        context.packageManager.queryIntentActivities(launcher, 0).mapNotNull { info ->
+            val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
+            if (packageName == context.packageName) return@mapNotNull null
+            val label = info.loadLabel(context.packageManager)?.toString()?.takeIf { it.isNotBlank() } ?: packageName
+            packageName to label
+        }.distinctBy { it.first }.sortedBy { it.second.lowercase() }
+    }
+    fun update(next: AppRoutingSettings) { settings = next; store.save(next) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") }
+            Text("Приложения и белый список", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        }
+        Text("Правило применяется при следующем подключении VPN. После изменения отключите и включите VPN заново.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    RadioButton(settings.mode == AppRoutingMode.ALL, onClick = { update(settings.copy(mode = AppRoutingMode.ALL)) })
+                    Column { Text("Все приложения через VPN", fontWeight = FontWeight.SemiBold); Text("Обычный режим", style = MaterialTheme.typography.bodySmall) }
+                }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    RadioButton(settings.mode == AppRoutingMode.INCLUDE, onClick = { update(settings.copy(mode = AppRoutingMode.INCLUDE)) })
+                    Column { Text("Только выбранные приложения", fontWeight = FontWeight.SemiBold); Text("Белый список: через VPN идут только отмеченные", style = MaterialTheme.typography.bodySmall) }
+                }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    RadioButton(settings.mode == AppRoutingMode.EXCLUDE, onClick = { update(settings.copy(mode = AppRoutingMode.EXCLUDE)) })
+                    Column { Text("Исключить выбранные приложения", fontWeight = FontWeight.SemiBold); Text("Отмеченные приложения обходят VPN", style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Установленные приложения", fontWeight = FontWeight.Bold)
+            Text(settings.packages.size.toString() + " выбрано", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items(apps, key = { it.first }) { app ->
+                val packageName = app.first; val label = app.second; val checked = packageName in settings.packages
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(checked = checked, onCheckedChange = { selected ->
+                        val next = settings.packages.toMutableSet().apply { if (selected) add(packageName) else remove(packageName) }
+                        update(settings.copy(packages = next))
+                    })
+                    Column(Modifier.weight(1f)) { Text(label, fontWeight = FontWeight.Medium); Text(packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+        if (settings.mode == AppRoutingMode.INCLUDE && settings.packages.isEmpty()) {
+            Text("Для режима белого списка отметьте хотя бы одно приложение. Подключение с пустым списком будет отклонено.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedButton(onClick = { update(settings.copy(packages = emptySet())) }, modifier = Modifier.fillMaxWidth()) { Text("Очистить выбор") }
     }
 }
 
