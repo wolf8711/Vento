@@ -12,6 +12,7 @@ import android.util.Log
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.platform.VlessConnectivityCheck
 
 /**
  * Android VPN lifecycle. sing-box/libbox owns the packet engine and the TUN
@@ -52,8 +53,29 @@ class VentoVpnService : VpnService() {
                             }
                         }
                         engine = newEngine
-                        newEngine.start(profile)
-                        DiagnosticsStore(this).add("VPN: sing-box запущен; перехватывается только DNS-маршрут")
+                        newEngine.start(profile, fullRoute = false)
+                        val diagnostics = DiagnosticsStore(this)
+                        diagnostics.add("Проверка VLESS: выполняются DNS, TCP, TLS и HTTPS через локальный прокси")
+                        val probe = VlessConnectivityCheck.run()
+                        diagnostics.add("VLESS-проверка: DNS=${probe.dnsPassed}, TCP/Reality=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}")
+                        if (probe.dnsPassed && probe.tcpPassed && probe.tlsPassed && probe.httpStatus == 200 && probe.responseBytes > 0) {
+                            diagnostics.add("VLESS/Reality подтверждён; переключаюсь на полный маршрут IPv4/IPv6")
+                            newEngine.stop()
+                            val fullEngine = SingBoxEngine(this) {
+                                runOnUiThread {
+                                    DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
+                                    stopEngine()
+                                    removeForegroundNotification()
+                                    stopSelf()
+                                }
+                            }
+                            engine = fullEngine
+                            fullEngine.start(profile, fullRoute = true)
+                            diagnostics.add("VPN: включена маршрутизация всего трафика через VLESS")
+                        } else {
+                            diagnostics.add("VPN: полный маршрут НЕ включён — проверка VLESS не пройдена; оставлен DNS-only режим")
+                            if (probe.error != null) diagnostics.add("VLESS: этап ${probe.failedStage ?: "неизвестен"}; ${probe.error}")
+                        }
                         starting = false
                     } catch (error: Exception) {
                         Log.e(TAG, "sing-box startup failed", error)
