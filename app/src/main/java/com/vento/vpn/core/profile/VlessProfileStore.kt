@@ -39,6 +39,17 @@ class VlessProfileStore(context: Context) {
         preferences.edit().putString(KEY_SELECTED, raw).commit()
     }
 
+    @Synchronized fun remove(profile: VlessProfile) {
+        val remaining = rawLinks().filterNot {
+            try { key(VlessUriParser.parse(it)) == key(profile) } catch (_: Exception) { false }
+        }
+        persist(remaining)
+        val selected = preferences.getString(KEY_SELECTED, null)
+        if (selected != null && try { key(VlessUriParser.parse(selected)) == key(profile) } catch (_: Exception) { false }) {
+            preferences.edit().putString(KEY_SELECTED, remaining.firstOrNull()).commit()
+        }
+    }
+
     @Synchronized fun clear() { preferences.edit().clear().commit() }
 
     private fun rawLinks(): List<String> = preferences.getString(KEY_PROFILES, "").orEmpty()
