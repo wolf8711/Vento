@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell ]
+    branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell, feature/protocol-expansion ]
   pull_request:
     branches: [ main, feature/vless-import-foundation ]
   workflow_dispatch:
