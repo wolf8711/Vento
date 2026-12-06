@@ -15,6 +15,7 @@ import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
@@ -123,7 +124,7 @@ internal class SingBoxEngine(
         }
         override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.start(vpnService, listener) }
         override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.stop(vpnService) }
-        override fun getInterfaces(): NetworkInterfaceIterator = runCatching { buildNetworkInterfaces(NetworkInterfaceIterator::class.java) as NetworkInterfaceIterator }.getOrElse { Log.w(TAG, "getInterfaces failed", it); VentoNetworkInterfaceIterator(emptyList()) }
+        override fun getInterfaces(): NetworkInterfaceIterator = buildNetworkInterfaces()
         override fun underNetworkExtension(): Boolean = false
         override fun includeAllNetworks(): Boolean = false
         override fun clearDNSCache() {}
@@ -177,75 +178,42 @@ internal class SingBoxEngine(
      * Every JNI-facing callback is fail-safe: platform API failures return an
      * empty iterator rather than throwing across the Go/JNI boundary.
      */
-    private fun buildNetworkInterfaces(iteratorType: Class<*>): Any {
-        return try {
-            val connectivity = vpnService.getSystemService(android.net.ConnectivityManager::class.java)
-            val systemInterfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            val interfaceClass = Class.forName("io.nekohasekai.libbox.NetworkInterface")
-            val iteratorClass = iteratorType
-            val entries = connectivity.allNetworks.mapNotNull { network ->
-                val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
-                val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
-                // Never advertise this VPN's own TUN interface back to sing-box:
-                // doing so can select the tunnel as its own upstream and loop traffic.
-                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
-                val name = link.interfaceName ?: return@mapNotNull null
-                val system = systemInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
-                val item = interfaceClass.getDeclaredConstructor().newInstance()
-                setReflective(item, "setName", name)
-                setReflective(item, "setDnsServer", stringIterator(
-                    Class.forName("io.nekohasekai.libbox.StringIterator"),
-                    link.dnsServers.mapNotNull { it.hostAddress }
-                ))
-                val libbox = Class.forName("io.nekohasekai.libbox.Libbox")
-                val typeName = when {
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "InterfaceTypeWIFI"
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "InterfaceTypeCellular"
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "InterfaceTypeEthernet"
-                    else -> "InterfaceTypeOther"
+    private fun buildNetworkInterfaces(): NetworkInterfaceIterator = runCatching {
+        val connectivity = vpnService.getSystemService(android.net.ConnectivityManager::class.java)
+        val systemInterfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        val entries = connectivity.allNetworks.mapNotNull { network ->
+            val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+            // Do not feed our own TUN back as an upstream interface.
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            val name = link.interfaceName ?: return@mapNotNull null
+            val system = systemInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
+            LibboxNetworkInterface().apply {
+                this.name = name
+                dnsServer = VentoStringIterator(link.dnsServers.mapNotNull { it.hostAddress })
+                type = when {
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                    else -> Libbox.InterfaceTypeOther
                 }
-                val type = runCatching { libbox.getField(typeName).getInt(null) }.getOrDefault(0)
-                setReflective(item, "setType", type)
-                setReflective(item, "setIndex", system.index)
-                runCatching { setReflective(item, "setMtu", system.mtu) }
-                setReflective(item, "setAddresses", stringIterator(
-                    Class.forName("io.nekohasekai.libbox.StringIterator"),
-                    system.interfaceAddresses.map { address ->
-                        "${address.address.hostAddress}/${address.networkPrefixLength}"
-                    }
-                ))
-                var flags = 0
-                if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    flags = android.system.OsConstants.IFF_UP or android.system.OsConstants.IFF_RUNNING
-                }
-                if (system.isLoopback) flags = flags or android.system.OsConstants.IFF_LOOPBACK
-                if (system.isPointToPoint) flags = flags or android.system.OsConstants.IFF_POINTOPOINT
-                if (system.supportsMulticast()) flags = flags or android.system.OsConstants.IFF_MULTICAST
-                setReflective(item, "setFlags", flags)
-                setReflective(item, "setMetered",
-                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-                item
+                index = system.index
+                runCatching { mtu = system.mtu }
+                addresses = VentoStringIterator(system.interfaceAddresses.map { "${it.address.hostAddress}/${it.networkPrefixLength}" })
+                var interfaceFlags = 0
+                if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) interfaceFlags = android.system.OsConstants.IFF_UP or android.system.OsConstants.IFF_RUNNING
+                if (system.isLoopback) interfaceFlags = interfaceFlags or android.system.OsConstants.IFF_LOOPBACK
+                if (system.isPointToPoint) interfaceFlags = interfaceFlags or android.system.OsConstants.IFF_POINTOPOINT
+                if (system.supportsMulticast()) interfaceFlags = interfaceFlags or android.system.OsConstants.IFF_MULTICAST
+                flags = interfaceFlags
+                metered = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             }
-            VentoNetworkInterfaceIterator(
-                entries.map { it as io.nekohasekai.libbox.NetworkInterface }
-            )
-        } catch (error: Exception) {
-            Log.w(TAG, "Cannot enumerate Android network interfaces", error)
-            emptyIterator(iteratorType)
         }
+        VentoNetworkInterfaceIterator(entries)
+    }.getOrElse {
+        Log.w(TAG, "Cannot enumerate Android network interfaces; using empty list", it)
+        VentoNetworkInterfaceIterator(emptyList())
     }
-
-    private fun setReflective(target: Any, setter: String, value: Any) {
-        val method = target.javaClass.methods.firstOrNull {
-            it.name == setter && it.parameterTypes.size == 1 &&
-                boxed(it.parameterTypes[0]).isAssignableFrom(value.javaClass)
-        } ?: throw NoSuchMethodException("${target.javaClass.name}.$setter")
-        method.invoke(target, value)
-    }
-
-    private fun stringIterator(type: Class<*>, values: List<String>): Any =
-        VentoStringIterator(values)
-
     private fun openTun(options: Any): Int {
         closeTun()
         val mtu = numberProperty(options, "getMtu", 1500)
