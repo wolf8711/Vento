@@ -80,9 +80,13 @@ class VlessTcpFlowDispatcherTest {
     @Test fun rejectsDuplicateAndExcessFlows() {
         val first = TcpFlowKey("10.77.0.2", 51000, "1.1.1.1", 443)
         val second = TcpFlowKey("10.77.0.2", 51001, "1.0.0.1", 443)
+        val factoryEntered = CountDownLatch(1)
+        val releaseFactory = CountDownLatch(1)
         val dispatcher = VlessTcpFlowDispatcher(
             profileProvider = { profile },
             connectionFactory = VlessConnectionFactory { _, _, _ ->
+                factoryEntered.countDown()
+                releaseFactory.await(2, TimeUnit.SECONDS)
                 throw IOException("test connection failure")
             },
             onData = { _, _ -> },
@@ -90,9 +94,11 @@ class VlessTcpFlowDispatcherTest {
         )
         try {
             assertTrue(dispatcher.open(first))
-            assertFalse(dispatcher.open(first))
-            assertFalse(dispatcher.open(second))
+            assertTrue("first flow should occupy the only slot", factoryEntered.await(2, TimeUnit.SECONDS))
+            assertFalse("duplicate flow must be rejected", dispatcher.open(first))
+            assertFalse("excess flow must be rejected while first is active", dispatcher.open(second))
         } finally {
+            releaseFactory.countDown()
             dispatcher.close()
         }
     }
