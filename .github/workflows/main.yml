@@ -63,3 +63,4 @@ jobs:
           if-no-files-found: error
 
 # Typed libbox adapters are validated by the same Android CI pipeline.
+# CI validation checkpoint: libbox 1.14.7-lx.48 notification callback.
