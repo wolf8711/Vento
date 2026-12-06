@@ -47,6 +47,10 @@ class MainActivity : ComponentActivity() {
     fun navigate(destination: String) {
         if (pageStack.lastOrNull() != destination) pageStack.add(destination)
     }
+    fun selectTab(destination: String) {
+        pageStack.clear()
+        pageStack.add(destination)
+    }
     fun goBack() {
         if (pageStack.size > 1) pageStack.removeAt(pageStack.lastIndex)
     }
@@ -80,6 +84,22 @@ class MainActivity : ComponentActivity() {
             DiagnosticsStore(context).add("VPN: разрешение VPN отклонено")
         }
     }
+    val toggleVpn = {
+        if (vpnRequested) {
+            startService(context, VentoVpnService.ACTION_STOP)
+            vpnRequested = false
+            vpnStatus = "Останавливаем VPN…"
+            DiagnosticsStore(context).add("VPN: остановка запрошена")
+        } else {
+            val intent = VpnService.prepare(context)
+            if (intent == null) {
+                startService(context, VentoVpnService.ACTION_START)
+                vpnRequested = true
+                vpnStatus = "Запуск VPN…"
+                DiagnosticsStore(context).add("VPN: запрос запуска TUN")
+            } else permission.launch(intent)
+        }
+    }
 
     MaterialTheme(colorScheme = darkColorScheme(
         primary = androidx.compose.ui.graphics.Color(0xFF8C83FF),
@@ -88,48 +108,43 @@ class MainActivity : ComponentActivity() {
         surface = androidx.compose.ui.graphics.Color(0xFF20245B),
         onSurface = androidx.compose.ui.graphics.Color(0xFFF4F3FF)
     )) {
-        Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(selected = page == "home", onClick = { selectTab("home") },
+                        icon = { Icon(Icons.Default.Home, null) }, label = { Text("Главная") })
+                    NavigationBarItem(selected = page == "servers", onClick = { selectTab("servers") },
+                        icon = { Icon(Icons.Default.Dns, null) }, label = { Text("Серверы") })
+                    NavigationBarItem(selected = page == "ping", onClick = { selectTab("ping") },
+                        icon = { Icon(Icons.Default.Speed, null) }, label = { Text("Пинг") })
+                    NavigationBarItem(selected = page == "settings" || page == "diagnostics", onClick = { selectTab("settings") },
+                        icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Ещё") })
+                }
+            }
+        ) { padding ->
             when (page) {
                 "home" -> HomeScreen(
                     modifier = Modifier.fillMaxSize().padding(padding),
-                    vpnStatus = vpnStatus,
-                    vpnRequested = vpnRequested,
+                    vpnStatus = vpnStatus, vpnRequested = vpnRequested,
                     onSettings = { navigate("settings") },
                     onAddSubscription = { navigate("subscriptions") },
-                    onToggleVpn = {
-                        if (vpnRequested) {
-                            startService(context, VentoVpnService.ACTION_STOP)
-                            vpnRequested = false
-                            vpnStatus = "Останавливаем VPN…"
-                            DiagnosticsStore(context).add("VPN: остановка запрошена")
-                        } else {
-                            val intent = VpnService.prepare(context)
-                            if (intent == null) {
-                                startService(context, VentoVpnService.ACTION_START)
-                                vpnRequested = true
-                                vpnStatus = "Запуск VPN…"
-                                DiagnosticsStore(context).add("VPN: запрос запуска TUN")
-                            } else permission.launch(intent)
-                        }
-                    },
+                    onToggleVpn = toggleVpn,
                     onSubscriptions = { navigate("subscriptions") },
                     onDiagnostics = { navigate("diagnostics") }
                 )
+                "servers" -> ServerHubScreen(Modifier.fillMaxSize().padding(padding), initialTab = 0)
+                "ping" -> ServerHubScreen(Modifier.fillMaxSize().padding(padding), initialTab = 1)
                 "subscriptions" -> SubscriptionScreen(onBack = { goBack() })
                 "settings" -> SettingsScreen(
                     onBack = { goBack() },
-                    onRoutes = { navigate("routes") },
+                    onServers = { navigate("servers") },
+                    onPing = { navigate("ping") },
                     onDiagnostics = { navigate("diagnostics") },
                     onSubscriptions = { navigate("subscriptions") }
                 )
-                "routes" -> InfoScreen("Маршрутизация", "Пока действует только ограниченный тестовый маршрут. Маршрутизация приложений, белые списки и полный маршрут отключены до готовности сетевого движка.", onBack = { goBack() })
                 "diagnostics" -> DiagnosticsScreen(onBack = { goBack() })
-                else -> HomeScreen(
-                    modifier = Modifier.fillMaxSize().padding(padding),
-                    vpnStatus = vpnStatus, vpnRequested = vpnRequested,
-                    onSettings = { navigate("settings") }, onAddSubscription = { navigate("subscriptions") },
-                    onToggleVpn = {}, onSubscriptions = { navigate("subscriptions") }, onDiagnostics = { navigate("diagnostics") }
-                )
+                else -> selectTab("home")
             }
         }
     }
@@ -213,29 +228,47 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun SettingsScreen(
-    onBack: () -> Unit, onRoutes: () -> Unit, onDiagnostics: () -> Unit, onSubscriptions: () -> Unit
+    onBack: () -> Unit,
+    onServers: () -> Unit,
+    onPing: () -> Unit,
+    onDiagnostics: () -> Unit,
+    onSubscriptions: () -> Unit
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") }
-            Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("Разделы VentoVPN", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         }
-        Text("РАБОЧИЕ РАЗДЕЛЫ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        SettingsEntry("Подписки и серверы", "Добавление, импорт и обновление VLESS-профилей", Icons.Default.Link, onSubscriptions)
-        SettingsEntry("Диагностика", "Журнал запуска VPN, DNS и проверок соединения", Icons.Default.BugReport, onDiagnostics)
+        Text("УПРАВЛЕНИЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        MenuActionCard("Серверы", "Список, выбор и сортировка профилей", Icons.Default.Dns, onServers)
+        MenuActionCard("Проверка пинга", "TCP до сервера и проверка активного VLESS-туннеля", Icons.Default.Speed, onPing)
+        MenuActionCard("Подписки и импорт", "Добавить HTTPS-подписку или импортировать VLESS-ссылки", Icons.Default.Link, onSubscriptions)
+        MenuActionCard("Диагностика", "Просмотр, обновление и копирование журнала", Icons.Default.BugReport, onDiagnostics)
+
         Divider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("ФУНКЦИИ В РАЗРАБОТКЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        DisabledSettingsEntry("Маршрутизация приложений", "Пока не подключена к рабочему сценарию запуска ядра", Icons.Default.Route)
-        DisabledSettingsEntry("Белые списки", "Нельзя включить, пока не реализовано применение правил к TUN", Icons.Default.Apps)
-        DisabledSettingsEntry("Фрагментация / MUX / Noise", "Не показываем фиктивные переключатели до проверки поддержки ядром", Icons.Default.CallSplit)
-        DisabledSettingsEntry("Выбор ядра", "Сейчас используется интеграция sing-box; переключение на Xray/TUN не реализовано", Icons.Default.SettingsEthernet)
-        Text(
-            "Неработающие переключатели убраны: доступный пункт меню должен выполнять действие, а не выглядеть рабочей настройкой.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        Text("НЕ ПОДКЛЮЧЕНО К ДВИЖКУ", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+        DisabledSettingsEntry("Маршрутизация приложений", "Правила пока не применяются к VPN-маршруту", Icons.Default.Route)
+        DisabledSettingsEntry("Белые списки", "Применение исключений ещё не реализовано", Icons.Default.Apps)
+        DisabledSettingsEntry("MUX / Noise / расширенные параметры", "Не активируем настройки без подтверждённой поддержки в конфигурации", Icons.Default.Tune)
+        DisabledSettingsEntry("Выбор VPN-ядра", "В этой версии используется sing-box; альтернативное переключение не реализовано", Icons.Default.SettingsEthernet)
+    }
+}
+
+@Composable private fun MenuActionCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        ListItem(
+            headlineContent = { Text(title, fontWeight = FontWeight.SemiBold) },
+            supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
+            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+            trailingContent = { Icon(Icons.Default.ChevronRight, null) }
         )
     }
 }
@@ -259,6 +292,16 @@ private fun startService(context: Context, action: String) {
     else context.startService(intent)
 }
 
+@Composable private fun ServerHubScreen(modifier: Modifier = Modifier, initialTab: Int) {
+    Column(modifier.padding(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(if (initialTab == 1) "Проверка серверов" else "Мои серверы",
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        }
+        ServerListPanel(Modifier.weight(1f), initialTab = initialTab)
+    }
+}
+
 @Composable private fun InfoScreen(title: String, description: String, onBack: () -> Unit = {}) {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -272,7 +315,7 @@ private fun startService(context: Context, action: String) {
 
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable private fun ServerListPanel(modifier: Modifier = Modifier, onProfilesChanged: () -> Unit = {}) {
+@Composable private fun ServerListPanel(modifier: Modifier = Modifier, onProfilesChanged: () -> Unit = {}, initialTab: Int = 0) {
     val context = LocalContext.current
     val store = remember(context) { VlessProfileStore(context) }
     val diagnostics = remember(context) { DiagnosticsStore(context) }
@@ -381,7 +424,7 @@ private fun startService(context: Context, action: String) {
         }
     }
 
-    var listTab by rememberSaveable { mutableIntStateOf(0) }
+    var listTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     Column(modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         TabRow(selectedTabIndex = listTab) {
             Tab(selected = listTab == 0, onClick = { listTab = 0 }, text = { Text("Серверы") }, icon = { Icon(Icons.Default.Dns, null) })
