@@ -74,10 +74,10 @@ fun PingHub(modifier: Modifier = Modifier) {
                             snapshot.forEach { profile ->
                                 Thread({
                                     val key = "${profile.id}@${profile.server}:${profile.port}"
-                                    val started = System.nanoTime()
                                     val attempt = runCatching {
                                         val address = network.getAllByName(profile.server).firstOrNull()
                                             ?: error("DNS не вернул адрес сервера")
+                                        val started = System.nanoTime()
                                         network.socketFactory.createSocket().use { socket ->
                                             socket.connect(InetSocketAddress(address, profile.port), 5000)
                                         }
@@ -170,6 +170,7 @@ fun PingHub(modifier: Modifier = Modifier) {
 }
 
 private fun testVlessTunnel(): String {
+    val started = System.nanoTime()
     val host = "www.cloudflare.com"
     Socket().use { raw ->
         raw.connect(InetSocketAddress("127.0.0.1", 20808), 3000)
@@ -217,7 +218,8 @@ private fun testVlessTunnel(): String {
             val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
                 ?: error("Не удалось прочитать HTTP-код")
             check(code in 200..399) { "HTTPS вернул HTTP $code" }
-            return "TLS и HTTPS прошли, HTTP $code через активный VLESS-туннель"
+            val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
+            return "VLESS + TLS + HTTPS: HTTP $code · $elapsed мс"
         }
     }
 }
