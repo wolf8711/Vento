@@ -12,6 +12,8 @@ import android.util.Log
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.core.protocol.vless.VlessWsHostMode
 import com.vento.vpn.platform.VlessConnectivityCheck
@@ -63,8 +65,8 @@ class VentoVpnService : VpnService() {
                 Thread({
                     try {
                         if (!isCurrentStart(requestGeneration)) return@Thread
-                        val profile = VlessProfileStore(this).selected()
-                            ?: throw IllegalStateException("Не выбран VLESS-профиль")
+                        val selectedProfile = VpnProfileStore(this).selected()
+                            ?: throw IllegalStateException("Не выбран профиль VPN")
 
                         // Do not create the libbox command server or start a VLESS
                         // probe until Android exposes a real physical upstream.
@@ -77,6 +79,65 @@ class VentoVpnService : VpnService() {
                         )
 
                         val diagnostics = DiagnosticsStore(this)
+                        if (selectedProfile !is VlessVpnProfile) {
+                            val appRouting = AppRoutingStore(this).load()
+                            diagnostics.add(
+                                "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; проверяю через sing-box"
+                            )
+                            val probeEngine = SingBoxEngine(this) {
+                                runOnUiThread { handleUnexpectedEngineStop() }
+                            }
+                            synchronized(lifecycleLock) {
+                                if (!isCurrentStart(requestGeneration)) return@Thread
+                                engine = probeEngine
+                                probeEngine.startProfile(selectedProfile, fullRoute = false, appRouting = appRouting)
+                            }
+                            try {
+                                if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
+                                    throw IllegalStateException("sing-box не подтвердил физический интерфейс")
+                                }
+                                val probe = VlessConnectivityCheck.run()
+                                diagnostics.add(
+                                    "${selectedProfile.protocol} проверка: DNS=${probe.dnsPassed}, TCP=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}"
+                                )
+                                check(probe.dnsPassed && probe.tcpPassed && probe.tlsPassed &&
+                                    probe.httpStatus in 200..399 && probe.responseBytes > 0) {
+                                    "${selectedProfile.protocol} не прошёл проверку TCP/DNS/TLS/HTTPS: ${probe.error ?: probe.failedStage}"
+                                }
+                            } finally {
+                                probeEngine.stop()
+                                synchronized(lifecycleLock) { if (engine === probeEngine) engine = null }
+                            }
+                            if (!isCurrentStart(requestGeneration)) return@Thread
+                            val fullEngine = SingBoxEngine(this) {
+                                runOnUiThread { handleUnexpectedEngineStop() }
+                            }
+                            synchronized(lifecycleLock) {
+                                if (!isCurrentStart(requestGeneration)) return@Thread
+                                engine = fullEngine
+                                fullEngine.startProfile(selectedProfile, fullRoute = true, appRouting = appRouting)
+                            }
+                            if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
+                                throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
+                            }
+                            val fullProbe = FullRouteConnectivityCheck.run()
+                            diagnostics.add(
+                                "${selectedProfile.protocol} полный TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}"
+                            )
+                            if (!fullProbe.passed) {
+                                stopEngine()
+                                publishStatus(STATUS_FAILED, "Ошибка: ${selectedProfile.protocol} не передаёт трафик через TUN")
+                                removeForegroundNotification()
+                                stopSelf(startId)
+                            } else {
+                                diagnostics.add("${selectedProfile.protocol}: реальный HTTPS-трафик через полный TUN подтверждён")
+                                publishStatus(STATUS_CONNECTED, "${selectedProfile.protocol} подключён · HTTPS проверен")
+                                updateNotification("VPN подключён")
+                            }
+                            if (isCurrentStart(requestGeneration)) starting = false
+                            return@Thread
+                        }
+                        val profile = selectedProfile.value
                         val appRouting = AppRoutingStore(this).load()
                         DiagnosticsStore(this).add("Маршрутизация приложений: режим=" + appRouting.mode + ", выбрано=" + appRouting.packages.size)
                         DiagnosticsStore(this).add(
