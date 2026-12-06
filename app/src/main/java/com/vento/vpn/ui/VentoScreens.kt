@@ -23,6 +23,7 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicInteger
 import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VlessSubscriptionParser
@@ -328,7 +329,7 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit) {
+fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit, onOpenDiagnostics: () -> Unit) {
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
@@ -344,7 +345,11 @@ fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 Text("Проверка пинга серверов")
             }
-            SettingRow("Диагностика", "Журнал и проверка соединения — следующий модуль")
+            OutlinedButton(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.BugReport, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Открыть журнал диагностики")
+            }
         }
     }
 }
@@ -370,5 +375,44 @@ private fun QuickCard(title: String, detail: String, icon: androidx.compose.ui.g
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+
+@Composable
+fun DiagnosticsHub(modifier: Modifier) {
+    val context = LocalContext.current
+    val store = remember { DiagnosticsStore(context) }
+    var log by remember { mutableStateOf(store.read()) }
+    ScreenColumn(modifier) {
+        Header("Диагностика", "Журнал запуска VPN и ошибок sing-box")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { log = store.read() }) {
+                Icon(Icons.Default.Refresh, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Обновить")
+            }
+            OutlinedButton(onClick = {
+                store.clear()
+                log = ""
+            }) {
+                Icon(Icons.Default.Delete, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Очистить")
+            }
+        }
+        PanelCard {
+            Text("Журнал событий", fontWeight = FontWeight.SemiBold)
+            if (log.isBlank()) {
+                Text("Записей пока нет. Нажмите «Обновить» после попытки подключения VPN.", color = Muted)
+            } else {
+                Text(
+                    log,
+                    color = Color(0xFFD8E1F2),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        Text("UUID и VLESS-ссылки автоматически скрываются. Перед отправкой журнала проверьте, что в нём нет личных данных.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
