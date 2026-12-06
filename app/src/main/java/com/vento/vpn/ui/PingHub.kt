@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.vento.vpn.core.profile.VlessProfileStore
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
 
 @Composable
 fun PingHub(modifier: Modifier = Modifier) {
@@ -57,24 +58,31 @@ fun PingHub(modifier: Modifier = Modifier) {
                 if (!testing && profiles.isNotEmpty()) {
                     testing = true
                     status = "Выполняется проверка…"
-                    Thread({
-                        val measured = profiles.associate { profile ->
+                    results = emptyMap()
+                    val snapshot = profiles.toList()
+                    val completed = AtomicInteger(0)
+                    snapshot.forEach { profile ->
+                        Thread({
                             val key = "${profile.id}@${profile.server}:${profile.port}"
                             val start = System.nanoTime()
                             val value = runCatching {
                                 Socket().use { socket ->
-                                    socket.connect(InetSocketAddress(profile.server, profile.port), 4000)
+                                    socket.connect(InetSocketAddress(profile.server, profile.port), 2500)
                                 }
                                 "${((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)} мс"
-                            }.getOrElse { "Недоступен (${it.javaClass.simpleName})" }
-                            key to value
-                        }
-                        Handler(Looper.getMainLooper()).post {
-                            results = measured
-                            testing = false
-                            status = "Проверка завершена. Значения получены сетевым подключением, а не сгенерированы."
-                        }
-                    }, "Vento-tcp-ping").start()
+                            }.getOrElse { "Нет связи (${it.javaClass.simpleName})" }
+                            Handler(Looper.getMainLooper()).post {
+                                results = results + (key to value)
+                                val done = completed.incrementAndGet()
+                                status = "Проверено: $done из ${snapshot.size}"
+                                if (done == snapshot.size) {
+                                    testing = false
+                                    val reachable = results.values.count { it.endsWith("мс") }
+                                    status = "Готово: доступно $reachable из ${snapshot.size} серверов"
+                                }
+                            }
+                        }, "Vento-tcp-${profile.id}").start()
+                    }
                 }
             },
             enabled = !testing && profiles.isNotEmpty(),
