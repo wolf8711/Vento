@@ -9,6 +9,9 @@ import android.util.Log
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Tracks physical (non-VPN) Android networks for libbox and the local DNS
@@ -22,12 +25,17 @@ internal object AndroidDefaultNetworkMonitor {
     @Volatile var defaultNetwork: Network? = null
         private set
     private val physicalNetworks = CopyOnWriteArraySet<Network>()
+    private val resetScheduler = Executors.newSingleThreadScheduledExecutor { runnable -> Thread(runnable, "Vento-NetworkReset").apply { isDaemon = true } }
+    private var resetTask: ScheduledFuture<*>? = null
+    private var lastInterfaceName: String? = null
+    private var onNetworkSwitch: (() -> Unit)? = null
 
     @Synchronized
-    fun start(service: VpnService, updateListener: InterfaceUpdateListener?) {
+    fun start(service: VpnService, updateListener: InterfaceUpdateListener?, onSwitch: (() -> Unit)? = null) {
         if (updateListener == null) return
         stop(service)
         listener = updateListener
+        onNetworkSwitch = onSwitch
         val cm = service.getSystemService(ConnectivityManager::class.java)
         manager = cm
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -82,6 +90,10 @@ internal object AndroidDefaultNetworkMonitor {
         callback = null
         manager = null
         listener = null
+        onNetworkSwitch = null
+        resetTask?.cancel(false)
+        resetTask = null
+        lastInterfaceName = null
         defaultNetwork = null
         physicalNetworks.clear()
     }
@@ -115,6 +127,15 @@ internal object AndroidDefaultNetworkMonitor {
             val name = props.interfaceName ?: return publishUnavailable()
             val ni = NetworkInterface.getByName(name) ?: return publishUnavailable()
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val previous = lastInterfaceName
+            if (!previous.isNullOrBlank() && previous != name) {
+                resetTask?.cancel(false)
+                resetTask = resetScheduler.schedule({
+                    runCatching { onNetworkSwitch?.invoke() }
+                        .onFailure { Log.w(TAG, "libbox resetNetwork callback failed", it) }
+                }, 1500, TimeUnit.MILLISECONDS)
+            }
+            lastInterfaceName = name
             notifyListener(name, ni.index, metered, false)
         } catch (error: Exception) {
             Log.w(TAG, "Unable to publish default interface", error)
