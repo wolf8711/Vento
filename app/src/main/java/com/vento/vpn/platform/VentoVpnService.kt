@@ -184,12 +184,12 @@ class VentoVpnService : VpnService() {
                                 val tunCounters = TunTrafficStats.read()
                                 if (tunCounters != null) {
                                     diagnostics.add(
-                                        "TUN-счётчики доступны: ${tunCounters.interfaceName}, " +
+                                        "Счётчики доступны (${tunCounters.sourceDescription}): ${tunCounters.interfaceName}, " +
                                             "RX=${tunCounters.receivedBytes}, TX=${tunCounters.transmittedBytes}"
                                     )
                                 } else {
                                     diagnostics.add(
-                                        "HTTPS через полный TUN подтверждён, но системные RX/TX-счётчики TUN пока недоступны"
+                                        "HTTPS через полный TUN подтверждён; счётчики Android для UID приложения недоступны"
                                     )
                                 }
                                 // Report exactly what was verified. TUN counter visibility is
