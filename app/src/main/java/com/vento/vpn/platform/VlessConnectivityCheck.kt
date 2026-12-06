@@ -63,53 +63,80 @@ internal object VlessConnectivityCheck {
         var status: Int? = null
         var responseBytes = 0
         var stage = "LOCAL_PROXY_CONNECT"
+        var lastError: Exception? = null
         try {
-            if (!awaitProxyReady()) return Result(false, false, false, null, 0, "LOCAL_PROXY_NOT_READY", "Прокси не запущен: SOCKS 127.0.0.1:20808 не готов")
+            if (!awaitProxyReady()) {
+                return Result(false, false, false, null, 0,
+                    "LOCAL_PROXY_NOT_READY", "Прокси SOCKS 127.0.0.1:20808 не готов")
+            }
 
-            // First test VLESS TCP without DNS. A numeric SOCKS5 address means
-            // sing-box does not need to resolve a hostname for this connection.
+            // Do not fail a valid tunnel because one public test IP is filtered.
+            // These are independent HTTPS anycast/public endpoints.
             stage = "VLESS_TCP_NUMERIC_IP"
-            socksConnect(TCP_TEST_IP, TARGET_PORT).use {
-                tcpPassed = true
+            val tcpTargets = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
+            for (address in tcpTargets) {
+                try {
+                    socksConnect(address, TARGET_PORT).use { tcpPassed = true }
+                    break
+                } catch (error: Exception) {
+                    lastError = error
+                    Log.w(TAG, "VLESS TCP probe failed for $address", error)
+                }
             }
+            if (!tcpPassed) throw lastError ?: IllegalStateException("Нет TCP-соединения через VLESS")
 
-            // Then test remote DNS and TCP independently of the numeric-IP test.
-            stage = "PROXY_DNS_AND_TCP"
-            val tunnel = socksConnect(TARGET_HOST, TARGET_PORT)
-            dnsPassed = true
+            // A single DNS/HTTPS probe is not authoritative: networks and servers
+            // may block a particular test domain. Accept the first valid HTTPS
+            // response from independent providers instead of waiting for EOF.
+            val targets = listOf(
+                TARGET_HOST to TARGET_PATH,
+                "connectivitycheck.gstatic.com" to "/generate_204",
+                "www.google.com" to "/generate_204"
+            )
+            var lastStage = "PROXY_DNS_AND_TCP"
+            for ((host, path) in targets) {
+                try {
+                    val socket = socksConnect(host, TARGET_PORT)
+                    dnsPassed = true
+                    socket.use { plain ->
+                        lastStage = "TLS_HANDSHAKE:$host"
+                        val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                            .createSocket(plain, host, TARGET_PORT, true) as SSLSocket
+                        ssl.soTimeout = TIMEOUT_MS
+                        val params = ssl.sslParameters
+                        params.endpointIdentificationAlgorithm = "HTTPS"
+                        ssl.sslParameters = params
+                        ssl.startHandshake()
+                        tlsPassed = true
 
-            tunnel.use { socket ->
-                stage = "TLS_HANDSHAKE"
-                val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                    .createSocket(socket, TARGET_HOST, TARGET_PORT, true) as SSLSocket
-                ssl.soTimeout = TIMEOUT_MS
-                val params = ssl.sslParameters
-                params.endpointIdentificationAlgorithm = "HTTPS"
-                ssl.sslParameters = params
-                ssl.startHandshake()
-                tlsPassed = true
+                        lastStage = "HTTPS_HEADERS:$host"
+                        val request = "GET $path HTTP/1.1\\r\\n" +
+                            "Host: $host\\r\\n" +
+                            "User-Agent: Vento-Connectivity-Check/1.0\\r\\n" +
+                            "Accept: */*\\r\\n" +
+                            "Connection: close\\r\\n\\r\\n"
+                        ssl.outputStream.write(request.toByteArray(Charsets.US_ASCII))
+                        ssl.outputStream.flush()
 
-                stage = "HTTPS_REQUEST_AND_RESPONSE"
-                val request = "GET $TARGET_PATH HTTP/1.1\r\n" +
-                    "Host: $TARGET_HOST\r\n" +
-                    "User-Agent: Vento-Connectivity-Check/1.0\r\n" +
-                    "Accept: */*\r\n" +
-                    "Connection: close\r\n\r\n"
-                ssl.outputStream.write(request.toByteArray(Charsets.US_ASCII))
-                ssl.outputStream.flush()
-
-                val response = ssl.inputStream.readBytes()
-                responseBytes = response.size
-                val headerText = response.toString(Charsets.ISO_8859_1)
-                val firstLine = headerText.substringBefore("\r\n")
-                status = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})")
-                    .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
-                check(status != null) { "HTTPS response has no valid HTTP status" }
-                check(status == 200) { "HTTPS returned HTTP $status instead of 200" }
-                check(responseBytes > 0) { "HTTPS response body is empty" }
-                ssl.close()
+                        val header = readHttpHeaders(ssl)
+                        responseBytes = header.size
+                        val firstLine = header.toString(Charsets.ISO_8859_1).substringBefore("\\r\\n")
+                        val httpStatus = Regex("^HTTP/\\\\d(?:\\\\.\\\\d)?\\\\s+(\\\\d{3})")
+                            .find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
+                        check(httpStatus != null && httpStatus in 200..399) {
+                            "HTTPS returned invalid status: $firstLine"
+                        }
+                        status = httpStatus
+                        ssl.close()
+                    }
+                    return Result(dnsPassed, tcpPassed, tlsPassed, status, responseBytes)
+                } catch (error: Exception) {
+                    lastError = error
+                    stage = lastStage
+                    Log.w(TAG, "VLESS HTTPS probe failed for $host at $lastStage", error)
+                }
             }
-            return Result(dnsPassed, tcpPassed, tlsPassed, status, responseBytes)
+            throw lastError ?: IllegalStateException("Не удалось проверить HTTPS через VLESS")
         } catch (error: Exception) {
             Log.w(TAG, "VLESS connectivity probe failed at $stage", error)
             return Result(
@@ -117,6 +144,26 @@ internal object VlessConnectivityCheck {
                 stage, "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
             )
         }
+    }
+
+    /** Read only the bounded HTTP header; waiting for EOF can create false timeouts. */
+    private fun readHttpHeaders(socket: SSLSocket): ByteArray {
+        val input = socket.inputStream
+        val output = java.io.ByteArrayOutputStream()
+        var matched = 0
+        val terminator = byteArrayOf(13, 10, 13, 10)
+        while (output.size() < 16 * 1024) {
+            val value = input.read()
+            check(value >= 0) { "HTTPS connection closed before response headers" }
+            output.write(value)
+            matched = when {
+                value == (terminator[matched].toInt() and 0xff) -> matched + 1
+                value == 13 -> 1
+                else -> 0
+            }
+            if (matched == terminator.size) return output.toByteArray()
+        }
+        throw IllegalStateException("HTTPS response headers exceed 16 KiB")
     }
 
     private fun socksConnect(host: String, port: Int): Socket {
