@@ -123,10 +123,11 @@ class MainActivity : ComponentActivity() {
                         icon = { Icon(Icons.Default.Home, null) }, label = { Text("Главная") })
                     NavigationBarItem(selected = page == "servers", onClick = { selectTab("servers") },
                         icon = { Icon(Icons.Default.Dns, null) }, label = { Text("Серверы") })
-                    NavigationBarItem(selected = page == "ping", onClick = { selectTab("ping") },
-                        icon = { Icon(Icons.Default.Speed, null) }, label = { Text("Пинг") })
-                    NavigationBarItem(selected = page == "settings" || page == "diagnostics", onClick = { selectTab("settings") },
-                        icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Ещё") })
+                    NavigationBarItem(selected = page == "subscriptions", onClick = { selectTab("subscriptions") },
+                        icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("Профили") })
+                    NavigationBarItem(selected = page == "settings" || page == "diagnostics" || page == "ping",
+                        onClick = { selectTab("settings") },
+                        icon = { Icon(Icons.Default.MoreHoriz, null) }, label = { Text("Ещё") })
                 }
             }
         ) { padding ->
@@ -607,7 +608,7 @@ private fun startService(context: Context, action: String) {
     val store = remember(context) { VlessProfileStore(context) }
     val diagnostics = remember(context) { DiagnosticsStore(context) }
     val prefs = remember(context) { context.getSharedPreferences("vento_subscription", Context.MODE_PRIVATE) }
-    var address by rememberSaveable { mutableStateOf(prefs.getString("url", "").orEmpty()) }
+    var address by rememberSaveable { mutableStateOf(prefs.getString("url", "https://cdn.jsdelivr.net/gh/indelingDanil/MyAppVPN-subs@output/vless.txt").orEmpty()) }
     var direct by rememberSaveable { mutableStateOf("") }
     var message by rememberSaveable { mutableStateOf("Добавьте HTTPS-ссылку на подписку или одну/несколько vless:// ссылок.") }
     var profiles by remember { mutableStateOf(store.profiles()) }
@@ -645,6 +646,29 @@ private fun startService(context: Context, action: String) {
                 message = "Сохранено профилей: $count"; diagnostics.add("Импорт: добавлено профилей: $count"); direct = ""
             } catch (error: Exception) { val reason = error.message ?: "неизвестная ошибка"; message = reason; diagnostics.add("Импорт: ошибка разбора профиля — $reason") }
         }, modifier = Modifier.fillMaxWidth()) { Text("Импортировать ссылки") }
+        val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                try {
+                    val payload = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Не удалось открыть выбранный файл")
+                    val entries = VlessSubscriptionParser.parseEntries(payload)
+                    val count = store.saveAll(entries)
+                    profiles = store.profiles()
+                    listRefresh++
+                    message = "Из файла импортировано и сохранено: $count профилей"
+                    diagnostics.add("Импорт файла: сохранено профилей: $count")
+                } catch (error: Exception) {
+                    message = error.message ?: "Ошибка чтения файла"
+                    diagnostics.add("Импорт файла: ошибка — ${error.message ?: error.javaClass.simpleName}")
+                }
+            }
+        }
+        OutlinedButton(onClick = { importFile.launch(arrayOf("text/*", "application/octet-stream")) },
+            modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.FileOpen, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Импортировать из файла")
+        }
         Text(message, style = MaterialTheme.typography.bodySmall)
         Text("Сохранено серверов: ${profiles.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         key(listRefresh) {
