@@ -54,7 +54,8 @@ data class TrojanProfile(
     val host: String?,
     val serviceName: String?,
     val alpn: List<String>,
-    val allowInsecure: Boolean
+    val allowInsecure: Boolean,
+    val tlsEnabled: Boolean = true
 ) : VpnProfile {
     override val identity get() = "trojan:$server:$port:${name}"
     override val protocol get() = "Trojan"
