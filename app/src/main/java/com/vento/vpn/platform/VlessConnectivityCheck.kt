@@ -74,16 +74,24 @@ internal object VlessConnectivityCheck {
             // These are independent HTTPS anycast/public endpoints.
             stage = "VLESS_TCP_NUMERIC_IP"
             val tcpTargets = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
+            val tcpFailures = mutableListOf<String>()
             for (address in tcpTargets) {
                 try {
                     socksConnect(address, TARGET_PORT).use { tcpPassed = true }
                     break
                 } catch (error: Exception) {
                     lastError = error
+                    tcpFailures += "$address: ${error.message ?: error.javaClass.simpleName}"
                     Log.w(TAG, "VLESS TCP probe failed for $address", error)
                 }
             }
-            if (!tcpPassed) throw lastError ?: IllegalStateException("Нет TCP-соединения через VLESS")
+            if (!tcpPassed) {
+                throw IllegalStateException(
+                    "SOCKS5 CONNECT не установил TCP ни к одному контрольному адресу " +
+                        "на порту $TARGET_PORT (${tcpFailures.joinToString("; ")})",
+                    lastError
+                )
+            }
 
             // A single DNS/HTTPS probe is not authoritative: networks and servers
             // may block a particular test domain. Accept the first valid HTTPS
@@ -203,7 +211,20 @@ internal object VlessConnectivityCheck {
             val reply = readExact(input, 4)
             check(reply[0] == 0x05.toByte()) { "Invalid SOCKS5 response" }
             val replyCode = reply[1].toInt() and 0xff
-            check(replyCode == 0) { "SOCKS5 CONNECT failed, reply=$replyCode" }
+            check(replyCode == 0) {
+                val reason = when (replyCode) {
+                    1 -> "general failure"
+                    2 -> "connection not allowed"
+                    3 -> "network unreachable"
+                    4 -> "host unreachable"
+                    5 -> "connection refused"
+                    6 -> "TTL expired"
+                    7 -> "command unsupported"
+                    8 -> "address type unsupported"
+                    else -> "unknown reply"
+                }
+                "SOCKS5 CONNECT failed, reply=$replyCode ($reason), target=$host:$port"
+            }
             when (reply[3].toInt() and 0xff) {
                 0x01 -> readExact(input, 6)
                 0x03 -> {
