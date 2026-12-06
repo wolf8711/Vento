@@ -3,6 +3,7 @@ package com.vento.vpn.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -13,6 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import android.os.Handler
+import android.os.Looper
+import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.profile.VlessSubscriptionClient
+import com.vento.vpn.core.profile.VlessSubscriptionParser
 
 private val Panel = Color(0xFF121D31)
 private val Muted = Color(0xFF9EABC2)
@@ -108,13 +116,110 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
 
 @Composable
 fun ProfilesHub(modifier: Modifier) {
+    val context = LocalContext.current
+    val store = remember { VlessProfileStore(context) }
+    var profiles by remember { mutableStateOf(store.profiles()) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
+    var input by remember { mutableStateOf("https://cdn.jsdelivr.net/gh/indelingDanil/MyAppVPN-subs@output/vless.txt") }
+    var loading by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("Вставьте VLESS-ссылку или HTTPS-ссылку подписки") }
+
     ScreenColumn(modifier) {
-        Header("Профили", "Подписки и конфигурации")
+        Header("Профили", "Импорт VLESS и управление узлами")
         PanelCard {
-            Icon(Icons.Default.FolderOpen, null, tint = Accent, modifier = Modifier.size(30.dp))
-            Text("Единое управление профилями", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("Импорт VLESS/VMess/Trojan/SS и подписок, WireGuard-конфигурации, обновление и удаление профилей будут связаны с новым хранилищем.", color = Muted)
-            Text("Импорт пока не подключён к этому новому экрану.", color = Color(0xFFFFC875), style = MaterialTheme.typography.labelMedium)
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("VLESS-ссылка или URL подписки") },
+                placeholder = { Text("vless://… или https://…") },
+                singleLine = true
+            )
+            Button(
+                onClick = {
+                    val source = input.trim()
+                    if (source.isNotEmpty() && !loading) {
+                        loading = true
+                        message = "Загружаю и проверяю профили…"
+                        Thread({
+                            val result = runCatching {
+                                val payload = if (source.startsWith("https://", true)) {
+                                    VlessSubscriptionClient().download(source)
+                                } else source
+                                val entries = VlessSubscriptionParser.parseEntries(payload)
+                                val count = store.saveAll(entries)
+                                count to store.profiles()
+                            }
+                            Handler(Looper.getMainLooper()).post {
+                                loading = false
+                                result.onSuccess { (count, updated) ->
+                                    profiles = updated
+                                    selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                                    message = "Импортировано профилей: $count"
+                                }.onFailure { error ->
+                                    message = error.message ?: "Не удалось импортировать профили"
+                                }
+                            }
+                        }, "Vento-profile-import").start()
+                    }
+                },
+                enabled = input.isNotBlank() && !loading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (loading) "Импорт…" else "Импортировать / обновить подписку")
+            }
+            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+
+        if (profiles.isEmpty()) {
+            PanelCard {
+                Icon(Icons.Default.FolderOpen, null, tint = Accent, modifier = Modifier.size(30.dp))
+                Text("Профилей пока нет", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Добавьте VLESS-ссылку или HTTPS-подписку. Неподдерживаемые записи не будут сохранены как рабочие профили.", color = Muted)
+            }
+        } else {
+            Text("Сохранённые профили · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
+                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                    Card(
+                        onClick = {
+                            store.select(profile)
+                            selectedKey = key
+                            message = "Выбран профиль: ${profile.name}"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selectedKey == key) Color(0xFF243451) else Panel
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(profile.name, fontWeight = FontWeight.SemiBold)
+                                Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("${profile.network.uppercase()} · ${profile.security.uppercase()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = {
+                                store.remove(profile)
+                                profiles = store.profiles()
+                                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                                message = "Профиль удалён"
+                            }) {
+                                Text("Удалить", color = Color(0xFFFF9A9A))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
