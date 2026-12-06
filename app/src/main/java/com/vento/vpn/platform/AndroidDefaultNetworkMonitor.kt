@@ -1,5 +1,6 @@
 package com.vento.vpn.platform
 
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -42,6 +43,28 @@ internal object AndroidDefaultNetworkMonitor {
     ) {
         fun diagnostic(): String =
             "$name#$index, DNS=${dnsServers.joinToString(",").ifBlank { "нет" }}, MTU=$mtu, IP=${addresses.joinToString(",")}"
+    }
+
+    /**
+     * Returns a validated physical INTERNET network, never the app's VPN.
+     * Network.socketFactory created from this handle bypasses the VPN routing
+     * table and is suitable for direct server latency measurements.
+     */
+    fun findPhysicalNetwork(context: Context): Network? {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        val candidates = buildList {
+            defaultNetwork?.let(::add)
+            runCatching { cm.activeNetwork }.getOrNull()?.let { if (it !in this) add(it) }
+            runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
+                .filterNot { it in this }.forEach(::add)
+        }
+        return candidates.firstOrNull { network ->
+            runCatching {
+                val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }.getOrDefault(false)
+        }
     }
 
     /**
