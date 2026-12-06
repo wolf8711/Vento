@@ -114,25 +114,42 @@ class MainActivity : ComponentActivity() {
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
-        primary = androidx.compose.ui.graphics.Color(0xFF8C83FF),
-        secondary = androidx.compose.ui.graphics.Color(0xFF69D8D0),
-        background = androidx.compose.ui.graphics.Color(0xFF11143D),
-        surface = androidx.compose.ui.graphics.Color(0xFF20245B),
-        onSurface = androidx.compose.ui.graphics.Color(0xFFF4F3FF)
+        primary = androidx.compose.ui.graphics.Color(0xFF9A8CFF),
+        secondary = androidx.compose.ui.graphics.Color(0xFF62E0CF),
+        background = androidx.compose.ui.graphics.Color(0xFF090E1B),
+        surface = androidx.compose.ui.graphics.Color(0xFF141D30),
+        surfaceVariant = androidx.compose.ui.graphics.Color(0xFF1B2941),
+        onSurface = androidx.compose.ui.graphics.Color(0xFFF4F2FF),
+        onSurfaceVariant = androidx.compose.ui.graphics.Color(0xFFA8B2C7),
+        outline = androidx.compose.ui.graphics.Color(0xFF35445F),
+        outlineVariant = androidx.compose.ui.graphics.Color(0xFF27354D)
     )) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = androidx.compose.ui.graphics.Color(0xFF10192A),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    windowInsets = NavigationBarDefaults.windowInsets
+                ) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = androidx.compose.ui.graphics.Color(0xFF0C1220),
+                        selectedTextColor = MaterialTheme.colorScheme.secondary,
+                        indicatorColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = androidx.compose.ui.graphics.Color(0xFF8794AC),
+                        unselectedTextColor = androidx.compose.ui.graphics.Color(0xFF8794AC)
+                    )
                     NavigationBarItem(selected = page == "home", onClick = { selectTab("home") },
-                        icon = { Icon(Icons.Default.Home, null) }, label = { Text("Главная") })
-                    NavigationBarItem(selected = page == "servers", onClick = { selectTab("servers") },
-                        icon = { Icon(Icons.Default.Dns, null) }, label = { Text("Серверы") })
+                        icon = { Icon(Icons.Default.Home, null) }, label = { Text("Главная") }, colors = navColors)
+                    NavigationBarItem(selected = page == "servers" || page == "ping", onClick = { selectTab("servers") },
+                        icon = { Icon(Icons.Default.Dns, null) }, label = { Text("Серверы") }, colors = navColors)
                     NavigationBarItem(selected = page == "subscriptions", onClick = { selectTab("subscriptions") },
-                        icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("Профили") })
-                    NavigationBarItem(selected = page == "settings" || page == "diagnostics" || page == "ping" || page == "app-routing",
+                        icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("Профили") }, colors = navColors)
+                    NavigationBarItem(selected = page == "settings" || page == "diagnostics" || page == "app-routing",
                         onClick = { selectTab("settings") },
-                        icon = { Icon(Icons.Default.MoreHoriz, null) }, label = { Text("Ещё") })
+                        icon = { Icon(Icons.Default.GridView, null) }, label = { Text("Ещё") }, colors = navColors)
                 }
             }
         ) { padding ->
@@ -279,24 +296,45 @@ class MainActivity : ComponentActivity() {
     onAppRouting: () -> Unit
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") }
-            Text("Разделы VentoVPN", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("ПРОСТРАНСТВО VENTO", color = MaterialTheme.colorScheme.secondary,
+                style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            Text("Ещё", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+            Text("Управление подключением и приложением", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium)
         }
-        Text("УПРАВЛЕНИЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        Text("УПРАВЛЕНИЕ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelMedium)
         MenuActionCard("Серверы", "Список, выбор и сортировка профилей", Icons.Default.Dns, onServers)
-        MenuActionCard("Проверка пинга", "TCP до сервера и проверка активного VLESS-туннеля", Icons.Default.Speed, onPing)
-        MenuActionCard("Подписки и импорт", "Добавить HTTPS-подписку или импортировать VLESS-ссылки", Icons.Default.Link, onSubscriptions)
-        MenuActionCard("Диагностика", "Просмотр, обновление и копирование журнала", Icons.Default.BugReport, onDiagnostics)
+        MenuActionCard("Проверка пинга", "Задержка и проверка соединения", Icons.Default.Speed, onPing)
+        MenuActionCard("Подписки и импорт", "Добавление и обновление профилей", Icons.Default.Link, onSubscriptions)
+        MenuActionCard("Диагностика", "Журнал событий VPN и импорта", Icons.Default.BugReport, onDiagnostics)
 
-        Divider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("МАРШРУТИЗАЦИЯ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        MenuActionCard("Приложения и белый список", "Выбрать приложения, которые идут через VPN или обходят его", Icons.Default.Route, onAppRouting)
-        DisabledSettingsEntry("MUX / Noise / расширенные параметры", "Не активируем настройки без подтверждённой поддержки в конфигурации", Icons.Default.Tune)
-        DisabledSettingsEntry("Выбор VPN-ядра", "В этой версии используется sing-box; альтернативное переключение не реализовано", Icons.Default.SettingsEthernet)
+        Text("МАРШРУТИЗАЦИЯ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        MenuActionCard("Приложения и белый список", "Выбери, какие приложения используют VPN", Icons.Default.Route, onAppRouting)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Расширенные параметры", fontWeight = FontWeight.SemiBold)
+                    Text("MUX, Noise и выбор ядра появятся после подтверждения поддержки в VPN-движке.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("Скоро", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+        }
     }
 }
 
@@ -366,13 +404,35 @@ class MainActivity : ComponentActivity() {
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit
 ) {
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        ListItem(
-            headlineContent = { Text(title, fontWeight = FontWeight.SemiBold) },
-            supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
-            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-            trailingContent = { Icon(Icons.Default.ChevronRight, null) }
-        )
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 15.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                modifier = Modifier.size(46.dp)
+            ) {
+                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+                }
+            }
+            Spacer(Modifier.width(13.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -641,9 +701,16 @@ private fun startService(context: Context, action: String) {
                     val active = selected == id
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = if (active)
+                            androidx.compose.ui.graphics.Color(0xFF202C49) else MaterialTheme.colorScheme.surface),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp, if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                            else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column(Modifier.weight(1f)) {
                                     Text(profile.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -703,13 +770,25 @@ private fun startService(context: Context, action: String) {
     var profiles by remember { mutableStateOf(store.profiles()) }
     var busy by remember { mutableStateOf(false) }
     var listRefresh by remember { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
-            Text("Подписки и VLESS-серверы", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Column(Modifier.weight(1f)) {
+                Text("Профили", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+                Text("Подписки и импорт серверов", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS URL подписки") }, placeholder = { Text("https://.../vless.txt") }, singleLine = true)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("ССЫЛКА ПОДПИСКИ", color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS URL подписки") }, placeholder = { Text("https://.../vless.txt") }, singleLine = true)
         Button(enabled = !busy && address.startsWith("https://", true), onClick = {
             busy = true; message = "Загружаю подписку…"
             prefs.edit().putString("url", address.trim()).apply()
@@ -727,7 +806,18 @@ private fun startService(context: Context, action: String) {
                 }
             }.start()
         }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Загрузка…" else "Загрузить / обновить подписку") }
-        OutlinedTextField(direct, { direct = it }, Modifier.fillMaxWidth(), label = { Text("Или VLESS-ссылки") }, placeholder = { Text("vless://… (каждая с новой строки)") }, minLines = 2, maxLines = 4)
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("БЫСТРЫЙ ИМПОРТ", color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                OutlinedTextField(direct, { direct = it }, Modifier.fillMaxWidth(), label = { Text("VLESS-ссылки") }, placeholder = { Text("vless://… (каждая с новой строки)") }, minLines = 2, maxLines = 4)
         OutlinedButton(enabled = direct.isNotBlank(), onClick = {
             try {
                 val entries = VlessSubscriptionParser.parseEntries(direct)
@@ -758,8 +848,19 @@ private fun startService(context: Context, action: String) {
             Spacer(Modifier.width(8.dp))
             Text("Импортировать из файла")
         }
-        Text(message, style = MaterialTheme.typography.bodySmall)
-        Text("Сохранено серверов: ${profiles.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Text(message, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Мои профили", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f))
+            Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)) {
+                Text("${profiles.size} сохранено", modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+            }
+        }
         key(listRefresh) {
             ServerListPanel(Modifier.weight(1f))
         }
