@@ -25,6 +25,7 @@ import com.vento.vpn.platform.VlessConnectivityCheck
 class VentoVpnService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
     @Volatile private var starting = false
+    @Volatile private var startGeneration = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -38,10 +39,12 @@ class VentoVpnService : VpnService() {
             ACTION_START -> {
                 if (starting || engine != null) return START_NOT_STICKY
                 starting = true
+                val requestGeneration = ++startGeneration
                 publishStatus(STATUS_CONNECTING, "Запуск VPN…")
                 startForeground(NOTIFICATION_ID, buildNotification("Проверка VLESS/Reality"))
                 Thread({
                     try {
+                        if (!isCurrentStart(requestGeneration)) return@Thread
                         val profile = VlessProfileStore(this).selected()
                             ?: throw IllegalStateException("Не выбран VLESS-профиль")
                         val appRouting = AppRoutingStore(this).load()
@@ -60,13 +63,22 @@ class VentoVpnService : VpnService() {
                         }
                         engine = newEngine
                         newEngine.start(profile, fullRoute = false, appRouting = appRouting)
+                        if (!isCurrentStart(requestGeneration)) {
+                            newEngine.stop()
+                            return@Thread
+                        }
                         val diagnostics = DiagnosticsStore(this)
                         diagnostics.add("Проверка VLESS: выполняются DNS, TCP, TLS и HTTPS через локальный прокси")
                         val probe = VlessConnectivityCheck.run()
+                        if (!isCurrentStart(requestGeneration)) {
+                            newEngine.stop()
+                            return@Thread
+                        }
                         diagnostics.add("VLESS-проверка: DNS=${probe.dnsPassed}, TCP/Reality=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}")
                         if (probe.dnsPassed && probe.tcpPassed && probe.tlsPassed &&
                             probe.httpStatus in 200..399 && probe.responseBytes > 0) {
                             diagnostics.add("VLESS/Reality подтверждён; переключаюсь на полный маршрут IPv4/IPv6")
+                            if (!isCurrentStart(requestGeneration)) { newEngine.stop(); return@Thread }
                             newEngine.stop()
                             val fullEngine = SingBoxEngine(this) {
                                 runOnUiThread {
@@ -78,8 +90,16 @@ class VentoVpnService : VpnService() {
                             }
                             engine = fullEngine
                             fullEngine.start(profile, fullRoute = true, appRouting = appRouting)
+                            if (!isCurrentStart(requestGeneration)) {
+                                fullEngine.stop()
+                                return@Thread
+                            }
                             diagnostics.add("VPN: полный маршрут включён; проверяю системный DNS и реальный трафик приложения через TUN")
                             val fullProbe = FullRouteConnectivityCheck.run()
+                            if (!isCurrentStart(requestGeneration)) {
+                                fullEngine.stop()
+                                return@Thread
+                            }
                             diagnostics.add(
                                 "Проверка полного TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}, bytes=${fullProbe.responseBytes}"
                             )
@@ -105,7 +125,7 @@ class VentoVpnService : VpnService() {
                             removeForegroundNotification()
                             stopSelf(startId)
                         }
-                        starting = false
+                        if (isCurrentStart(requestGeneration)) starting = false
                     } catch (error: Exception) {
                         Log.e(TAG, "sing-box startup failed", error)
                         DiagnosticsStore(this).add(
@@ -115,7 +135,7 @@ class VentoVpnService : VpnService() {
                         publishStatus(STATUS_FAILED, "Ошибка запуска VPN: ${error.message ?: error.javaClass.simpleName}")
                         removeForegroundNotification()
                         stopSelf(startId)
-                        starting = false
+                        if (isCurrentStart(requestGeneration)) starting = false
                     }
                 }, "Vento-sing-box-start").start()
             }
@@ -142,8 +162,11 @@ class VentoVpnService : VpnService() {
         android.os.Handler(mainLooper).post(action)
     }
 
+    private fun isCurrentStart(generation: Long): Boolean = startGeneration == generation
+
     @Synchronized
     private fun stopEngine() {
+        startGeneration++
         starting = false
         val current = engine
         engine = null
