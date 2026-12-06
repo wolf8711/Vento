@@ -318,21 +318,25 @@ internal class SingBoxEngine(
      */
     private fun buildNetworkInterfaces(): NetworkInterfaceIterator = runCatching {
         val connectivity = vpnService.getSystemService(android.net.ConnectivityManager::class.java)
-        val systemInterfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-        // Do not depend on the monitor's callback timing here: libbox may ask
-        // getInterfaces() before startDefaultInterfaceMonitor has populated its
-        // snapshot. Query Android's live network table and explicitly exclude
-        // VPN networks so the app's own TUN can never become its upstream.
+        // Android's ConnectivityManager is the source of truth for networks
+        // owned by the system. Do not require java.net.NetworkInterface to
+        // enumerate the same device: on some Android builds that list can lag
+        // behind LinkProperties during VPN startup.
         val networks = runCatching { connectivity.allNetworks.toList() }
             .getOrElse { AndroidDefaultNetworkMonitor.physicalNetworkSnapshot() }
         val entries = networks.mapNotNull { network ->
             val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
             val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
-            // Only usable physical Internet networks are upstream candidates.
             if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
                 !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
-            val name = link.interfaceName ?: return@mapNotNull null
-            val system = systemInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
+            val name = link.interfaceName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            // if_nametoindex queries the kernel directly and avoids depending
+            // on NetworkInterface.getNetworkInterfaces() enumeration timing.
+            val interfaceIndex = runCatching { android.system.Os.if_nametoindex(name) }.getOrDefault(0)
+            if (interfaceIndex <= 0) {
+                Log.w(TAG, "Skipping physical network $network: interface $name has no kernel index")
+                return@mapNotNull null
+            }
             LibboxNetworkInterface().apply {
                 this.name = name
                 dnsServer = VentoStringIterator(link.dnsServers.mapNotNull { it.hostAddress })
@@ -342,18 +346,16 @@ internal class SingBoxEngine(
                     caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
                     else -> Libbox.InterfaceTypeOther
                 }
-                index = system.index
-                runCatching { mtu = system.mtu }
-                addresses = VentoStringIterator(system.interfaceAddresses.map { "${it.address.hostAddress}/${it.networkPrefixLength}" })
-                var interfaceFlags = 0
-                if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) interfaceFlags = android.system.OsConstants.IFF_UP or android.system.OsConstants.IFF_RUNNING
-                if (system.isLoopback) interfaceFlags = interfaceFlags or android.system.OsConstants.IFF_LOOPBACK
-                if (system.isPointToPoint) interfaceFlags = interfaceFlags or android.system.OsConstants.IFF_POINTOPOINT
-                if (system.supportsMulticast()) interfaceFlags = interfaceFlags or android.system.OsConstants.IFF_MULTICAST
-                flags = interfaceFlags
+                index = interfaceIndex
+                if (link.mtu > 0) runCatching { mtu = link.mtu }
+                addresses = VentoStringIterator(link.linkAddresses.mapNotNull { address ->
+                    address.address?.hostAddress?.let { "$it/${address.prefixLength}" }
+                })
+                flags = android.system.OsConstants.IFF_UP or android.system.OsConstants.IFF_RUNNING
                 metered = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             }
         }
+        Log.i(TAG, "Enumerated ${entries.size} physical Internet interface(s) for libbox: ${entries.joinToString { "${it.name}#${it.index}" }}")
         VentoNetworkInterfaceIterator(entries)
     }.getOrElse {
         Log.w(TAG, "Cannot enumerate Android network interfaces; using empty list", it)
