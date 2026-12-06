@@ -60,6 +60,7 @@ class VentoVpnService : VpnService() {
                             "Физическая сеть до sing-box: ${upstream.diagnostic()}"
                         )
 
+                        val diagnostics = DiagnosticsStore(this)
                         val appRouting = AppRoutingStore(this).load()
                         DiagnosticsStore(this).add("Маршрутизация приложений: режим=" + appRouting.mode + ", выбрано=" + appRouting.packages.size)
                         DiagnosticsStore(this).add(
