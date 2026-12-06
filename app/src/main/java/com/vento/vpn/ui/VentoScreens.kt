@@ -112,6 +112,9 @@ fun HomeDashboard(
                 if (current != null && previous != null) {
                     downloadRate = (current.receivedBytes - previous.receivedBytes).coerceAtLeast(0L)
                     uploadRate = (current.transmittedBytes - previous.transmittedBytes).coerceAtLeast(0L)
+                } else if (current == null) {
+                    downloadRate = 0L
+                    uploadRate = 0L
                 }
                 tunCounters = current
                 previous = current
@@ -155,7 +158,8 @@ fun HomeDashboard(
                         Text(TunTrafficStats.formatRate(uploadRate), color = Accent, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Text("Счётчики читаются из /proc/net/dev для интерфейса tun*. Это реальные байты сетевого интерфейса, а не расчётная анимация.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text("Интерфейс: ${tunCounters!!.interfaceName}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                Text("Реальные системные счётчики TUN: /proc/net/dev или /sys/class/net/*/statistics.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
