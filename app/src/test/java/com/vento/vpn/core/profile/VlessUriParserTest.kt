@@ -50,6 +50,18 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun parsesGrpcServiceNameAndHttpUpgradeTransport() {
+        val grpc = VlessUriParser.parse("vless://$uuid@example.com:443?type=grpc&serviceName=tunnel&security=tls")
+        assertEquals("grpc", grpc.network)
+        assertEquals("tunnel", grpc.serviceName)
+
+        val upgrade = VlessUriParser.parse("vless://$uuid@example.com:443?type=httpupgrade&path=%2Fconnect&host=front.example.com")
+        assertEquals("httpupgrade", upgrade.network)
+        assertEquals("/connect", upgrade.path)
+        assertEquals("front.example.com", upgrade.hostHeader)
+    }
+
+    @Test
     fun rejectsMalformedRealityKeyAndShortId() {
         assertThrows(VlessParseException::class.java) {
             VlessUriParser.parse("vless://$uuid@example.com:443?security=reality&pbk=not-a-key")
