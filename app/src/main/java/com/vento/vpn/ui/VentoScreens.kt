@@ -1,6 +1,13 @@
 package com.vento.vpn.ui
 
 import androidx.compose.foundation.background
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -396,36 +403,93 @@ private fun QuickCard(title: String, detail: String, icon: androidx.compose.ui.g
 fun DiagnosticsHub(modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { DiagnosticsStore(context) }
+    val clipboard = LocalClipboardManager.current
     var log by remember { mutableStateOf(store.read()) }
+    val saveTxt = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) {
+            Toast.makeText(context, "Сохранение отменено", Toast.LENGTH_SHORT).show()
+        } else {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                    it.write(log)
+                } ?: error("Не удалось открыть TXT-файл")
+            }.onSuccess {
+                Toast.makeText(context, "Журнал сохранён в TXT", Toast.LENGTH_LONG).show()
+            }.onFailure { error ->
+                Toast.makeText(context, "Ошибка сохранения: ${error.localizedMessage ?: "неизвестно"}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     ScreenColumn(modifier) {
         Header("Диагностика", "Журнал запуска VPN и ошибок sing-box")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             OutlinedButton(onClick = { log = store.read() }) {
                 Icon(Icons.Default.Refresh, null)
                 Spacer(Modifier.width(6.dp))
                 Text("Обновить")
             }
-            OutlinedButton(onClick = {
-                store.clear()
-                log = ""
-            }) {
-                Icon(Icons.Default.Delete, null)
+            OutlinedButton(
+                onClick = { if (log.isNotBlank()) clipboard.setText(AnnotatedString(log)) },
+                enabled = log.isNotBlank()
+            ) {
+                Icon(Icons.Default.ContentCopy, null)
                 Spacer(Modifier.width(6.dp))
-                Text("Очистить")
+                Text("Копировать")
+            }
+            OutlinedButton(
+                onClick = { if (log.isNotBlank()) saveTxt.launch("vento-diagnostics.txt") },
+                enabled = log.isNotBlank()
+            ) {
+                Icon(Icons.Default.SaveAlt, null)
+                Spacer(Modifier.width(6.dp))
+                Text("TXT")
             }
         }
         PanelCard {
-            Text("Журнал событий", fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Журнал событий", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("${log.lineSequence().count { it.isNotBlank() }} строк", color = Muted, style = MaterialTheme.typography.labelSmall)
+                TextButton(onClick = {
+                    store.clear()
+                    log = ""
+                }) {
+                    Icon(Icons.Default.Delete, null)
+                    Text("Очистить")
+                }
+            }
             if (log.isBlank()) {
                 Text("Записей пока нет. Нажмите «Обновить» после попытки подключения VPN.", color = Muted)
             } else {
-                Text(
-                    log,
-                    color = Color(0xFFD8E1F2),
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 480.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(Color(0xFF0B1424), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        log,
+                        color = Color(0xFFD8E1F2),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
-        Text("UUID и VLESS-ссылки автоматически скрываются. Перед отправкой журнала проверьте, что в нём нет личных данных.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        Text(
+            "«Копировать» помещает журнал в буфер обмена. «TXT» сохраняет его в выбранное место как обычный текстовый файл. UUID и секретные ключи скрываются автоматически.",
+            color = Muted,
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
