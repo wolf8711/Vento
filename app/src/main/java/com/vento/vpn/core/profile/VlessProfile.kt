@@ -4,6 +4,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import org.json.JSONObject
 
 /**
  * Parsed VLESS share-link data. This is a validated profile model, not an engine config.
@@ -107,6 +108,11 @@ object VlessUriParser {
         }
 
         val path = query["path"]?.takeIf { it.isNotBlank() }
+        val xhttpExtra = query["extra"]?.takeIf { it.isNotBlank() }?.also {
+            try { JSONObject(it) } catch (_: Exception) {
+                throw VlessParseException("Некорректный JSON в параметре XHTTP extra")
+            }
+        }
         val serviceName = (query["serviceName"] ?: query["service_name"])
             ?.takeIf { it.isNotBlank() }
 
@@ -128,7 +134,8 @@ object VlessUriParser {
             transportMode = query["mode"]?.takeIf { it.isNotBlank() }?.lowercase(),
             serviceName = serviceName,
             alpn = query["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
-            allowInsecure = query["allowInsecure"] == "1" || query["allowInsecure"].equals("true", true)
+            allowInsecure = query["allowInsecure"] == "1" || query["allowInsecure"].equals("true", true),
+            xhttpExtra = if (network == "xhttp") xhttpExtra else null
         )
     }
 
