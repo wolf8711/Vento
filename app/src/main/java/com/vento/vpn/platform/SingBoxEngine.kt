@@ -50,6 +50,7 @@ internal class SingBoxEngine(
     @Volatile private var activeConfig: String? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
     private var started = false
+    @Volatile private var stopping = false
 
     @Synchronized
     fun start(
@@ -59,6 +60,7 @@ internal class SingBoxEngine(
         wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE
     ) {
         check(!started) { "sing-box уже запущен" }
+        stopping = false
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
         val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode)
         if (profile.network == "xhttp") {
@@ -93,6 +95,7 @@ internal class SingBoxEngine(
 
     @Synchronized
     fun stop() {
+        stopping = true
         val server = commandServer
         commandServer = null
         activeConfig = null
@@ -278,7 +281,11 @@ internal class SingBoxEngine(
             // exception unwind into libbox and abort the process.
             runCatching {
                 DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку")
-                onStopped()
+                if (!stopping) {
+                    onStopped()
+                } else {
+                    DiagnosticsStore(vpnService).add("sing-box: штатная остановка приложения; автоперезапуск не требуется")
+                }
             }.onFailure { Log.e(TAG, "libbox serviceStop callback failed", it) }
         }
         override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
