@@ -153,6 +153,8 @@ internal object AndroidDefaultNetworkMonitor {
     private val resetScheduler = Executors.newSingleThreadScheduledExecutor { runnable -> Thread(runnable, "Vento-NetworkReset").apply { isDaemon = true } }
     private var resetTask: ScheduledFuture<*>? = null
     private var lastInterfaceName: String? = null
+    private var lastNetwork: Network? = null
+    private var lastLinkSignature: String? = null
     private var onNetworkSwitch: (() -> Unit)? = null
 
     @Synchronized
@@ -260,6 +262,8 @@ internal object AndroidDefaultNetworkMonitor {
         resetTask?.cancel(false)
         resetTask = null
         lastInterfaceName = null
+        lastNetwork = null
+        lastLinkSignature = null
         defaultNetwork = null
         publishedInterfaceName = null
         publishedInterfaceIndex = 0
@@ -294,15 +298,30 @@ internal object AndroidDefaultNetworkMonitor {
         try {
             val resolved = resolvePhysicalInterface(cm, network) ?: return false
             val previousName = lastInterfaceName
-            if (!previousName.isNullOrBlank() && previousName != resolved.name) {
-                resetTask?.cancel(false)
-                resetTask = resetScheduler.schedule({
-                    runCatching { onNetworkSwitch?.invoke() }
-                        .onFailure { Log.w(TAG, "libbox resetNetwork callback failed", it) }
-                }, 1500, TimeUnit.MILLISECONDS)
-                Log.i(TAG, "Physical network handover: $previousName -> ${resolved.name}")
+            val previousNetwork = lastNetwork
+            val linkSignature = buildString {
+                append(resolved.dnsServers.sorted().joinToString(","))
+                append('|')
+                append(resolved.addresses.sorted().joinToString(","))
+                append('|')
+                append(resolved.mtu)
+            }
+            val changed = previousNetwork != null &&
+                (previousNetwork != network ||
+                    previousName != resolved.name ||
+                    publishedInterfaceIndex != resolved.index ||
+                    lastLinkSignature != linkSignature)
+            if (changed) {
+                scheduleNetworkReset()
+                Log.i(
+                    TAG,
+                    "Physical network changed: ${previousName ?: "unknown"}#${publishedInterfaceIndex} -> " +
+                        "${resolved.name}#${resolved.index}; networkChanged=${previousNetwork != network}"
+                )
             }
             lastInterfaceName = resolved.name
+            lastNetwork = network
+            lastLinkSignature = linkSignature
             if (!notifyListener(resolved.name, resolved.index, resolved.metered, false)) return false
             publishedInterfaceName = resolved.name
             publishedInterfaceIndex = resolved.index
@@ -316,10 +335,23 @@ internal object AndroidDefaultNetworkMonitor {
     }
 
     private fun publishUnavailable() {
+        val wasPublished = !publishedInterfaceName.isNullOrBlank()
         publishedInterfaceName = null
         publishedInterfaceIndex = 0
         notifyListener("", -1, false, false)
+        if (wasPublished) {
+            Log.w(TAG, "Physical upstream unavailable; resetting libbox network")
+            scheduleNetworkReset()
+        }
         synchronized(networkChanged) { networkChanged.notifyAll() }
+    }
+
+    private fun scheduleNetworkReset() {
+        resetTask?.cancel(false)
+        resetTask = resetScheduler.schedule({
+            runCatching { onNetworkSwitch?.invoke() }
+                .onFailure { Log.w(TAG, "libbox resetNetwork callback failed", it) }
+        }, 1200, TimeUnit.MILLISECONDS)
     }
 
     private fun notifyListener(name: String, index: Int, metered: Boolean, expensive: Boolean): Boolean {
