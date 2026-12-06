@@ -146,8 +146,8 @@ class VentoVpnService : VpnService() {
                         if (probeResult.dnsPassed && probeResult.tcpPassed && probeResult.tlsPassed &&
                             probeResult.httpStatus in 200..399 && probeResult.responseBytes > 0) {
                             diagnostics.add("VLESS/Reality подтверждён; переключаюсь на полный маршрут IPv4/IPv6")
-                            if (!isCurrentStart(requestGeneration)) { newEngine.stop(); return@Thread }
-                            newEngine.stop()
+                            if (!isCurrentStart(requestGeneration)) return@Thread
+
                             val fullEngine = SingBoxEngine(this) {
                                 runOnUiThread {
                                     DiagnosticsStore(this).add("sing-box: запрос остановки от ядра")
@@ -158,10 +158,7 @@ class VentoVpnService : VpnService() {
                                 }
                             }
                             synchronized(lifecycleLock) {
-                                if (!isCurrentStart(requestGeneration)) {
-                                    newEngine.stop()
-                                    return@Thread
-                                }
+                                if (!isCurrentStart(requestGeneration)) return@Thread
                                 engine = fullEngine
                                 fullEngine.start(profile, fullRoute = true, appRouting = appRouting, wsHostMode = selectedWsHostMode)
                             }
