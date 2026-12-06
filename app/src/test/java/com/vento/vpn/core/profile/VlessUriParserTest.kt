@@ -26,7 +26,7 @@ class VlessUriParserTest {
     @Test
     fun parsesRealityWebSocketLink() {
         val profile = VlessUriParser.parse(
-            "vless://$uuid@example.com:8443?type=ws&security=reality&pbk=publicKey&sid=abcd&path=%2Fedge&host=cdn.example.com#Reality"
+            "vless://$uuid@example.com:8443?type=ws&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&path=%2Fedge&host=cdn.example.com#Reality"
         )
 
         assertEquals("ws", profile.network)
@@ -40,13 +40,23 @@ class VlessUriParserTest {
     @Test
     fun parsesVlessXhttpRealityAndMode() {
         val profile = VlessUriParser.parse(
-            "vless://$uuid@example.com:443?type=xhttp&security=reality&pbk=publicKey&sid=abcd&sni=cdn.example.com&fp=chrome&path=%2Fedge&host=front.example.com&mode=packet-up#XHTTP"
+            "vless://$uuid@example.com:443?type=xhttp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&sni=cdn.example.com&fp=chrome&path=%2Fedge&host=front.example.com&mode=packet-up#XHTTP"
         )
         assertEquals("xhttp", profile.network)
         assertEquals("reality", profile.security)
         assertEquals("/edge", profile.path)
         assertEquals("front.example.com", profile.hostHeader)
         assertEquals("packet-up", profile.transportMode)
+    }
+
+    @Test
+    fun rejectsMalformedRealityKeyAndShortId() {
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse("vless://$uuid@example.com:443?security=reality&pbk=not-a-key")
+        }
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse("vless://$uuid@example.com:443?security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=not-hex")
+        }
     }
 
     @Test
