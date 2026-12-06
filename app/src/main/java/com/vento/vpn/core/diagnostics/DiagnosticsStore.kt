@@ -1,0 +1,25 @@
+package com.vento.vpn.core.diagnostics
+
+import android.content.Context
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Bounded, secret-free diagnostic event log visible in the app. */
+class DiagnosticsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("vento_diagnostics", Context.MODE_PRIVATE)
+
+    @Synchronized fun add(event: String) {
+        val safe = event.replace(Regex("(?i)vless://[^\\s]+"), "vless://[скрыто]")
+            .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"), "[UUID скрыт]")
+            .take(240)
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val old = prefs.getString(KEY, "").orEmpty().lines().filter { it.isNotBlank() }
+        prefs.edit().putString(KEY, (old + "$stamp  $safe").takeLast(300).joinToString("\n")).apply()
+    }
+
+    fun read(): String = prefs.getString(KEY, "").orEmpty()
+    fun clear() { prefs.edit().remove(KEY).apply() }
+
+    companion object { private const val KEY = "events" }
+}
