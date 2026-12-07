@@ -286,6 +286,9 @@ fun ProfilesHub(modifier: Modifier) {
     var subscriptions by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
+    var expandedSubscription by remember { mutableStateOf<String?>(null) }
+    fun subscriptionProfileIds(url: String): Set<String> =
+        subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
@@ -313,7 +316,10 @@ fun ProfilesHub(modifier: Modifier) {
                                 val entries = VpnSubscriptionParser.parseEntries(payload)
                                 val count = store.saveAll(entries)
                                 val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
-                                if (next != subscriptions) subscriptionPrefs.edit().putStringSet("urls", next.toSet()).commit()
+                                if (source.startsWith("https://", true)) {
+                                    val ids = entries.map { it.identity }.toSet()
+                                    subscriptionPrefs.edit().putStringSet("profiles_${source.hashCode()}", ids).putStringSet("urls", next.toSet()).commit()
+                                }
                                 next to count
                             }
                             Handler(Looper.getMainLooper()).post {
@@ -335,8 +341,13 @@ fun ProfilesHub(modifier: Modifier) {
             if (subscriptions.isNotEmpty()) {
                 Text("Мои подписки · ${subscriptions.size}", fontWeight = FontWeight.SemiBold)
                 subscriptions.forEach { url ->
+                    val isExpanded = expandedSubscription == url
+                    val linkedProfiles = profiles.filter { it.identity in subscriptionProfileIds(url) }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(url, modifier = Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { expandedSubscription = if (isExpanded) null else url }, modifier = Modifier.weight(1f)) {
+                            Text("${if (isExpanded) "▾" else "▸"} ${url.substringAfter("://").take(34)}  ·  ${linkedProfiles.size} серверов")
+                        }
                         TextButton(onClick = {
                             if (!loading) {
                                 loading = true
@@ -345,6 +356,7 @@ fun ProfilesHub(modifier: Modifier) {
                                     val result = runCatching {
                                         val entries = VpnSubscriptionParser.parseEntries(VlessSubscriptionClient().download(url))
                                         store.saveAll(entries)
+                                        subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.identity }.toSet()).commit()
                                         store.profiles()
                                     }
                                     Handler(Looper.getMainLooper()).post {
@@ -360,9 +372,30 @@ fun ProfilesHub(modifier: Modifier) {
                         }, enabled = !loading) { Text("Обновить") }
                         TextButton(onClick = {
                             subscriptions = subscriptions.filterNot { it == url }
-                            subscriptionPrefs.edit().putStringSet("urls", subscriptions.toSet()).apply()
+                            if (expandedSubscription == url) expandedSubscription = null
+                            subscriptionPrefs.edit().remove("profiles_${url.hashCode()}").putStringSet("urls", subscriptions.toSet()).apply()
                             message = "Ссылка удалена из списка подписок"
                         }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
+                    }
+                    if (isExpanded) {
+                        if (linkedProfiles.isEmpty()) {
+                            Text("Серверы этой подписки ещё не связаны. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            linkedProfiles.forEach { profile ->
+                                TextButton(onClick = {
+                                    store.select(profile)
+                                    selectedKey = profile.identity
+                                    message = "Выбран сервер: ${profile.name}"
+                                }, modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Text("${profile.name}  ·  ${profile.protocol}", color = Color.White)
+                                        Text("${profile.server}:${profile.port}  ·  ${profile.transportLabel()}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                        Text(profile.serverDetails(), color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     }
                 }
             }
