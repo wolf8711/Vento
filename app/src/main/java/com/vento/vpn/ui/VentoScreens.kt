@@ -434,6 +434,13 @@ fun ServersHub(modifier: Modifier) {
     }
 }
 
+private data class ImportResult(
+    val subscriptions: List<String>,
+    val count: Int,
+    val profiles: List<VpnProfile>,
+    val selectedKey: String?
+)
+
 @Composable
 fun ProfilesHub(modifier: Modifier) {
     val context = LocalContext.current
