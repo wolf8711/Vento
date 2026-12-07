@@ -11,8 +11,8 @@ class VlessSubscriptionClient {
         repeat(4) {
             require(current.protocol.equals("https", true)) { "Разрешены только HTTPS-переадресации" }
             val connection = (current.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 20000
+                connectTimeout = 8000
+                readTimeout = 12000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "VentoVPN/0.2")
             }
