@@ -118,36 +118,56 @@ fun HomeDashboard(
         mutableStateOf(profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap())
     }
     var pingingKey by remember { mutableStateOf<String?>(null) }
+    var manualPingRequest by remember { mutableStateOf(0) }
+    var pingStatus by remember { mutableStateOf("Пинг обновляется автоматически, если результат старше часа") }
     val isConnected = vpnState == "connected"
     val isConnecting = vpnState == "connecting"
     val vpnRunning = isConnected || isConnecting
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
         ?: store.selected()?.also { selectedKey = it.identity }
 
-    // Run a small batch of real TCP latency checks automatically; avoid flooding
-    // the device/network when a subscription contains hundreds of profiles.
-    LaunchedEffect(profiles, isConnected) {
-        val batch = (listOfNotNull(selectedProfile) + profiles.filterNot { it.identity == selectedProfile?.identity }).take(12)
+    // Automatic checks run only for entries older than one hour.
+    // The speed button forces a manual refresh of the complete server list.
+    LaunchedEffect(profiles, manualPingRequest) {
+        val forceAll = manualPingRequest > 0
+        val now = System.currentTimeMillis()
+        val stale = profiles.filter { profile ->
+            val lastChecked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+            forceAll || now - lastChecked >= 60L * 60L * 1000L
+        }
+        val targets = if (forceAll) stale else stale.take(12)
         val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-        if (network != null) {
-            for (profile in batch) {
-                if (pingResults[profile.identity]?.endsWith("мс") == true) continue
+        if (targets.isEmpty()) {
+            if (forceAll) pingStatus = "Все результаты уже обновлены"
+        } else if (network == null) {
+            pingStatus = "Нет доступной Wi-Fi или мобильной сети"
+        } else {
+            pingStatus = if (forceAll) "Ручная проверка: ${targets.size} серверов" else "Обновление устаревших результатов"
+            for (profile in targets) {
+                pingingKey = profile.identity
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val address = network.getAllByName(profile.server).firstOrNull()
                             ?: error("DNS")
                         val started = System.nanoTime()
                         network.socketFactory.createSocket().use { socket ->
-                            socket.connect(InetSocketAddress(address, profile.port), 1800)
+                            socket.connect(InetSocketAddress(address, profile.port), 2500)
                         }
                         "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
                     }.getOrElse { "—" }
                 }
+                val checkedAt = System.currentTimeMillis()
                 pingResults = pingResults + (profile.identity to result)
-                pingPrefs.edit().putString(profile.identity, result).apply()
+                pingPrefs.edit()
+                    .putString(profile.identity, result)
+                    .putLong("${profile.identity}:checked_at", checkedAt)
+                    .apply()
+                pingingKey = null
                 delay(120)
             }
+            pingStatus = "Проверено: ${targets.size} · обновлено сейчас"
         }
+        if (forceAll) manualPingRequest = 0
     }
 
     Column(
@@ -254,9 +274,17 @@ fun HomeDashboard(
                 selectedKey = store.selected()?.identity
                 pingResults = profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
             }) {
-                Icon(Icons.Default.Refresh, contentDescription = "Обновить список", tint = Accent)
+                Icon(Icons.Default.Refresh, contentDescription = "Обновить список серверов", tint = Accent)
+            }
+            IconButton(
+                enabled = pingingKey == null,
+                onClick = { manualPingRequest++ }
+            ) {
+                Icon(Icons.Default.Speed, contentDescription = "Проверить пинг вручную", tint = Accent)
             }
         }
+
+        Text(pingStatus, color = Muted, style = MaterialTheme.typography.labelSmall)
 
         if (showServers) {
             if (profiles.isEmpty()) {
