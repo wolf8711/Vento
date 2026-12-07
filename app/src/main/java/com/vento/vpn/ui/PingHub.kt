@@ -16,6 +16,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,15 +37,22 @@ import java.net.Socket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.Executors
 
 @Composable
 fun PingHub(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", android.content.Context.MODE_PRIVATE) }
-    var profiles by remember { mutableStateOf(store.profiles()) }
-    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
-    var directResults by remember { mutableStateOf(profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()) }
+    var profiles by remember { mutableStateOf(emptyList<com.vento.vpn.core.profile.VpnProfile>()) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    var directResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(Unit) {
+        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        profiles = initial.first
+        selectedKey = initial.second
+        directResults = initial.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+    }
     var directTesting by remember { mutableStateOf(false) }
     var tunnelTesting by remember { mutableStateOf(false) }
     var tunnelResult by remember { mutableStateOf("Проверка VLESS доступна после запуска VPN") }
@@ -63,10 +73,18 @@ fun PingHub(modifier: Modifier = Modifier) {
                 Text("TCP-проверка через Wi-Fi или мобильную сеть, без VPN-туннеля.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
-                profiles = store.profiles()
-                selectedKey = store.selected()?.identity
-                directResults = profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
-                status = "Список обновлён: ${profiles.size} серверов"
+                status = "Обновляю список серверов…"
+                Thread({
+                    val latest = runCatching { store.profiles() to store.selected()?.identity }
+                    Handler(Looper.getMainLooper()).post {
+                        latest.onSuccess {
+                            profiles = it.first
+                            selectedKey = it.second
+                            directResults = it.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+                            status = "Список обновлён: ${it.first.size} серверов"
+                        }.onFailure { status = "Не удалось обновить список: ${it.message}" }
+                    }
+                }, "Vento-ping-list-refresh").start()
             }) { Text("Обновить") }
             Button(
                 onClick = {
@@ -79,15 +97,16 @@ fun PingHub(modifier: Modifier = Modifier) {
                             status = "Прямой TCP-тест через физическую сеть…"
                             val snapshot = profiles.toList()
                             val completed = AtomicInteger(0)
+                            val executor = Executors.newFixedThreadPool(6)
                             snapshot.forEach { profile ->
-                                Thread({
+                                executor.execute {
                                     val key = profile.identity
                                     val attempt = runCatching {
                                         val address = network.getAllByName(profile.server).firstOrNull()
                                             ?: error("DNS не вернул адрес сервера")
                                         val started = System.nanoTime()
                                         network.socketFactory.createSocket().use { socket ->
-                                            socket.connect(InetSocketAddress(address, profile.port), 5000)
+                                            socket.connect(InetSocketAddress(address, profile.port), 2500)
                                         }
                                         "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
                                     }
@@ -103,9 +122,10 @@ fun PingHub(modifier: Modifier = Modifier) {
                                         if (done == snapshot.size) {
                                             directTesting = false
                                             status = "Прямой TCP-тест завершён. Это задержка соединения до порта сервера, не ICMP-пинг."
+                                            executor.shutdown()
                                         }
                                     }
-                                }, "Vento-direct-${profile.identity}").start()
+                                }
                             }
                         }
                     }
@@ -124,7 +144,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                 Text("Проверяется SOCKS5-вход sing-box, TLS и реальный HTTPS-ответ через уже запущенный туннель. Выбранный в списке профиль не меняет действующее соединение до переподключения.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
-                        val selected = store.selected()
+                        val selected = profiles.firstOrNull { it.identity == selectedKey }
                         if (selected == null) {
                             tunnelResult = "Сначала выберите и сохраните VLESS-профиль."
                         } else if (!tunnelTesting) {
@@ -156,9 +176,17 @@ fun PingHub(modifier: Modifier = Modifier) {
                     val key = profile.identity
                     Card(
                         onClick = {
-                            store.select(profile)
                             selectedKey = key
-                            status = "Выбран сервер: ${profile.name}. Прямой тест доступен для всех серверов; VLESS-тест относится к активному соединению."
+                            status = "Сохраняю выбранный сервер…"
+                            Thread({
+                                val saved = runCatching { store.select(profile) }
+                                Handler(Looper.getMainLooper()).post {
+                                    status = saved.fold(
+                                        onSuccess = { "Выбран сервер: ${profile.name}. Для применения к VPN переподключитесь." },
+                                        onFailure = { "Не удалось сохранить выбор: ${it.message}" }
+                                    )
+                                }
+                            }, "Vento-ping-select").start()
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Color(0xFF121D31))
