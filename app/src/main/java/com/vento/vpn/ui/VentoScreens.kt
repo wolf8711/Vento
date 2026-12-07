@@ -237,52 +237,25 @@ fun ServersHub(modifier: Modifier) {
             pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
         }.toMap())
     }
-    var testing by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
+    var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
 
     ScreenColumn(modifier) {
-        Header("Серверы", "Управление узлами подключения")
-        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+        Header("Серверы", "Выбор узла подключения")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("${profiles.size} серверов", fontWeight = FontWeight.SemiBold)
+                Text("Нажмите на карточку, чтобы выбрать сервер", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
             TextButton(onClick = {
                 profiles = store.profiles()
                 selectedKey = store.selected()?.identity
                 status = "Список обновлён: ${profiles.size} серверов"
-            }) { Text("Обновить") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                onClick = {
-                    if (!testing && profiles.isNotEmpty()) {
-                        testing = true
-                        status = "Проверяю TCP-доступность ${profiles.size} серверов…"
-                        val snapshot = profiles
-                        val completed = AtomicInteger(0)
-                        snapshot.forEach { profile ->
-                            Thread({
-                                val attempt = runCatching {
-                                    val started = System.nanoTime()
-                                    java.net.Socket().use { socket ->
-                                        socket.connect(java.net.InetSocketAddress(profile.server, profile.port), 4000)
-                                    }
-                                    "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
-                                }
-                                Handler(Looper.getMainLooper()).post {
-                                    val resultText = attempt.getOrElse {
-                                        "Ошибка: ${it.message ?: it.javaClass.simpleName}"
-                                    }
-                                    results = results + (profile.identity to resultText)
-                                    pingPrefs.edit().putString(profile.identity, resultText).apply()
-                                    val done = completed.incrementAndGet()
-                                    status = "Проверено: $done из ${snapshot.size}"
-                                    if (done == snapshot.size) testing = false
-                                }
-                            }, "Vento-tcp-${profile.protocol}").start()
-                        }
-                    }
-                },
-                enabled = !testing && profiles.isNotEmpty()
-            ) { Text(if (testing) "Проверяю…" else "Проверить пинг") }
-            Text("TCP-проверка порта, не ICMP и не проверка VPN-туннеля", color = Muted, style = MaterialTheme.typography.bodySmall)
+                results = profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+            }) {
+                Icon(Icons.Default.Refresh, null)
+                Spacer(Modifier.width(5.dp))
+                Text("Обновить")
+            }
         }
         Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
         if (profiles.isEmpty()) {
@@ -702,22 +675,41 @@ fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
-            Text("VPN-движок", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            SettingRow("sing-box-lx", "Версия libbox 1.14.7-lx.48")
-            SettingRow("Протоколы", "Доступность зависит от ядра и конфигурации")
-            SettingRow("Системная сеть", "Android VPNService и TUN")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Memory, tint = Accent, contentDescription = null, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Система VPN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("sing-box-lx · libbox 1.14.7-lx.48", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            HorizontalDivider(color = Color(0xFF2A3953))
+            SettingRow("Поддержка протоколов", "Зависит от формата профиля и возможностей ядра")
+            SettingRow("Сетевой режим", "Android VPNService · TUN")
         }
         PanelCard {
             Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            OutlinedButton(onClick = onOpenRouting, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Route, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Маршрутизация приложений")
+            Card(onClick = onOpenRouting, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Route, null, tint = Accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Маршрутизация приложений", fontWeight = FontWeight.SemiBold)
+                        Text("Белый и чёрный списки", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                }
             }
-            OutlinedButton(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.BugReport, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Открыть журнал диагностики")
+            Card(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.BugReport, null, tint = Accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Диагностика", fontWeight = FontWeight.SemiBold)
+                        Text("Журнал запуска и ошибок VPN", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                }
             }
         }
     }
