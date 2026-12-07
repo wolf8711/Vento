@@ -1,5 +1,7 @@
 package com.vento.vpn.core.profile
 
+import java.security.MessageDigest
+
 /**
  * Protocol-neutral representation used by import and profile management.
  * Protocol-specific fields stay in their own models; secrets are never exposed
@@ -57,7 +59,9 @@ data class TrojanProfile(
     val allowInsecure: Boolean,
     val tlsEnabled: Boolean = true
 ) : VpnProfile {
-    override val identity get() = "trojan:$server:$port:${name}"
+    // Password is part of the endpoint identity; store only its digest, never the secret itself.
+    override val identity get() = "trojan:$server:$port:" + MessageDigest.getInstance("SHA-256")
+        .digest(password.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     override val protocol get() = "Trojan"
     override fun toString() = "TrojanProfile(server=$server, port=$port, name=$name, network=$network, tls=true)"
 }
