@@ -31,7 +31,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.platform.VentoVpnService
 
 private enum class VentoTab(val label: String) {
-    HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"), ROUTING("Маршрут"), MORE("Настройки"), DIAGNOSTICS("Диагностика")
+    HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"), MORE("Ещё")
 }
 
 @Composable
@@ -142,9 +142,7 @@ fun VentoApp() {
                             VentoTab.SERVERS -> Icons.Default.Dns
                             VentoTab.PROFILES -> Icons.Default.Folder
                             VentoTab.PING -> Icons.Default.Speed
-                            VentoTab.ROUTING -> Icons.Default.Route
                             VentoTab.MORE -> Icons.Default.Settings
-                            VentoTab.DIAGNOSTICS -> Icons.Default.BugReport
                         }
                         NavigationBarItem(
                             selected = tab == item,
@@ -171,15 +169,14 @@ fun VentoApp() {
                 )
                 VentoTab.PROFILES -> ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     onOpenPing = { tab = VentoTab.PING },
+                    onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS }
                 )
-                VentoTab.DIAGNOSTICS -> DiagnosticsHub(
-                    modifier = androidx.compose.ui.Modifier.padding(padding)
-                )
+                VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
             }
         }
     }
