@@ -25,8 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.vento.vpn.core.profile.VlessProfile
-import com.vento.vpn.core.profile.VlessProfileStore
+import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -39,10 +38,11 @@ import java.util.concurrent.atomic.AtomicInteger
 @Composable
 fun PingHub(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val store = remember { VlessProfileStore(context) }
+    val store = remember { VpnProfileStore(context) }
+    val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", android.content.Context.MODE_PRIVATE) }
     var profiles by remember { mutableStateOf(store.profiles()) }
-    var selectedKey by remember { mutableStateOf(store.selected()?.let { "${it.id}@${it.server}:${it.port}" }) }
-    var directResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
+    var directResults by remember { mutableStateOf(profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()) }
     var directTesting by remember { mutableStateOf(false) }
     var tunnelTesting by remember { mutableStateOf(false) }
     var tunnelResult by remember { mutableStateOf("Проверка VLESS доступна после запуска VPN") }
@@ -57,7 +57,8 @@ fun PingHub(modifier: Modifier = Modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 profiles = store.profiles()
-                selectedKey = store.selected()?.let { "${it.id}@${it.server}:${it.port}" }
+                selectedKey = store.selected()?.identity
+                directResults = profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
                 status = "Список обновлён: ${profiles.size} серверов"
             }) { Text("Обновить") }
             Button(
@@ -73,7 +74,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                             val completed = AtomicInteger(0)
                             snapshot.forEach { profile ->
                                 Thread({
-                                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                                    val key = profile.identity
                                     val attempt = runCatching {
                                         val address = network.getAllByName(profile.server).firstOrNull()
                                             ?: error("DNS не вернул адрес сервера")
@@ -84,10 +85,12 @@ fun PingHub(modifier: Modifier = Modifier) {
                                         "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
                                     }
                                     Handler(Looper.getMainLooper()).post {
-                                        directResults = directResults + (key to attempt.fold(
+                                        val value = attempt.fold(
                                             onSuccess = { it },
                                             onFailure = { "Ошибка: ${it.javaClass.simpleName}" }
-                                        ))
+                                        )
+                                        directResults = directResults + (key to value)
+                                        pingPrefs.edit().putString(key, value).apply()
                                         val done = completed.incrementAndGet()
                                         status = "Прямая проверка: $done из ${snapshot.size}"
                                         if (done == snapshot.size) {
@@ -140,7 +143,7 @@ fun PingHub(modifier: Modifier = Modifier) {
             Text("Нет профилей. Сначала импортируйте подписку во вкладке «Профили».", color = Color(0xFF9EABC2))
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(profiles, key = { "${it.id}@${it.server}:${it.port}" }) { profile ->
+                items(profiles, key = { it.identity }) { profile ->
                     val key = "${profile.id}@${profile.server}:${profile.port}"
                     Card(
                         onClick = {
