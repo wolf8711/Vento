@@ -511,7 +511,7 @@ fun ProfilesHub(modifier: Modifier) {
                                     profiles = imported.profiles
                                     selectedKey = imported.selectedKey
                                     input = ""
-                                    message = "Добавлено профилей: $count. Всего сохранено: ${profiles.size}"
+                                    message = "Добавлено профилей: ${imported.count}. Всего сохранено: ${profiles.size}"
                                 }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
                             }
                         }, "Vento-profile-import").start()
