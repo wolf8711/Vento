@@ -163,7 +163,9 @@ fun VentoApp() {
                     vpnState = vpnState, vpnMessage = vpnMessage,
                     onToggleVpn = toggleVpn,
                     onOpenServers = { tab = VentoTab.SERVERS },
-                    onOpenProfiles = { tab = VentoTab.PROFILES }
+                    onOpenProfiles = { tab = VentoTab.PROFILES },
+                    onOpenPing = { tab = VentoTab.PING },
+                    onOpenSettings = { tab = VentoTab.MORE }
                 )
                 VentoTab.SERVERS -> ServersHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding)
