@@ -127,7 +127,7 @@ fun HomeDashboard(
     // Run a small batch of real TCP latency checks automatically; avoid flooding
     // the device/network when a subscription contains hundreds of profiles.
     LaunchedEffect(profiles, isConnected) {
-        val batch = profiles.take(12)
+        val batch = (listOfNotNull(selectedProfile) + profiles.filterNot { it.identity == selectedProfile?.identity }).take(12)
         val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
         if (network != null) {
             for (profile in batch) {
