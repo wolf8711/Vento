@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +56,21 @@ fun PingHub(modifier: Modifier = Modifier) {
         directResults = initial.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
     }
     var directTesting by remember { mutableStateOf(false) }
+    var sortByLatency by remember { mutableStateOf(true) }
+    var selectingFastest by remember { mutableStateOf(false) }
+    val fastestProfile = remember(profiles, directResults) {
+        profiles.mapNotNull { profile ->
+            val latency = directResults[profile.identity]?.substringBefore(" ")?.toLongOrNull()
+            if (latency != null) profile to latency else null
+        }.minByOrNull { it.second }?.first
+    }
+    val displayedProfiles = remember(profiles, directResults, sortByLatency) {
+        if (!sortByLatency) profiles else profiles.sortedWith(
+            compareBy<com.vento.vpn.core.profile.VpnProfile> {
+                directResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+            }.thenBy { it.name.lowercase() }
+        )
+    }
     var tunnelTesting by remember { mutableStateOf(false) }
     var tunnelResult by remember { mutableStateOf("Проверка VLESS доступна после запуска VPN") }
     var status by remember { mutableStateOf("Прямой тест использует физическую сеть; VLESS-тест проходит через локальный прокси sing-box.") }
@@ -157,6 +173,47 @@ fun PingHub(modifier: Modifier = Modifier) {
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
+                Text(
+                    fastestProfile?.let { "Лучший результат: ${it.name} · ${directResults[it.identity]}" }
+                        ?: "Сначала проверьте серверы, чтобы определить минимальную задержку.",
+                    color = Color(0xFF9EABC2),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    onClick = {
+                        val candidate = fastestProfile
+                        if (candidate != null && !selectingFastest) {
+                            selectingFastest = true
+                            status = "Сохраняю сервер с минимальной TCP-задержкой…"
+                            Thread({
+                                val saved = runCatching { store.select(candidate) }
+                                Handler(Looper.getMainLooper()).post {
+                                    selectingFastest = false
+                                    saved.onSuccess {
+                                        selectedKey = candidate.identity
+                                        status = "Выбран самый быстрый: ${candidate.name} (${directResults[candidate.identity]}). Для применения переподключите VPN."
+                                    }.onFailure {
+                                        status = "Не удалось выбрать сервер: ${it.message}"
+                                    }
+                                }
+                            }, "Vento-ping-fastest-select").start()
+                        }
+                    },
+                    enabled = fastestProfile != null && !directTesting && !selectingFastest
+                ) { Text(if (selectingFastest) "Сохраняю…" else "Выбрать самый быстрый") }
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Проверка через VLESS", fontWeight = FontWeight.SemiBold)
                 Text("Проверяется SOCKS5-вход sing-box, TLS и реальный HTTPS-ответ через уже запущенный туннель. Выбранный в списке профиль не меняет действующее соединение до переподключения.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
@@ -188,8 +245,18 @@ fun PingHub(modifier: Modifier = Modifier) {
         if (profiles.isEmpty()) {
             Text("Нет профилей. Сначала импортируйте подписку во вкладке «Профили».", color = Color(0xFF9EABC2))
         } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                Text("${displayedProfiles.size} серверов", color = Color(0xFF9EABC2), modifier = Modifier.weight(1f))
+                OutlinedButton(onClick = { sortByLatency = !sortByLatency }) {
+                    Text(if (sortByLatency) "По задержке" else "По списку")
+                }
+            }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(profiles, key = { it.identity }) { profile ->
+                items(displayedProfiles, key = { it.identity }) { profile ->
                     val key = profile.identity
                     Card(
                         onClick = {
