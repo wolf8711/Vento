@@ -166,15 +166,12 @@ fun VentoApp() {
                     onOpenProfiles = { tab = VentoTab.PROFILES }
                 )
                 VentoTab.SERVERS -> ServersHub(
-                    modifier = androidx.compose.ui.Modifier.padding(padding),
-                    showPing = false,
-                    onTogglePing = { tab = VentoTab.PING }
+                    modifier = androidx.compose.ui.Modifier.padding(padding)
                 )
                 VentoTab.PROFILES -> ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
-                    onOpenPing = { tab = VentoTab.PING },
                     onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS }
                 )
