@@ -429,8 +429,15 @@ fun ServersHub(modifier: Modifier) {
 fun ProfilesHub(modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
-    var profiles by remember { mutableStateOf(store.profiles()) }
-    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
+    var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    var profilesLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        profiles = initial.first
+        selectedKey = initial.second
+        profilesLoaded = true
+    }
     val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
     var subscriptions by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
@@ -443,9 +450,25 @@ fun ProfilesHub(modifier: Modifier) {
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
 
     ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
-        Header("Профили", "Импорт VLESS · VMess · Trojan")
+        Header("Профили", "Подписки и серверы в одном месте")
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF171F3D))
+        ) {
+            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CloudDownload, null, tint = Accent, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Импорт подписки", fontWeight = FontWeight.Bold)
+                    Text("Вставьте HTTPS-ссылку или отдельный профиль", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                if (loading) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.AddLink, null, tint = Accent)
+            }
+        }
         val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
-        val subscriptionServerCount = subscriptions.sumOf { url -> profiles.count { it.identity in subscriptionProfileIds(url) } }
+        val subscriptionServerCount = subscriptions.sumOf { url -> subscriptionProfileIds(url).size }
         val pingedServerCount = profiles.count { pingPrefs.contains(it.identity) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatTile("Серверов подписок", subscriptionServerCount.toString(), Modifier.weight(1f))
@@ -475,16 +498,18 @@ fun ProfilesHub(modifier: Modifier) {
                                 val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
                                 if (source.startsWith("https://", true)) {
                                     val ids = entries.map { it.second.identity }.toSet()
-                                    subscriptionPrefs.edit().putStringSet("profiles_${source.hashCode()}", ids).putStringSet("urls", next.toSet()).commit()
+                                    check(subscriptionPrefs.edit().putStringSet("profiles_${source.hashCode()}", ids).putStringSet("urls", next.toSet()).commit()) {
+                                        "Не удалось сохранить подписку"
+                                    }
                                 }
-                                next to count
+                                ImportResult(next, count, store.profiles(), store.selected()?.identity)
                             }
                             Handler(Looper.getMainLooper()).post {
                                 loading = false
-                                result.onSuccess { (nextSubscriptions, count) ->
-                                    subscriptions = nextSubscriptions
-                                    profiles = store.profiles()
-                                    selectedKey = store.selected()?.identity
+                                result.onSuccess { imported ->
+                                    subscriptions = imported.subscriptions
+                                    profiles = imported.profiles
+                                    selectedKey = imported.selectedKey
                                     input = ""
                                     message = "Добавлено профилей: $count. Всего сохранено: ${profiles.size}"
                                 }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
@@ -531,15 +556,17 @@ fun ProfilesHub(modifier: Modifier) {
                                                 val result = runCatching {
                                                     val entries = VpnSubscriptionParser.parseEntries(VlessSubscriptionClient().download(url))
                                                     store.saveAll(entries)
-                                                    subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet()).commit()
-                                                    store.profiles()
+                                                    check(subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet()).commit()) {
+                                                        "Не удалось сохранить список серверов подписки"
+                                                    }
+                                                    ImportResult(subscriptions, entries.size, store.profiles(), store.selected()?.identity)
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     loading = false
                                                     result.onSuccess {
-                                                        profiles = it
-                                                        selectedKey = store.selected()?.identity
-                                                        message = "Подписка обновлена: ${it.size} профилей"
+                                                        profiles = it.profiles
+                                                        selectedKey = it.selectedKey
+                                                        message = "Подписка обновлена: ${it.count} профилей"
                                                     }.onFailure { message = it.message ?: "Ошибка обновления подписки" }
                                                 }
                                             }, "Vento-subscription-refresh").start()
@@ -575,7 +602,11 @@ fun ProfilesHub(modifier: Modifier) {
                                     if (linkedProfiles.isEmpty()) {
                                         Text("Серверы пока не загружены. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
                                     } else {
-                                        linkedProfiles.forEach { profile ->
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            items(linkedProfiles, key = { it.identity }) { profile ->
                                             val ping = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).getString(profile.identity, null)
                                             Card(
                                                 onClick = {
@@ -599,6 +630,7 @@ fun ProfilesHub(modifier: Modifier) {
                                                     }
                                                 }
                                             }
+                                            }
                                         }
                                     }
                                 }
@@ -610,7 +642,15 @@ fun ProfilesHub(modifier: Modifier) {
             Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
 
-        if (profiles.isEmpty()) {
+        if (!profilesLoaded) {
+            PanelCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Загружаю сохранённые профили…", color = Muted)
+                }
+            }
+        } else if (profiles.isEmpty()) {
             PanelCard {
                 Icon(Icons.Default.FolderOpen, null, tint = Accent, modifier = Modifier.size(30.dp))
                 Text("Профилей пока нет", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -618,8 +658,11 @@ fun ProfilesHub(modifier: Modifier) {
             }
         } else {
             Text("Сохранённые профили · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.fillMaxWidth()) {
-                profiles.forEach { profile ->
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(profiles, key = { it.identity }) { profile ->
                     val key = profile.identity
                     Card(
                         onClick = {
