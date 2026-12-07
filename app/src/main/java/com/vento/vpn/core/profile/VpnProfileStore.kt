@@ -36,9 +36,16 @@ class VpnProfileStore(context: Context) {
             runCatching { VpnShareLinkParser.parse(raw).let { it.identity to raw } }.getOrNull()
         } + items.map { (raw, profile) -> profile.identity to raw.trim() })
             .forEach { (identity, raw) -> byIdentity[identity] = raw }
-        persist(byIdentity.values.toList())
-        check(prefs.edit().putString("selected", items.first().first.trim()).commit()) {
-            "Не удалось сохранить выбранный профиль"
+        val mergedLinks = byIdentity.values.toList()
+        persist(mergedLinks)
+        val currentSelected = prefs.getString("selected", null)
+        val selectedStillExists = currentSelected?.let { selectedRaw ->
+            runCatching { VpnShareLinkParser.parse(selectedRaw).identity in byIdentity.keys }.getOrDefault(false)
+        } == true
+        if (!selectedStillExists) {
+            check(prefs.edit().putString("selected", items.first().first.trim()).commit()) {
+                "Не удалось сохранить выбранный профиль"
+            }
         }
         return items.size
     }
