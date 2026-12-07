@@ -129,45 +129,96 @@ fun HomeDashboard(
             }
         }
     }
-    ScreenColumn(modifier) {
-        Header("VENTO VPN", "Защищённое соединение")
-        PanelCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (isConnecting) "Подключение" else if (isConnected) "Подключено" else "Соединение", color = Muted)
-                    Text(vpnMessage, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                }
-                Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(42.dp))
+
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("VENTO", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
+                Text("Защита соединения", color = Muted, style = MaterialTheme.typography.bodyMedium)
             }
-            Button(onClick = onToggleVpn, modifier = Modifier.fillMaxWidth().height(54.dp)) {
-                Icon(if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (isConnecting) "Отменить подключение" else if (isConnected) "Отключить VPN" else "Подключить VPN")
+            Surface(color = Color(0xFF28264A), shape = RoundedCornerShape(50)) {
+                Text("PREMIUM", modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp), color = Color(0xFFC7BEFF), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            QuickCard("Серверы", "Выбрать узел", Icons.Default.Dns, onOpenServers, Modifier.weight(1f))
-            QuickCard("Профили", "Подписки и импорт", Icons.Default.Folder, onOpenProfiles, Modifier.weight(1f))
-        }
-        PanelCard {
-            Text("Трафик VPN", fontWeight = FontWeight.SemiBold)
-            if (tunCounters == null) {
-                Text(if (vpnRunning) "Ожидаю сетевой интерфейс TUN…" else "Счётчики появятся после запуска VPN", color = Muted)
-            } else {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Получено", color = Muted, style = MaterialTheme.typography.labelMedium)
-                        Text(formatTrafficBytes(tunCounters!!.receivedBytes), fontWeight = FontWeight.SemiBold)
-                        Text(TunTrafficStats.formatRate(downloadRate), color = Color(0xFF62E0CF), style = MaterialTheme.typography.bodySmall)
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Отправлено", color = Muted, style = MaterialTheme.typography.labelMedium)
-                        Text(formatTrafficBytes(tunCounters!!.transmittedBytes), fontWeight = FontWeight.SemiBold)
-                        Text(TunTrafficStats.formatRate(uploadRate), color = Accent, style = MaterialTheme.typography.bodySmall)
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(30.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(13.dp)
+            ) {
+                Surface(
+                    color = if (isConnected) Color(0xFF123B3A) else Color(0xFF29264D),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Row(Modifier.padding(horizontal = 13.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(if (isConnecting) "ПОДКЛЮЧЕНИЕ" else if (isConnected) "ЗАЩИЩЕНО" else "НЕ ПОДКЛЮЧЕНО", color = if (isConnected) Color(0xFF62E0CF) else Color(0xFFC7BEFF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
-                Text("Интерфейс: ${tunCounters!!.interfaceName}", color = Muted, style = MaterialTheme.typography.labelSmall)
-                Text("Источник: ${tunCounters!!.sourceDescription}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text(if (isConnected) "Вы в безопасности" else if (isConnecting) "Устанавливаем связь" else "Ваш интернет не защищён", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(vpnMessage, color = Muted, style = MaterialTheme.typography.bodySmall)
+                Surface(
+                    onClick = onToggleVpn,
+                    enabled = !isConnecting,
+                    shape = RoundedCornerShape(50),
+                    color = if (isConnected) Color(0xFF174A48) else Accent,
+                    modifier = Modifier.size(112.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(48.dp))
+                    }
+                }
+                Text(if (isConnecting) "Подключение…" else if (isConnected) "Нажмите, чтобы отключить" else "Нажмите для подключения", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("БЫСТРЫЙ ДОСТУП", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickCard("Серверы", "Выбрать локацию", Icons.Default.Dns, onOpenServers, Modifier.weight(1f))
+                QuickCard("Профили", "Подписки и импорт", Icons.Default.Folder, onOpenProfiles, Modifier.weight(1f))
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("ТРАФИК", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Spacer(Modifier.weight(1f))
+                Text(if (vpnRunning) "LIVE" else "ОЖИДАНИЕ", color = if (vpnRunning) Color(0xFF62E0CF) else Muted, style = MaterialTheme.typography.labelSmall)
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Panel)
+            ) {
+                if (tunCounters == null) {
+                    Text(if (vpnRunning) "Ожидаю сетевой интерфейс TUN…" else "Счётчики появятся после запуска VPN", modifier = Modifier.padding(18.dp), color = Muted)
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(Icons.Default.Download, null, tint = Color(0xFF62E0CF))
+                            Text("Получено", color = Muted, style = MaterialTheme.typography.labelMedium)
+                            Text(formatTrafficBytes(tunCounters!!.receivedBytes), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                            Text(TunTrafficStats.formatRate(downloadRate), color = Color(0xFF62E0CF), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(Icons.Default.Upload, null, tint = Accent)
+                            Text("Отправлено", color = Muted, style = MaterialTheme.typography.labelMedium)
+                            Text(formatTrafficBytes(tunCounters!!.transmittedBytes), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                            Text(TunTrafficStats.formatRate(uploadRate), color = Accent, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Text("Интерфейс: ${tunCounters!!.interfaceName} · ${tunCounters!!.sourceDescription}", modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 16.dp), color = Muted, style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }
