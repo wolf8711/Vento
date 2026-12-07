@@ -38,6 +38,7 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 
 @Composable
 fun PingHub(modifier: Modifier = Modifier) {
@@ -64,6 +65,18 @@ fun PingHub(modifier: Modifier = Modifier) {
     ) {
         Text("Пинг", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Задержка серверов и проверка реального трафика через VPN", color = Color(0xFF9EABC2))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
+        ) {
+            Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Сохранённые серверы", fontWeight = FontWeight.SemiBold)
+                    Text("${profiles.size} узлов · ${directResults.size} результатов", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                }
+                Text(if (directTesting) "ПРОВЕРКА" else "ГОТОВО", color = if (directTesting) Color(0xFF9A8CFF) else Color(0xFF62E0CF), fontWeight = FontWeight.Bold)
+            }
+        }
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
@@ -97,6 +110,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                             status = "Прямой TCP-тест через физическую сеть…"
                             val snapshot = profiles.toList()
                             val completed = AtomicInteger(0)
+                            val pendingResults = ConcurrentHashMap<String, String>()
                             val executor = Executors.newFixedThreadPool(6)
                             snapshot.forEach { profile ->
                                 executor.execute {
@@ -115,13 +129,17 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             onSuccess = { it },
                                             onFailure = { "Ошибка: ${it.javaClass.simpleName}" }
                                         )
-                                        directResults = directResults + (key to value)
+                                        pendingResults[key] = value
                                         pingPrefs.edit().putString(key, value).apply()
                                         val done = completed.incrementAndGet()
-                                        status = "Прямая проверка: $done из ${snapshot.size}"
+                                        if (done % 12 == 0 || done == snapshot.size) {
+                                            directResults = directResults + pendingResults.toMap()
+                                            pendingResults.clear()
+                                            status = "Прямая проверка: $done из ${snapshot.size}"
+                                        }
                                         if (done == snapshot.size) {
                                             directTesting = false
-                                            status = "Прямой TCP-тест завершён. Это задержка соединения до порта сервера, не ICMP-пинг."
+                                            status = "Проверка завершена. Это TCP-задержка до порта сервера, не ICMP-пинг."
                                             executor.shutdown()
                                         }
                                     }
@@ -189,7 +207,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                             }, "Vento-ping-select").start()
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Color(0xFF121D31))
+                        colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Color(0xFF17243D))
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
