@@ -236,7 +236,6 @@ fun PingHub(modifier: Modifier = Modifier) {
                 Text(tunnelResult, color = if (tunnelResult.startsWith("Успешно")) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
             }
         }
-        }
         Text(status, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
         if (profiles.isEmpty()) {
             Text("Нет профилей. Сначала импортируйте подписку во вкладке «Профили».", color = Color(0xFF9EABC2))
@@ -287,6 +286,7 @@ fun PingHub(modifier: Modifier = Modifier) {
             }
         }
     }
+}
 
 private fun testVlessTunnel(): String {
     val started = System.nanoTime()
