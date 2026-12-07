@@ -54,6 +54,14 @@ class VpnShareLinkParserTest {
         }
     }
 
+    @Test fun trojanIdentityIncludesCredentialWithoutExposingIt() {
+        val first = VpnShareLinkParser.parse("trojan://first-secret@host.example:443#same")
+        val second = VpnShareLinkParser.parse("trojan://second-secret@host.example:443#same")
+        assertNotEquals(first.identity, second.identity)
+        assertFalse(first.identity.contains("first-secret"))
+        assertFalse(second.identity.contains("second-secret"))
+    }
+
     @Test fun doesNotLeakSecretsInProfileString() {
         val parsed = VpnShareLinkParser.parse(
             "trojan://secret-password@host.example:443#private"
