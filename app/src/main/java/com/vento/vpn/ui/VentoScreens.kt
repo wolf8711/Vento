@@ -328,9 +328,21 @@ fun HomeDashboard(
                         val active = profile.identity == selectedKey
                         Card(
                             onClick = {
-                                store.select(profile)
-                                selectedKey = profile.identity
-                                onSelectServer(profile)
+                                if (pingingKey == null) {
+                                    pingStatus = "Переключаю выбранный сервер…"
+                                    Thread({
+                                        val saved = runCatching { store.select(profile) }
+                                        Handler(Looper.getMainLooper()).post {
+                                            saved.onSuccess {
+                                                selectedKey = profile.identity
+                                                pingStatus = "Выбран сервер: ${profile.name}"
+                                                onSelectServer(profile)
+                                            }.onFailure {
+                                                pingStatus = "Не удалось сохранить сервер: ${it.message}"
+                                            }
+                                        }
+                                    }, "Vento-home-select").start()
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = if (active) Color(0xFF24245B) else Color(0xFF171F3D)),
