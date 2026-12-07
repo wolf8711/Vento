@@ -774,17 +774,20 @@ fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
+            Text("ПОДКЛЮЧЕНИЕ", color = Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Memory, tint = Accent, contentDescription = null, modifier = Modifier.size(26.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Система VPN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("sing-box-lx · libbox 1.14.7-lx.48", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Text("sing-box-lx", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("libbox 1.14.7-lx.48 · активное ядро", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
             HorizontalDivider(color = Color(0xFF2A3953))
-            SettingRow("Поддержка протоколов", "Зависит от формата профиля и возможностей ядра")
-            SettingRow("Сетевой режим", "Android VPNService · TUN")
+            SettingRow("VPN-интерфейс", "Android VPNService · TUN")
+            SettingRow("Режим TUN", "Системный TUN активен. Переключение на другие ядра пока не подключено.")
+            SettingRow("DNS", "Используются DNS и правила из конфигурации sing-box")
+            SettingRow("Протоколы", "Фактическая поддержка определяется импортированным профилем")
         }
         PanelCard {
             Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
