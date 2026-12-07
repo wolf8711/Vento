@@ -11,6 +11,8 @@ import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.routing.AppRoutingMode
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 import androidx.compose.runtime.LaunchedEffect
 
@@ -121,6 +123,32 @@ fun HomeDashboard(
     val vpnRunning = isConnected || isConnecting
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
         ?: store.selected()?.also { selectedKey = it.identity }
+
+    // Run a small batch of real TCP latency checks automatically; avoid flooding
+    // the device/network when a subscription contains hundreds of profiles.
+    LaunchedEffect(profiles, isConnected) {
+        val batch = profiles.take(12)
+        val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+        if (network != null) {
+            for (profile in batch) {
+                if (pingResults[profile.identity]?.endsWith("мс") == true) continue
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val address = network.getAllByName(profile.server).firstOrNull()
+                            ?: error("DNS")
+                        val started = System.nanoTime()
+                        network.socketFactory.createSocket().use { socket ->
+                            socket.connect(InetSocketAddress(address, profile.port), 1800)
+                        }
+                        "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
+                    }.getOrElse { "—" }
+                }
+                pingResults = pingResults + (profile.identity to result)
+                pingPrefs.edit().putString(profile.identity, result).apply()
+                delay(120)
+            }
+        }
+    }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -260,56 +288,22 @@ fun HomeDashboard(
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Public, null, tint = if (active) Accent else Muted, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Icon(Icons.Default.Public, null, tint = if (active) Accent else Muted, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                                     Text("${profile.protocol.uppercase()} · ${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                 }
-                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        pingResults[profile.identity] ?: "— мс",
+                                        pingResults[profile.identity] ?: "…",
                                         color = if (pingResults[profile.identity]?.endsWith("мс") == true) Color(0xFF62E0CF) else Muted,
                                         style = MaterialTheme.typography.labelSmall
                                     )
-                                    IconButton(
-                                        enabled = pingingKey != profile.identity,
-                                        onClick = {
-                                            val key = profile.identity
-                                            val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                                            if (network == null) {
-                                                pingResults = pingResults + (key to "Нет сети")
-                                            } else {
-                                                pingingKey = key
-                                                Thread({
-                                                    val result = runCatching {
-                                                        val address = network.getAllByName(profile.server).firstOrNull()
-                                                            ?: error("DNS не вернул адрес")
-                                                        val started = System.nanoTime()
-                                                        network.socketFactory.createSocket().use { socket ->
-                                                            socket.connect(InetSocketAddress(address, profile.port), 5000)
-                                                        }
-                                                        "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
-                                                    }.getOrElse { "Ошибка" }
-                                                    Handler(Looper.getMainLooper()).post {
-                                                        pingResults = pingResults + (key to result)
-                                                        pingPrefs.edit().putString(key, result).apply()
-                                                        pingingKey = null
-                                                    }
-                                                }, "Vento-ping-$key").start()
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Speed,
-                                            contentDescription = "Проверить пинг этого сервера",
-                                            tint = if (pingingKey == profile.identity) Accent else Muted
-                                        )
-                                    }
-                                    if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF))
+                                    if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
@@ -317,10 +311,7 @@ fun HomeDashboard(
                 }
             }
         }
-        TextButton(onClick = onOpenServers, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-            Text("Все серверы")
-            Icon(Icons.Default.ChevronRight, null)
-        }
+
     }
 }
 
