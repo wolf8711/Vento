@@ -634,9 +634,16 @@ fun ProfilesHub(modifier: Modifier) {
                                             val ping = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).getString(profile.identity, null)
                                             Card(
                                                 onClick = {
-                                                    store.select(profile)
-                                                    selectedKey = profile.identity
-                                                    message = "Выбран сервер: ${profile.name}"
+                                                    message = "Сохраняю выбранный сервер…"
+                                                    Thread({
+                                                        val saved = runCatching { store.select(profile) }
+                                                        Handler(Looper.getMainLooper()).post {
+                                                            saved.onSuccess {
+                                                                selectedKey = profile.identity
+                                                                message = "Выбран сервер: ${profile.name}"
+                                                            }.onFailure { message = "Не удалось сохранить выбор: ${it.message}" }
+                                                        }
+                                                    }, "Vento-profile-select").start()
                                                 },
                                                 modifier = Modifier.fillMaxWidth(),
                                                 shape = RoundedCornerShape(14.dp),
@@ -690,9 +697,16 @@ fun ProfilesHub(modifier: Modifier) {
                     val key = profile.identity
                     Card(
                         onClick = {
-                            store.select(profile)
-                            selectedKey = key
-                            message = "Выбран профиль: ${profile.name} (${profile.protocol})"
+                            message = "Сохраняю выбранный профиль…"
+                            Thread({
+                                val saved = runCatching { store.select(profile) }
+                                Handler(Looper.getMainLooper()).post {
+                                    saved.onSuccess {
+                                        selectedKey = key
+                                        message = "Выбран профиль: ${profile.name} (${profile.protocol})"
+                                    }.onFailure { message = "Не удалось сохранить выбор: ${it.message}" }
+                                }
+                            }, "Vento-profile-select").start()
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -711,10 +725,20 @@ fun ProfilesHub(modifier: Modifier) {
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             TextButton(onClick = {
-                                store.remove(profile)
-                                profiles = store.profiles()
-                                selectedKey = store.selected()?.identity
-                                message = "Профиль удалён"
+                                message = "Удаляю профиль…"
+                                Thread({
+                                    val removed = runCatching {
+                                        store.remove(profile)
+                                        store.profiles() to store.selected()?.identity
+                                    }
+                                    Handler(Looper.getMainLooper()).post {
+                                        removed.onSuccess {
+                                            profiles = it.first
+                                            selectedKey = it.second
+                                            message = "Профиль удалён"
+                                        }.onFailure { message = "Не удалось удалить профиль: ${it.message}" }
+                                    }
+                                }, "Vento-profile-remove").start()
                             }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
                         }
                     }
