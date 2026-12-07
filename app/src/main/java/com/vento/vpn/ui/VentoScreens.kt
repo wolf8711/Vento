@@ -242,10 +242,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
 
     ScreenColumn(modifier) {
         Header(if (showPing) "Пинг серверов" else "Серверы", "Управление узлами подключения")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !showPing, onClick = { if (showPing) onTogglePing() }, label = { Text("Список") })
-            FilterChip(selected = showPing, onClick = { if (!showPing) onTogglePing() }, label = { Text("Пинг") })
-            Spacer(Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
             TextButton(onClick = {
                 profiles = store.profiles()
                 selectedKey = store.selected()?.identity
@@ -712,11 +709,6 @@ fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit, onOpenRouting: () ->
         }
         PanelCard {
             Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            OutlinedButton(onClick = onOpenPing, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Speed, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Проверка пинга серверов")
-            }
             OutlinedButton(onClick = onOpenRouting, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Route, null)
                 Spacer(Modifier.width(8.dp))
