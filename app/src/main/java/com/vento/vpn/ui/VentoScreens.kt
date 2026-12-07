@@ -295,8 +295,16 @@ fun ProfilesHub(modifier: Modifier) {
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
 
-    ScreenColumn(modifier) {
+    ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
         Header("Профили", "Импорт VLESS · VMess · Trojan")
+        val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
+        val subscriptionServerCount = subscriptions.sumOf { url -> profiles.count { it.identity in subscriptionProfileIds(url) } }
+        val pingedServerCount = profiles.count { pingPrefs.contains(it.identity) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatTile("Серверов подписок", subscriptionServerCount.toString(), Modifier.weight(1f))
+            StatTile("Профилей", profiles.size.toString(), Modifier.weight(1f))
+            StatTile("С пингом", pingedServerCount.toString(), Modifier.weight(1f))
+        }
         PanelCard {
             OutlinedTextField(
                 value = input,
@@ -463,12 +471,8 @@ fun ProfilesHub(modifier: Modifier) {
             }
         } else {
             Text("Сохранённые профили · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
-                contentPadding = PaddingValues(bottom = 12.dp)
-            ) {
-                items(profiles, key = { it.identity }) { profile ->
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.fillMaxWidth()) {
+                profiles.forEach { profile ->
                     val key = profile.identity
                     Card(
                         onClick = {
@@ -502,6 +506,16 @@ fun ProfilesHub(modifier: Modifier) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StatTile(title: String, value: String, modifier: Modifier = Modifier) {
+    Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A))) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(value, color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            Text(title, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
         }
     }
 }
