@@ -507,6 +507,20 @@ fun ProfilesHub(modifier: Modifier) {
     var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     fun subscriptionProfileIds(url: String): Set<String> =
         subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
+    val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
+    // Cache subscription-to-profile grouping; avoid rescanning hundreds of profiles on every recomposition.
+    val subscriptionProfiles = remember(profiles, subscriptions) {
+        subscriptions.associateWith { url ->
+            val ids = subscriptionProfileIds(url)
+            profiles.filter { it.identity in ids }
+        }
+    }
+    val linkedProfileIds = remember(subscriptionProfiles) {
+        subscriptionProfiles.values.flatten().mapTo(mutableSetOf()) { it.identity }
+    }
+    val subscriptionServerCount = remember(subscriptionProfiles) {
+        subscriptionProfiles.values.sumOf { it.size }
+    }
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
@@ -529,8 +543,6 @@ fun ProfilesHub(modifier: Modifier) {
                 else Icon(Icons.Default.AddLink, null, tint = Accent)
             }
         }
-        val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
-        val subscriptionServerCount = subscriptions.sumOf { url -> subscriptionProfileIds(url).size }
         val pingedServerCount = profiles.count { pingPrefs.contains(it.identity) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatTile("Серверов подписок", subscriptionServerCount.toString(), Modifier.weight(1f))
@@ -593,7 +605,7 @@ fun ProfilesHub(modifier: Modifier) {
                 }
                 subscriptions.forEach { url ->
                     val isExpanded = expandedSubscription == url
-                    val linkedProfiles = profiles.filter { it.identity in subscriptionProfileIds(url) }
+                    val linkedProfiles = subscriptionProfiles[url].orEmpty()
                     Card(
                         modifier = Modifier.fillMaxWidth().animateContentSize(),
                         shape = RoundedCornerShape(20.dp),
@@ -725,8 +737,7 @@ fun ProfilesHub(modifier: Modifier) {
                 Text("Добавьте ссылку VLESS, VMess или Trojan. Записи с неподдерживаемыми параметрами не будут сохранены.", color = Muted)
             }
         } else {
-            val linkedIds = subscriptions.flatMap { subscriptionProfileIds(it) }.toSet()
-            val standaloneProfiles = profiles.filterNot { it.identity in linkedIds }
+            val standaloneProfiles = profiles.filterNot { it.identity in linkedProfileIds }
             if (standaloneProfiles.isNotEmpty()) {
             Text("Отдельные профили · ${standaloneProfiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
             LazyColumn(
