@@ -52,9 +52,16 @@ fun PingHub(modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Пинг серверов", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Два независимых теста: прямое TCP-подключение к серверу через физическую сеть и HTTPS-запрос через активный VLESS-туннель.", color = Color(0xFF9EABC2))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Пинг", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Задержка серверов и проверка реального трафика через VPN", color = Color(0xFF9EABC2))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Прямое подключение", fontWeight = FontWeight.SemiBold)
+                Text("TCP-проверка через Wi-Fi или мобильную сеть, без VPN-туннеля.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 profiles = store.profiles()
                 selectedKey = store.selected()?.identity
@@ -104,11 +111,13 @@ fun PingHub(modifier: Modifier = Modifier) {
                     }
                 },
                 enabled = !directTesting && profiles.isNotEmpty()
-            ) { Text(if (directTesting) "Проверка…" else "Прямой TCP") }
+            ) { Text(if (directTesting) "Проверка…" else "Проверить серверы") }
+                }
+            }
         }
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF121D31))
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Проверка через VLESS", fontWeight = FontWeight.SemiBold)
