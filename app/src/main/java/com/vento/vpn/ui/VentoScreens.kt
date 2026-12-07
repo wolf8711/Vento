@@ -428,10 +428,10 @@ private fun VpnProfile.transportLabel(): String = when (this) {
 
 private fun VpnProfile.serverDetails(): String = when (this) {
     is VlessVpnProfile -> buildList {
-        add("UUID: ${value.uuid.take(8)}…")
+        add("UUID: ${value.id.take(8)}…")
         value.serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
         value.path?.takeIf(String::isNotBlank)?.let { add("Путь: $it") }
-        value.host?.takeIf(String::isNotBlank)?.let { add("Host: $it") }
+        value.hostHeader?.takeIf(String::isNotBlank)?.let { add("Host: $it") }
     }.joinToString(" · ")
     is VmessProfile -> buildList {
         add("Шифрование: $cipher")
