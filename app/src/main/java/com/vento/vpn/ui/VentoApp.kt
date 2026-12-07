@@ -135,27 +135,7 @@ fun VentoApp() {
     ) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                NavigationBar(containerColor = Color(0xFF10192A)) {
-                    listOf(VentoTab.HOME, VentoTab.SERVERS, VentoTab.PROFILES, VentoTab.PING, VentoTab.MORE).forEach { item ->
-                        val icon = when (item) {
-                            VentoTab.HOME -> Icons.Default.Dashboard
-                            VentoTab.SERVERS -> Icons.Default.Dns
-                            VentoTab.PROFILES -> Icons.Default.Folder
-                            VentoTab.PING -> Icons.Default.Speed
-                            VentoTab.MORE -> Icons.Default.Settings
-                            VentoTab.ROUTING -> Icons.Default.Route
-                            VentoTab.DIAGNOSTICS -> Icons.Default.BugReport
-                        }
-                        NavigationBarItem(
-                            selected = tab == item,
-                            onClick = { tab = item },
-                            icon = { Icon(icon, contentDescription = item.label) },
-                            label = { Text(item.label) }
-                        )
-                    }
-                }
-            }
+            bottomBar = {}
         ) { padding ->
             when (tab) {
                 VentoTab.HOME -> HomeDashboard(
