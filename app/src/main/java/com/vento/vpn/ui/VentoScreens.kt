@@ -106,7 +106,8 @@ fun HomeDashboard(
     onOpenServers: () -> Unit,
     onOpenProfiles: () -> Unit,
     onOpenPing: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onSelectServer: (VpnProfile) -> Unit
 ) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
@@ -171,9 +172,8 @@ fun HomeDashboard(
     }
 
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -197,9 +197,9 @@ fun HomeDashboard(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF171D55))
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 18.dp),
+                Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Surface(
                     color = if (isConnected) Color(0xFF164A46) else Color(0xFF29266A),
@@ -221,7 +221,7 @@ fun HomeDashboard(
                     enabled = !isConnecting,
                     shape = RoundedCornerShape(100),
                     color = if (isConnected) Color(0xFF3A3B91) else Color(0xFF38358D),
-                    modifier = Modifier.size(116.dp)
+                    modifier = Modifier.size(96.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -250,7 +250,6 @@ fun HomeDashboard(
                                 Text(profile.name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Text("${profile.server}:${profile.port} · ${profile.protocol}", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
-                            Icon(Icons.Default.ChevronRight, null, tint = Color(0xFFB7BCE0))
                         }
                     }
                 } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)
@@ -303,41 +302,49 @@ fun HomeDashboard(
                     }
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    profiles.forEach { profile ->
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp)
+                ) {
+                    items(profiles, key = { it.identity }) { profile ->
                         val active = profile.identity == selectedKey
                         Card(
                             onClick = {
                                 store.select(profile)
                                 selectedKey = profile.identity
+                                onSelectServer(profile)
                             },
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = if (active) Color(0xFF24245B) else Color(0xFF171F3D)),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Public, null, tint = if (active) Accent else Muted, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Public, null, tint = if (active) Accent else Muted, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                                     Text("${profile.protocol.uppercase()} · ${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                 }
-                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        pingResults[profile.identity] ?: "…",
-                                        color = if (pingResults[profile.identity]?.endsWith("мс") == true) Color(0xFF62E0CF) else Muted,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                    if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(17.dp))
+                                Text(
+                                    pingResults[profile.identity] ?: "…",
+                                    color = if (pingResults[profile.identity]?.endsWith("мс") == true) Color(0xFF62E0CF) else Muted,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                if (active) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
                     }
                 }
             }
+        } else {
+            Spacer(Modifier.weight(1f))
         }
 
     }
