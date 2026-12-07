@@ -35,6 +35,7 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 /**
@@ -53,6 +54,7 @@ internal class SingBoxEngine(
     private var tunDescriptor: ParcelFileDescriptor? = null
     private var started = false
     @Volatile private var stopping = false
+    private val upstreamProtectFailed = AtomicBoolean(false)
 
     @Synchronized
     fun start(
@@ -63,6 +65,7 @@ internal class SingBoxEngine(
     ) {
         check(!started) { "sing-box уже запущен" }
         stopping = false
+        upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
         val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode)
         if (profile.network == "xhttp") {
@@ -126,6 +129,16 @@ internal class SingBoxEngine(
             AndroidDefaultNetworkMonitor.stop(vpnService)
             closeTun()
             throw unwrap(error)
+        }
+    }
+
+    /**
+     * libbox's callback has a void return type; propagate protect() failure
+     * through a latch and fail closed after each real connectivity probe.
+     */
+    fun assertUpstreamSocketsProtected() {
+        check(!upstreamProtectFailed.get()) {
+            "Android не смог исключить исходящий сокет sing-box из VPN (VpnService.protect вернул false)"
         }
     }
 
@@ -196,9 +209,10 @@ internal class SingBoxEngine(
             // physical network.
             val protected = runCatching { vpnService.protect(fd) }.getOrDefault(false)
             if (!protected) {
-                Log.w(TAG, "Unable to protect libbox upstream socket fd=$fd")
+                upstreamProtectFailed.set(true)
+                Log.e(TAG, "CRITICAL: VpnService.protect(fd=$fd) returned false; upstream socket must not be used")
                 runCatching {
-                    DiagnosticsStore(vpnService).add("Сеть: не удалось защитить upstream-сокет от VPN (fd=$fd)")
+                    DiagnosticsStore(vpnService).add("КРИТИЧЕСКАЯ ОШИБКА: protect() вернул false для upstream-сокета; подключение запрещено")
                 }
             }
         }
