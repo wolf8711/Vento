@@ -177,7 +177,12 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
-    var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
+    var results by remember {
+        mutableStateOf(profiles.mapNotNull { profile ->
+            pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
+        }.toMap())
+    }
     var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
 
@@ -211,9 +216,11 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                                     "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
                                 }
                                 Handler(Looper.getMainLooper()).post {
-                                    results = results + (profile.identity to attempt.getOrElse {
-                                        "Сбой TCP-проверки (${it.javaClass.simpleName})"
-                                    })
+                                    val resultText = attempt.getOrElse {
+                                        "Ошибка: ${it.message ?: it.javaClass.simpleName}"
+                                    }
+                                    results = results + (profile.identity to resultText)
+                                    pingPrefs.edit().putString(profile.identity, resultText).apply()
                                     val done = completed.incrementAndGet()
                                     status = "Проверено: $done из ${snapshot.size}"
                                     if (done == snapshot.size) testing = false
@@ -257,6 +264,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
                                 Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
                                 Text("${profile.protocol} · ${profile.transportLabel()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                Text(profile.serverDetails(), color = Muted, style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             Text(results[key] ?: "Нет замера", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -274,9 +282,13 @@ fun ProfilesHub(modifier: Modifier) {
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
     var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
-    var input by remember { mutableStateOf("https://cdn.jsdelivr.net/gh/indelingDanil/MyAppVPN-subs@output/vless.txt") }
+    val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
+    var subscriptions by remember {
+        mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
+    }
+    var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("Вставьте VLESS, VMess или Trojan-ссылку либо HTTPS-подписку") }
+    var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
 
     ScreenColumn(modifier) {
         Header("Профили", "Импорт VLESS · VMess · Trojan")
@@ -294,32 +306,66 @@ fun ProfilesHub(modifier: Modifier) {
                     val source = input.trim()
                     if (source.isNotEmpty() && !loading) {
                         loading = true
-                        message = "Загружаю и разбираю профили…"
+                        message = "Загружаю источник и добавляю найденные профили…"
                         Thread({
                             val result = runCatching {
-                                val payload = if (source.startsWith("https://", true)) {
-                                    VlessSubscriptionClient().download(source)
-                                } else source
+                                val payload = if (source.startsWith("https://", true)) VlessSubscriptionClient().download(source) else source
                                 val entries = VpnSubscriptionParser.parseEntries(payload)
                                 val count = store.saveAll(entries)
-                                count to store.profiles()
+                                val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
+                                if (next != subscriptions) subscriptionPrefs.edit().putStringSet("urls", next.toSet()).commit()
+                                next to count
                             }
                             Handler(Looper.getMainLooper()).post {
                                 loading = false
-                                result.onSuccess { (count, updated) ->
-                                    profiles = updated
+                                result.onSuccess { (nextSubscriptions, count) ->
+                                    subscriptions = nextSubscriptions
+                                    profiles = store.profiles()
                                     selectedKey = store.selected()?.identity
-                                    message = "Импортировано профилей: $count"
-                                }.onFailure { error ->
-                                    message = error.message ?: "Не удалось импортировать профили"
-                                }
+                                    input = ""
+                                    message = "Добавлено профилей: $count. Всего сохранено: ${profiles.size}"
+                                }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
                             }
                         }, "Vento-profile-import").start()
                     }
                 },
                 enabled = input.isNotBlank() && !loading,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(if (loading) "Импорт…" else "Импортировать / обновить подписку") }
+            ) { Text(if (loading) "Импорт…" else "Добавить ссылку / профиль") }
+            if (subscriptions.isNotEmpty()) {
+                Text("Мои подписки · ${subscriptions.size}", fontWeight = FontWeight.SemiBold)
+                subscriptions.forEach { url ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(url, modifier = Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            if (!loading) {
+                                loading = true
+                                message = "Обновляю подписку…"
+                                Thread({
+                                    val result = runCatching {
+                                        val entries = VpnSubscriptionParser.parseEntries(VlessSubscriptionClient().download(url))
+                                        store.saveAll(entries)
+                                        store.profiles()
+                                    }
+                                    Handler(Looper.getMainLooper()).post {
+                                        loading = false
+                                        result.onSuccess {
+                                            profiles = it
+                                            selectedKey = store.selected()?.identity
+                                            message = "Подписка обновлена. Профилей: ${it.size}"
+                                        }.onFailure { message = it.message ?: "Ошибка обновления" }
+                                    }
+                                }, "Vento-subscription-refresh").start()
+                            }
+                        }, enabled = !loading) { Text("Обновить") }
+                        TextButton(onClick = {
+                            subscriptions = subscriptions.filterNot { it == url }
+                            subscriptionPrefs.edit().putStringSet("urls", subscriptions.toSet()).apply()
+                            message = "Ссылка удалена из списка подписок"
+                        }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
+                    }
+                }
+            }
             Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
 
@@ -377,7 +423,31 @@ fun ProfilesHub(modifier: Modifier) {
 private fun VpnProfile.transportLabel(): String = when (this) {
     is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"
     is VmessProfile -> "${network.uppercase()} · ${if (tls) "TLS" else "без TLS"}"
-    is TrojanProfile -> "${network.uppercase()} · TLS"
+    is TrojanProfile -> "${network.uppercase()} · ${if (tlsEnabled) "TLS" else "без TLS"}"
+}
+
+private fun VpnProfile.serverDetails(): String = when (this) {
+    is VlessVpnProfile -> buildList {
+        add("UUID: ${value.uuid.take(8)}…")
+        value.serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
+        value.path?.takeIf(String::isNotBlank)?.let { add("Путь: $it") }
+        value.host?.takeIf(String::isNotBlank)?.let { add("Host: $it") }
+    }.joinToString(" · ")
+    is VmessProfile -> buildList {
+        add("Шифрование: $cipher")
+        add("AlterID: $alterId")
+        serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
+        host?.takeIf(String::isNotBlank)?.let { add("Host: $it") }
+        path?.takeIf(String::isNotBlank)?.let { add("Путь: $it") }
+        serviceName?.takeIf(String::isNotBlank)?.let { add("gRPC: $it") }
+    }.joinToString(" · ")
+    is TrojanProfile -> buildList {
+        add("Пароль: сохранён")
+        serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
+        host?.takeIf(String::isNotBlank)?.let { add("Host: $it") }
+        path?.takeIf(String::isNotBlank)?.let { add("Путь: $it") }
+        serviceName?.takeIf(String::isNotBlank)?.let { add("gRPC: $it") }
+    }.joinToString(" · ")
 }
 
 private data class LaunchableApp(val packageName: String, val label: String)
