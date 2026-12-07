@@ -329,8 +329,11 @@ fun HomeDashboard(
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
                             }
                             AnimatedVisibility(visible = expanded) {
-                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    sourceProfiles.take(60).forEach { profile ->
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    items(sourceProfiles, key = { it.identity }) { profile ->
                                         val active = profile.identity == selectedKey
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
@@ -359,9 +362,6 @@ fun HomeDashboard(
                                             Text(pingResults[profile.identity] ?: "—", color = Accent, style = MaterialTheme.typography.labelSmall)
                                             if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
                                         }
-                                    }
-                                    if (sourceProfiles.size > 60) {
-                                        Text("Показаны первые 60 серверов. Остальные доступны во вкладке «Профили».", color = Muted, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -412,6 +412,9 @@ fun HomeDashboard(
                         }
                     }
                 }
+            } else if (standaloneHomeProfiles.isEmpty()) {
+                Text("Все серверы отображаются внутри своих подписок выше.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.weight(1f))
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
