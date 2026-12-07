@@ -445,9 +445,18 @@ fun ServersHub(modifier: Modifier) {
                     val key = profile.identity
                     Card(
                         onClick = {
-                            store.select(profile)
-                            selectedKey = key
-                            status = "Выбран сервер: ${profile.name} (${profile.protocol})"
+                            status = "Сохраняю выбранный сервер…"
+                            Thread({
+                                val saved = runCatching { store.select(profile) }
+                                Handler(Looper.getMainLooper()).post {
+                                    saved.onSuccess {
+                                        selectedKey = key
+                                        status = "Выбран сервер: ${profile.name} (${profile.protocol})"
+                                    }.onFailure {
+                                        status = "Не удалось сохранить сервер: ${it.message}"
+                                    }
+                                }
+                            }, "Vento-server-select").start()
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
