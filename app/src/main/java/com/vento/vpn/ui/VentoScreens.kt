@@ -119,6 +119,11 @@ fun HomeDashboard(
         profiles = initial.first
         selectedKey = initial.second
     }
+    var showServers by remember { mutableStateOf(true) }
+    val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
+    var pingResults by remember {
+        mutableStateOf(profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap())
+    }
     LaunchedEffect(refreshProfilesRequest) {
         if (refreshProfilesRequest > 0) {
             val refreshed = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
@@ -126,11 +131,6 @@ fun HomeDashboard(
             selectedKey = refreshed.second
             pingResults = refreshed.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
         }
-    }
-    var showServers by remember { mutableStateOf(true) }
-    val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
-    var pingResults by remember {
-        mutableStateOf(profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap())
     }
     var pingingKey by remember { mutableStateOf<String?>(null) }
     var manualPingRequest by remember { mutableStateOf(0) }
