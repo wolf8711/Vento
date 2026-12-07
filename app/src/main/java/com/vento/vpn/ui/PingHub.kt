@@ -173,11 +173,6 @@ fun PingHub(modifier: Modifier = Modifier) {
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
                     fastestProfile?.let { "Лучший результат: ${it.name} · ${directResults[it.identity]}" }
@@ -240,6 +235,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                 ) { Text(if (tunnelTesting) "Проверка VLESS…" else "Проверить VLESS-туннель") }
                 Text(tunnelResult, color = if (tunnelResult.startsWith("Успешно")) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
             }
+        }
         }
         Text(status, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
         if (profiles.isEmpty()) {
