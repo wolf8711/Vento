@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -145,7 +147,19 @@ fun VentoApp() {
                     onOpenServers = { tab = VentoTab.SERVERS },
                     onOpenProfiles = { tab = VentoTab.PROFILES },
                     onOpenPing = { tab = VentoTab.PING },
-                    onOpenSettings = { tab = VentoTab.MORE }
+                    onOpenSettings = { tab = VentoTab.MORE },
+                    onSelectServer = {
+                        if (connected) {
+                            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+                                vpnState = VentoVpnService.STATUS_CONNECTING
+                                vpnMessage = "Переключение сервера…"
+                            }, 700L)
+                        } else {
+                            beginVpnConnection()
+                        }
+                    }
                 )
                 VentoTab.SERVERS -> ServersHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding)
