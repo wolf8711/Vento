@@ -319,7 +319,7 @@ fun ProfilesHub(modifier: Modifier) {
                                 val count = store.saveAll(entries)
                                 val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
                                 if (source.startsWith("https://", true)) {
-                                    val ids = entries.map { it.identity }.toSet()
+                                    val ids = entries.map { it.second.identity }.toSet()
                                     subscriptionPrefs.edit().putStringSet("profiles_${source.hashCode()}", ids).putStringSet("urls", next.toSet()).commit()
                                 }
                                 next to count
