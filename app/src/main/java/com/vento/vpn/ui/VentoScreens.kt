@@ -376,7 +376,7 @@ fun ProfilesHub(modifier: Modifier) {
                                                 val result = runCatching {
                                                     val entries = VpnSubscriptionParser.parseEntries(VlessSubscriptionClient().download(url))
                                                     store.saveAll(entries)
-                                                    subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.identity }.toSet()).commit()
+                                                    subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet()).commit()
                                                     store.profiles()
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
