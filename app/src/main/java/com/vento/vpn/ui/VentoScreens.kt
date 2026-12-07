@@ -114,6 +114,11 @@ fun HomeDashboard(
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var refreshProfilesRequest by remember { mutableStateOf(0) }
+    val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
+    var subscriptionUrls by remember {
+        mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
+    }
+    var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
         profiles = initial.first
@@ -136,6 +141,7 @@ fun HomeDashboard(
             val refreshed = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
             profiles = refreshed.first
             selectedKey = refreshed.second
+            subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
             pingResults = refreshed.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
         }
     }
@@ -146,6 +152,18 @@ fun HomeDashboard(
     val isConnecting = vpnState == "connecting"
     val vpnRunning = isConnected || isConnecting
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
+    val homeSubscriptionProfiles = remember(profiles, subscriptionUrls) {
+        subscriptionUrls.associateWith { url ->
+            val ids = subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
+            profiles.filter { it.identity in ids }
+        }
+    }
+    val homeLinkedProfileIds = remember(homeSubscriptionProfiles) {
+        homeSubscriptionProfiles.values.flatten().mapTo(mutableSetOf()) { it.identity }
+    }
+    val standaloneHomeProfiles = remember(profiles, homeLinkedProfileIds) {
+        profiles.filterNot { it.identity in homeLinkedProfileIds }
+    }
 
     // Automatic checks run only for entries older than one hour.
     // The speed button forces a manual refresh of the complete server list.
@@ -277,13 +295,89 @@ fun HomeDashboard(
             }
         }
 
+        if (subscriptionUrls.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                    Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
+                    TextButton(onClick = onOpenProfiles, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                        Text("Управление")
+                    }
+                }
+                subscriptionUrls.forEach { url ->
+                    val expanded = expandedHomeSubscription == url
+                    val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
+                    Card(
+                        modifier = Modifier.fillMaxWidth().animateContentSize(),
+                        shape = RoundedCornerShape(13.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A3953))
+                    ) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    expandedHomeSubscription = if (expanded) null else url
+                                },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(url.substringAfter("://").take(34), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                                    Text("${sourceProfiles.size} серверов", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
+                            }
+                            AnimatedVisibility(visible = expanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    sourceProfiles.take(60).forEach { profile ->
+                                        val active = profile.identity == selectedKey
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth()
+                                                .clickable {
+                                                    pingStatus = "Переключаю выбранный сервер…"
+                                                    Thread({
+                                                        val saved = runCatching { store.select(profile) }
+                                                        Handler(Looper.getMainLooper()).post {
+                                                            saved.onSuccess {
+                                                                selectedKey = profile.identity
+                                                                pingStatus = "Выбран сервер: ${profile.name}"
+                                                                onSelectServer(profile)
+                                                            }.onFailure {
+                                                                pingStatus = "Не удалось сохранить сервер: ${it.message}"
+                                                            }
+                                                        }
+                                                    }, "Vento-home-subscription-select").start()
+                                                }
+                                                .padding(start = 24.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(profile.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                                                Text("${profile.server}:${profile.port} · ${profile.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            Text(pingResults[profile.identity] ?: "—", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                            if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    if (sourceProfiles.size > 60) {
+                                        Text("Показаны первые 60 серверов. Остальные доступны во вкладке «Профили».", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
                 Text("СЕРВЕРЫ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Text("${profiles.size} сохранено", color = Muted, style = MaterialTheme.typography.labelSmall)
+                Text("${standaloneHomeProfiles.size} отдельно · ${homeLinkedProfileIds.size} в подписках", color = Muted, style = MaterialTheme.typography.labelSmall)
             }
             TextButton(onClick = { showServers = !showServers }) {
                 Text(if (showServers) "Скрыть все" else "Показать все")
@@ -324,7 +418,7 @@ fun HomeDashboard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    items(profiles, key = { it.identity }) { profile ->
+                    items(standaloneHomeProfiles, key = { it.identity }) { profile ->
                         val active = profile.identity == selectedKey
                         Card(
                             onClick = {
@@ -608,16 +702,16 @@ fun ProfilesHub(modifier: Modifier) {
                     val linkedProfiles = subscriptionProfiles[url].orEmpty()
                     Card(
                         modifier = Modifier.fillMaxWidth().animateContentSize(),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
                         border = androidx.compose.foundation.BorderStroke(1.dp, if (isExpanded) Accent.copy(alpha = 0.65f) else Color(0xFF2A3953))
                     ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.width(10.dp))
+                                Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(7.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(url.substringAfter("://").take(38), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(url.substringAfter("://").take(38), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                                     Text("${linkedProfiles.size} серверов · HTTPS-подписка", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
                                 IconButton(onClick = { expandedSubscription = if (isExpanded) null else url }) {
@@ -651,8 +745,8 @@ fun ProfilesHub(modifier: Modifier) {
                                         }
                                     },
                                     enabled = !loading,
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    modifier = Modifier.weight(1f).heightIn(min = 34.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, null, modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(5.dp))
@@ -661,7 +755,7 @@ fun ProfilesHub(modifier: Modifier) {
                                 OutlinedButton(
                                     onClick = { pendingDeleteSubscription = url },
                                     enabled = !loading,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9A9A))
                                 ) {
                                     Icon(Icons.Default.DeleteOutline, null, modifier = Modifier.size(17.dp))
