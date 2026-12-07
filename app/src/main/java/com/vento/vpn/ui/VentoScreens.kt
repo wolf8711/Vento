@@ -226,7 +226,7 @@ fun HomeDashboard(
 }
 
 @Composable
-fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) {
+fun ServersHub(modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(store.profiles()) }
@@ -241,7 +241,7 @@ fun ServersHub(modifier: Modifier, showPing: Boolean, onTogglePing: () -> Unit) 
     var status by remember { mutableStateOf("Сохранённые профили загружаются из общего хранилища") }
 
     ScreenColumn(modifier) {
-        Header(if (showPing) "Пинг серверов" else "Серверы", "Управление узлами подключения")
+        Header("Серверы", "Управление узлами подключения")
         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
             TextButton(onClick = {
                 profiles = store.profiles()
@@ -698,7 +698,7 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit) {
+fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit) {
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
