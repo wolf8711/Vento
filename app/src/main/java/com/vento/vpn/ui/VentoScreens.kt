@@ -479,6 +479,7 @@ fun ProfilesHub(modifier: Modifier) {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     fun subscriptionProfileIds(url: String): Set<String> =
         subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
     var input by remember { mutableStateOf("") }
@@ -617,12 +618,7 @@ fun ProfilesHub(modifier: Modifier) {
                                     Text("Обновить")
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        subscriptions = subscriptions.filterNot { it == url }
-                                        if (expandedSubscription == url) expandedSubscription = null
-                                        subscriptionPrefs.edit().remove("profiles_${url.hashCode()}").putStringSet("urls", subscriptions.toSet()).apply()
-                                        message = "Подписка удалена из списка"
-                                    },
+                                    onClick = { pendingDeleteSubscription = url },
                                     enabled = !loading,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9A9A))
@@ -700,12 +696,15 @@ fun ProfilesHub(modifier: Modifier) {
                 Text("Добавьте ссылку VLESS, VMess или Trojan. Записи с неподдерживаемыми параметрами не будут сохранены.", color = Muted)
             }
         } else {
-            Text("Сохранённые профили · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
+            val linkedIds = subscriptions.flatMap { subscriptionProfileIds(it) }.toSet()
+            val standaloneProfiles = profiles.filterNot { it.identity in linkedIds }
+            if (standaloneProfiles.isNotEmpty()) {
+            Text("Отдельные профили · ${standaloneProfiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(profiles, key = { it.identity }) { profile ->
+                items(standaloneProfiles, key = { it.identity }) { profile ->
                     val key = profile.identity
                     Card(
                         onClick = {
@@ -756,7 +755,44 @@ fun ProfilesHub(modifier: Modifier) {
                     }
                 }
             }
+            }
         }
+    }
+    pendingDeleteSubscription?.let { url ->
+        val linkedIds = subscriptionProfileIds(url)
+        val linked = profiles.filter { it.identity in linkedIds }
+        AlertDialog(
+            onDismissRequest = { if (!loading) pendingDeleteSubscription = null },
+            title = { Text("Удалить подписку?") },
+            text = { Text("Будет удалена ссылка и ${linked.size} серверов, импортированных из неё. Другие профили останутся.") },
+            confirmButton = {
+                TextButton(enabled = !loading, onClick = {
+                    loading = true
+                    Thread({
+                        val result = runCatching {
+                            store.removeAll(linked)
+                            val next = subscriptions.filterNot { it == url }
+                            check(subscriptionPrefs.edit().remove("profiles_${url.hashCode()}").putStringSet("urls", next.toSet()).commit())
+                            next to (store.profiles() to store.selected()?.identity)
+                        }
+                        Handler(Looper.getMainLooper()).post {
+                            loading = false
+                            result.onSuccess {
+                                subscriptions = it.first
+                                profiles = it.second.first
+                                selectedKey = it.second.second
+                                if (expandedSubscription == url) expandedSubscription = null
+                                pendingDeleteSubscription = null
+                                message = "Подписка и её серверы удалены"
+                            }.onFailure { message = "Не удалось удалить подписку: ${it.message}" }
+                        }
+                    }, "Vento-subscription-delete").start()
+                }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSubscription = null }, enabled = !loading) { Text("Отмена") }
+            }
+        )
     }
 }
 
