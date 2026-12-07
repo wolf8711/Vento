@@ -134,7 +134,6 @@ fun PingHub(modifier: Modifier = Modifier) {
                                         val done = completed.incrementAndGet()
                                         if (done % 12 == 0 || done == snapshot.size) {
                                             directResults = directResults + pendingResults.toMap()
-                                            pendingResults.clear()
                                             status = "Прямая проверка: $done из ${snapshot.size}"
                                         }
                                         if (done == snapshot.size) {
