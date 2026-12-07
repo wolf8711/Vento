@@ -383,15 +383,31 @@ fun HomeDashboard(
 fun ServersHub(modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
-    var profiles by remember { mutableStateOf(store.profiles()) }
-    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
+    var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var refreshRequest by remember { mutableStateOf(0) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
-    var results by remember {
-        mutableStateOf(profiles.mapNotNull { profile ->
-            pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
-        }.toMap())
-    }
+    var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
+    LaunchedEffect(Unit) {
+        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        profiles = initial.first
+        selectedKey = initial.second
+        results = initial.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+        loading = false
+    }
+    LaunchedEffect(refreshRequest) {
+        if (refreshRequest > 0) {
+            loading = true
+            val latest = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+            profiles = latest.first
+            selectedKey = latest.second
+            results = latest.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+            status = "Список обновлён: ${latest.first.size} серверов"
+            loading = false
+        }
+    }
 
     ScreenColumn(modifier) {
         Header("Серверы", "Выбор узла подключения")
@@ -400,19 +416,19 @@ fun ServersHub(modifier: Modifier) {
                 Text("${profiles.size} серверов", fontWeight = FontWeight.SemiBold)
                 Text("Нажмите на карточку, чтобы выбрать сервер", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
-            TextButton(onClick = {
-                profiles = store.profiles()
-                selectedKey = store.selected()?.identity
-                status = "Список обновлён: ${profiles.size} серверов"
-                results = profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
-            }) {
+            TextButton(onClick = { refreshRequest++ }, enabled = !loading) {
                 Icon(Icons.Default.Refresh, null)
                 Spacer(Modifier.width(5.dp))
                 Text("Обновить")
             }
         }
         Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
-        if (profiles.isEmpty()) {
+        if (loading) {
+            PanelCard {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                Text("Загружаю серверы…", color = Muted)
+            }
+        } else if (profiles.isEmpty()) {
             PanelCard {
                 Icon(Icons.Default.Dns, null, tint = Accent, modifier = Modifier.size(30.dp))
                 Text("Список серверов пуст", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -434,12 +450,12 @@ fun ServersHub(modifier: Modifier) {
                             status = "Выбран сервер: ${profile.name} (${profile.protocol})"
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Panel)
                     ) {
-                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(profile.name, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
                                 Text("${profile.protocol} · ${profile.transportLabel()}", color = Accent, style = MaterialTheme.typography.labelSmall)
                                 Text(profile.serverDetails(), color = Muted, style = MaterialTheme.typography.bodySmall)
