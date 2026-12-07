@@ -111,8 +111,22 @@ fun HomeDashboard(
 ) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
-    var profiles by remember { mutableStateOf(store.profiles()) }
-    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
+    var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    var refreshProfilesRequest by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        profiles = initial.first
+        selectedKey = initial.second
+    }
+    LaunchedEffect(refreshProfilesRequest) {
+        if (refreshProfilesRequest > 0) {
+            val refreshed = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+            profiles = refreshed.first
+            selectedKey = refreshed.second
+            pingResults = refreshed.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+        }
+    }
     var showServers by remember { mutableStateOf(true) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var pingResults by remember {
@@ -125,7 +139,6 @@ fun HomeDashboard(
     val isConnecting = vpnState == "connecting"
     val vpnRunning = isConnected || isConnecting
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
-        ?: store.selected()?.also { selectedKey = it.identity }
 
     // Automatic checks run only for entries older than one hour.
     // The speed button forces a manual refresh of the complete server list.
@@ -268,11 +281,7 @@ fun HomeDashboard(
                 Text(if (showServers) "Скрыть все" else "Показать все")
                 Icon(if (showServers) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
             }
-            IconButton(onClick = {
-                profiles = store.profiles()
-                selectedKey = store.selected()?.identity
-                pingResults = profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
-            }) {
+            IconButton(onClick = { refreshProfilesRequest++ }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Обновить список серверов", tint = Accent)
             }
             IconButton(
