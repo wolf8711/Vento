@@ -63,6 +63,23 @@ class VpnProfileStore(context: Context) {
         }
     }
 
+    @Synchronized fun removeAll(profiles: Collection<VpnProfile>) {
+        if (profiles.isEmpty()) return
+        val identities = profiles.map { it.identity }.toSet()
+        val remaining = rawLinks().filterNot { raw ->
+            runCatching { VpnShareLinkParser.parse(raw).identity in identities }.getOrDefault(false)
+        }
+        persist(remaining)
+        val selected = prefs.getString("selected", null)
+        if (selected != null && runCatching {
+                VpnShareLinkParser.parse(selected).identity in identities
+            }.getOrDefault(false)) {
+            check(prefs.edit().putString("selected", remaining.firstOrNull()).commit()) {
+                "Не удалось обновить выбранный профиль"
+            }
+        }
+    }
+
     private fun rawLinks(): List<String> = prefs.getString("profiles", "").orEmpty()
         .lines().filter(String::isNotBlank).mapNotNull { encoded ->
             runCatching { String(Base64.decode(encoded, Base64.NO_WRAP), Charsets.UTF_8) }.getOrNull()
