@@ -98,7 +98,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             status = "Прямой TCP-тест завершён. Это задержка соединения до порта сервера, не ICMP-пинг."
                                         }
                                     }
-                                }, "Vento-direct-${profile.id}").start()
+                                }, "Vento-direct-${profile.identity}").start()
                             }
                         }
                     }
@@ -144,7 +144,7 @@ fun PingHub(modifier: Modifier = Modifier) {
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(profiles, key = { it.identity }) { profile ->
-                    val key = "${profile.id}@${profile.server}:${profile.port}"
+                    val key = profile.identity
                     Card(
                         onClick = {
                             store.select(profile)
