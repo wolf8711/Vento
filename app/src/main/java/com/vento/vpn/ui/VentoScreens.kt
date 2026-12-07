@@ -99,128 +99,181 @@ fun HomeDashboard(
     vpnMessage: String,
     onToggleVpn: () -> Unit,
     onOpenServers: () -> Unit,
-    onOpenProfiles: () -> Unit
+    onOpenProfiles: () -> Unit,
+    onOpenPing: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
+    val store = remember { VpnProfileStore(context) }
+    var profiles by remember { mutableStateOf(store.profiles()) }
+    var selectedKey by remember { mutableStateOf(store.selected()?.identity) }
+    var showServers by remember { mutableStateOf(true) }
     val isConnected = vpnState == "connected"
     val isConnecting = vpnState == "connecting"
     val vpnRunning = isConnected || isConnecting
-    var tunCounters by remember { mutableStateOf(TunTrafficStats.read()) }
-    var downloadRate by remember { mutableStateOf(0L) }
-    var uploadRate by remember { mutableStateOf(0L) }
-    LaunchedEffect(vpnRunning) {
-        if (!vpnRunning) {
-            tunCounters = null
-            downloadRate = 0L
-            uploadRate = 0L
-        } else {
-            var previous = TunTrafficStats.read()
-            tunCounters = previous
-            while (true) {
-                delay(1000L)
-                val current = TunTrafficStats.read()
-                if (current != null && previous != null) {
-                    downloadRate = (current.receivedBytes - previous.receivedBytes).coerceAtLeast(0L)
-                    uploadRate = (current.transmittedBytes - previous.transmittedBytes).coerceAtLeast(0L)
-                } else if (current == null) {
-                    downloadRate = 0L
-                    uploadRate = 0L
-                }
-                tunCounters = current
-                previous = current
-            }
-        }
-    }
+    val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
+        ?: store.selected()?.also { selectedKey = it.identity }
 
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("VENTO", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                Text("Защита соединения", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = Color(0xFFE7E4F5))
             }
-            Surface(color = Color(0xFF28264A), shape = RoundedCornerShape(50)) {
-                Text("PREMIUM", modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp), color = Color(0xFFC7BEFF), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("VENTO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
+                Text("Защита соединения", color = Muted, style = MaterialTheme.typography.labelSmall)
+            }
+            IconButton(onClick = onOpenProfiles) {
+                Icon(Icons.Default.Add, contentDescription = "Добавить подписку", tint = Color(0xFFE7E4F5), modifier = Modifier.size(30.dp))
             }
         }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(30.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF171D55))
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 24.dp),
+                Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(13.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    color = if (isConnected) Color(0xFF123B3A) else Color(0xFF29264D),
+                    color = if (isConnected) Color(0xFF164A46) else Color(0xFF29266A),
                     shape = RoundedCornerShape(50)
                 ) {
-                    Row(Modifier.padding(horizontal = 13.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(7.dp))
-                        Text(if (isConnecting) "ПОДКЛЮЧЕНИЕ" else if (isConnected) "ЗАЩИЩЕНО" else "НЕ ПОДКЛЮЧЕНО", color = if (isConnected) Color(0xFF62E0CF) else Color(0xFFC7BEFF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isConnecting) "ПОДКЛЮЧЕНИЕ" else if (isConnected) "ЗАЩИЩЕНО" else "НЕ ПОДКЛЮЧЕНО",
+                            color = if (isConnected) Color(0xFF62E0CF) else Color(0xFFC7BEFF),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
-                Text(if (isConnected) "Вы в безопасности" else if (isConnecting) "Устанавливаем связь" else "Ваш интернет не защищён", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(vpnMessage, color = Muted, style = MaterialTheme.typography.bodySmall)
                 Surface(
                     onClick = onToggleVpn,
                     enabled = !isConnecting,
-                    shape = RoundedCornerShape(50),
-                    color = if (isConnected) Color(0xFF174A48) else Accent,
-                    modifier = Modifier.size(112.dp)
+                    shape = RoundedCornerShape(100),
+                    color = if (isConnected) Color(0xFF3A3B91) else Color(0xFF38358D),
+                    modifier = Modifier.size(116.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(48.dp))
+                        Icon(
+                            if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow,
+                            contentDescription = if (isConnected) "Отключить VPN" else "Подключить VPN",
+                            tint = Color(0xFF090D32),
+                            modifier = Modifier.size(48.dp)
+                        )
                     }
                 }
-                Text(if (isConnecting) "Подключение…" else if (isConnected) "Нажмите, чтобы отключить" else "Нажмите для подключения", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (isConnecting) "Подключаемся…" else if (isConnected) "Нажмите, чтобы отключить" else "Нажмите для подключения",
+                    color = Color(0xFFC5C9E6),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                selectedProfile?.let { profile ->
+                    Surface(color = Color(0x332D318A), shape = RoundedCornerShape(14.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onOpenServers() }.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Dns, null, tint = Accent)
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("ВЫБРАННЫЙ СЕРВЕР", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.labelSmall)
+                                Text(profile.name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("${profile.server}:${profile.port} · ${profile.protocol}", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                            Icon(Icons.Default.ChevronRight, null, tint = Color(0xFFB7BCE0))
+                        }
+                    }
+                } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("БЫСТРЫЙ ДОСТУП", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickCard("Серверы", "Выбрать локацию", Icons.Default.Dns, onOpenServers, Modifier.weight(1f))
-                QuickCard("Профили", "Подписки и импорт", Icons.Default.Folder, onOpenProfiles, Modifier.weight(1f))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("СЕРВЕРЫ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Text("${profiles.size} сохранено", color = Muted, style = MaterialTheme.typography.labelSmall)
+            }
+            TextButton(onClick = { showServers = !showServers }) {
+                Text(if (showServers) "Скрыть все" else "Показать все")
+                Icon(if (showServers) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+            }
+            IconButton(onClick = {
+                profiles = store.profiles()
+                selectedKey = store.selected()?.identity
+            }) {
+                Icon(Icons.Default.Refresh, contentDescription = "Обновить список", tint = Accent)
+            }
+            IconButton(onClick = onOpenPing) {
+                Icon(Icons.Default.Speed, contentDescription = "Пинг серверов", tint = Accent)
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("ТРАФИК", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Spacer(Modifier.weight(1f))
-                Text(if (vpnRunning) "LIVE" else "ОЖИДАНИЕ", color = if (vpnRunning) Color(0xFF62E0CF) else Muted, style = MaterialTheme.typography.labelSmall)
-            }
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = Panel)
-            ) {
-                if (tunCounters == null) {
-                    Text(if (vpnRunning) "Ожидаю сетевой интерфейс TUN…" else "Счётчики появятся после запуска VPN", modifier = Modifier.padding(18.dp), color = Muted)
-                } else {
-                    Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Icon(Icons.Default.Download, null, tint = Color(0xFF62E0CF))
-                            Text("Получено", color = Muted, style = MaterialTheme.typography.labelMedium)
-                            Text(formatTrafficBytes(tunCounters!!.receivedBytes), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                            Text(TunTrafficStats.formatRate(downloadRate), color = Color(0xFF62E0CF), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Icon(Icons.Default.Upload, null, tint = Accent)
-                            Text("Отправлено", color = Muted, style = MaterialTheme.typography.labelMedium)
-                            Text(formatTrafficBytes(tunCounters!!.transmittedBytes), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                            Text(TunTrafficStats.formatRate(uploadRate), color = Accent, style = MaterialTheme.typography.bodySmall)
+        if (showServers) {
+            if (profiles.isEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenProfiles),
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AddCircleOutline, null, tint = Accent)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Добавьте подписку", fontWeight = FontWeight.SemiBold)
+                            Text("Импортируйте ссылку во вкладке профилей", color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    Text("Интерфейс: ${tunCounters!!.interfaceName} · ${tunCounters!!.sourceDescription}", modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 16.dp), color = Muted, style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    profiles.forEach { profile ->
+                        val active = profile.identity == selectedKey
+                        Card(
+                            onClick = {
+                                store.select(profile)
+                                selectedKey = profile.identity
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = if (active) Color(0xFF24245B) else Color(0xFF171F3D)),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Public, null, tint = if (active) Accent else Muted, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text("${profile.protocol.uppercase()} · ${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                                if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF))
+                                else Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                            }
+                        }
+                    }
                 }
             }
+        }
+        TextButton(onClick = onOpenServers, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("Все серверы")
+            Icon(Icons.Default.ChevronRight, null)
         }
     }
 }
