@@ -572,7 +572,11 @@ fun ProfilesHub(modifier: Modifier) {
                 },
                 enabled = input.isNotBlank() && !loading,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(if (loading) "Импорт…" else "Добавить ссылку / профиль") }
+            ) { Text(if (loading) "Импортируем подписку…" else "Добавить ссылку / профиль") }
+            if (loading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text("Получаем список серверов, разбираем ссылки и сохраняем профили. Можно не закрывать экран.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
             if (subscriptions.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("МОИ ПОДПИСКИ", color = Muted, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
@@ -776,11 +780,13 @@ fun ProfilesHub(modifier: Modifier) {
     }
     pendingDeleteSubscription?.let { url ->
         val linkedIds = subscriptionProfileIds(url)
-        val linked = profiles.filter { it.identity in linkedIds }
+        val alsoLinkedElsewhere = subscriptions.filterNot { it == url }
+            .flatMap { subscriptionProfileIds(it) }.toSet()
+        val linked = profiles.filter { it.identity in linkedIds && it.identity !in alsoLinkedElsewhere }
         AlertDialog(
             onDismissRequest = { if (!loading) pendingDeleteSubscription = null },
             title = { Text("Удалить подписку?") },
-            text = { Text("Будет удалена ссылка и ${linked.size} серверов, импортированных из неё. Другие профили останутся.") },
+            text = { Text("Будет удалена ссылка и ${linked.size} серверов, которые не используются другими подписками. Общие серверы и отдельные профили останутся.") },
             confirmButton = {
                 TextButton(enabled = !loading, onClick = {
                     loading = true
