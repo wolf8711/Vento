@@ -649,7 +649,7 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit, onOpenDiagnostics: () -> Unit) {
+fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit) {
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
@@ -664,6 +664,11 @@ fun SettingsHub(modifier: Modifier, onOpenPing: () -> Unit, onOpenDiagnostics: (
                 Icon(Icons.Default.Speed, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Проверка пинга серверов")
+            }
+            OutlinedButton(onClick = onOpenRouting, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Route, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Маршрутизация приложений")
             }
             OutlinedButton(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.BugReport, null)
