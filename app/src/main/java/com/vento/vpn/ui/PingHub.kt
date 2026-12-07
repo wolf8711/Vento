@@ -146,7 +146,10 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             onFailure = { "Ошибка: ${it.javaClass.simpleName}" }
                                         )
                                         pendingResults[key] = value
-                                        pingPrefs.edit().putString(key, value).apply()
+                                        pingPrefs.edit()
+                                            .putString(key, value)
+                                            .putLong("${key}:checked_at", System.currentTimeMillis())
+                                            .apply()
                                         val done = completed.incrementAndGet()
                                         if (done % 12 == 0 || done == snapshot.size) {
                                             directResults = directResults + pendingResults.toMap()
