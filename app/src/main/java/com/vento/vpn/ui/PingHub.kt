@@ -287,7 +287,6 @@ fun PingHub(modifier: Modifier = Modifier) {
             }
         }
     }
-}
 
 private fun testVlessTunnel(): String {
     val started = System.nanoTime()
