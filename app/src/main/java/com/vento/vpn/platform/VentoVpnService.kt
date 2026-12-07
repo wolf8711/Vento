@@ -97,6 +97,7 @@ class VentoVpnService : VpnService() {
                                     throw IllegalStateException("sing-box не подтвердил физический интерфейс")
                                 }
                                 val probe = VlessConnectivityCheck.run()
+                                probeEngine.assertUpstreamSocketsProtected()
                                 diagnostics.add(
                                     "${selectedProfile.protocol} проверка: DNS=${probe.dnsPassed}, TCP=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}"
                                 )
@@ -121,6 +122,7 @@ class VentoVpnService : VpnService() {
                                 throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
                             }
                             val fullProbe = FullRouteConnectivityCheck.run()
+                            fullEngine.assertUpstreamSocketsProtected()
                             diagnostics.add(
                                 "${selectedProfile.protocol} полный TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}"
                             )
@@ -191,6 +193,7 @@ class VentoVpnService : VpnService() {
                                 }
                                 diagnostics.add("WS Host A/B: проверка DNS, TCP, TLS и HTTPS — $modeLabel")
                                 val currentProbe = VlessConnectivityCheck.run()
+                                candidateEngine.assertUpstreamSocketsProtected()
                                 probe = currentProbe
                                 diagnostics.add(
                                     "WS Host A/B результат ($modeLabel): DNS=${currentProbe.dnsPassed}, " +
@@ -237,6 +240,7 @@ class VentoVpnService : VpnService() {
                             }
                             diagnostics.add("VPN: полный маршрут включён; проверяю системный DNS и реальный трафик приложения через TUN")
                             val fullProbe = FullRouteConnectivityCheck.run()
+                            fullEngine.assertUpstreamSocketsProtected()
                             if (!isCurrentStart(requestGeneration)) {
                                 fullEngine.stop()
                                 return@Thread
