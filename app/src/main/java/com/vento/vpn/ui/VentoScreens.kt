@@ -16,6 +16,8 @@ import android.content.Intent
 
 import android.content.Context
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -339,63 +341,114 @@ fun ProfilesHub(modifier: Modifier) {
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (loading) "Импорт…" else "Добавить ссылку / профиль") }
             if (subscriptions.isNotEmpty()) {
-                Text("Мои подписки · ${subscriptions.size}", fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("МОИ ПОДПИСКИ", color = Muted, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    Text("${subscriptions.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
+                }
                 subscriptions.forEach { url ->
                     val isExpanded = expandedSubscription == url
                     val linkedProfiles = profiles.filter { it.identity in subscriptionProfileIds(url) }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { expandedSubscription = if (isExpanded) null else url }, modifier = Modifier.weight(1f)) {
-                            Text("${if (isExpanded) "▾" else "▸"} ${url.substringAfter("://").take(34)}  ·  ${linkedProfiles.size} серверов")
-                        }
-                        TextButton(onClick = {
-                            if (!loading) {
-                                loading = true
-                                message = "Обновляю подписку…"
-                                Thread({
-                                    val result = runCatching {
-                                        val entries = VpnSubscriptionParser.parseEntries(VlessSubscriptionClient().download(url))
-                                        store.saveAll(entries)
-                                        subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.identity }.toSet()).commit()
-                                        store.profiles()
-                                    }
-                                    Handler(Looper.getMainLooper()).post {
-                                        loading = false
-                                        result.onSuccess {
-                                            profiles = it
-                                            selectedKey = store.selected()?.identity
-                                            message = "Подписка обновлена. Профилей: ${it.size}"
-                                        }.onFailure { message = it.message ?: "Ошибка обновления" }
-                                    }
-                                }, "Vento-subscription-refresh").start()
+                    Card(
+                        modifier = Modifier.fillMaxWidth().animateContentSize(),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isExpanded) Accent.copy(alpha = 0.65f) else Color(0xFF2A3953))
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(url.substringAfter("://").take(38), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text("${linkedProfiles.size} серверов · HTTPS-подписка", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                                IconButton(onClick = { expandedSubscription = if (isExpanded) null else url }) {
+                                    Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Развернуть серверы", tint = Color.White)
+                                }
                             }
-                        }, enabled = !loading) { Text("Обновить") }
-                        TextButton(onClick = {
-                            subscriptions = subscriptions.filterNot { it == url }
-                            if (expandedSubscription == url) expandedSubscription = null
-                            subscriptionPrefs.edit().remove("profiles_${url.hashCode()}").putStringSet("urls", subscriptions.toSet()).apply()
-                            message = "Ссылка удалена из списка подписок"
-                        }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
-                    }
-                    if (isExpanded) {
-                        if (linkedProfiles.isEmpty()) {
-                            Text("Серверы этой подписки ещё не связаны. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
-                        } else {
-                            linkedProfiles.forEach { profile ->
-                                TextButton(onClick = {
-                                    store.select(profile)
-                                    selectedKey = profile.identity
-                                    message = "Выбран сервер: ${profile.name}"
-                                }, modifier = Modifier.fillMaxWidth()) {
-                                    Column(Modifier.fillMaxWidth()) {
-                                        Text("${profile.name}  ·  ${profile.protocol}", color = Color.White)
-                                        Text("${profile.server}:${profile.port}  ·  ${profile.transportLabel()}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                                        Text(profile.serverDetails(), color = Muted, style = MaterialTheme.typography.labelSmall)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!loading) {
+                                            loading = true
+                                            message = "Обновляю подписку…"
+                                            Thread({
+                                                val result = runCatching {
+                                                    val entries = VpnSubscriptionParser.parseEntries(VlessSubscriptionClient().download(url))
+                                                    store.saveAll(entries)
+                                                    subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.identity }.toSet()).commit()
+                                                    store.profiles()
+                                                }
+                                                Handler(Looper.getMainLooper()).post {
+                                                    loading = false
+                                                    result.onSuccess {
+                                                        profiles = it
+                                                        selectedKey = store.selected()?.identity
+                                                        message = "Подписка обновлена: ${it.size} профилей"
+                                                    }.onFailure { message = it.message ?: "Ошибка обновления подписки" }
+                                                }
+                                            }, "Vento-subscription-refresh").start()
+                                        }
+                                    },
+                                    enabled = !loading,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Обновить")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        subscriptions = subscriptions.filterNot { it == url }
+                                        if (expandedSubscription == url) expandedSubscription = null
+                                        subscriptionPrefs.edit().remove("profiles_${url.hashCode()}").putStringSet("urls", subscriptions.toSet()).apply()
+                                        message = "Подписка удалена из списка"
+                                    },
+                                    enabled = !loading,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9A9A))
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Удалить")
+                                }
+                            }
+                            AnimatedVisibility(visible = isExpanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    HorizontalDivider(color = Color(0xFF30415D))
+                                    if (linkedProfiles.isEmpty()) {
+                                        Text("Серверы пока не загружены. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                    } else {
+                                        linkedProfiles.forEach { profile ->
+                                            val ping = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).getString(profile.identity, null)
+                                            Card(
+                                                onClick = {
+                                                    store.select(profile)
+                                                    selectedKey = profile.identity
+                                                    message = "Выбран сервер: ${profile.name}"
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = CardDefaults.cardColors(containerColor = if (selectedKey == profile.identity) Color(0xFF263B59) else Color(0xFF101B2D))
+                                            ) {
+                                                Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                        Text(profile.name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                                        Text("${profile.server}:${profile.port} · ${profile.protocol} · ${profile.transportLabel()}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                        Text(profile.serverDetails(), color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                                    }
+                                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                        Icon(if (selectedKey == profile.identity) Icons.Default.CheckCircle else Icons.Default.Dns, null, tint = if (selectedKey == profile.identity) Color(0xFF62E0CF) else Accent)
+                                                        Text(ping ?: "— мс", color = if (ping?.contains("мс") == true) Color(0xFF62E0CF) else Muted, style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
                     }
                 }
             }
