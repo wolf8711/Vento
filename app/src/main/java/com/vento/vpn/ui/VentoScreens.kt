@@ -307,6 +307,13 @@ fun HomeDashboard(
                 subscriptionUrls.forEach { url ->
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
+                    val sortedSourceProfiles = remember(sourceProfiles, pingResults) {
+                        sourceProfiles.sortedWith(
+                            compareBy<com.vento.vpn.core.profile.VpnProfile> {
+                                pingResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+                            }.thenBy { it.name.lowercase() }
+                        )
+                    }
                     Card(
                         modifier = Modifier.fillMaxWidth().animateContentSize(),
                         shape = RoundedCornerShape(13.dp),
@@ -333,7 +340,7 @@ fun HomeDashboard(
                                     modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    items(sourceProfiles, key = { it.identity }) { profile ->
+                                    items(sortedSourceProfiles, key = { it.identity }) { profile ->
                                         val active = profile.identity == selectedKey
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
