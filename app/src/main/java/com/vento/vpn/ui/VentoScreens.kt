@@ -124,6 +124,13 @@ fun HomeDashboard(
     var pingResults by remember {
         mutableStateOf(profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap())
     }
+    LaunchedEffect(profiles) {
+        if (profiles.isNotEmpty()) {
+            pingResults = profiles.mapNotNull { p ->
+                pingPrefs.getString(p.identity, null)?.let { p.identity to it }
+            }.toMap()
+        }
+    }
     LaunchedEffect(refreshProfilesRequest) {
         if (refreshProfilesRequest > 0) {
             val refreshed = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
@@ -149,7 +156,8 @@ fun HomeDashboard(
             val lastChecked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
             forceAll || now - lastChecked >= 60L * 60L * 1000L
         }
-        val targets = if (forceAll) stale else stale.take(12)
+        val prioritized = stale.sortedBy { if (it.identity == selectedKey) 0 else 1 }
+        val targets = if (forceAll) prioritized else prioritized.take(12)
         val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
         if (targets.isEmpty()) {
             if (forceAll) pingStatus = "Все результаты уже обновлены"
