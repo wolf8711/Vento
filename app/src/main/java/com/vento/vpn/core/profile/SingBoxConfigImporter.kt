@@ -1,0 +1,141 @@
+package com.vento.vpn.core.profile
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+
+/**
+ * Imports the supported sing-box outbound subset into Vento's canonical share-link
+ * representation. Unsupported outbound types are skipped rather than guessed.
+ */
+object SingBoxConfigImporter {
+    data class Result(val entries: List<Pair<String, VpnProfile>>, val skippedTypes: List<String>)
+
+    fun parse(jsonText: String): Result {
+        val root = try { JSONObject(jsonText) } catch (_: Exception) {
+            throw VpnShareLinkParseException("Некорректный sing-box JSON")
+        }
+        val outbounds = root.optJSONArray("outbounds")
+            ?: throw VpnShareLinkParseException("В sing-box JSON отсутствует массив outbounds")
+        val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
+        val skipped = linkedSetOf<String>()
+        for (i in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(i) ?: continue
+            val type = outbound.optString("type").lowercase()
+            if (type in setOf("direct", "block", "dns", "selector", "urltest", "fallback", "wireguard")) {
+                if (type == "wireguard") skipped += type
+                continue
+            }
+            val link = runCatching { toShareLink(outbound, type) }.getOrElse {
+                skipped += (type.ifBlank { "unknown" })
+                null
+            } ?: continue
+            runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
+                entries[profile.identity] = link to profile
+            }.onFailure { skipped += type }
+        }
+        return Result(entries.values.toList(), skipped.toList())
+    }
+
+    private fun toShareLink(o: JSONObject, type: String): String? {
+        val host = o.optString("server").takeIf(String::isNotBlank) ?: return null
+        val port = o.optInt("server_port").takeIf { it in 1..65535 } ?: return null
+        val name = o.optString("tag").ifBlank { "$type-$host" }
+        val tls = o.optJSONObject("tls")
+        val sni = tls?.optString("server_name").orEmpty()
+        val fp = tls?.optJSONObject("utls")?.optString("fingerprint").orEmpty()
+        val insecure = tls?.optBoolean("insecure", false) == true
+        val transport = o.optJSONObject("transport")
+        val network = transport?.optString("type").orEmpty()
+        val path = transport?.optString("path").orEmpty()
+        val headers = transport?.optJSONObject("headers")
+        val hostHeader = headers?.optString("Host").orEmpty()
+        val service = transport?.optString("service_name").orEmpty()
+        val alpn = tls?.optJSONArray("alpn")?.strings()?.joinToString(",").orEmpty()
+        val params = linkedMapOf<String, String>()
+        if (sni.isNotBlank()) params["sni"] = sni
+        if (fp.isNotBlank()) params["fp"] = fp
+        if (alpn.isNotBlank()) params["alpn"] = alpn
+        if (insecure) params["insecure"] = "1"
+        if (network.isNotBlank()) params["type"] = network
+        if (path.isNotBlank()) params["path"] = path
+        if (hostHeader.isNotBlank()) params["host"] = hostHeader
+        if (service.isNotBlank()) params["serviceName"] = service
+        return when (type) {
+            "vless" -> {
+                val id = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
+                val security = if (tls?.optBoolean("enabled", false) == true) "tls" else "none"
+                params["security"] = security
+                val flow = o.optString("flow")
+                if (flow.isNotBlank()) params["flow"] = flow
+                "vless://$id@$host:$port?${query(params)}#${enc(name)}"
+            }
+            "vmess" -> {
+                val id = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
+                val json = JSONObject().put("v", "2").put("ps", name).put("add", host)
+                    .put("port", port).put("id", id).put("aid", o.optInt("alter_id", 0))
+                    .put("scy", o.optString("security", "auto"))
+                    .put("net", network.ifBlank { "tcp" })
+                    .put("tls", if (tls?.optBoolean("enabled", false) == true) "tls" else "")
+                if (sni.isNotBlank()) json.put("sni", sni)
+                if (fp.isNotBlank()) json.put("fp", fp)
+                if (path.isNotBlank()) json.put("path", path)
+                if (hostHeader.isNotBlank()) json.put("host", hostHeader)
+                if (service.isNotBlank()) json.put("serviceName", service)
+                if (alpn.isNotBlank()) json.put("alpn", alpn)
+                "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(json.toString().toByteArray(StandardCharsets.UTF_8))
+            }
+            "trojan" -> {
+                val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
+                "trojan://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+            }
+            "shadowsocks" -> {
+                val method = o.optString("method").takeIf(String::isNotBlank) ?: return null
+                val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
+                val user = Base64.getEncoder().withoutPadding()
+                    .encodeToString("$method:$password".toByteArray(StandardCharsets.UTF_8))
+                "ss://$user@$host:$port#${enc(name)}"
+            }
+            "hysteria" -> {
+                val auth = o.optString("auth_str").ifBlank { o.optString("auth") }
+                if (auth.isBlank()) return null
+                if (o.has("up_mbps")) params["upmbps"] = o.optString("up_mbps")
+                if (o.has("down_mbps")) params["downmbps"] = o.optString("down_mbps")
+                val obfs = o.optJSONObject("obfs")
+                if (obfs != null) {
+                    params["obfs"] = obfs.optString("type")
+                    params["obfsParam"] = obfs.optString("password")
+                }
+                "hysteria://${enc(auth)}@$host:$port?${query(params)}#${enc(name)}"
+            }
+            "hysteria2" -> {
+                val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
+                val obfs = o.optJSONObject("obfs")
+                if (obfs != null) {
+                    params["obfs"] = obfs.optString("type")
+                    params["obfs-password"] = obfs.optString("password")
+                }
+                "hysteria2://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+            }
+            "tuic" -> {
+                val uuid = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
+                val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
+                params["congestion_control"] = o.optString("congestion_control", "bbr")
+                params["udp_relay_mode"] = o.optString("udp_relay_mode", "native")
+                "tuic://${enc(uuid)}:${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+            }
+            else -> null
+        }
+    }
+
+    private fun JSONArray.strings(): List<String> =
+        (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }
+
+    private fun enc(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+        .replace("+", "%20")
+
+    private fun query(values: Map<String, String>): String =
+        values.filterValues(String::isNotBlank).entries.joinToString("&") { "${enc(it.key)}=${enc(it.value)}" }
+}
