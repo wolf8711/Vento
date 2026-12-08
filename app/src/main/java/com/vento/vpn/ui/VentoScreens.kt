@@ -126,6 +126,7 @@ fun HomeDashboard(
     }
     var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -360,12 +361,17 @@ fun HomeDashboard(
                     val subscriptionDownload = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
                     val subscriptionTotal = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
                     val subscriptionExpiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
-                    val sortedSourceProfiles = remember(sourceProfiles, pingResults) {
-                        sourceProfiles.sortedWith(
-                            compareBy<com.vento.vpn.core.profile.VpnProfile> {
-                                pingResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
-                            }.thenBy { it.name.lowercase() }
-                        )
+                    val sortByName = homeSubscriptionSortByName[url] == true
+                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortByName) {
+                        if (sortByName) {
+                            sourceProfiles.sortedBy { it.name.lowercase() }
+                        } else {
+                            sourceProfiles.sortedWith(
+                                compareBy<com.vento.vpn.core.profile.VpnProfile> {
+                                    pingResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+                                }.thenBy { it.name.lowercase() }
+                            )
+                        }
                     }
                     val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
                     val filteredSourceProfiles = remember(sortedSourceProfiles, subscriptionSearchQuery) {
@@ -499,7 +505,14 @@ fun HomeDashboard(
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Text("Сначала быстрые", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                        TextButton(
+                                            onClick = {
+                                                homeSubscriptionSortByName = homeSubscriptionSortByName + (url to !sortByName)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                        ) {
+                                            Text(if (sortByName) "По имени" else "По пингу", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
