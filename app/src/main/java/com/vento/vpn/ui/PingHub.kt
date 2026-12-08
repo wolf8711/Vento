@@ -343,7 +343,25 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 Text("${profile.server}:${profile.port}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
-                            Text(directResults[key] ?: "Нет замера", color = if (directResults[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                            Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                val measuredAt = checkedAt[key] ?: 0L
+                                val isFresh = measuredAt > 0L && System.currentTimeMillis() - measuredAt <= 15L * 60L * 1000L
+                                Text(
+                                    directResults[key] ?: "Нет замера",
+                                    color = if (directResults[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (measuredAt > 0L) {
+                                    Text(
+                                        (if (isFresh) "Свежий · " else "Устарел · ") +
+                                            java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(measuredAt)),
+                                        color = if (isFresh) Color(0xFF62E0CF) else Color(0xFF9EABC2),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                } else {
+                                    Text("Нет истории", color = Color(0xFF9EABC2), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
