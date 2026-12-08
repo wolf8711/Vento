@@ -41,7 +41,8 @@ object SingBoxConfigImporter {
             val link = runCatching { toShareLink(outbound, type) }.getOrElse {
                 skipped += type
                 null
-            } ?: run {
+            }
+            if (link == null) {
                 skipped += type
                 continue
             }
