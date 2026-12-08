@@ -16,6 +16,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     }
     var directTesting by remember { mutableStateOf(false) }
     var sortByLatency by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
     var selectingFastest by remember { mutableStateOf(false) }
     val fastestProfile = remember(profiles, directResults) {
         profiles.mapNotNull { profile ->
@@ -76,6 +78,14 @@ fun PingHub(modifier: Modifier = Modifier) {
                 directResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
             }.thenBy { it.name.lowercase() }
         )
+    }
+    val filteredProfiles = remember(displayedProfiles, searchQuery) {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) displayedProfiles else displayedProfiles.filter { profile ->
+            profile.name.contains(query, ignoreCase = true) ||
+                profile.server.contains(query, ignoreCase = true) ||
+                profile.protocol.contains(query, ignoreCase = true)
+        }
     }
     var tunnelTesting by remember { mutableStateOf(false) }
     var tunnelResult by remember { mutableStateOf("Проверка VLESS доступна после запуска VPN") }
@@ -255,18 +265,26 @@ fun PingHub(modifier: Modifier = Modifier) {
         if (profiles.isEmpty()) {
             Text("Нет профилей. Сначала импортируйте подписку во вкладке «Профили».", color = Color(0xFF9EABC2))
         } else {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it.take(100) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Поиск сервера, адреса или протокола") },
+                placeholder = { Text("Например, VLESS или example.com") }
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
             ) {
-                Text("${displayedProfiles.size} серверов", color = Color(0xFF9EABC2), modifier = Modifier.weight(1f))
+                Text("Найдено: ${filteredProfiles.size} из ${profiles.size}", color = Color(0xFF9EABC2), modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = { sortByLatency = !sortByLatency }) {
                     Text(if (sortByLatency) "По задержке" else "По списку")
                 }
             }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(displayedProfiles, key = { it.identity }) { profile ->
+                items(filteredProfiles, key = { it.identity }) { profile ->
                     val key = profile.identity
                     Card(
                         onClick = {
