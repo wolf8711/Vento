@@ -12,8 +12,8 @@ android {
         applicationId = "com.vento.vpn"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionName = System.getenv("VENTO_VERSION_NAME") ?: "0.1.0"
     }
 
     // Build a separate APK per CPU architecture. A universal APK bundled four
@@ -28,11 +28,24 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("VENTO_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("VENTO_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("VENTO_KEY_ALIAS")
+                keyPassword = System.getenv("VENTO_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             // Keep debug builds easy to inspect and profile.
         }
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
