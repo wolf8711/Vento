@@ -50,26 +50,34 @@ fun PingHub(modifier: Modifier = Modifier) {
     var profiles by remember { mutableStateOf(emptyList<com.vento.vpn.core.profile.VpnProfile>()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var directResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var checkedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) {
             val loadedProfiles = store.profiles()
             val savedPings = loadedProfiles.mapNotNull { profile ->
                 pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
             }.toMap()
-            Triple(loadedProfiles, store.selected()?.identity, savedPings)
+            val savedTimes = loadedProfiles.mapNotNull { profile ->
+                val checked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                if (checked > 0L) profile.identity to checked else null
+            }.toMap()
+            Triple(loadedProfiles, store.selected()?.identity, savedPings) to savedTimes
         }
-        profiles = initial.first
-        selectedKey = initial.second
-        directResults = initial.third
+        profiles = initial.first.first
+        selectedKey = initial.first.second
+        directResults = initial.first.third
+        checkedAt = initial.second
     }
     var directTesting by remember { mutableStateOf(false) }
     var sortByLatency by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var selectingFastest by remember { mutableStateOf(false) }
-    val fastestProfile = remember(profiles, directResults) {
+    val fastestProfile = remember(profiles, directResults, checkedAt) {
+        val freshnessLimit = System.currentTimeMillis() - 15L * 60L * 1000L
         profiles.mapNotNull { profile ->
+            val checked = checkedAt[profile.identity] ?: 0L
             val latency = directResults[profile.identity]?.substringBefore(" ")?.toLongOrNull()
-            if (latency != null) profile to latency else null
+            if (checked >= freshnessLimit && latency != null) profile to latency else null
         }.minByOrNull { it.second }?.first
     }
     val displayedProfiles = remember(profiles, directResults, sortByLatency) {
@@ -125,14 +133,19 @@ fun PingHub(modifier: Modifier = Modifier) {
                         val savedPings = loadedProfiles.mapNotNull { profile ->
                             pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
                         }.toMap()
-                        Triple(loadedProfiles, store.selected()?.identity, savedPings)
+                        val savedTimes = loadedProfiles.mapNotNull { profile ->
+                            val checked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                            if (checked > 0L) profile.identity to checked else null
+                        }.toMap()
+                        Triple(loadedProfiles, store.selected()?.identity, savedPings) to savedTimes
                     }
                     Handler(Looper.getMainLooper()).post {
                         latest.onSuccess {
-                            profiles = it.first
-                            selectedKey = it.second
-                            directResults = it.third
-                            status = "Список обновлён: ${it.first.size} серверов"
+                            profiles = it.first.first
+                            selectedKey = it.first.second
+                            directResults = it.first.third
+                            checkedAt = it.second
+                            status = "Список обновлён: ${it.first.first.size} серверов"
                         }.onFailure { status = "Не удалось обновить список: ${it.message}" }
                     }
                 }, "Vento-ping-list-refresh").start()
@@ -168,10 +181,12 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             onFailure = { "Ошибка: ${it.javaClass.simpleName}" }
                                         )
                                         pendingResults[key] = value
+                                        val checkedTime = System.currentTimeMillis()
                                         pingPrefs.edit()
                                             .putString(key, value)
-                                            .putLong("${key}:checked_at", System.currentTimeMillis())
+                                            .putLong("${key}:checked_at", checkedTime)
                                             .apply()
+                                        checkedAt = checkedAt + (key to checkedTime)
                                         val done = completed.incrementAndGet()
                                         if (done % 12 == 0 || done == snapshot.size) {
                                             directResults = directResults + pendingResults.toMap()
@@ -200,8 +215,8 @@ fun PingHub(modifier: Modifier = Modifier) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
-                    fastestProfile?.let { "Лучший результат: ${it.name} · ${directResults[it.identity]}" }
-                        ?: "Сначала проверьте серверы, чтобы определить минимальную задержку.",
+                    fastestProfile?.let { "Минимальная свежая TCP-задержка: ${it.name} · ${directResults[it.identity]}" }
+                        ?: "Сначала проверьте серверы. Для выбора учитываются только успешные замеры не старше 15 минут. TCP не подтверждает доступность сайтов через VPN.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -210,14 +225,14 @@ fun PingHub(modifier: Modifier = Modifier) {
                         val candidate = fastestProfile
                         if (candidate != null && !selectingFastest) {
                             selectingFastest = true
-                            status = "Сохраняю сервер с минимальной TCP-задержкой…"
+                            status = "Сохраняю сервер с минимальной свежей TCP-задержкой…"
                             Thread({
                                 val saved = runCatching { store.select(candidate) }
                                 Handler(Looper.getMainLooper()).post {
                                     selectingFastest = false
                                     saved.onSuccess {
                                         selectedKey = candidate.identity
-                                        status = "Выбран самый быстрый: ${candidate.name} (${directResults[candidate.identity]}). Для применения переподключите VPN."
+                                        status = "Выбран сервер с минимальной свежей TCP-задержкой: ${candidate.name} (${directResults[candidate.identity]}). HTTPS через этот сервер ещё не проверен; для применения переподключите VPN."
                                     }.onFailure {
                                         status = "Не удалось выбрать сервер: ${it.message}"
                                     }
@@ -226,7 +241,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                         }
                     },
                     enabled = fastestProfile != null && !directTesting && !selectingFastest
-                ) { Text(if (selectingFastest) "Сохраняю…" else "Выбрать самый быстрый") }
+                ) { Text(if (selectingFastest) "Сохраняю…" else "Выбрать по TCP-задержке") }
             }
         }
         Card(
