@@ -324,6 +324,12 @@ fun HomeDashboard(
                 subscriptionUrls.forEach { url ->
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
+                    val subscriptionKey = url.hashCode()
+                    val subscriptionUpdatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
+                    val subscriptionUpload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
+                    val subscriptionDownload = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
+                    val subscriptionTotal = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
+                    val subscriptionExpiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
                     val sortedSourceProfiles = remember(sourceProfiles, pingResults) {
                         sourceProfiles.sortedWith(
                             compareBy<com.vento.vpn.core.profile.VpnProfile> {
@@ -373,6 +379,38 @@ fun HomeDashboard(
                                     Text("ПИНГ", color = Accent, style = MaterialTheme.typography.labelSmall)
                                 }
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
+                            }
+                            Column(
+                                Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 3.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    if (subscriptionUpdatedAt > 0L) "Обновлено: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(subscriptionUpdatedAt))}" else "Дата обновления: ещё не сохранена",
+                                    color = Muted, style = MaterialTheme.typography.labelSmall
+                                )
+                                if (subscriptionTotal != null && subscriptionTotal > 0L) {
+                                    val usedBytes = (subscriptionUpload ?: 0L) + (subscriptionDownload ?: 0L)
+                                    LinearProgressIndicator(
+                                        progress = { (usedBytes.toFloat() / subscriptionTotal.toFloat()).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        "Трафик: ${formatTrafficBytes(usedBytes)} / ${formatTrafficBytes(subscriptionTotal)}",
+                                        color = Color(0xFFD8E0F5), style = MaterialTheme.typography.labelSmall
+                                    )
+                                } else {
+                                    Text("Трафик: провайдер не передал лимит", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (subscriptionExpiresAt != null && subscriptionExpiresAt > 0L) {
+                                    val remainingDays = (subscriptionExpiresAt * 1000L - System.currentTimeMillis()) / 86_400_000L
+                                    Text(
+                                        "Срок: ${java.text.DateFormat.getDateInstance().format(java.util.Date(subscriptionExpiresAt * 1000L))} · ${if (remainingDays >= 0L) "осталось $remainingDays дн." else "истёк"}",
+                                        color = if (remainingDays >= 0L) Muted else Color(0xFFFF9A9A),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                } else {
+                                    Text("Срок действия: провайдер не передал дату окончания", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                             AnimatedVisibility(visible = expanded) {
                                 LazyColumn(
