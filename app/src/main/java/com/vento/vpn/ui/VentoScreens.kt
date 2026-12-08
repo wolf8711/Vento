@@ -543,6 +543,15 @@ fun ServersHub(modifier: Modifier) {
     var refreshRequest by remember { mutableStateOf(0) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredProfiles = remember(profiles, searchQuery) {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) profiles else profiles.filter { profile ->
+            profile.name.contains(query, ignoreCase = true) ||
+                profile.server.contains(query, ignoreCase = true) ||
+                profile.protocol.contains(query, ignoreCase = true)
+        }
+    }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) {
@@ -588,7 +597,25 @@ fun ServersHub(modifier: Modifier) {
                 Text("Обновить")
             }
         }
-        Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Поиск сервера, адреса или протокола") },
+            placeholder = { Text("Например, VLESS или example.com") },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Очистить поиск")
+                    }
+                }
+            }
+        )
+        Text(
+            if (searchQuery.isBlank()) status else "Найдено: ${filteredProfiles.size} из ${profiles.size} · $status",
+            color = Muted, style = MaterialTheme.typography.bodySmall
+        )
         if (loading) {
             PanelCard {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
@@ -600,14 +627,20 @@ fun ServersHub(modifier: Modifier) {
                 Text("Список серверов пуст", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("Импортируйте профиль во вкладке «Профили», затем нажмите «Обновить».", color = Muted)
             }
+        } else if (filteredProfiles.isEmpty()) {
+            PanelCard {
+                Icon(Icons.Default.SearchOff, null, tint = Accent, modifier = Modifier.size(28.dp))
+                Text("Серверы не найдены", fontWeight = FontWeight.SemiBold)
+                Text("Измените поисковый запрос или очистите поле поиска.", color = Muted)
+            }
         } else {
-            Text("Серверы · ${profiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
+            Text("Серверы · ${filteredProfiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                items(profiles, key = { it.identity }) { profile ->
+                items(filteredProfiles, key = { it.identity }) { profile ->
                     val key = profile.identity
                     // Cache display strings per immutable profile; selection/ping updates
                     // otherwise rebuild transport and server-detail text for visible rows.
