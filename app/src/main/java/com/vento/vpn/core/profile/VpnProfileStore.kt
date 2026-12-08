@@ -30,24 +30,43 @@ class VpnProfileStore(context: Context) {
     }
 
     @Synchronized fun saveAll(items: List<Pair<String, VpnProfile>>): Int {
+        saveAllInternal(items)
+        return items.size
+    }
+
+    /**
+     * Saves an import and returns the already-parsed merged profile list.
+     * This avoids parsing every stored share link a second time immediately
+     * after importing a large subscription.
+     */
+    @Synchronized fun saveAllAndGetProfiles(items: List<Pair<String, VpnProfile>>): List<VpnProfile> =
+        saveAllInternal(items)
+
+    private fun saveAllInternal(items: List<Pair<String, VpnProfile>>): List<VpnProfile> {
         require(items.isNotEmpty()) { "Подписка не содержит поддерживаемых профилей" }
-        val byIdentity = LinkedHashMap<String, String>()
-        (rawLinks().mapNotNull { raw ->
-            runCatching { VpnShareLinkParser.parse(raw).let { it.identity to raw } }.getOrNull()
-        } + items.map { (raw, profile) -> profile.identity to raw.trim() })
-            .forEach { (identity, raw) -> byIdentity[identity] = raw }
-        val mergedLinks = byIdentity.values.toList()
-        persist(mergedLinks)
+        val byIdentity = LinkedHashMap<String, Pair<String, VpnProfile>>()
+        rawLinks().forEach { raw ->
+            runCatching {
+                VpnShareLinkParser.parse(raw).let { profile ->
+                    byIdentity[profile.identity] = raw to profile
+                }
+            }
+        }
+        items.forEach { (raw, profile) ->
+            byIdentity[profile.identity] = raw.trim() to profile
+        }
+
+        persist(byIdentity.values.map { it.first })
         val currentSelected = prefs.getString("selected", null)
-        val selectedStillExists = currentSelected?.let { selectedRaw ->
-            runCatching { VpnShareLinkParser.parse(selectedRaw).identity in byIdentity.keys }.getOrDefault(false)
-        } == true
-        if (!selectedStillExists) {
+        val selectedIdentity = currentSelected?.let { selectedRaw ->
+            runCatching { VpnShareLinkParser.parse(selectedRaw).identity }.getOrNull()
+        }
+        if (selectedIdentity !in byIdentity.keys) {
             check(prefs.edit().putString("selected", items.first().first.trim()).commit()) {
                 "Не удалось сохранить выбранный профиль"
             }
         }
-        return items.size
+        return byIdentity.values.map { it.second }
     }
 
     @Synchronized fun select(profile: VpnProfile) {
