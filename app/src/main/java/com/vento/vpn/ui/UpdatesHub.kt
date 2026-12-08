@@ -94,29 +94,50 @@ fun UpdatesHub(modifier: Modifier) {
         status = "Проверяем GitHub Releases…"
         Thread({
             val result = runCatching {
-                val connection = (URL("https://api.github.com/repos/wolf8711/Vento/releases/latest").openConnection() as HttpURLConnection).apply {
+                val connection = (URL("https://api.github.com/repos/wolf8711/Vento/releases?per_page=20").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15000
                     readTimeout = 15000
                     setRequestProperty("Accept", "application/vnd.github+json")
                     setRequestProperty("User-Agent", "Vento-Android-Updater")
                 }
                 try {
-                    if (connection.responseCode == 404) throw IllegalStateException("Пока нет опубликованных релизов Vento.")
-                    if (connection.responseCode !in 200..299) throw IllegalStateException("GitHub вернул HTTP ${connection.responseCode}.")
-                    val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    val assets = json.optJSONArray("assets") ?: throw IllegalStateException("В релизе нет APK-файлов.")
-                    val supported = Build.SUPPORTED_ABIS.toList()
-                    val candidates = (0 until assets.length()).map { assets.getJSONObject(it) }
-                    val chosen = candidates.firstOrNull { asset ->
-                        val name = asset.optString("name").lowercase(Locale.ROOT)
-                        name.endsWith(".apk") && supported.any { abi -> name.contains(abi.lowercase(Locale.ROOT)) }
-                    } ?: candidates.firstOrNull { it.optString("name").lowercase(Locale.ROOT).endsWith("universal.apk") }
-                    if (chosen == null) throw IllegalStateException("Для архитектуры телефона APK не найден.")
+                    if (connection.responseCode !in 200..299) {
+                        if (connection.responseCode == 404) throw IllegalStateException("Релизы Vento пока недоступны.")
+                        throw IllegalStateException("GitHub вернул HTTP ${connection.responseCode}.")
+                    }
+                    val releases = org.json.JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+                    val supported = Build.SUPPORTED_ABIS.map { it.lowercase(Locale.ROOT) }
+                    val validReleases = (0 until releases.length()).map { releases.getJSONObject(it) }
+                        .filter { !it.optBoolean("draft", false) && it.optString("published_at").isNotBlank() }
+                        .mapNotNull { item ->
+                            val tag = item.optString("tag_name")
+                            val versionCode = releaseVersionCode(tag)
+                            val assets = item.optJSONArray("assets") ?: return@mapNotNull null
+                            val apkAssets = (0 until assets.length()).map { assets.getJSONObject(it) }
+                                .filter { it.optString("name").lowercase(Locale.ROOT).endsWith(".apk") }
+                            val chosen = apkAssets.firstOrNull { asset ->
+                                val name = asset.optString("name").lowercase(Locale.ROOT)
+                                supported.any { abi -> name.contains(abi) }
+                            } ?: apkAssets.firstOrNull {
+                                it.optString("name").lowercase(Locale.ROOT).endsWith("universal.apk")
+                            }
+                            if (chosen == null) null else Triple(item, chosen, versionCode)
+                        }
+                    val selectedRelease = validReleases.maxWithOrNull(
+                        compareBy<Triple<JSONObject, JSONObject, Int>> { it.third }
+                            .thenBy { it.first.optString("published_at") }
+                    ) ?: throw IllegalStateException("Не найден опубликованный APK для архитектуры телефона.")
+                    val json = selectedRelease.first
+                    val chosen = selectedRelease.second
+                    val downloadUrl = chosen.optString("browser_download_url")
+                    if (!downloadUrl.startsWith("https://github.com/")) {
+                        throw IllegalStateException("Ссылка на APK в релизе некорректна.")
+                    }
                     VentoRelease(
                         version = json.optString("tag_name", "новая версия"),
                         notes = json.optString("body", "").take(1200),
                         assetName = chosen.optString("name"),
-                        downloadUrl = chosen.optString("browser_download_url")
+                        downloadUrl = downloadUrl
                     )
                 } finally {
                     connection.disconnect()
