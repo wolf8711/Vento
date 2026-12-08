@@ -213,7 +213,8 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     }
                                 }
                             }
-                            if (network == null) {
+                            val physicalNetwork = network
+                            if (physicalNetwork == null) {
                                 Handler(Looper.getMainLooper()).post {
                                     directTesting = false
                                     scanningKeys = emptySet()
@@ -231,13 +232,13 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 executor.execute {
                                     val key = profile.identity
                                     val attempt = runCatching {
-                                        val address = network.getAllByName(profile.server).firstOrNull()
+                                        val address = physicalNetwork.getAllByName(profile.server).firstOrNull()
                                             ?: error("DNS не вернул адрес сервера")
                                         val samples = mutableListOf<Long>()
                                         repeat(2) {
                                             runCatching {
                                                 val started = System.nanoTime()
-                                                network.socketFactory.createSocket().use { socket ->
+                                                physicalNetwork.socketFactory.createSocket().use { socket ->
                                                     socket.connect(InetSocketAddress(address, profile.port), 1500)
                                                 }
                                                 ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
