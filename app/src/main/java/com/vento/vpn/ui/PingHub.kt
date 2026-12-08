@@ -81,14 +81,19 @@ fun PingHub(modifier: Modifier = Modifier) {
     var sortByLatency by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var selectingFastest by remember { mutableStateOf(false) }
-    val fastestProfile = remember(profiles, directResults, checkedAt) {
-        val freshnessLimit = System.currentTimeMillis() - 15L * 60L * 1000L
+    val fastestProfile = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt) {
+        val now = System.currentTimeMillis()
+        val freshnessLimit = now - 15L * 60L * 1000L
         profiles.mapNotNull { profile ->
-            val checked = checkedAt[profile.identity] ?: 0L
-            val result = directResults[profile.identity].orEmpty()
-            val latency = result.substringBefore(" ").toLongOrNull()
-            // Quick selection accepts only three successful samples, not a single lucky TCP response.
-            if (checked >= freshnessLimit && latency != null && result.endsWith("3/3")) profile to latency else null
+            val tcpChecked = checkedAt[profile.identity] ?: 0L
+            val tcpResult = directResults[profile.identity].orEmpty()
+            val latency = tcpResult.substringBefore(" ").toLongOrNull()
+            val httpsChecked = httpsCheckedAt[profile.identity] ?: 0L
+            val httpsResult = httpsHistory[profile.identity].orEmpty()
+            val tcpFreshAndStable = tcpChecked >= freshnessLimit && latency != null && tcpResult.endsWith("3/3")
+            val httpsFreshAndSuccessful = httpsChecked >= freshnessLimit && httpsResult.startsWith("HTTPS OK")
+            // A server is eligible only when both the direct TCP sample and an HTTPS test through that profile are fresh.
+            if (tcpFreshAndStable && httpsFreshAndSuccessful) profile to latency!! else null
         }.minByOrNull { it.second }?.first
     }
     val displayedProfiles = remember(profiles, directResults, sortByLatency) {
@@ -240,8 +245,8 @@ fun PingHub(modifier: Modifier = Modifier) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
-                    fastestProfile?.let { "Минимальная свежая стабильная TCP-задержка: ${it.name} · ${directResults[it.identity]}" }
-                        ?: "Сначала проверьте серверы. Для выбора нужны 3 из 3 успешных TCP-попыток за последние 15 минут. Это всё ещё не подтверждает доступность сайтов через VPN.",
+                    fastestProfile?.let { "Проверенный сервер: ${it.name} · TCP ${directResults[it.identity]} · ${httpsHistory[it.identity]}" }
+                        ?: "Для допуска нужны свежие TCP 3/3 и успешный HTTPS через этот же профиль за последние 15 минут. HTTPS проверяется кнопкой Proxy GET на работающем выбранном туннеле.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -250,14 +255,14 @@ fun PingHub(modifier: Modifier = Modifier) {
                         val candidate = fastestProfile
                         if (candidate != null && !selectingFastest) {
                             selectingFastest = true
-                            status = "Сохраняю сервер с минимальной свежей стабильной TCP-задержкой…"
+                            status = "Сохраняю сервер с подтверждённым TCP и HTTPS…"
                             Thread({
                                 val saved = runCatching { store.select(candidate) }
                                 Handler(Looper.getMainLooper()).post {
                                     selectingFastest = false
                                     saved.onSuccess {
                                         selectedKey = candidate.identity
-                                        status = "Выбран сервер с минимальной свежей стабильной TCP-задержкой: ${candidate.name} (${directResults[candidate.identity]}). HTTPS через этот сервер ещё не проверен; для применения переподключите VPN."
+                                        status = "Выбран сервер с подтверждёнными TCP и HTTPS: ${candidate.name} (${directResults[candidate.identity]}). Для применения переподключите VPN."
                                     }.onFailure {
                                         status = "Не удалось выбрать сервер: ${it.message}"
                                     }
@@ -266,7 +271,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                         }
                     },
                     enabled = fastestProfile != null && !directTesting && !selectingFastest
-                ) { Text(if (selectingFastest) "Сохраняю…" else "Выбрать по TCP-задержке") }
+                ) { Text(if (selectingFastest) "Сохраняю…" else "Выбрать проверенный сервер") }
             }
         }
         Card(
