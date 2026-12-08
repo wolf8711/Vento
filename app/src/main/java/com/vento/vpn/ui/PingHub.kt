@@ -79,6 +79,9 @@ fun PingHub(modifier: Modifier = Modifier) {
         }.toMap()
     }
     var directTesting by remember { mutableStateOf(false) }
+    var scanningKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var scanCompleted by remember { mutableStateOf(0) }
+    var scanTotal by remember { mutableStateOf(0) }
     var sortByLatency by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var selectingFastest by remember { mutableStateOf(false) }
@@ -144,6 +147,14 @@ fun PingHub(modifier: Modifier = Modifier) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Прямое подключение", fontWeight = FontWeight.SemiBold)
                 Text("Быстрый предварительный этап: две короткие TCP-попытки через Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN. Для этого нужен HTTPS-тест через туннель.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                if (directTesting && scanTotal > 0) {
+                    Text("Проверено: $scanCompleted из $scanTotal серверов", color = Color(0xFF9A8CFF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { scanCompleted.toFloat() / scanTotal.toFloat() },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF9A8CFF)
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 status = "Обновляю список серверов…"
@@ -180,6 +191,9 @@ fun PingHub(modifier: Modifier = Modifier) {
                             directTesting = true
                             status = "Прямой TCP-тест через физическую сеть…"
                             val snapshot = profiles.toList()
+                            scanningKeys = snapshot.mapTo(mutableSetOf()) { it.identity }
+                            scanCompleted = 0
+                            scanTotal = snapshot.size
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
                             val executor = Executors.newFixedThreadPool(10)
@@ -215,6 +229,8 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             onFailure = { "Ошибка: ${it.javaClass.simpleName}" }
                                         )
                                         pendingResults[key] = value
+                                        directResults = directResults + (key to value)
+                                        scanningKeys = scanningKeys - key
                                         val checkedTime = System.currentTimeMillis()
                                         pingPrefs.edit()
                                             .putString(key, value)
@@ -222,13 +238,15 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             .apply()
                                         checkedAt = checkedAt + (key to checkedTime)
                                         val done = completed.incrementAndGet()
+                                        scanCompleted = done
+                                        status = "Прямая проверка: $done из ${snapshot.size} · ${profile.name}"
                                         if (done % 12 == 0 || done == snapshot.size) {
                                             directResults = directResults + pendingResults.toMap()
-                                            status = "Прямая проверка: $done из ${snapshot.size}"
                                         }
                                         if (done == snapshot.size) {
                                             directTesting = false
-                                            status = "Быстрый TCP-этап завершён. Доступный порт ещё не означает рабочий VPN — запустите HTTPS-проверку кандидатов."
+                                            scanningKeys = emptySet()
+                                            status = "Быстрый TCP-этап завершён: $done из ${snapshot.size}. Доступный порт ещё не означает рабочий VPN — запустите HTTPS-проверку кандидатов."
                                             executor.shutdown()
                                         }
                                     }
@@ -411,10 +429,16 @@ fun PingHub(modifier: Modifier = Modifier) {
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
+                                if (key in scanningKeys) {
+                                    Text("Идёт проверка TCP…", color = Color(0xFF9A8CFF), style = MaterialTheme.typography.labelSmall)
+                                }
                                 Text("${profile.server}:${profile.port}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (key in scanningKeys) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF9A8CFF))
+                                }
                                 val measuredAt = checkedAt[key] ?: 0L
                                 val isFresh = measuredAt > 0L && System.currentTimeMillis() - measuredAt <= 15L * 60L * 1000L
                                 Text(
