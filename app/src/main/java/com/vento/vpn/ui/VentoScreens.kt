@@ -63,6 +63,10 @@ import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.profile.VmessProfile
 import com.vento.vpn.core.profile.TrojanProfile
+import com.vento.vpn.core.profile.ShadowsocksProfile
+import com.vento.vpn.core.profile.HysteriaProfile
+import com.vento.vpn.core.profile.Hysteria2Profile
+import com.vento.vpn.core.profile.TuicProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VlessSubscriptionParser
