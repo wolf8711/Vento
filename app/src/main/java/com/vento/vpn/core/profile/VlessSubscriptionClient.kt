@@ -62,8 +62,10 @@ class VlessSubscriptionClient {
                         downloadBytes = info["download"],
                         totalBytes = info["total"],
                         expiresAtEpochSeconds = info["expire"],
-                        title = firstHeader(connection, "profile-title", "subscription-name", "x-subscription-name"),
-                        description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description"),
+                        title = firstHeader(connection, "profile-title", "subscription-name", "x-subscription-name")
+                            ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).first,
+                        description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description")
+                            ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).second,
                         supportUrl = firstHeader(connection, "support-url", "profile-web-page-url", "web-page-url")
                     )
                 }
@@ -75,8 +77,53 @@ class VlessSubscriptionClient {
     private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
         names.asSequence()
             .mapNotNull { name -> connection.getHeaderField(name) }
-            .map { it.trim() }
-            .firstOrNull { it.isNotBlank() && it.length <= 500 }
+            .mapNotNull(::cleanMetadataValue)
+            .firstOrNull()
+
+    private fun cleanMetadataValue(raw: String): String? {
+        val value = raw.trim().removePrefix("\\uFEFF").trim()
+        if (value.isBlank() || value.length > 500) return null
+        if (value.startsWith("base64:", true)) {
+            val encoded = value.substringAfter(':').trim()
+            val decoded = runCatching {
+                String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8).trim()
+            }.getOrNull()
+            return decoded?.takeIf { it.isNotBlank() && it.length <= 120 && it.none(Char::isISOControl) }
+        }
+        if (value.startsWith("http://") || value.startsWith("https://")) return null
+        if (value.startsWith("vless://") || value.startsWith("vmess://") || value.startsWith("trojan://")) return null
+        return value.takeIf { it.length <= 160 && it.none(Char::isISOControl) }
+    }
+
+    private fun extractPayloadMetadata(payload: String): Pair<String?, String?> {
+        val candidates = ArrayList<String>()
+        candidates += payload
+        if (payload.length <= 2 * 1024 * 1024) {
+            val compact = payload.trim()
+            if (compact.isNotEmpty() && compact.length % 4 == 0) {
+                runCatching {
+                    candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8)
+                }
+            }
+        }
+        var title: String? = null
+        var description: String? = null
+        val titleKeys = setOf("profile-title", "profile-name", "subscription-name", "name", "title", "remarks")
+        val descriptionKeys = setOf("profile-description", "subscription-description", "description", "announce", "announcement")
+        for (candidate in candidates) {
+            for (line in candidate.lineSequence().take(200)) {
+                val trimmed = line.trim().removePrefix("\\uFEFF")
+                val comment = trimmed.removePrefix("#").removePrefix(";").removePrefix("//").trim()
+                val separator = comment.indexOfAny(charArrayOf('=', ':'))
+                if (separator <= 0) continue
+                val key = comment.substring(0, separator).trim().lowercase()
+                val value = cleanMetadataValue(comment.substring(separator + 1)) ?: continue
+                if (title == null && key in titleKeys) title = value
+                if (description == null && key in descriptionKeys) description = value
+            }
+        }
+        return title to description
+    }
 
     private fun parseUserInfo(header: String?): Map<String, Long> {
         if (header.isNullOrBlank()) return emptyMap()
