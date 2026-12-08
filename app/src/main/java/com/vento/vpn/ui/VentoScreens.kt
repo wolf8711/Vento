@@ -136,7 +136,9 @@ fun HomeDashboard(
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pingCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var pingHistoryLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(profiles) {
+        pingHistoryLoaded = false
         val history = withContext(Dispatchers.IO) {
             profiles.mapNotNull { profile ->
                 val result = pingPrefs.getString(profile.identity, null)
@@ -146,6 +148,7 @@ fun HomeDashboard(
         }
         pingResults = history.mapValues { it.value.first }
         pingCheckedAt = history.mapValues { it.value.second }
+        pingHistoryLoaded = true
     }
     LaunchedEffect(refreshProfilesRequest) {
         if (refreshProfilesRequest > 0) {
@@ -186,7 +189,8 @@ fun HomeDashboard(
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
-    LaunchedEffect(profiles, manualPingRequest) {
+    LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded) {
+        if (!pingHistoryLoaded) return@LaunchedEffect
         val forceAll = manualPingRequest > 0
         val now = System.currentTimeMillis()
         val requested = pingTargetIdentities
