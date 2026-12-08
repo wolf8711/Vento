@@ -51,6 +51,8 @@ fun PingHub(modifier: Modifier = Modifier) {
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var directResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var checkedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var httpsHistory by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var httpsCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) {
             val loadedProfiles = store.profiles()
@@ -67,10 +69,10 @@ fun PingHub(modifier: Modifier = Modifier) {
         selectedKey = initial.first.second
         directResults = initial.first.third
         checkedAt = initial.second
-        httpsHistory = loadedProfiles.mapNotNull { profile ->
+        httpsHistory = initial.first.first.mapNotNull { profile ->
             pingPrefs.getString("${profile.identity}:https_result", null)?.let { profile.identity to it }
         }.toMap()
-        httpsCheckedAt = loadedProfiles.mapNotNull { profile ->
+        httpsCheckedAt = initial.first.first.mapNotNull { profile ->
             val checked = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
             if (checked > 0L) profile.identity to checked else null
         }.toMap()
@@ -106,8 +108,6 @@ fun PingHub(modifier: Modifier = Modifier) {
     }
     var tunnelTesting by remember { mutableStateOf(false) }
     var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }
-    var httpsHistory by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var httpsCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var status by remember { mutableStateOf("Прямой тест использует физическую сеть; HTTPS-тест идёт через локальный SOCKS-прокси активного туннеля.") }
 
     Column(
