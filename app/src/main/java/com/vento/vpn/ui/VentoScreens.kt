@@ -646,6 +646,15 @@ fun ProfilesHub(modifier: Modifier) {
     fun subscriptionProfileIds(url: String): Set<String> =
         subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
+    var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // Read ping history off the UI thread; a large subscription can contain hundreds of entries.
+    LaunchedEffect(profiles) {
+        pingResults = withContext(Dispatchers.IO) {
+            profiles.mapNotNull { profile ->
+                pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
+            }.toMap()
+        }
+    }
     // Cache subscription-to-profile grouping; avoid rescanning hundreds of profiles on every recomposition.
     val subscriptionProfiles = remember(profiles, subscriptions) {
         subscriptions.associateWith { url ->
@@ -681,7 +690,7 @@ fun ProfilesHub(modifier: Modifier) {
                 else Icon(Icons.Default.AddLink, null, tint = Accent)
             }
         }
-        val pingedServerCount = profiles.count { pingPrefs.contains(it.identity) }
+        val pingedServerCount = pingResults.size
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatTile("Серверов подписок", subscriptionServerCount.toString(), Modifier.weight(1f))
             StatTile("Профилей", profiles.size.toString(), Modifier.weight(1f))
@@ -868,7 +877,7 @@ fun ProfilesHub(modifier: Modifier) {
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             items(linkedProfiles, key = { it.identity }) { profile ->
-                                            val ping = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).getString(profile.identity, null)
+                                            val ping = pingResults[profile.identity]
                                             Card(
                                                 onClick = {
                                                     message = "Сохраняю выбранный сервер…"
