@@ -1020,7 +1020,7 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit) {
+fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit) {
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
@@ -1048,6 +1048,17 @@ fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics
                     Column(Modifier.weight(1f)) {
                         Text("Маршрутизация приложений", fontWeight = FontWeight.SemiBold)
                         Text("Белый и чёрный списки", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                }
+            }
+            Card(onClick = onOpenUpdates, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.SystemUpdate, null, tint = Accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Обновление приложения", fontWeight = FontWeight.SemiBold)
+                        Text("Проверить и установить новую версию Vento", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                     Icon(Icons.Default.ChevronRight, null, tint = Muted)
                 }
