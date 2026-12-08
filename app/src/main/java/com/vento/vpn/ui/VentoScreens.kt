@@ -609,15 +609,22 @@ fun ProfilesHub(modifier: Modifier) {
                         message = "Загружаю источник и добавляю найденные профили…"
                         Thread({
                             val result = runCatching {
-                                val payload = if (source.startsWith("https://", true)) VlessSubscriptionClient().download(source) else source
+                                val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source) else null
+                                val payload = fetched?.payload ?: source
                                 val entries = VpnSubscriptionParser.parseEntries(payload)
                                 val count = store.saveAll(entries)
                                 val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
                                 if (source.startsWith("https://", true)) {
                                     val ids = entries.map { it.second.identity }.toSet()
-                                    check(subscriptionPrefs.edit().putStringSet("profiles_${source.hashCode()}", ids).putStringSet("urls", next.toSet()).commit()) {
-                                        "Не удалось сохранить подписку"
-                                    }
+                                    val editor = subscriptionPrefs.edit()
+                                        .putStringSet("profiles_${source.hashCode()}", ids)
+                                        .putStringSet("urls", next.toSet())
+                                        .putLong("updated_${source.hashCode()}", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
+                                    fetched?.uploadBytes?.let { editor.putLong("upload_${source.hashCode()}", it) } ?: editor.remove("upload_${source.hashCode()}")
+                                    fetched?.downloadBytes?.let { editor.putLong("download_${source.hashCode()}", it) } ?: editor.remove("download_${source.hashCode()}")
+                                    fetched?.totalBytes?.let { editor.putLong("total_${source.hashCode()}", it) } ?: editor.remove("total_${source.hashCode()}")
+                                    fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_${source.hashCode()}", it) } ?: editor.remove("expire_${source.hashCode()}")
+                                    check(editor.commit()) { "Не удалось сохранить подписку" }
                                 }
                                 ImportResult(next, count, store.profiles(), store.selected()?.identity)
                             }
@@ -675,11 +682,17 @@ fun ProfilesHub(modifier: Modifier) {
                                             message = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
-                                                    val entries = VpnSubscriptionParser.parseEntries(VlessSubscriptionClient().download(url))
+                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+                                                    val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
                                                     store.saveAll(entries)
-                                                    check(subscriptionPrefs.edit().putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet()).commit()) {
-                                                        "Не удалось сохранить список серверов подписки"
-                                                    }
+                                                    val editor = subscriptionPrefs.edit()
+                                                        .putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet())
+                                                        .putLong("updated_${url.hashCode()}", fetched.fetchedAtEpochMillis)
+                                                    fetched.uploadBytes?.let { editor.putLong("upload_${url.hashCode()}", it) } ?: editor.remove("upload_${url.hashCode()}")
+                                                    fetched.downloadBytes?.let { editor.putLong("download_${url.hashCode()}", it) } ?: editor.remove("download_${url.hashCode()}")
+                                                    fetched.totalBytes?.let { editor.putLong("total_${url.hashCode()}", it) } ?: editor.remove("total_${url.hashCode()}")
+                                                    fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_${url.hashCode()}", it) } ?: editor.remove("expire_${url.hashCode()}")
+                                                    check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
                                                     ImportResult(subscriptions, entries.size, store.profiles(), store.selected()?.identity)
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
