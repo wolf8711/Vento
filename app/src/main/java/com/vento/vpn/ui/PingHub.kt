@@ -158,6 +158,16 @@ fun PingHub(modifier: Modifier = Modifier) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Прямое подключение", fontWeight = FontWeight.SemiBold)
                 Text("Быстрый предварительный этап: одну короткую TCP-попытку через Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN. Для этого нужен HTTPS-тест через туннель.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                if (directTesting) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Text("Проверка серверов · активно: ${activeScanKeys.size}", color = Color(0xFF9A8CFF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        PingLiveBars()
+                    }
+                }
                 if (directTesting && scanTotal > 0) {
                     Text("Проверено: $scanCompleted из $scanTotal серверов", color = Color(0xFF9A8CFF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     androidx.compose.material3.LinearProgressIndicator(
@@ -231,10 +241,10 @@ fun PingHub(modifier: Modifier = Modifier) {
                             }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
-                            val dnsExecutor = Executors.newFixedThreadPool(32) { task ->
+                            val dnsExecutor = Executors.newFixedThreadPool(48) { task ->
                                 Thread(task, "Vento-ping-dns").apply { isDaemon = true }
                             }
-                            val executor = Executors.newFixedThreadPool(32) { task ->
+                            val executor = Executors.newFixedThreadPool(48) { task ->
                                 Thread(task, "Vento-ping-tcp").apply { isDaemon = true }
                             }
                             snapshot.forEach { profile ->
@@ -246,14 +256,14 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             physicalNetwork.getAllByName(profile.server).firstOrNull()
                                         }
                                         val address = try {
-                                            dnsFuture.get(1200, TimeUnit.MILLISECONDS)
+                                            dnsFuture.get(500, TimeUnit.MILLISECONDS)
                                         } catch (timeout: Exception) {
                                             dnsFuture.cancel(true)
                                             throw IllegalStateException("DNS timeout", timeout)
                                         } ?: error("DNS не вернул адрес")
                                         val started = System.nanoTime()
                                         physicalNetwork.socketFactory.createSocket().use { socket ->
-                                            socket.connect(InetSocketAddress(address, profile.port), 900)
+                                            socket.connect(InetSocketAddress(address, profile.port), 700)
                                         }
                                         val latency = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
                                         "${latency} мс · TCP"
