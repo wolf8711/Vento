@@ -76,8 +76,10 @@ fun PingHub(modifier: Modifier = Modifier) {
         val freshnessLimit = System.currentTimeMillis() - 15L * 60L * 1000L
         profiles.mapNotNull { profile ->
             val checked = checkedAt[profile.identity] ?: 0L
-            val latency = directResults[profile.identity]?.substringBefore(" ")?.toLongOrNull()
-            if (checked >= freshnessLimit && latency != null) profile to latency else null
+            val result = directResults[profile.identity].orEmpty()
+            val latency = result.substringBefore(" ").toLongOrNull()
+            // Quick selection accepts only three successful samples, not a single lucky TCP response.
+            if (checked >= freshnessLimit && latency != null && result.endsWith("3/3")) profile to latency else null
         }.minByOrNull { it.second }?.first
     }
     val displayedProfiles = remember(profiles, directResults, sortByLatency) {
@@ -169,11 +171,25 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     val attempt = runCatching {
                                         val address = network.getAllByName(profile.server).firstOrNull()
                                             ?: error("DNS не вернул адрес сервера")
-                                        val started = System.nanoTime()
-                                        network.socketFactory.createSocket().use { socket ->
-                                            socket.connect(InetSocketAddress(address, profile.port), 2500)
+                                        // Three independent TCP handshakes give a small stability sample.
+                                        // Sockets are sequential per profile; the global worker pool stays bounded at six.
+                                        val samples = mutableListOf<Long>()
+                                        repeat(3) {
+                                            runCatching {
+                                                val started = System.nanoTime()
+                                                network.socketFactory.createSocket().use { socket ->
+                                                    socket.connect(InetSocketAddress(address, profile.port), 2500)
+                                                }
+                                                ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
+                                            }.onSuccess { samples += it }
                                         }
-                                        "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
+                                        if (samples.size < 2) {
+                                            "Ошибка: ${samples.size}/3 успешных TCP-попыток"
+                                        } else {
+                                            val sorted = samples.sorted()
+                                            val median = sorted[sorted.size / 2]
+                                            "${median} мс · ${samples.size}/3"
+                                        }
                                     }
                                     Handler(Looper.getMainLooper()).post {
                                         val value = attempt.fold(
@@ -215,8 +231,8 @@ fun PingHub(modifier: Modifier = Modifier) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
-                    fastestProfile?.let { "Минимальная свежая TCP-задержка: ${it.name} · ${directResults[it.identity]}" }
-                        ?: "Сначала проверьте серверы. Для выбора учитываются только успешные замеры не старше 15 минут. TCP не подтверждает доступность сайтов через VPN.",
+                    fastestProfile?.let { "Минимальная свежая стабильная TCP-задержка: ${it.name} · ${directResults[it.identity]}" }
+                        ?: "Сначала проверьте серверы. Для выбора нужны 3 из 3 успешных TCP-попыток за последние 15 минут. Это всё ещё не подтверждает доступность сайтов через VPN.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -225,14 +241,14 @@ fun PingHub(modifier: Modifier = Modifier) {
                         val candidate = fastestProfile
                         if (candidate != null && !selectingFastest) {
                             selectingFastest = true
-                            status = "Сохраняю сервер с минимальной свежей TCP-задержкой…"
+                            status = "Сохраняю сервер с минимальной свежей стабильной TCP-задержкой…"
                             Thread({
                                 val saved = runCatching { store.select(candidate) }
                                 Handler(Looper.getMainLooper()).post {
                                     selectingFastest = false
                                     saved.onSuccess {
                                         selectedKey = candidate.identity
-                                        status = "Выбран сервер с минимальной свежей TCP-задержкой: ${candidate.name} (${directResults[candidate.identity]}). HTTPS через этот сервер ещё не проверен; для применения переподключите VPN."
+                                        status = "Выбран сервер с минимальной свежей стабильной TCP-задержкой: ${candidate.name} (${directResults[candidate.identity]}). HTTPS через этот сервер ещё не проверен; для применения переподключите VPN."
                                     }.onFailure {
                                         status = "Не удалось выбрать сервер: ${it.message}"
                                     }
@@ -327,7 +343,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 Text("${profile.server}:${profile.port}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
-                            Text(directResults[key] ?: "Нет замера", color = if (directResults[key]?.endsWith("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                            Text(directResults[key] ?: "Нет замера", color = if (directResults[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
