@@ -32,9 +32,9 @@ object SequentialHttpsProbe {
                 if (Build.VERSION.SDK_INT >= 26 && action == VentoVpnService.ACTION_START) app.startForegroundService(intent)
                 else app.startService(intent)
             }
-            fun await(states: Set<String>, timeoutMs: Long): String? {
+            fun await(states: Set<String>, timeoutMs: Long, ignoreCancel: Boolean = false): String? {
                 val until = System.currentTimeMillis() + timeoutMs
-                while (System.currentTimeMillis() < until && !cancel.get()) {
+                while (System.currentTimeMillis() < until && (ignoreCancel || !cancel.get())) {
                     val current = state()
                     if (current in states) return current
                     Thread.sleep(250L)
@@ -68,7 +68,7 @@ object SequentialHttpsProbe {
                     outcomes += Outcome(profile.identity, label, checkedAt)
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
-                    val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 20_000L)
+                    val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 20_000L, ignoreCancel = true)
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
                     }
