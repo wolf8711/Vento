@@ -556,7 +556,11 @@ fun HomeDashboard(
                                                 Text(profile.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
                                                 Text("${profile.server}:${profile.port} · ${profile.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                             }
-                                            Text(pingResults[profile.identity] ?: "—", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                            val ping = pingResults[profile.identity]
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text("●", color = pingIndicatorColor(ping), style = MaterialTheme.typography.labelSmall)
+                                                Text(pingDisplayLabel(ping), color = if (ping == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                                            }
                                             if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
                                         }
                                     }
@@ -1163,7 +1167,10 @@ fun ProfilesHub(modifier: Modifier) {
                                                     }
                                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                         Icon(if (selectedKey == profile.identity) Icons.Default.CheckCircle else Icons.Default.Dns, null, tint = if (selectedKey == profile.identity) Color(0xFF62E0CF) else Accent)
-                                                        Text(ping ?: "— мс", color = if (ping?.contains("мс") == true) Color(0xFF62E0CF) else Muted, style = MaterialTheme.typography.labelSmall)
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            Text("●", color = pingIndicatorColor(ping), style = MaterialTheme.typography.labelSmall)
+                                                            Text(pingDisplayLabel(ping), color = if (ping == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1683,4 +1690,26 @@ private fun formatTrafficBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
+}
+
+
+private fun pingLatencyMs(value: String?): Long? =
+    value?.substringBefore(" ")?.toLongOrNull()
+
+private fun pingIndicatorColor(value: String?): Color {
+    if (value.isNullOrBlank()) return Color(0xFF718096)
+    if (value.startsWith("Ошибка", ignoreCase = true)) return Color(0xFFEF5350)
+    val latency = pingLatencyMs(value) ?: return Color(0xFF718096)
+    return when {
+        latency <= 100L -> Color(0xFF35D07F)
+        latency <= 200L -> Color(0xFFFFC247)
+        latency <= 500L -> Color(0xFFFF963B)
+        else -> Color(0xFFEF5350)
+    }
+}
+
+private fun pingDisplayLabel(value: String?): String {
+    if (value.isNullOrBlank()) return "—"
+    val latency = pingLatencyMs(value)
+    return if (latency != null) value else "Ошибка"
 }
