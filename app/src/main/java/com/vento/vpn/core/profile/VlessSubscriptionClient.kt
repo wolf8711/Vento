@@ -9,6 +9,9 @@ data class SubscriptionFetchResult(
     val downloadBytes: Long?,
     val totalBytes: Long?,
     val expiresAtEpochSeconds: Long?,
+    val title: String?,
+    val description: String?,
+    val supportUrl: String?,
     val fetchedAtEpochMillis: Long = System.currentTimeMillis()
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
@@ -58,13 +61,22 @@ class VlessSubscriptionClient {
                         uploadBytes = info["upload"],
                         downloadBytes = info["download"],
                         totalBytes = info["total"],
-                        expiresAtEpochSeconds = info["expire"]
+                        expiresAtEpochSeconds = info["expire"],
+                        title = firstHeader(connection, "profile-title", "subscription-name", "x-subscription-name"),
+                        description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description"),
+                        supportUrl = firstHeader(connection, "support-url", "profile-web-page-url", "web-page-url")
                     )
                 }
             } finally { connection.disconnect() }
         }
         error("Слишком много переадресаций подписки")
     }
+
+    private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
+        names.asSequence()
+            .mapNotNull { name -> connection.getHeaderField(name) }
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() && it.length <= 500 }
 
     private fun parseUserInfo(header: String?): Map<String, Long> {
         if (header.isNullOrBlank()) return emptyMap()
