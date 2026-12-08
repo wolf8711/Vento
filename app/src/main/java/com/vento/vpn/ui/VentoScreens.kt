@@ -1036,6 +1036,10 @@ private fun VpnProfile.transportLabel(): String = when (this) {
     is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"
     is VmessProfile -> "${network.uppercase()} · ${if (tls) "TLS" else "без TLS"}"
     is TrojanProfile -> "${network.uppercase()} · ${if (tlsEnabled) "TLS" else "без TLS"}"
+    is ShadowsocksProfile -> method.uppercase()
+    is HysteriaProfile -> "UDP · QUIC"
+    is Hysteria2Profile -> "UDP · QUIC"
+    is TuicProfile -> "UDP · QUIC"
 }
 
 private fun VpnProfile.serverDetails(): String = when (this) {
@@ -1059,6 +1063,22 @@ private fun VpnProfile.serverDetails(): String = when (this) {
         host?.takeIf(String::isNotBlank)?.let { add("Host: $it") }
         path?.takeIf(String::isNotBlank)?.let { add("Путь: $it") }
         serviceName?.takeIf(String::isNotBlank)?.let { add("gRPC: $it") }
+    }.joinToString(" · ")
+    is ShadowsocksProfile -> "Метод: $method · пароль сохранён"
+    is HysteriaProfile -> buildList {
+        add("Hysteria · auth сохранён")
+        serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
+        obfs?.takeIf(String::isNotBlank)?.let { add("Obfs: $it") }
+    }.joinToString(" · ")
+    is Hysteria2Profile -> buildList {
+        add("Hysteria2 · пароль сохранён")
+        serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
+        obfs?.takeIf(String::isNotBlank)?.let { add("Obfs: $it") }
+    }.joinToString(" · ")
+    is TuicProfile -> buildList {
+        add("TUIC · UUID и пароль сохранены")
+        add("Congestion: $congestionControl")
+        serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
     }.joinToString(" · ")
 }
 
