@@ -56,7 +56,7 @@ object SequentialHttpsProbe {
                     val checkedAt = System.currentTimeMillis()
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         val result = VlessConnectivityCheck.run()
-                        if (result.passed) "HTTPS OK · HTTP ${result.httpStatus} · ${result.responseBytes} байт"
+                        if (result.dnsPassed && result.tcpPassed && result.tlsPassed && result.httpStatus in 200..399 && result.responseBytes > 0) "HTTPS OK · HTTP ${result.httpStatus} · ${result.responseBytes} байт"
                         else "HTTPS FAIL · ${result.failedStage ?: "проверка"}: ${result.error ?: "нет ответа"}"
                     } else {
                         "HTTPS FAIL · VPN не подключился${if (started == null) " за 65 с" else ""}"
