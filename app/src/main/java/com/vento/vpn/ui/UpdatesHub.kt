@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -30,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import org.json.JSONObject
@@ -37,6 +42,20 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+
+private val UpdateMuted = Color(0xFF9EABC2)
+private val UpdateAccent = Color(0xFF9A8CFF)
+
+@Composable
+private fun UpdatePanelCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942))
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
 
 private data class VentoRelease(
     val version: String,
@@ -170,11 +189,11 @@ fun UpdatesHub(modifier: Modifier) {
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Обновление приложения", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("Установка новых версий Vento прямо на телефон", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Text("Установка новых версий Vento прямо на телефон", color = UpdateMuted, style = MaterialTheme.typography.bodyMedium)
         }
-        PanelCard {
+        UpdatePanelCard {
             Text("Текущая версия", fontWeight = FontWeight.SemiBold)
-            Text(currentVersion, color = Accent, style = MaterialTheme.typography.titleLarge)
+            Text(currentVersion, color = UpdateAccent, style = MaterialTheme.typography.titleLarge)
             Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { checkUpdates() }, enabled = !busy) {
