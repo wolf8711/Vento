@@ -359,7 +359,7 @@ fun HomeDashboard(
                             }
                             AnimatedVisibility(visible = expanded) {
                                 LazyColumn(
-                                    modifier = Modifier.fillMaxWidth().heightIn(max = 145.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     items(sortedSourceProfiles, key = { it.identity }) { profile ->
@@ -400,107 +400,7 @@ fun HomeDashboard(
             }
         }
 
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("СЕРВЕРЫ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Text("${standaloneHomeProfiles.size} отдельно · ${homeLinkedProfileIds.size} в подписках", color = Muted, style = MaterialTheme.typography.labelSmall)
-            }
-            TextButton(onClick = { showServers = !showServers }) {
-                Text(if (showServers) "Скрыть все" else "Показать все")
-                Icon(if (showServers) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-            }
-            IconButton(onClick = { refreshProfilesRequest++ }) {
-                Icon(Icons.Default.Refresh, contentDescription = "Обновить список серверов", tint = Accent)
-            }
-            IconButton(
-                enabled = pingingKey == null,
-                onClick = { manualPingRequest++ }
-            ) {
-                Icon(Icons.Default.Speed, contentDescription = "Проверить пинг вручную", tint = Accent)
-            }
-        }
 
-        Text(pingStatus, color = Muted, style = MaterialTheme.typography.labelSmall)
-
-        if (showServers) {
-            if (profiles.isEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenProfiles),
-                    colors = CardDefaults.cardColors(containerColor = Panel),
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AddCircleOutline, null, tint = Accent)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("Добавьте подписку", fontWeight = FontWeight.SemiBold)
-                            Text("Импортируйте ссылку во вкладке профилей", color = Muted, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            } else if (standaloneHomeProfiles.isEmpty()) {
-                Text("Все серверы отображаются внутри своих подписок выше.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.weight(1f))
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp)
-                ) {
-                    items(standaloneHomeProfiles, key = { it.identity }) { profile ->
-                        val active = profile.identity == selectedKey
-                        Card(
-                            onClick = {
-                                if (pingingKey == null) {
-                                    pingStatus = "Переключаю выбранный сервер…"
-                                    Thread({
-                                        val saved = runCatching { store.select(profile) }
-                                        Handler(Looper.getMainLooper()).post {
-                                            saved.onSuccess {
-                                                selectedKey = profile.identity
-                                                pingStatus = "Выбран сервер: ${profile.name}"
-                                                onSelectServer(profile)
-                                            }.onFailure {
-                                                pingStatus = "Не удалось сохранить сервер: ${it.message}"
-                                            }
-                                        }
-                                    }, "Vento-home-select").start()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = if (active) Color(0xFF24245B) else Color(0xFF171F3D)),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Public, null, tint = if (active) Accent else Muted, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
-                                    Text("${profile.protocol.uppercase()} · ${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                }
-                                Text(
-                                    pingResults[profile.identity] ?: "…",
-                                    color = if (pingResults[profile.identity]?.endsWith("мс") == true) Color(0xFF62E0CF) else Muted,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                                if (active) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(17.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            Spacer(Modifier.weight(1f))
-        }
 
     }
 }
