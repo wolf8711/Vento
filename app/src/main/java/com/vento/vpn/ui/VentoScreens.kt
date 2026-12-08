@@ -662,6 +662,9 @@ fun ProfilesHub(modifier: Modifier) {
                                     fetched?.downloadBytes?.let { editor.putLong("download_${source.hashCode()}", it) } ?: editor.remove("download_${source.hashCode()}")
                                     fetched?.totalBytes?.let { editor.putLong("total_${source.hashCode()}", it) } ?: editor.remove("total_${source.hashCode()}")
                                     fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_${source.hashCode()}", it) } ?: editor.remove("expire_${source.hashCode()}")
+                                    fetched?.title?.let { editor.putString("title_${source.hashCode()}", it) } ?: editor.remove("title_${source.hashCode()}")
+                                    fetched?.description?.let { editor.putString("description_${source.hashCode()}", it) } ?: editor.remove("description_${source.hashCode()}")
+                                    fetched?.supportUrl?.let { editor.putString("support_${source.hashCode()}", it) } ?: editor.remove("support_${source.hashCode()}")
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
                                 }
                                 ImportResult(next, count, store.profiles(), store.selected()?.identity)
@@ -761,6 +764,9 @@ fun ProfilesHub(modifier: Modifier) {
                                                     fetched.downloadBytes?.let { editor.putLong("download_${url.hashCode()}", it) } ?: editor.remove("download_${url.hashCode()}")
                                                     fetched.totalBytes?.let { editor.putLong("total_${url.hashCode()}", it) } ?: editor.remove("total_${url.hashCode()}")
                                                     fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_${url.hashCode()}", it) } ?: editor.remove("expire_${url.hashCode()}")
+                                                    fetched.title?.let { editor.putString("title_${url.hashCode()}", it) } ?: editor.remove("title_${url.hashCode()}")
+                                                    fetched.description?.let { editor.putString("description_${url.hashCode()}", it) } ?: editor.remove("description_${url.hashCode()}")
+                                                    fetched.supportUrl?.let { editor.putString("support_${url.hashCode()}", it) } ?: editor.remove("support_${url.hashCode()}")
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
                                                     ImportResult(subscriptions, entries.size, store.profiles(), store.selected()?.identity)
                                                 }
