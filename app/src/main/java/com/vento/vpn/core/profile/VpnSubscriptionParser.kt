@@ -9,11 +9,11 @@ object VpnSubscriptionParser {
         // sing-box exports are JSON documents, not newline-delimited share links.
         if (raw.startsWith("{")) {
             val imported = SingBoxConfigImporter.parse(raw)
-            return imported.entries.takeIf { it.isNotEmpty() }?.let { return it }
-                ?: throw VpnShareLinkParseException(
-                    if (imported.skippedTypes.isEmpty()) "В sing-box JSON не найдены поддерживаемые outbound-профили"
-                    else "Не удалось импортировать outbound-типы: ${imported.skippedTypes.joinToString()}"
-                )
+            if (imported.entries.isNotEmpty()) return imported.entries
+            throw VpnShareLinkParseException(
+                if (imported.skippedTypes.isEmpty()) "В sing-box JSON не найдены поддерживаемые outbound-профили"
+                else "Не удалось импортировать outbound-типы: ${imported.skippedTypes.joinToString()}"
+            )
         }
 
         val candidates = listOfNotNull(raw, decodeBase64(raw)).distinct()
