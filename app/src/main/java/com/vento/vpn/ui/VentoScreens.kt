@@ -1244,11 +1244,27 @@ fun RoutingHub(modifier: Modifier) {
     val apps = remember(context) { loadLaunchableApps(context) }
     var settings by remember { mutableStateOf(store.load()) }
     var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
+    var appSearch by remember { mutableStateOf("") }
+    val filteredApps = remember(apps, appSearch) {
+        val query = appSearch.trim()
+        if (query.isEmpty()) apps else apps.filter {
+            it.label.contains(query, ignoreCase = true) ||
+                it.packageName.contains(query, ignoreCase = true)
+        }
+    }
 
     fun save(next: AppRoutingSettings) {
         settings = next
         store.save(next)
         message = "Сохранено. Переподключите VPN, чтобы применить новые правила."
+    }
+
+    fun updateVisibleApps(select: Boolean) {
+        val nextPackages = settings.packages.toMutableSet()
+        filteredApps.forEach { app ->
+            if (select) nextPackages.add(app.packageName) else nextPackages.remove(app.packageName)
+        }
+        save(settings.copy(packages = nextPackages))
     }
 
     ScreenColumn(modifier) {
@@ -1286,6 +1302,34 @@ fun RoutingHub(modifier: Modifier) {
         }
         PanelCard {
             Text("Приложения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                value = appSearch,
+                onValueChange = { appSearch = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Поиск приложения или package name") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (appSearch.isNotEmpty()) {
+                        IconButton(onClick = { appSearch = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Очистить поиск")
+                        }
+                    }
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${filteredApps.size} из ${apps.size}", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = { updateVisibleApps(true) }, enabled = filteredApps.isNotEmpty()) {
+                    Text("Выбрать всё")
+                }
+                TextButton(onClick = { updateVisibleApps(false) }, enabled = filteredApps.any { it.packageName in settings.packages }) {
+                    Text("Снять выбор")
+                }
+            }
             if (apps.isEmpty()) {
                 Text("Android не вернул список приложений с ярлыками запуска.", color = Muted)
             } else {
@@ -1293,7 +1337,7 @@ fun RoutingHub(modifier: Modifier) {
                     modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(apps, key = { it.packageName }) { app ->
+                    items(filteredApps, key = { it.packageName }) { app ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1314,6 +1358,9 @@ fun RoutingHub(modifier: Modifier) {
                         }
                         Divider(color = Color(0xFF26334A))
                     }
+                }
+                if (filteredApps.isEmpty() && apps.isNotEmpty()) {
+                    Text("По запросу ничего не найдено.", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
