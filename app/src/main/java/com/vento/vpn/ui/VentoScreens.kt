@@ -24,6 +24,11 @@ import android.content.Context
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -179,6 +185,23 @@ fun HomeDashboard(
     val isConnected = vpnState == "connected"
     val isConnecting = vpnState == "connecting"
     val vpnRunning = isConnected || isConnecting
+    val vpnPulseTransition = rememberInfiniteTransition(label = "vento-vpn-live")
+    val vpnPulse by vpnPulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = if (vpnRunning) 1f else 0.35f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = tween(900), repeatMode = RepeatMode.Reverse
+        ),
+        label = "vento-vpn-pulse"
+    )
+    val vpnPulseScale by vpnPulseTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = if (vpnRunning) 1.08f else 0.94f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = tween(900), repeatMode = RepeatMode.Reverse
+        ),
+        label = "vento-vpn-pulse-scale"
+    )
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
     val homeSubscriptionProfiles = remember(profiles, subscriptionUrls) {
         subscriptionUrls.associateWith { url ->
@@ -320,6 +343,20 @@ fun HomeDashboard(
                     modifier = Modifier.size(96.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
+                        if (vpnRunning) {
+                            Box(
+                                modifier = Modifier.size(78.dp).graphicsLayer(
+                                    alpha = vpnPulse,
+                                    scaleX = vpnPulseScale,
+                                    scaleY = vpnPulseScale
+                                ).then(
+                                    Modifier.background(
+                                        color = (if (isConnected) Color(0xFF62E0CF) else Accent).copy(alpha = 0.20f),
+                                        shape = RoundedCornerShape(50)
+                                    )
+                                )
+                            )
+                        }
                         Icon(
                             if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow,
                             contentDescription = if (isConnected) "Отключить VPN" else "Подключить VPN",
