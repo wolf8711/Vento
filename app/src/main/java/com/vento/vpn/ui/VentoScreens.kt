@@ -16,7 +16,9 @@ import kotlinx.coroutines.withContext
 
 import androidx.compose.runtime.LaunchedEffect
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 
 import android.content.Context
 
@@ -753,6 +755,12 @@ private data class ImportResult(
 @Composable
 fun ProfilesHub(modifier: Modifier) {
     val context = LocalContext.current
+    var pendingAlertText by remember { mutableStateOf("") }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && pendingAlertText.isNotBlank()) {
+            SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", pendingAlertText)
+        }
+    }
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
@@ -794,6 +802,21 @@ fun ProfilesHub(modifier: Modifier) {
     val subscriptionServerCount = remember(subscriptionProfiles) {
         subscriptionProfiles.values.sumOf { it.size }
     }
+    val subscriptionWarnings = subscriptions.mapNotNull { url ->
+        val key = url.hashCode()
+        val expires = if (subscriptionPrefs.contains("expire_$key")) subscriptionPrefs.getLong("expire_$key", 0L) else 0L
+        val total = if (subscriptionPrefs.contains("total_$key")) subscriptionPrefs.getLong("total_$key", 0L) else 0L
+        val used = (subscriptionPrefs.getLong("upload_$key", 0L) + subscriptionPrefs.getLong("download_$key", 0L))
+        val daysLeft = if (expires > 0L) (expires * 1000L - System.currentTimeMillis()) / 86_400_000L else Long.MAX_VALUE
+        val lowTraffic = total > 0L && used < total && (total - used).toDouble() / total.toDouble() <= 0.10
+        when {
+            expires > 0L && daysLeft < 0L -> "${url.substringAfter("://").take(30)}: подписка истекла"
+            expires > 0L && daysLeft <= 7L -> "${url.substringAfter("://").take(30)}: осталось ${daysLeft.coerceAtLeast(0)} дн."
+            lowTraffic -> "${url.substringAfter("://").take(30)}: осталось менее 10% трафика"
+            else -> null
+        }
+    }
+    val subscriptionAlertText = subscriptionWarnings.joinToString("\n")
     val standaloneProfiles = remember(profiles, linkedProfileIds) {
         profiles.filterNot { it.identity in linkedProfileIds }
     }
@@ -806,6 +829,35 @@ fun ProfilesHub(modifier: Modifier) {
 
     ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
         Header("Профили", "Подписки и серверы в одном месте")
+        if (subscriptionWarnings.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A22)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("Внимание: подписки", color = Color(0xFFFFD29A), fontWeight = FontWeight.Bold)
+                    subscriptionWarnings.forEach { warning ->
+                        Text("• $warning", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingAlertText = subscriptionAlertText
+                            if (Build.VERSION.SDK_INT >= 33 && !SubscriptionAlertNotifier.canPost(context)) {
+                                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", subscriptionAlertText)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Отправить системное уведомление")
+                    }
+                }
+            }
+        }
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
