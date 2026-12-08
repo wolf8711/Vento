@@ -609,6 +609,10 @@ fun ServersHub(modifier: Modifier) {
             ) {
                 items(profiles, key = { it.identity }) { profile ->
                     val key = profile.identity
+                    // Cache display strings per immutable profile; selection/ping updates
+                    // otherwise rebuild transport and server-detail text for visible rows.
+                    val transport = remember(profile) { profile.transportLabel() }
+                    val details = remember(profile) { profile.serverDetails() }
                     Card(
                         onClick = {
                             status = "Сохраняю выбранный сервер…"
@@ -632,8 +636,8 @@ fun ServersHub(modifier: Modifier) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                                Text("${profile.protocol} · ${profile.transportLabel()}", color = Accent, style = MaterialTheme.typography.labelSmall)
-                                Text(profile.serverDetails(), color = Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("${profile.protocol} · $transport", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                Text(details, color = Muted, style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             Text(results[key] ?: "Нет замера", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -695,6 +699,9 @@ fun ProfilesHub(modifier: Modifier) {
     }
     val subscriptionServerCount = remember(subscriptionProfiles) {
         subscriptionProfiles.values.sumOf { it.size }
+    }
+    val standaloneProfiles = remember(profiles, linkedProfileIds) {
+        profiles.filterNot { it.identity in linkedProfileIds }
     }
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -962,7 +969,6 @@ fun ProfilesHub(modifier: Modifier) {
                 Text("Добавьте ссылку VLESS, VMess или Trojan. Записи с неподдерживаемыми параметрами не будут сохранены.", color = Muted)
             }
         } else {
-            val standaloneProfiles = profiles.filterNot { it.identity in linkedProfileIds }
             if (standaloneProfiles.isNotEmpty()) {
             Text("Отдельные профили · ${standaloneProfiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
             LazyColumn(
