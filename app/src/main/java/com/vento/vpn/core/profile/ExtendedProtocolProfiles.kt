@@ -1,0 +1,72 @@
+package com.vento.vpn.core.profile
+
+import java.security.MessageDigest
+
+private fun secretDigest(value: String): String =
+    MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+
+data class ShadowsocksProfile(
+    val method: String,
+    val password: String,
+    override val server: String,
+    override val port: Int,
+    override val name: String
+) : VpnProfile {
+    override val identity get() = "ss:$server:$port:$method:" + secretDigest(password)
+    override val protocol get() = "Shadowsocks"
+    override fun toString() = "ShadowsocksProfile(server=$server, port=$port, method=$method)"
+}
+
+data class HysteriaProfile(
+    val auth: String,
+    override val server: String,
+    override val port: Int,
+    override val name: String,
+    val obfs: String?,
+    val obfsPassword: String?,
+    val upMbps: Int?,
+    val downMbps: Int?,
+    val serverName: String?,
+    val fingerprint: String?,
+    val insecure: Boolean,
+    val alpn: List<String>
+) : VpnProfile {
+    override val identity get() = "hysteria:$server:$port:" + secretDigest(auth)
+    override val protocol get() = "Hysteria"
+    override fun toString() = "HysteriaProfile(server=$server, port=$port)"
+}
+
+data class Hysteria2Profile(
+    val password: String,
+    override val server: String,
+    override val port: Int,
+    override val name: String,
+    val obfs: String?,
+    val obfsPassword: String?,
+    val serverName: String?,
+    val fingerprint: String?,
+    val insecure: Boolean,
+    val alpn: List<String>
+) : VpnProfile {
+    override val identity get() = "hysteria2:$server:$port:" + secretDigest(password)
+    override val protocol get() = "Hysteria2"
+    override fun toString() = "Hysteria2Profile(server=$server, port=$port)"
+}
+
+data class TuicProfile(
+    val uuid: String,
+    val password: String,
+    override val server: String,
+    override val port: Int,
+    override val name: String,
+    val congestionControl: String,
+    val udpRelayMode: String,
+    val serverName: String?,
+    val fingerprint: String?,
+    val insecure: Boolean,
+    val alpn: List<String>
+) : VpnProfile {
+    override val identity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
+    override val protocol get() = "TUIC"
+    override fun toString() = "TuicProfile(server=$server, port=$port)"
+}
