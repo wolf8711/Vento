@@ -26,3 +26,4 @@
 ## План
 
 См. [план интеграции sing-box](docs/SING_BOX_INTEGRATION.md).
+
