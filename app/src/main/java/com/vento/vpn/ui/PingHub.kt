@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
+import com.vento.vpn.platform.SequentialHttpsProbe
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.net.InetSocketAddress
@@ -112,6 +113,9 @@ fun PingHub(modifier: Modifier = Modifier) {
         }
     }
     var tunnelTesting by remember { mutableStateOf(false) }
+    var batchTesting by remember { mutableStateOf(false) }
+    var batchProgress by remember { mutableStateOf("") }
+    var batchCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }
     var status by remember { mutableStateOf("Прямой тест использует физическую сеть; HTTPS-тест идёт через локальный SOCKS-прокси активного туннеля.") }
 
@@ -243,6 +247,39 @@ fun PingHub(modifier: Modifier = Modifier) {
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("HTTPS-проверка кандидатов", fontWeight = FontWeight.SemiBold)
+                Text("До 5 лучших серверов по одному. Текущий VPN должен быть отключён. Каждый результат проверяется через SOCKS5 тестового туннеля; после теста туннель останавливается.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                if (batchProgress.isNotBlank()) Text(batchProgress, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        if (!batchTesting) {
+                            val candidates = profiles.mapNotNull { profile ->
+                                val checked = checkedAt[profile.identity] ?: 0L
+                                val result = directResults[profile.identity].orEmpty()
+                                val latency = result.substringBefore(" ").toLongOrNull()
+                                if (checked >= System.currentTimeMillis() - 900000L && latency != null && result.endsWith("3/3")) profile to latency else null
+                            }.sortedBy { it.second }.take(5).map { it.first }
+                            if (candidates.isEmpty()) batchProgress = "Нет кандидатов: сначала выполните свежую TCP-проверку 3/3."
+                            else {
+                                batchTesting = true
+                                batchProgress = "Подготовка кандидатов: " + candidates.size
+                                batchCancel = SequentialHttpsProbe.start(context, candidates,
+                                    onProgress = { message -> Handler(Looper.getMainLooper()).post { batchProgress = message } },
+                                    onFinished = { outcomes, cancelled -> Handler(Looper.getMainLooper()).post {
+                                        httpsHistory = httpsHistory + outcomes.associate { it.identity to it.label }
+                                        httpsCheckedAt = httpsCheckedAt + outcomes.associate { it.identity to it.checkedAt }
+                                        selectedKey = runCatching { store.selected()?.identity }.getOrNull()
+                                        batchTesting = false
+                                        batchCancel = null
+                                        batchProgress = (if (cancelled) "Отменено. " else "Готово. ") + outcomes.count { it.label.startsWith("HTTPS OK") } + " успешных из " + outcomes.size
+                                    } })
+                            }
+                        }
+                    }, enabled = !batchTesting && !directTesting && !tunnelTesting && profiles.isNotEmpty()) {
+                        Text(if (batchTesting) "Проверка…" else "Проверить до 5 серверов")
+                    }
+                    if (batchTesting) OutlinedButton(onClick = { batchCancel?.set(true) }) { Text("Отмена") }
+                }
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
                     fastestProfile?.let { "Проверенный сервер: ${it.name} · TCP ${directResults[it.identity]} · ${httpsHistory[it.identity]}" }
