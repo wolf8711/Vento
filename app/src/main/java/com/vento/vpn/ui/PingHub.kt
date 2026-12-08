@@ -228,7 +228,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                         }
                                         if (done == snapshot.size) {
                                             directTesting = false
-                                            status = "Проверка завершена. Это TCP-задержка до порта сервера, не ICMP-пинг."
+                                            status = "Быстрый TCP-этап завершён. Доступный порт ещё не означает рабочий VPN — запустите HTTPS-проверку кандидатов."
                                             executor.shutdown()
                                         }
                                     }
