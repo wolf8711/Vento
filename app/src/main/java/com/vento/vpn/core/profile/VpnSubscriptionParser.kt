@@ -1,10 +1,21 @@
 package com.vento.vpn.core.profile
 
-/** Plain-text and Base64 subscription parser for the protocols currently imported by Vento. */
+/** Plain-text, Base64 and sing-box JSON subscription parser. */
 object VpnSubscriptionParser {
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> {
         val raw = payload.trim()
         require(raw.isNotEmpty()) { "Подписка пуста" }
+
+        // sing-box exports are JSON documents, not newline-delimited share links.
+        if (raw.startsWith("{")) {
+            val imported = SingBoxConfigImporter.parse(raw)
+            return imported.entries.takeIf { it.isNotEmpty() }?.let { return it }
+                ?: throw VpnShareLinkParseException(
+                    if (imported.skippedTypes.isEmpty()) "В sing-box JSON не найдены поддерживаемые outbound-профили"
+                    else "Не удалось импортировать outbound-типы: ${imported.skippedTypes.joinToString()}"
+                )
+        }
+
         val candidates = listOfNotNull(raw, decodeBase64(raw)).distinct()
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
@@ -22,7 +33,7 @@ object VpnSubscriptionParser {
         }
         return accepted.values.toList().takeIf { it.isNotEmpty() }
             ?: throw VpnShareLinkParseException(
-                lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess или Trojan"
+                lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2 или TUIC"
             )
     }
 
