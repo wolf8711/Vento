@@ -114,7 +114,7 @@ object ProtocolSingBoxConfig {
             .put("server", p.server).put("server_port", p.port)
             .put("auth_str", p.auth).put("tls", tls(p.serverName ?: p.server, p.fingerprint, p.alpn)
                 .put("insecure", p.insecure))
-        p.upMbps?.let { out.put(" up_mbps", it) }
+        p.upMbps?.let { out.put("up_mbps", it) }
         p.downMbps?.let { out.put("down_mbps", it) }
         if (!p.obfs.isNullOrBlank()) out.put("obfs", JSONObject().put("type", p.obfs).put("password", p.obfsPassword.orEmpty()))
         return out
