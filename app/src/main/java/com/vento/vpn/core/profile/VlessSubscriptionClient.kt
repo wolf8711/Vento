@@ -3,18 +3,32 @@ package com.vento.vpn.core.profile
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** HTTPS-only subscription downloader with bounded response size and redirect validation. */
+data class SubscriptionFetchResult(
+    val payload: String,
+    val uploadBytes: Long?,
+    val downloadBytes: Long?,
+    val totalBytes: Long?,
+    val expiresAtEpochSeconds: Long?,
+    val fetchedAtEpochMillis: Long = System.currentTimeMillis()
+) {
+    val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
+}
+
+/** HTTPS-only subscription downloader. Reads standard subscription-userinfo metadata when supplied. */
 class VlessSubscriptionClient {
-    fun download(address: String): String {
+    fun download(address: String): String = downloadWithMetadata(address).payload
+
+    fun downloadWithMetadata(address: String): SubscriptionFetchResult {
         require(address.startsWith("https://", true)) { "Подписка должна использовать HTTPS" }
         var current = URL(address)
         repeat(4) {
             require(current.protocol.equals("https", true)) { "Разрешены только HTTPS-переадресации" }
             val connection = (current.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 12000
+                connectTimeout = 15000
+                readTimeout = 20000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "VentoVPN/0.2")
+                setRequestProperty("Accept", "text/plain, application/json, */*")
             }
             try {
                 val code = connection.responseCode
@@ -24,6 +38,8 @@ class VlessSubscriptionClient {
                     require(current.protocol.equals("https", true)) { "Небезопасная HTTP-переадресация запрещена" }
                 } else {
                     if (code !in 200..299) error("Сервер подписки ответил HTTP $code")
+                    val info = parseUserInfo(connection.getHeaderField("subscription-userinfo")
+                        ?: connection.getHeaderField("Subscription-Userinfo"))
                     val bytes = connection.inputStream.use { input ->
                         val output = java.io.ByteArrayOutputStream()
                         val buffer = ByteArray(8192)
@@ -37,10 +53,27 @@ class VlessSubscriptionClient {
                         }
                         output.toByteArray()
                     }
-                    return String(bytes, Charsets.UTF_8)
+                    return SubscriptionFetchResult(
+                        payload = String(bytes, Charsets.UTF_8),
+                        uploadBytes = info["upload"],
+                        downloadBytes = info["download"],
+                        totalBytes = info["total"],
+                        expiresAtEpochSeconds = info["expire"]
+                    )
                 }
             } finally { connection.disconnect() }
         }
         error("Слишком много переадресаций подписки")
+    }
+
+    private fun parseUserInfo(header: String?): Map<String, Long> {
+        if (header.isNullOrBlank()) return emptyMap()
+        return header.split(';').mapNotNull { item ->
+            val parts = item.trim().split('=', limit = 2)
+            if (parts.size != 2) return@mapNotNull null
+            val key = parts[0].trim().lowercase()
+            if (key !in setOf("upload", "download", "total", "expire")) return@mapNotNull null
+            parts[1].trim().toLongOrNull()?.let { key to it }
+        }.toMap()
     }
 }
