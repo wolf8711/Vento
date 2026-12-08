@@ -799,6 +799,9 @@ fun ProfilesHub(modifier: Modifier) {
     }
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var bulkRefreshProgress by remember { mutableStateOf(0) }
+    var bulkRefreshTotal by remember { mutableStateOf(0) }
+    var bulkRefreshSummary by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
 
     ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
@@ -888,6 +891,74 @@ fun ProfilesHub(modifier: Modifier) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("МОИ ПОДПИСКИ", color = Muted, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                     Text("${subscriptions.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (!loading && subscriptions.isNotEmpty()) {
+                            val sources = subscriptions.toList()
+                            loading = true
+                            bulkRefreshProgress = 0
+                            bulkRefreshTotal = sources.size
+                            bulkRefreshSummary = ""
+                            message = "Начинаю последовательное обновление всех подписок…"
+                            Thread({
+                                val outcomes = mutableListOf<String>()
+                                var latestProfiles = store.profiles()
+                                for ((index, sourceUrl) in sources.withIndex()) {
+                                    val outcome = runCatching {
+                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl)
+                                        val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                        require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
+                                        latestProfiles = store.saveAllAndGetProfiles(entries)
+                                        val key = sourceUrl.hashCode()
+                                        val editor = subscriptionPrefs.edit()
+                                            .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                            .putLong("updated_$key", fetched.fetchedAtEpochMillis)
+                                        fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
+                                        fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
+                                        fetched.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
+                                        fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
+                                        fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
+                                        fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
+                                        fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                        check(editor.commit()) { "Не удалось сохранить метаданные подписки" }
+                                        "${sourceUrl.substringAfter("://").take(32)}: обновлено, ${entries.size} серверов"
+                                    }.getOrElse { error ->
+                                        "${sourceUrl.substringAfter("://").take(32)}: ошибка — ${error.message ?: "неизвестная ошибка"}"
+                                    }
+                                    outcomes += outcome
+                                    Handler(Looper.getMainLooper()).post {
+                                        bulkRefreshProgress = index + 1
+                                        bulkRefreshSummary = outcomes.joinToString("\n")
+                                    }
+                                }
+                                val selected = store.selected()?.identity
+                                Handler(Looper.getMainLooper()).post {
+                                    loading = false
+                                    profiles = latestProfiles
+                                    selectedKey = selected
+                                    bulkRefreshSummary = outcomes.joinToString("\n")
+                                    val ok = outcomes.count { it.contains(": обновлено,") }
+                                    message = "Обновление завершено: $ok из ${sources.size} подписок успешно."
+                                }
+                            }, "Vento-bulk-subscription-refresh").start()
+                        }
+                    },
+                    enabled = !loading && subscriptions.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (loading && bulkRefreshTotal > 0) "Обновление ${bulkRefreshProgress}/${bulkRefreshTotal}" else "Обновить все подписки")
+                }
+                if (loading && bulkRefreshTotal > 0) {
+                    LinearProgressIndicator(
+                        progress = { if (bulkRefreshTotal == 0) 0f else bulkRefreshProgress.toFloat() / bulkRefreshTotal },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (bulkRefreshSummary.isNotBlank()) {
+                    Text(bulkRefreshSummary, color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 subscriptions.forEach { url ->
                     val isExpanded = expandedSubscription == url
