@@ -194,7 +194,7 @@ fun UpdatesHub(modifier: Modifier) {
         UpdatePanelCard {
             Text("Текущая версия", fontWeight = FontWeight.SemiBold)
             Text(currentVersion, color = UpdateAccent, style = MaterialTheme.typography.titleLarge)
-            Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text(status, color = UpdateMuted, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { checkUpdates() }, enabled = !busy) {
                     if (busy && downloadedFile == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -213,15 +213,15 @@ fun UpdatesHub(modifier: Modifier) {
             }
         }
         release?.let { available ->
-            PanelCard {
+            UpdatePanelCard {
                 Text("Релиз ${available.version}", fontWeight = FontWeight.SemiBold)
-                Text(available.assetName, color = Accent, style = MaterialTheme.typography.bodySmall)
-                if (available.notes.isNotBlank()) Text(available.notes, color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text(available.assetName, color = UpdateAccent, style = MaterialTheme.typography.bodySmall)
+                if (available.notes.isNotBlank()) Text(available.notes, color = UpdateMuted, style = MaterialTheme.typography.bodySmall)
             }
         }
         Text(
             "Для обновления поверх установленной версии APK должен быть подписан тем же ключом. После загрузки Android покажет штатное окно установки. Подписки и настройки сохраняются при обычном обновлении.",
-            color = Muted,
+            color = UpdateMuted,
             style = MaterialTheme.typography.bodySmall
         )
     }
