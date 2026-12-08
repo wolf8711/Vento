@@ -22,14 +22,13 @@ android {
         versionName = releaseVersion
     }
 
-    // Build a separate APK per CPU architecture. A universal APK bundled four
-    // large libbox.so binaries (ARM + x86) and exceeded 330 MiB. Device users
-    // should download only the matching APK; Samsung SM-A325F uses arm64-v8a.
+    // Publish a single ARM64 APK. The supported Samsung SM-A325F uses arm64-v8a.
+    // Avoid producing unnecessary ABI variants for this device-focused release.
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            include("arm64-v8a")
             isUniversalApk = false
         }
     }
