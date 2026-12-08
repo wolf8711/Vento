@@ -72,6 +72,18 @@ jobs:
           VENTO_KEY_PASSWORD: ${{ secrets.VENTO_KEY_PASSWORD }}
         run: gradle --no-daemon clean :app:testReleaseUnitTest :app:assembleRelease
 
+      - name: Verify APK signatures and print certificate fingerprints
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
+          mapfile -t APKS < <(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' | sort)
+          test "${#APKS[@]}" -eq 4 || { echo "Expected 4 ABI APKs, found ${#APKS[@]}"; exit 1; }
+          for apk in "${APKS[@]}"; do
+            echo "=== $(basename "$apk") ==="
+            "$APKSIGNER" verify --verbose --print-certs "$apk"
+          done
+
       - name: Publish APKs as GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
