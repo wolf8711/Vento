@@ -121,6 +121,8 @@ fun HomeDashboard(
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
+    var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
+    var editingSubscriptionTitle by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
         profiles = initial.first
@@ -325,7 +327,11 @@ fun HomeDashboard(
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
-                    val subscriptionTitle = subscriptionPrefs.getString("title_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                        ?: subscriptionPrefs.getString("title_$subscriptionKey", null)?.takeIf {
+                            it.isNotBlank() && !it.startsWith("base64:", true) && !it.startsWith("http", true)
+                        }
+                    val displaySubscriptionTitle = subscriptionTitle ?: url.substringAfter("://").substringBefore('/').take(34)
                     val subscriptionDescription = subscriptionPrefs.getString("description_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
                     val subscriptionSupportUrl = subscriptionPrefs.getString("support_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) }
                     val subscriptionUpdatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
@@ -356,7 +362,7 @@ fun HomeDashboard(
                                 Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(subscriptionTitle ?: url.substringAfter("://").take(34), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                                    Text(displaySubscriptionTitle, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                     Text("${sourceProfiles.size} серверов · ${url.substringAfter("://").substringBefore('/')}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                     subscriptionDescription?.let {
                                         Text(it, color = Color(0xFFC5C9E6), style = MaterialTheme.typography.labelSmall, maxLines = 2)
@@ -364,6 +370,15 @@ fun HomeDashboard(
                                     subscriptionSupportUrl?.let {
                                         Text("Поддержка: ${it.substringAfter("://").take(48)}", color = Accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                     }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingSubscriptionUrl = url
+                                        editingSubscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", "").orEmpty()
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, "Изменить название подписки", tint = Muted, modifier = Modifier.size(16.dp))
                                 }
                                 TextButton(
                                     onClick = {
@@ -463,6 +478,36 @@ fun HomeDashboard(
                 }
             }
         }
+
+
+    editingSubscriptionUrl?.let { editUrl ->
+        AlertDialog(
+            onDismissRequest = { editingSubscriptionUrl = null },
+            title = { Text("Название подписки") },
+            text = {
+                OutlinedTextField(
+                    value = editingSubscriptionTitle,
+                    onValueChange = { editingSubscriptionTitle = it.take(80) },
+                    singleLine = true,
+                    label = { Text("Своё название") },
+                    placeholder = { Text("Например, Моя основная подписка") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val key = editUrl.hashCode()
+                    val value = editingSubscriptionTitle.trim()
+                    if (value.isBlank()) subscriptionPrefs.edit().remove("custom_title_$key").apply()
+                    else subscriptionPrefs.edit().putString("custom_title_$key", value).apply()
+                    editingSubscriptionUrl = null
+                    refreshProfilesRequest++
+                }) { Text("Сохранить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingSubscriptionUrl = null }) { Text("Отмена") }
+            }
+        )
+    }
 
 
 
