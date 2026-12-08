@@ -20,6 +20,10 @@ object ProtocolSingBoxConfig {
         val outbound = when (profile) {
             is VmessProfile -> vmess(profile)
             is TrojanProfile -> trojan(profile)
+            is ShadowsocksProfile -> shadowsocks(profile)
+            is HysteriaProfile -> hysteria(profile)
+            is Hysteria2Profile -> hysteria2(profile)
+            is TuicProfile -> tuic(profile)
             else -> error("Протокол ${profile.protocol} пока не поддерживается ядром Vento")
         }
         val tun = JSONObject()
@@ -98,6 +102,40 @@ object ProtocolSingBoxConfig {
         }
         return outbound
     }
+
+
+    private fun shadowsocks(p: ShadowsocksProfile): JSONObject =
+        JSONObject().put("type", "shadowsocks").put("tag", "proxy")
+            .put("server", p.server).put("server_port", p.port)
+            .put("method", p.method).put("password", p.password)
+
+    private fun hysteria(p: HysteriaProfile): JSONObject {
+        val out = JSONObject().put("type", "hysteria").put("tag", "proxy")
+            .put("server", p.server).put("server_port", p.port)
+            .put("auth_str", p.auth).put("tls", tls(p.serverName ?: p.server, p.fingerprint, p.alpn)
+                .put("insecure", p.insecure))
+        p.upMbps?.let { out.put(" up_mbps", it) }
+        p.downMbps?.let { out.put("down_mbps", it) }
+        if (!p.obfs.isNullOrBlank()) out.put("obfs", JSONObject().put("type", p.obfs).put("password", p.obfsPassword.orEmpty()))
+        return out
+    }
+
+    private fun hysteria2(p: Hysteria2Profile): JSONObject {
+        val out = JSONObject().put("type", "hysteria2").put("tag", "proxy")
+            .put("server", p.server).put("server_port", p.port)
+            .put("password", p.password).put("tls", tls(p.serverName ?: p.server, p.fingerprint, p.alpn)
+                .put("insecure", p.insecure))
+        if (!p.obfs.isNullOrBlank()) out.put("obfs", JSONObject().put("type", p.obfs).put("password", p.obfsPassword.orEmpty()))
+        return out
+    }
+
+    private fun tuic(p: TuicProfile): JSONObject =
+        JSONObject().put("type", "tuic").put("tag", "proxy")
+            .put("server", p.server).put("server_port", p.port)
+            .put("uuid", p.uuid).put("password", p.password)
+            .put("congestion_control", p.congestionControl)
+            .put("udp_relay_mode", p.udpRelayMode)
+            .put("tls", tls(p.serverName ?: p.server, p.fingerprint, p.alpn).put("insecure", p.insecure))
 
     private fun tls(serverName: String?, fingerprint: String?, alpn: List<String>): JSONObject {
         val tls = JSONObject().put("enabled", true)
