@@ -1,0 +1,199 @@
+package com.vento.vpn.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+
+private data class VentoRelease(
+    val version: String,
+    val notes: String,
+    val assetName: String,
+    val downloadUrl: String
+)
+
+@Composable
+fun UpdatesHub(modifier: Modifier) {
+    val context = LocalContext.current
+    var release by remember { mutableStateOf<VentoRelease?>(null) }
+    var status by remember { mutableStateOf("Нажмите «Проверить обновления», чтобы узнать о новой версии.") }
+    var busy by remember { mutableStateOf(false) }
+    var downloadedFile by remember { mutableStateOf<File?>(null) }
+    val currentVersion = remember {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "неизвестно"
+        }.getOrDefault("неизвестно")
+    }
+
+    fun checkUpdates() {
+        if (busy) return
+        busy = true
+        status = "Проверяем GitHub Releases…"
+        Thread({
+            val result = runCatching {
+                val connection = (URL("https://api.github.com/repos/wolf8711/Vento/releases/latest").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "Vento-Android-Updater")
+                }
+                try {
+                    if (connection.responseCode == 404) throw IllegalStateException("Пока нет опубликованных релизов Vento.")
+                    if (connection.responseCode !in 200..299) throw IllegalStateException("GitHub вернул HTTP ${connection.responseCode}.")
+                    val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    val assets = json.optJSONArray("assets") ?: throw IllegalStateException("В релизе нет APK-файлов.")
+                    val supported = Build.SUPPORTED_ABIS.toList()
+                    val candidates = (0 until assets.length()).map { assets.getJSONObject(it) }
+                    val chosen = candidates.firstOrNull { asset ->
+                        val name = asset.optString("name").lowercase(Locale.ROOT)
+                        name.endsWith(".apk") && supported.any { abi -> name.contains(abi.lowercase(Locale.ROOT)) }
+                    } ?: candidates.firstOrNull { it.optString("name").lowercase(Locale.ROOT).endsWith("universal.apk") }
+                    if (chosen == null) throw IllegalStateException("Для архитектуры телефона APK не найден.")
+                    VentoRelease(
+                        version = json.optString("tag_name", "новая версия"),
+                        notes = json.optString("body", "").take(1200),
+                        assetName = chosen.optString("name"),
+                        downloadUrl = chosen.optString("browser_download_url")
+                    )
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            Handler(Looper.getMainLooper()).post {
+                busy = false
+                result.onSuccess {
+                    release = it
+                    downloadedFile = null
+                    status = if (it.version.trimStart('v') == currentVersion.trimStart('v')) {
+                        "Установлена последняя версия: $currentVersion"
+                    } else {
+                        "Доступна версия ${it.version}. Текущая версия: $currentVersion"
+                    }
+                }.onFailure {
+                    status = it.message ?: "Не удалось проверить обновления."
+                }
+            }
+        }, "Vento-update-check").start()
+    }
+
+    fun downloadAndInstall() {
+        val selected = release ?: return
+        if (busy) return
+        busy = true
+        status = "Загружаем ${selected.assetName}…"
+        Thread({
+            val result = runCatching {
+                val connection = (URL(selected.downloadUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20000
+                    readTimeout = 30000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Vento-Android-Updater")
+                }
+                try {
+                    if (connection.responseCode !in 200..299) throw IllegalStateException("Ошибка загрузки: HTTP ${connection.responseCode}")
+                    val target = File(context.cacheDir, selected.assetName)
+                    connection.inputStream.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                    if (target.length() < 1024L * 1024L) throw IllegalStateException("APK загружен не полностью.")
+                    target
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            Handler(Looper.getMainLooper()).post {
+                busy = false
+                result.onSuccess { file ->
+                    downloadedFile = file
+                    status = "Загрузка завершена. Открываем установщик Android…"
+                    runCatching {
+                        val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                    }.onFailure {
+                        status = "APK скачан, но Android не открыл установщик: ${it.localizedMessage}"
+                    }
+                }.onFailure {
+                    status = it.message ?: "Не удалось загрузить APK."
+                }
+            }
+        }, "Vento-update-download").start()
+    }
+
+    Column(
+        modifier = modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Обновление приложения", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("Установка новых версий Vento прямо на телефон", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        }
+        PanelCard {
+            Text("Текущая версия", fontWeight = FontWeight.SemiBold)
+            Text(currentVersion, color = Accent, style = MaterialTheme.typography.titleLarge)
+            Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { checkUpdates() }, enabled = !busy) {
+                    if (busy && downloadedFile == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else androidx.compose.material3.Icon(Icons.Default.Refresh, contentDescription = null)
+                    Spacer(Modifier.size(6.dp))
+                    Text("Проверить обновления")
+                }
+                Button(
+                    onClick = { downloadAndInstall() },
+                    enabled = !busy && release != null && release?.version?.trimStart('v') != currentVersion.trimStart('v')
+                ) {
+                    androidx.compose.material3.Icon(Icons.Default.Download, contentDescription = null)
+                    Spacer(Modifier.size(6.dp))
+                    Text("Скачать и установить")
+                }
+            }
+        }
+        release?.let { available ->
+            PanelCard {
+                Text("Релиз ${available.version}", fontWeight = FontWeight.SemiBold)
+                Text(available.assetName, color = Accent, style = MaterialTheme.typography.bodySmall)
+                if (available.notes.isNotBlank()) Text(available.notes, color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Text(
+            "Для обновления поверх установленной версии APK должен быть подписан тем же ключом. После загрузки Android покажет штатное окно установки. Подписки и настройки сохраняются при обычном обновлении.",
+            color = Muted,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
