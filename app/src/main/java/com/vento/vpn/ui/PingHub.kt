@@ -212,8 +212,8 @@ fun PingHub(modifier: Modifier = Modifier) {
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Проверка через VLESS", fontWeight = FontWeight.SemiBold)
-                Text("Проверяется SOCKS5-вход sing-box, TLS и реальный HTTPS-ответ через уже запущенный туннель. Выбранный в списке профиль не меняет действующее соединение до переподключения.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Proxy GET", fontWeight = FontWeight.SemiBold)
+                Text("GET-запрос к HTTPS через локальный SOCKS5-прокси активного VLESS-туннеля. Проверяет реальный ответ сайта; не переключает сервер и не заменяет проверку всех серверов подписки.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val selected = profiles.firstOrNull { it.identity == selectedKey }
@@ -235,7 +235,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                         }
                     },
                     enabled = !tunnelTesting && profiles.isNotEmpty()
-                ) { Text(if (tunnelTesting) "Проверка VLESS…" else "Проверить VLESS-туннель") }
+                ) { Text(if (tunnelTesting) "Proxy GET…" else "Запустить Proxy GET") }
                 Text(tunnelResult, color = if (tunnelResult.startsWith("Успешно")) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
             }
         }
