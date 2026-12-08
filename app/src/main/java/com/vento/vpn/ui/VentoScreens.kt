@@ -53,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
@@ -147,6 +149,7 @@ fun HomeDashboard(
     }
     var pingingKey by remember { mutableStateOf<String?>(null) }
     var manualPingRequest by remember { mutableStateOf(0) }
+    var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var pingStatus by remember { mutableStateOf("Пинг обновляется автоматически, если результат старше часа") }
     val isConnected = vpnState == "connected"
     val isConnecting = vpnState == "connecting"
@@ -165,49 +168,66 @@ fun HomeDashboard(
         profiles.filterNot { it.identity in homeLinkedProfileIds }
     }
 
-    // Automatic checks run only for entries older than one hour.
-    // The speed button forces a manual refresh of the complete server list.
+    // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
     LaunchedEffect(profiles, manualPingRequest) {
         val forceAll = manualPingRequest > 0
         val now = System.currentTimeMillis()
-        val stale = profiles.filter { profile ->
-            val lastChecked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
-            forceAll || now - lastChecked >= 60L * 60L * 1000L
+        val requested = pingTargetIdentities
+        val candidates = if (forceAll && requested != null) {
+            profiles.filter { it.identity in requested }
+        } else if (forceAll) {
+            profiles
+        } else {
+            profiles.filter { profile ->
+                val lastChecked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                now - lastChecked >= 60L * 60L * 1000L
+            }.sortedBy { if (it.identity == selectedKey) 0 else 1 }.take(12)
         }
-        val prioritized = stale.sortedBy { if (it.identity == selectedKey) 0 else 1 }
-        val targets = if (forceAll) prioritized else prioritized.take(12)
         val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-        if (targets.isEmpty()) {
-            if (forceAll) pingStatus = "Все результаты уже обновлены"
+        if (candidates.isEmpty()) {
+            if (forceAll) pingStatus = "Нет серверов для проверки"
         } else if (network == null) {
             pingStatus = "Нет доступной Wi-Fi или мобильной сети"
         } else {
-            pingStatus = if (forceAll) "Ручная проверка: ${targets.size} серверов" else "Обновление устаревших результатов"
-            for (profile in targets) {
-                pingingKey = profile.identity
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val address = network.getAllByName(profile.server).firstOrNull()
-                            ?: error("DNS")
-                        val started = System.nanoTime()
-                        network.socketFactory.createSocket().use { socket ->
-                            socket.connect(InetSocketAddress(address, profile.port), 2500)
-                        }
-                        "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
-                    }.getOrElse { "—" }
+            pingStatus = if (forceAll) "Проверка TCP: ${candidates.size} серверов…" else "Обновление устаревших результатов"
+            pingingKey = "batch"
+            val checked = withContext(Dispatchers.IO) {
+                val executor = Executors.newFixedThreadPool(8)
+                try {
+                    val tasks = candidates.map { profile ->
+                        executor.submit(Callable {
+                            val value = runCatching {
+                                val address = network.getAllByName(profile.server).firstOrNull()
+                                    ?: error("DNS")
+                                val started = System.nanoTime()
+                                network.socketFactory.createSocket().use { socket ->
+                                    socket.connect(InetSocketAddress(address, profile.port), 1800)
+                                }
+                                "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
+                            }.getOrElse { "—" }
+                            profile.identity to value
+                        })
+                    }
+                    tasks.mapNotNull { task -> runCatching { task.get() }.getOrNull() }
+                } finally {
+                    executor.shutdownNow()
                 }
-                val checkedAt = System.currentTimeMillis()
-                pingResults = pingResults + (profile.identity to result)
-                pingPrefs.edit()
-                    .putString(profile.identity, result)
-                    .putLong("${profile.identity}:checked_at", checkedAt)
-                    .apply()
-                pingingKey = null
-                delay(120)
             }
-            pingStatus = "Проверено: ${targets.size} · обновлено сейчас"
+            val checkedAt = System.currentTimeMillis()
+            checked.forEach { (identity, value) ->
+                pingPrefs.edit()
+                    .putString(identity, value)
+                    .putLong("${identity}:checked_at", checkedAt)
+                    .apply()
+            }
+            pingResults = pingResults + checked.toMap()
+            pingingKey = null
+            pingStatus = "Проверено: ${checked.size} из ${candidates.size}. TCP-задержка до порта, не ICMP."
         }
-        if (forceAll) manualPingRequest = 0
+        if (forceAll) {
+            manualPingRequest = 0
+            pingTargetIdentities = null
+        }
     }
 
     Column(
@@ -277,20 +297,12 @@ fun HomeDashboard(
                     style = MaterialTheme.typography.bodySmall
                 )
                 selectedProfile?.let { profile ->
-                    Surface(color = Color(0x332D318A), shape = RoundedCornerShape(14.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().clickable { onOpenServers() }.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Dns, null, tint = Accent)
-                            Spacer(Modifier.width(9.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("ВЫБРАННЫЙ СЕРВЕР", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.labelSmall)
-                                Text(profile.name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text("${profile.server}:${profile.port} · ${profile.protocol}", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
-                        }
-                    }
+                    Text(
+                        "${if (isConnected) "Подключено к" else "Выбран сервер"}: ${profile.name} · ${profile.protocol.uppercase()}",
+                        color = Color(0xFFC5C9E6),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
                 } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -333,11 +345,21 @@ fun HomeDashboard(
                                     Text(url.substringAfter("://").take(34), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                     Text("${sourceProfiles.size} серверов", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
+                                IconButton(
+                                    onClick = {
+                                        pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
+                                        manualPingRequest++
+                                    },
+                                    enabled = pingingKey == null,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Accent, modifier = Modifier.size(18.dp))
+                                }
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
                             }
                             AnimatedVisibility(visible = expanded) {
                                 LazyColumn(
-                                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 145.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     items(sortedSourceProfiles, key = { it.identity }) { profile ->
