@@ -193,16 +193,37 @@ fun PingHub(modifier: Modifier = Modifier) {
             Button(
                 onClick = {
                     if (!directTesting && profiles.isNotEmpty()) {
-                        val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                        if (network == null) {
-                            status = "Физическая Wi-Fi/мобильная сеть не обнаружена — прямой тест не запущен."
-                        } else {
-                            directTesting = true
-                            status = "Прямой TCP-тест через физическую сеть…"
-                            val snapshot = profiles.toList()
-                            scanningKeys = snapshot.mapTo(mutableSetOf()) { it.identity }
-                            scanCompleted = 0
-                            scanTotal = snapshot.size
+                        val snapshot = profiles.toList()
+                        directTesting = true
+                        status = "Подключаюсь к физической сети для проверки…"
+                        scanningKeys = snapshot.mapTo(mutableSetOf()) { it.identity }
+                        scanCompleted = 0
+                        scanTotal = snapshot.size
+                        Thread({
+                            // Wait asynchronously for Android to publish the physical Wi-Fi/mobile network.
+                            // The first tap starts the scan and is not discarded when the network is briefly unavailable.
+                            var network: android.net.Network? = null
+                            val deadline = android.os.SystemClock.elapsedRealtime() + 10_000L
+                            while (network == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                                network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+                                if (network == null) {
+                                    try { Thread.sleep(300L) } catch (_: InterruptedException) {
+                                        Thread.currentThread().interrupt()
+                                        break
+                                    }
+                                }
+                            }
+                            if (network == null) {
+                                Handler(Looper.getMainLooper()).post {
+                                    directTesting = false
+                                    scanningKeys = emptySet()
+                                    status = "Не удалось получить физическую Wi-Fi/мобильную сеть за 10 секунд. Проверьте интернет и нажмите один раз ещё раз."
+                                }
+                                return@Thread
+                            }
+                            Handler(Looper.getMainLooper()).post {
+                                status = "Проверяю ${snapshot.size} серверов через физическую сеть…"
+                            }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
                             val executor = Executors.newFixedThreadPool(10)
@@ -212,8 +233,6 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     val attempt = runCatching {
                                         val address = network.getAllByName(profile.server).firstOrNull()
                                             ?: error("DNS не вернул адрес сервера")
-                                        // Fast preliminary reachability scan: two short TCP attempts.
-                                        // This is NOT a working-VPN verdict; HTTPS tunnel validation follows separately.
                                         val samples = mutableListOf<Long>()
                                         repeat(2) {
                                             runCatching {
@@ -224,9 +243,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                                 ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
                                             }.onSuccess { samples += it }
                                         }
-                                        if (samples.isEmpty()) {
-                                            "Ошибка: 0/2 TCP-попыток"
-                                        } else {
+                                        if (samples.isEmpty()) "Ошибка: 0/2 TCP-попыток" else {
                                             val sorted = samples.sorted()
                                             val median = sorted[sorted.size / 2]
                                             "${median} мс · ${samples.size}/2 TCP"
@@ -241,18 +258,13 @@ fun PingHub(modifier: Modifier = Modifier) {
                                         directResults = directResults + (key to value)
                                         scanningKeys = scanningKeys - key
                                         val checkedTime = System.currentTimeMillis()
-                                        pingPrefs.edit()
-                                            .putString(key, value)
-                                            .putLong("${key}:checked_at", checkedTime)
-                                            .apply()
+                                        pingPrefs.edit().putString(key, value).putLong("${key}:checked_at", checkedTime).apply()
                                         checkedAt = checkedAt + (key to checkedTime)
                                         val done = completed.incrementAndGet()
                                         scanCompleted = done
                                         status = "Прямая проверка: $done из ${snapshot.size} · ${profile.name}"
-                                        if (done % 12 == 0 || done == snapshot.size) {
-                                            directResults = directResults + pendingResults.toMap()
-                                        }
                                         if (done == snapshot.size) {
+                                            directResults = directResults + pendingResults.toMap()
                                             directTesting = false
                                             scanningKeys = emptySet()
                                             status = "Быстрый TCP-этап завершён: $done из ${snapshot.size}. Доступный порт ещё не означает рабочий VPN — запустите HTTPS-проверку кандидатов."
@@ -261,7 +273,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     }
                                 }
                             }
-                        }
+                        }, "Vento-ping-scan-start").start()
                     }
                 },
                 enabled = !directTesting && profiles.isNotEmpty()
