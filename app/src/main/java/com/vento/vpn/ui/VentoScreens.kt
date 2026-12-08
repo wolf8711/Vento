@@ -744,7 +744,7 @@ fun ProfilesHub(modifier: Modifier) {
                                 val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source) else null
                                 val payload = fetched?.payload ?: source
                                 val entries = VpnSubscriptionParser.parseEntries(payload)
-                                val count = store.saveAll(entries)
+                                val savedProfiles = store.saveAllAndGetProfiles(entries)
                                 val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
                                 if (source.startsWith("https://", true)) {
                                     val ids = entries.map { it.second.identity }.toSet()
@@ -761,7 +761,7 @@ fun ProfilesHub(modifier: Modifier) {
                                     fetched?.supportUrl?.let { editor.putString("support_${source.hashCode()}", it) } ?: editor.remove("support_${source.hashCode()}")
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
                                 }
-                                ImportResult(next, count, store.profiles(), store.selected()?.identity)
+                                ImportResult(next, entries.size, savedProfiles, store.selected()?.identity)
                             }
                             Handler(Looper.getMainLooper()).post {
                                 loading = false
@@ -850,7 +850,7 @@ fun ProfilesHub(modifier: Modifier) {
                                                 val result = runCatching {
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
                                                     val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
-                                                    store.saveAll(entries)
+                                                    val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet())
                                                         .putLong("updated_${url.hashCode()}", fetched.fetchedAtEpochMillis)
@@ -862,7 +862,7 @@ fun ProfilesHub(modifier: Modifier) {
                                                     fetched.description?.let { editor.putString("description_${url.hashCode()}", it) } ?: editor.remove("description_${url.hashCode()}")
                                                     fetched.supportUrl?.let { editor.putString("support_${url.hashCode()}", it) } ?: editor.remove("support_${url.hashCode()}")
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
-                                                    ImportResult(subscriptions, entries.size, store.profiles(), store.selected()?.identity)
+                                                    ImportResult(subscriptions, entries.size, savedProfiles, store.selected()?.identity)
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     loading = false
