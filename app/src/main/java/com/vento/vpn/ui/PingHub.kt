@@ -91,7 +91,7 @@ fun PingHub(modifier: Modifier = Modifier) {
             val latency = tcpResult.substringBefore(" ").toLongOrNull()
             val httpsChecked = httpsCheckedAt[profile.identity] ?: 0L
             val httpsResult = httpsHistory[profile.identity].orEmpty()
-            val tcpFreshAndStable = tcpChecked >= freshnessLimit && latency != null && tcpResult.endsWith("3/3")
+            val tcpFreshAndStable = tcpChecked >= freshnessLimit && latency != null && tcpResult.endsWith("2/2 TCP")
             val httpsFreshAndSuccessful = httpsChecked >= freshnessLimit && httpsResult.startsWith("HTTPS OK")
             // A server is eligible only when both the direct TCP sample and an HTTPS test through that profile are fresh.
             if (tcpFreshAndStable && httpsFreshAndSuccessful) profile to latency!! else null
@@ -143,7 +143,7 @@ fun PingHub(modifier: Modifier = Modifier) {
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Прямое подключение", fontWeight = FontWeight.SemiBold)
-                Text("TCP-проверка через Wi-Fi или мобильную сеть, без VPN-туннеля.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Быстрый предварительный этап: две короткие TCP-попытки через Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN. Для этого нужен HTTPS-тест через туннель.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 status = "Обновляю список серверов…"
@@ -182,31 +182,31 @@ fun PingHub(modifier: Modifier = Modifier) {
                             val snapshot = profiles.toList()
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
-                            val executor = Executors.newFixedThreadPool(6)
+                            val executor = Executors.newFixedThreadPool(10)
                             snapshot.forEach { profile ->
                                 executor.execute {
                                     val key = profile.identity
                                     val attempt = runCatching {
                                         val address = network.getAllByName(profile.server).firstOrNull()
                                             ?: error("DNS не вернул адрес сервера")
-                                        // Three independent TCP handshakes give a small stability sample.
-                                        // Sockets are sequential per profile; the global worker pool stays bounded at six.
+                                        // Fast preliminary reachability scan: two short TCP attempts.
+                                        // This is NOT a working-VPN verdict; HTTPS tunnel validation follows separately.
                                         val samples = mutableListOf<Long>()
-                                        repeat(3) {
+                                        repeat(2) {
                                             runCatching {
                                                 val started = System.nanoTime()
                                                 network.socketFactory.createSocket().use { socket ->
-                                                    socket.connect(InetSocketAddress(address, profile.port), 2500)
+                                                    socket.connect(InetSocketAddress(address, profile.port), 1500)
                                                 }
                                                 ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
                                             }.onSuccess { samples += it }
                                         }
-                                        if (samples.size < 2) {
-                                            "Ошибка: ${samples.size}/3 успешных TCP-попыток"
+                                        if (samples.isEmpty()) {
+                                            "Ошибка: 0/2 TCP-попыток"
                                         } else {
                                             val sorted = samples.sorted()
                                             val median = sorted[sorted.size / 2]
-                                            "${median} мс · ${samples.size}/3"
+                                            "${median} мс · ${samples.size}/2 TCP"
                                         }
                                     }
                                     Handler(Looper.getMainLooper()).post {
@@ -257,9 +257,9 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 val checked = checkedAt[profile.identity] ?: 0L
                                 val result = directResults[profile.identity].orEmpty()
                                 val latency = result.substringBefore(" ").toLongOrNull()
-                                if (checked >= System.currentTimeMillis() - 900000L && latency != null && result.endsWith("3/3")) profile to latency else null
+                                if (checked >= System.currentTimeMillis() - 900000L && latency != null && (result.endsWith("1/2 TCP") || result.endsWith("2/2 TCP"))) profile to latency else null
                             }.sortedBy { it.second }.take(5).map { it.first }
-                            if (candidates.isEmpty()) batchProgress = "Нет кандидатов: сначала выполните свежую TCP-проверку 3/3."
+                            if (candidates.isEmpty()) batchProgress = "Нет кандидатов: сначала выполните быстрый TCP-этап."
                             else {
                                 batchTesting = true
                                 batchProgress = "Подготовка кандидатов: " + candidates.size
@@ -283,7 +283,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
                     fastestProfile?.let { "Проверенный сервер: ${it.name} · TCP ${directResults[it.identity]} · ${httpsHistory[it.identity]}" }
-                        ?: "Для допуска нужны свежие TCP 3/3 и успешный HTTPS через этот же профиль за последние 15 минут. HTTPS проверяется кнопкой Proxy GET на работающем выбранном туннеле.",
+                        ?: "Для допуска нужны две успешные TCP-попытки и успешный HTTPS через этот же профиль за последние 15 минут. HTTPS проверяется кнопкой Proxy GET на работающем выбранном туннеле.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
