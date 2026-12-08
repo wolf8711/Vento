@@ -325,6 +325,9 @@ fun HomeDashboard(
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
+                    val subscriptionTitle = subscriptionPrefs.getString("title_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subscriptionDescription = subscriptionPrefs.getString("description_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subscriptionSupportUrl = subscriptionPrefs.getString("support_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) }
                     val subscriptionUpdatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
                     val subscriptionUpload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
                     val subscriptionDownload = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
@@ -353,8 +356,14 @@ fun HomeDashboard(
                                 Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(url.substringAfter("://").take(34), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
-                                    Text("${sourceProfiles.size} серверов", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    Text(subscriptionTitle ?: url.substringAfter("://").take(34), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                                    Text("${sourceProfiles.size} серверов · ${url.substringAfter("://").substringBefore('/')}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    subscriptionDescription?.let {
+                                        Text(it, color = Color(0xFFC5C9E6), style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                    }
+                                    subscriptionSupportUrl?.let {
+                                        Text("Поддержка: ${it.substringAfter("://").take(48)}", color = Accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
                                 }
                                 TextButton(
                                     onClick = {
