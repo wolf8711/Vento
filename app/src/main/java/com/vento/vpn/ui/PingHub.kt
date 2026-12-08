@@ -67,6 +67,13 @@ fun PingHub(modifier: Modifier = Modifier) {
         selectedKey = initial.first.second
         directResults = initial.first.third
         checkedAt = initial.second
+        httpsHistory = loadedProfiles.mapNotNull { profile ->
+            pingPrefs.getString("${profile.identity}:https_result", null)?.let { profile.identity to it }
+        }.toMap()
+        httpsCheckedAt = loadedProfiles.mapNotNull { profile ->
+            val checked = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
+            if (checked > 0L) profile.identity to checked else null
+        }.toMap()
     }
     var directTesting by remember { mutableStateOf(false) }
     var sortByLatency by remember { mutableStateOf(true) }
@@ -98,8 +105,10 @@ fun PingHub(modifier: Modifier = Modifier) {
         }
     }
     var tunnelTesting by remember { mutableStateOf(false) }
-    var tunnelResult by remember { mutableStateOf("Проверка VLESS доступна после запуска VPN") }
-    var status by remember { mutableStateOf("Прямой тест использует физическую сеть; VLESS-тест проходит через локальный прокси sing-box.") }
+    var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }
+    var httpsHistory by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var httpsCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var status by remember { mutableStateOf("Прямой тест использует физическую сеть; HTTPS-тест идёт через локальный SOCKS-прокси активного туннеля.") }
 
     Column(
         modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
@@ -266,7 +275,7 @@ fun PingHub(modifier: Modifier = Modifier) {
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Proxy GET", fontWeight = FontWeight.SemiBold)
-                Text("GET-запрос к HTTPS через локальный SOCKS5-прокси активного VLESS-туннеля. Проверяет реальный ответ сайта; не переключает сервер и не заменяет проверку всех серверов подписки.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("HTTPS GET через локальный SOCKS5-прокси работающего туннеля. Результат сохраняется для выбранного профиля; это не проверка остальных серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val selected = profiles.firstOrNull { it.identity == selectedKey }
@@ -274,22 +283,42 @@ fun PingHub(modifier: Modifier = Modifier) {
                             tunnelResult = "Сначала выберите и сохраните VLESS-профиль."
                         } else if (!tunnelTesting) {
                             tunnelTesting = true
-                            tunnelResult = "Проверяю VLESS → TLS → HTTPS…"
+                            tunnelResult = "Проверяю TLS и HTTPS через активный туннель…"
                             Thread({
                                 val result = runCatching { testVlessTunnel() }
+                                val checkedTime = System.currentTimeMillis()
+                                val label = result.fold(
+                                    onSuccess = { "HTTPS OK · $it" },
+                                    onFailure = { "HTTPS FAIL · ${it.javaClass.simpleName}: ${it.message ?: "нет ответа"}" }
+                                )
+                                pingPrefs.edit()
+                                    .putString("${selected.identity}:https_result", label)
+                                    .putLong("${selected.identity}:https_checked_at", checkedTime)
+                                    .apply()
                                 Handler(Looper.getMainLooper()).post {
                                     tunnelTesting = false
-                                    tunnelResult = result.fold(
-                                        onSuccess = { "Успешно: $it" },
-                                        onFailure = { "Не пройдено: ${it.javaClass.simpleName}: ${it.message ?: "нет ответа"}" }
-                                    )
+                                    tunnelResult = label
+                                    httpsHistory = httpsHistory + (selected.identity to label)
+                                    httpsCheckedAt = httpsCheckedAt + (selected.identity to checkedTime)
                                 }
-                            }, "Vento-vless-probe").start()
+                            }, "Vento-https-probe").start()
                         }
                     },
                     enabled = !tunnelTesting && profiles.isNotEmpty()
                 ) { Text(if (tunnelTesting) "Proxy GET…" else "Запустить Proxy GET") }
-                Text(tunnelResult, color = if (tunnelResult.startsWith("Успешно")) Color(0xFF62E0CF) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text(tunnelResult, color = if (tunnelResult.startsWith("HTTPS OK")) Color(0xFF62E0CF) else if (tunnelResult.startsWith("HTTPS FAIL")) Color(0xFFFF8A80) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                profiles.firstOrNull { it.identity == selectedKey }?.let { activeProfile ->
+                    val savedAt = httpsCheckedAt[activeProfile.identity] ?: 0L
+                    val savedResult = httpsHistory[activeProfile.identity]
+                    if (savedResult != null) {
+                        Text(
+                            "Последний результат для выбранного профиля: $savedResult" +
+                                if (savedAt > 0L) " · ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(savedAt))}" else "",
+                            color = if (savedResult.startsWith("HTTPS OK")) Color(0xFF62E0CF) else Color(0xFFFF8A80),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
             }
         }
         Text(status, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
