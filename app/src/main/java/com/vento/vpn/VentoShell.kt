@@ -261,37 +261,96 @@ private fun ProfilesPage(modifier: Modifier, store: VlessProfileStore) {
 
 @Composable
 private fun PingPage(modifier: Modifier, store: VlessProfileStore) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var result by remember { mutableStateOf("Нажмите «Проверить», чтобы измерить TCP-задержку до сервера") }
-    var running by remember { mutableStateOf(false) }
-    val profiles = remember { store.profiles() }
-    PageFrame("Пинг серверов", "TCP-проверка доступности узлов", modifier) {
-        profiles.forEach { profile ->
-            Panel {
-                Text(profile.name, color = VentoText, fontWeight = FontWeight.SemiBold)
-                Text("${profile.server}:${profile.port}", color = VentoMuted, fontSize = 12.sp)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (running) "Проверка…" else result, color = VentoMint, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    TextButton(enabled = !running, onClick = {
-                        running = true
-                        scope.launch {
-                            result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    var elapsed = 0L
-                                    Socket().use { socket ->
-                                        elapsed = measureTimeMillis { socket.connect(InetSocketAddress(profile.server, profile.port), 5000) }
-                                    }
-                                    "${elapsed} мс · TCP доступен"
-                                }.getOrElse { "Нет ответа: ${it.javaClass.simpleName}" }
-                            }
-                            running = false
+    val prefs = remember(context) { context.getSharedPreferences("vento_shell_ping_results", Context.MODE_PRIVATE) }
+    var profiles by remember { mutableStateOf(store.profiles()) }
+    var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var runningId by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf("Результаты сохраняются на телефоне и остаются после переключения вкладок и перезапуска.") }
+
+    LaunchedEffect(Unit) {
+        results = withContext(Dispatchers.IO) {
+            profiles.mapNotNull { profile ->
+                prefs.getString(profile.id + "@" + profile.server + ":" + profile.port, null)
+                    ?.let { profile.id + "@" + profile.server + ":" + profile.port to it }
+            }.toMap()
+        }
+    }
+
+    PageFrame("Пинг серверов", "TCP-проверка доступности узлов · результаты сохраняются", modifier) {
+        Panel {
+            Text("РЕЗУЛЬТАТЫ", color = VentoMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text("${results.size} из ${profiles.size} серверов проверено", color = VentoText, fontWeight = FontWeight.SemiBold)
+            Text(status, color = VentoMuted, fontSize = 12.sp)
+            OutlinedButton(
+                onClick = {
+                    profiles = store.profiles()
+                    results = profiles.mapNotNull { profile ->
+                        val key = profile.id + "@" + profile.server + ":" + profile.port
+                        prefs.getString(key, null)?.let { key to it }
+                    }.toMap()
+                    status = "Список обновлён: ${profiles.size} серверов"
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Обновить список") }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
+        ) {
+            items(profiles, key = { it.id + "@" + it.server + ":" + it.port }) { profile ->
+                val key = profile.id + "@" + profile.server + ":" + profile.port
+                val result = results[key]
+                Panel {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(profile.name, color = VentoText, fontWeight = FontWeight.SemiBold)
+                            Text("${profile.server}:${profile.port}", color = VentoMuted, fontSize = 11.sp)
                         }
-                    }) { Text("Проверить") }
+                        Text(result ?: "Нет результата", color = if (result?.contains("мс") == true) VentoMint else VentoMuted, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (runningId == null) {
+                                runningId = key
+                                status = "Проверяю ${profile.name} через обычную сеть…"
+                                scope.launch {
+                                    val measured = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val elapsed = measureTimeMillis {
+                                                Socket().use { socket ->
+                                                    socket.connect(InetSocketAddress(profile.server, profile.port), 5000)
+                                                }
+                                            }
+                                            "${elapsed.coerceAtLeast(1)} мс · TCP доступен"
+                                        }.getOrElse { "Нет ответа: ${it.javaClass.simpleName}" }
+                                    }
+                                    results = results + (key to measured)
+                                    withContext(Dispatchers.IO) {
+                                        prefs.edit()
+                                            .putString(key, measured)
+                                            .putLong("$key:checked_at", System.currentTimeMillis())
+                                            .commit()
+                                    }
+                                    runningId = null
+                                    status = "Результат сохранён для ${profile.name}"
+                                }
+                            }
+                        },
+                        enabled = runningId == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (runningId == key) "Проверка…" else "Проверить сервер")
+                    }
                 }
             }
+            if (profiles.isEmpty()) {
+                item { EmptyPanel("Нет серверов", "Сначала добавьте VLESS-профиль.") }
+            }
         }
-        if (profiles.isEmpty()) EmptyPanel("Нет серверов", "Сначала добавьте профиль.")
-        Text("Это проверка TCP-порта сервера, а не измерение полного времени прохождения VPN-трафика.", color = VentoMuted, fontSize = 11.sp)
+        Text("Это TCP-проверка порта, а не ICMP-пинг и не тест качества полного VPN-туннеля.", color = VentoMuted, fontSize = 11.sp)
     }
 }
 
