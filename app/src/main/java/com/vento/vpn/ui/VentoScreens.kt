@@ -134,15 +134,18 @@ fun HomeDashboard(
     }
     var showServers by remember { mutableStateOf(true) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
-    var pingResults by remember {
-        mutableStateOf(profiles.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap())
-    }
+    var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var pingCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     LaunchedEffect(profiles) {
-        if (profiles.isNotEmpty()) {
-            pingResults = profiles.mapNotNull { p ->
-                pingPrefs.getString(p.identity, null)?.let { p.identity to it }
+        val history = withContext(Dispatchers.IO) {
+            profiles.mapNotNull { profile ->
+                val result = pingPrefs.getString(profile.identity, null)
+                val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                if (result != null) profile.identity to (result to checkedAt) else null
             }.toMap()
         }
+        pingResults = history.mapValues { it.value.first }
+        pingCheckedAt = history.mapValues { it.value.second }
     }
     LaunchedEffect(refreshProfilesRequest) {
         if (refreshProfilesRequest > 0) {
@@ -150,7 +153,15 @@ fun HomeDashboard(
             profiles = refreshed.first
             selectedKey = refreshed.second
             subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
-            pingResults = refreshed.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+            val history = withContext(Dispatchers.IO) {
+                refreshed.first.mapNotNull { profile ->
+                    val result = pingPrefs.getString(profile.identity, null)
+                    val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                    if (result != null) profile.identity to (result to checkedAt) else null
+                }.toMap()
+            }
+            pingResults = history.mapValues { it.value.first }
+            pingCheckedAt = history.mapValues { it.value.second }
         }
     }
     var pingingKey by remember { mutableStateOf<String?>(null) }
@@ -185,7 +196,7 @@ fun HomeDashboard(
             profiles
         } else {
             profiles.filter { profile ->
-                val lastChecked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                val lastChecked = pingCheckedAt[profile.identity] ?: 0L
                 now - lastChecked >= 60L * 60L * 1000L
             }.sortedBy { if (it.identity == selectedKey) 0 else 1 }.take(12)
         }
@@ -227,6 +238,7 @@ fun HomeDashboard(
                     .apply()
             }
             pingResults = pingResults + checked.toMap()
+            pingCheckedAt = pingCheckedAt + checked.associate { it.first to checkedAt }
             pingingKey = null
             pingStatus = "Проверено: ${checked.size} из ${candidates.size}. TCP-задержка до порта, не ICMP."
         }
