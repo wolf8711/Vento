@@ -34,7 +34,7 @@ import com.vento.vpn.platform.VentoVpnService
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"),
-    MORE("Ещё"), ROUTING("Маршрут"), DIAGNOSTICS("Диагностика")
+    MORE("Ещё"), ROUTING("Маршрут"), DIAGNOSTICS("Диагностика"), UPDATES("Обновление")
 }
 
 @Composable
@@ -169,10 +169,12 @@ fun VentoApp() {
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     onOpenRouting = { tab = VentoTab.ROUTING },
-                    onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS }
+                    onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
+                    onOpenUpdates = { tab = VentoTab.UPDATES }
                 )
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
             }
         }
     }
