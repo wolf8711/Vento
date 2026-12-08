@@ -61,7 +61,7 @@ class VpnProfileStore(context: Context) {
         val selectedIdentity = currentSelected?.let { selectedRaw ->
             runCatching { VpnShareLinkParser.parse(selectedRaw).identity }.getOrNull()
         }
-        if (selectedIdentity !in byIdentity.keys) {
+        if (selectedIdentity == null || selectedIdentity !in byIdentity.keys) {
             check(prefs.edit().putString("selected", items.first().first.trim()).commit()) {
                 "Не удалось сохранить выбранный профиль"
             }
