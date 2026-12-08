@@ -71,12 +71,22 @@ fun UpdatesHub(modifier: Modifier) {
     var status by remember { mutableStateOf("Нажмите «Проверить обновления», чтобы узнать о новой версии.") }
     var busy by remember { mutableStateOf(false) }
     var downloadedFile by remember { mutableStateOf<File?>(null) }
-    val currentVersion = remember {
+    val installedInfo = remember {
         runCatching {
             @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "неизвестно"
-        }.getOrDefault("неизвестно")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
     }
+    val currentVersion = installedInfo?.versionName ?: "неизвестно"
+    @Suppress("DEPRECATION")
+    val currentVersionCode = installedInfo?.versionCode ?: 0
+    fun releaseVersionCode(version: String): Int {
+        val parts = version.trimStart('v').split(".").mapNotNull { it.toIntOrNull() }
+        return if (parts.size >= 3) parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2] else 0
+    }
+    fun updateAvailable(candidate: VentoRelease): Boolean =
+        releaseVersionCode(candidate.version) > currentVersionCode ||
+            (releaseVersionCode(candidate.version) == 0 && candidate.version.trimStart('v') != currentVersion.trimStart('v'))
 
     fun checkUpdates() {
         if (busy) return
@@ -117,10 +127,10 @@ fun UpdatesHub(modifier: Modifier) {
                 result.onSuccess {
                     release = it
                     downloadedFile = null
-                    status = if (it.version.trimStart('v') == currentVersion.trimStart('v')) {
-                        "Установлена последняя версия: $currentVersion"
+                    status = if (updateAvailable(it)) {
+                        "Доступна версия ${it.version}. Текущая версия: $currentVersion (код $currentVersionCode)"
                     } else {
-                        "Доступна версия ${it.version}. Текущая версия: $currentVersion"
+                        "Установлена последняя версия: $currentVersion"
                     }
                 }.onFailure {
                     status = it.message ?: "Не удалось проверить обновления."
@@ -204,7 +214,7 @@ fun UpdatesHub(modifier: Modifier) {
                 }
                 Button(
                     onClick = { downloadAndInstall() },
-                    enabled = !busy && release != null && release?.version?.trimStart('v') != currentVersion.trimStart('v')
+                    enabled = !busy && release?.let { updateAvailable(it) } == true
                 ) {
                     androidx.compose.material3.Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(Modifier.size(6.dp))
