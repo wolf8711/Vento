@@ -125,6 +125,7 @@ fun HomeDashboard(
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
+    var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -366,6 +367,15 @@ fun HomeDashboard(
                             }.thenBy { it.name.lowercase() }
                         )
                     }
+                    val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
+                    val filteredSourceProfiles = remember(sortedSourceProfiles, subscriptionSearchQuery) {
+                        val query = subscriptionSearchQuery.trim()
+                        if (query.isEmpty()) sortedSourceProfiles else sortedSourceProfiles.filter { profile ->
+                            profile.name.contains(query, ignoreCase = true) ||
+                                profile.server.contains(query, ignoreCase = true) ||
+                                profile.protocol.contains(query, ignoreCase = true)
+                        }
+                    }
                     Card(
                         modifier = Modifier.fillMaxWidth().animateContentSize(),
                         shape = RoundedCornerShape(13.dp),
@@ -456,11 +466,46 @@ fun HomeDashboard(
                                 }
                             }
                             AnimatedVisibility(visible = expanded) {
-                                LazyColumn(
-                                    modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    items(sortedSourceProfiles, key = { it.identity }) { profile ->
+                                    OutlinedTextField(
+                                        value = subscriptionSearchQuery,
+                                        onValueChange = { value ->
+                                            homeSubscriptionSearch = homeSubscriptionSearch + (url to value.take(100))
+                                        },
+                                        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 4.dp),
+                                        singleLine = true,
+                                        placeholder = { Text("Поиск по названию, адресу или протоколу") },
+                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                        trailingIcon = {
+                                            if (subscriptionSearchQuery.isNotBlank()) {
+                                                IconButton(onClick = {
+                                                    homeSubscriptionSearch = homeSubscriptionSearch + (url to "")
+                                                }) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Очистить поиск")
+                                                }
+                                            }
+                                        }
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "Найдено: ${filteredSourceProfiles.size} из ${sourceProfiles.size}",
+                                            color = Muted,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text("Сначала быстрые", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                    items(filteredSourceProfiles, key = { it.identity }) { profile ->
                                         val active = profile.identity == selectedKey
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
@@ -489,6 +534,7 @@ fun HomeDashboard(
                                             Text(pingResults[profile.identity] ?: "—", color = Accent, style = MaterialTheme.typography.labelSmall)
                                             if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
                                         }
+                                    }
                                     }
                                 }
                             }
