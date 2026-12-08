@@ -33,6 +33,7 @@ import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.platform.TunTrafficStats
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.ui.UpdatesHub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -337,6 +338,23 @@ private fun SettingsPage(modifier: Modifier, onOpenRouting: () -> Unit) {
     val context = LocalContext.current
     val log = remember { DiagnosticsStore(context) }
     var diagnostics by remember { mutableStateOf(log.read()) }
+    var showUpdates by remember { mutableStateOf(false) }
+
+    if (showUpdates) {
+        Column(
+            modifier.fillMaxSize().background(VentoBackground).padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(onClick = { showUpdates = false }) {
+                Icon(Icons.Default.ArrowBack, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Назад в настройки")
+            }
+            UpdatesHub(Modifier.weight(1f))
+        }
+        return
+    }
+
     PageFrame("Настройки", "Управление клиентом VentoVPN", modifier) {
         Panel {
             Text("ЯДРО VPN", color = VentoMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -349,6 +367,17 @@ private fun SettingsPage(modifier: Modifier, onOpenRouting: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 Text("Маршрутизация приложений", color = VentoText, modifier = Modifier.weight(1f))
                 TextButton(onClick = onOpenRouting) { Text("Открыть") }
+            }
+        }
+        Panel {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.SystemUpdate, null, tint = VentoPurple)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Обновление приложения", color = VentoText, fontWeight = FontWeight.SemiBold)
+                    Text("Проверка новой версии и установка APK", color = VentoMuted, fontSize = 12.sp)
+                }
+                TextButton(onClick = { showUpdates = true }) { Text("Открыть") }
             }
         }
         Panel {
