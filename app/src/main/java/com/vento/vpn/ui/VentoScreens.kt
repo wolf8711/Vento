@@ -541,19 +541,31 @@ fun ServersHub(modifier: Modifier) {
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
     LaunchedEffect(Unit) {
-        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        val initial = withContext(Dispatchers.IO) {
+            val loadedProfiles = store.profiles()
+            val savedPings = loadedProfiles.mapNotNull { profile ->
+                pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
+            }.toMap()
+            Triple(loadedProfiles, store.selected()?.identity, savedPings)
+        }
         profiles = initial.first
         selectedKey = initial.second
-        results = initial.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+        results = initial.third
         loading = false
     }
     LaunchedEffect(refreshRequest) {
         if (refreshRequest > 0) {
             loading = true
-            val latest = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+            val latest = withContext(Dispatchers.IO) {
+                val loadedProfiles = store.profiles()
+                val savedPings = loadedProfiles.mapNotNull { profile ->
+                    pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
+                }.toMap()
+                Triple(loadedProfiles, store.selected()?.identity, savedPings)
+            }
             profiles = latest.first
             selectedKey = latest.second
-            results = latest.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+            results = latest.third
             status = "Список обновлён: ${latest.first.size} серверов"
             loading = false
         }
