@@ -56,7 +56,7 @@ object SequentialHttpsProbe {
                     val checkedAt = System.currentTimeMillis()
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         val result = VlessConnectivityCheck.run()
-                        if (result.dnsPassed && result.tcpPassed && result.tlsPassed && result.httpStatus in 200..399 && result.responseBytes > 0) "HTTPS OK · HTTP ${result.httpStatus} · ${result.responseBytes} байт"
+                        if (result.dnsPassed && result.tcpPassed && result.tlsPassed && result.httpStatus?.let { it in 200..399 } == true && result.responseBytes > 0) "HTTPS OK · HTTP ${result.httpStatus} · ${result.responseBytes} байт"
                         else "HTTPS FAIL · ${result.failedStage ?: "проверка"}: ${result.error ?: "нет ответа"}"
                     } else {
                         "HTTPS FAIL · VPN не подключился${if (started == null) " за 65 с" else ""}"
@@ -78,7 +78,7 @@ object SequentialHttpsProbe {
             } finally {
                 if (state() != VentoVpnService.STATUS_DISCONNECTED) {
                     runCatching { send(VentoVpnService.ACTION_STOP) }
-                    runCatching { await(setOf(VentoVpnService.STATUS_DISCONNECTED), 20_000L) }
+                    runCatching { await(setOf(VentoVpnService.STATUS_DISCONNECTED), 20_000L, ignoreCancel = true) }
                 }
                 runCatching { if (original != null) store.select(original) }
                 onFinished(outcomes, cancel.get())
