@@ -217,19 +217,27 @@ fun HomeDashboard(
             pingStatus = if (forceAll) "Проверка TCP: ${candidates.size} серверов…" else "Обновление устаревших результатов"
             pingingKey = "batch"
             val checked = withContext(Dispatchers.IO) {
-                val executor = Executors.newFixedThreadPool(8)
+                val executor = Executors.newFixedThreadPool(6)
                 try {
                     val tasks = candidates.map { profile ->
                         executor.submit(Callable {
-                            val value = runCatching {
-                                val address = network.getAllByName(profile.server).firstOrNull()
-                                    ?: error("DNS")
-                                val started = System.nanoTime()
-                                network.socketFactory.createSocket().use { socket ->
-                                    socket.connect(InetSocketAddress(address, profile.port), 1800)
+                            val samples = mutableListOf<Long>()
+                            repeat(3) {
+                                runCatching {
+                                    val address = network.getAllByName(profile.server).firstOrNull()
+                                        ?: error("DNS")
+                                    val started = System.nanoTime()
+                                    network.socketFactory.createSocket().use { socket ->
+                                        socket.connect(InetSocketAddress(address, profile.port), 1800)
+                                    }
+                                    samples += ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
                                 }
-                                "${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)} мс"
-                            }.getOrElse { "—" }
+                            }
+                            val value = if (samples.size >= 2) {
+                                "${samples.sorted()[samples.size / 2]} мс · ${samples.size}/3"
+                            } else {
+                                "— · ${samples.size}/3"
+                            }
                             profile.identity to value
                         })
                     }
