@@ -105,7 +105,7 @@ fun PingHub(modifier: Modifier = Modifier) {
             val latency = tcpResult.substringBefore(" ").toLongOrNull()
             val httpsChecked = httpsCheckedAt[profile.identity] ?: 0L
             val httpsResult = httpsHistory[profile.identity].orEmpty()
-            val tcpFreshAndStable = tcpChecked >= freshnessLimit && latency != null && tcpResult.endsWith("2/2 TCP")
+            val tcpFreshAndStable = tcpChecked >= freshnessLimit && latency != null && tcpResult.endsWith("TCP")
             val httpsFreshAndSuccessful = httpsChecked >= freshnessLimit && httpsResult.startsWith("HTTPS OK")
             // A server is eligible only when both the direct TCP sample and an HTTPS test through that profile are fresh.
             if (tcpFreshAndStable && httpsFreshAndSuccessful) profile to latency!! else null
@@ -157,7 +157,7 @@ fun PingHub(modifier: Modifier = Modifier) {
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Прямое подключение", fontWeight = FontWeight.SemiBold)
-                Text("Быстрый предварительный этап: две короткие TCP-попытки через Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN. Для этого нужен HTTPS-тест через туннель.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Быстрый предварительный этап: одну короткую TCP-попытку через Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN. Для этого нужен HTTPS-тест через туннель.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (directTesting && scanTotal > 0) {
                     Text("Проверено: $scanCompleted из $scanTotal серверов", color = Color(0xFF9A8CFF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     androidx.compose.material3.LinearProgressIndicator(
@@ -334,7 +334,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
                     fastestProfile?.let { "Проверенный сервер: ${it.name} · TCP ${directResults[it.identity]} · ${httpsHistory[it.identity]}" }
-                        ?: "Для допуска нужны две успешные TCP-попытки и успешный HTTPS через этот же профиль за последние 15 минут. HTTPS проверяется кнопкой Proxy GET на работающем выбранном туннеле.",
+                        ?: "Для допуска нужны успешный TCP-замер и успешный HTTPS через этот же профиль за последние 15 минут. HTTPS проверяется кнопкой Proxy GET на работающем выбранном туннеле.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
