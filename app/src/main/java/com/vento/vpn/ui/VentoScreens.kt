@@ -656,6 +656,12 @@ fun ProfilesHub(modifier: Modifier) {
                 subscriptions.forEach { url ->
                     val isExpanded = expandedSubscription == url
                     val linkedProfiles = subscriptionProfiles[url].orEmpty()
+                    val subscriptionKey = url.hashCode()
+                    val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
+                    val upload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
+                    val download = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
+                    val total = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
+                    val expiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
                     Card(
                         modifier = Modifier.fillMaxWidth().animateContentSize(),
                         shape = RoundedCornerShape(16.dp),
@@ -672,6 +678,31 @@ fun ProfilesHub(modifier: Modifier) {
                                 }
                                 IconButton(onClick = { expandedSubscription = if (isExpanded) null else url }) {
                                     Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Развернуть серверы", tint = Color.White)
+                                }
+                            }
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    if (updatedAt > 0L) "Обновлено: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(updatedAt))}" else "Подписка ещё не обновлялась",
+                                    color = Muted, style = MaterialTheme.typography.labelSmall
+                                )
+                                if (total != null && total > 0L) {
+                                    val used = (upload ?: 0L) + (download ?: 0L)
+                                    val fraction = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                                    Text("Трафик: ${formatTrafficBytes(used)} / ${formatTrafficBytes(total)}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                } else {
+                                    Text("Трафик: провайдер не передал данные", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (expiresAt != null && expiresAt > 0L) {
+                                    val expiryDate = java.util.Date(expiresAt * 1000L)
+                                    val daysLeft = ((expiresAt * 1000L - System.currentTimeMillis()) / 86_400_000L)
+                                    Text(
+                                        "Истекает: ${java.text.DateFormat.getDateInstance().format(expiryDate)} · ${if (daysLeft >= 0) "осталось $daysLeft дн." else "срок истёк"}",
+                                        color = if (daysLeft >= 0) Muted else Color(0xFFFF9A9A),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                } else {
+                                    Text("Срок действия: провайдер не передал дату окончания", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
