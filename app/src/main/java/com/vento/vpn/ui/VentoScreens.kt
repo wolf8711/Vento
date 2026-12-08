@@ -128,6 +128,7 @@ fun HomeDashboard(
     }
     var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
@@ -421,6 +422,23 @@ fun HomeDashboard(
                                 }
                                 IconButton(
                                     onClick = {
+                                        homeSubscriptionSearchOpen = if (url in homeSubscriptionSearchOpen) {
+                                            homeSubscriptionSearchOpen - url
+                                        } else {
+                                            homeSubscriptionSearchOpen + url
+                                        }
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        if (url in homeSubscriptionSearchOpen) Icons.Default.Close else Icons.Default.Search,
+                                        contentDescription = if (url in homeSubscriptionSearchOpen) "Скрыть поиск" else "Поиск серверов",
+                                        tint = if (url in homeSubscriptionSearchOpen) Accent else Muted,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
                                         editingSubscriptionUrl = url
                                         editingSubscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", "").orEmpty()
                                     },
@@ -488,25 +506,27 @@ fun HomeDashboard(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    OutlinedTextField(
-                                        value = subscriptionSearchQuery,
-                                        onValueChange = { value ->
-                                            homeSubscriptionSearch = homeSubscriptionSearch + (url to value.take(100))
-                                        },
-                                        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 4.dp),
-                                        singleLine = true,
-                                        placeholder = { Text("Поиск по названию, адресу или протоколу") },
-                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                        trailingIcon = {
-                                            if (subscriptionSearchQuery.isNotBlank()) {
-                                                IconButton(onClick = {
-                                                    homeSubscriptionSearch = homeSubscriptionSearch + (url to "")
-                                                }) {
-                                                    Icon(Icons.Default.Close, contentDescription = "Очистить поиск")
+                                    AnimatedVisibility(visible = url in homeSubscriptionSearchOpen) {
+                                        OutlinedTextField(
+                                            value = subscriptionSearchQuery,
+                                            onValueChange = { value ->
+                                                homeSubscriptionSearch = homeSubscriptionSearch + (url to value.take(100))
+                                            },
+                                            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 4.dp),
+                                            singleLine = true,
+                                            placeholder = { Text("Найти сервер…") },
+                                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                            trailingIcon = {
+                                                if (subscriptionSearchQuery.isNotBlank()) {
+                                                    IconButton(onClick = {
+                                                        homeSubscriptionSearch = homeSubscriptionSearch + (url to "")
+                                                    }) {
+                                                        Icon(Icons.Default.Close, contentDescription = "Очистить поиск")
+                                                    }
                                                 }
                                             }
-                                        }
-                                    )
+                                        )
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
