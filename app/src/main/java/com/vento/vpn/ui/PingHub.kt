@@ -50,10 +50,16 @@ fun PingHub(modifier: Modifier = Modifier) {
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var directResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(Unit) {
-        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        val initial = withContext(Dispatchers.IO) {
+            val loadedProfiles = store.profiles()
+            val savedPings = loadedProfiles.mapNotNull { profile ->
+                pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
+            }.toMap()
+            Triple(loadedProfiles, store.selected()?.identity, savedPings)
+        }
         profiles = initial.first
         selectedKey = initial.second
-        directResults = initial.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+        directResults = initial.third
     }
     var directTesting by remember { mutableStateOf(false) }
     var sortByLatency by remember { mutableStateOf(true) }
@@ -104,12 +110,18 @@ fun PingHub(modifier: Modifier = Modifier) {
             Button(onClick = {
                 status = "Обновляю список серверов…"
                 Thread({
-                    val latest = runCatching { store.profiles() to store.selected()?.identity }
+                    val latest = runCatching {
+                        val loadedProfiles = store.profiles()
+                        val savedPings = loadedProfiles.mapNotNull { profile ->
+                            pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
+                        }.toMap()
+                        Triple(loadedProfiles, store.selected()?.identity, savedPings)
+                    }
                     Handler(Looper.getMainLooper()).post {
                         latest.onSuccess {
                             profiles = it.first
                             selectedKey = it.second
-                            directResults = it.first.mapNotNull { p -> pingPrefs.getString(p.identity, null)?.let { p.identity to it } }.toMap()
+                            directResults = it.third
                             status = "Список обновлён: ${it.first.size} серверов"
                         }.onFailure { status = "Не удалось обновить список: ${it.message}" }
                     }
