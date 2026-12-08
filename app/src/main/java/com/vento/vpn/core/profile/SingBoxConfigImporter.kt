@@ -24,14 +24,27 @@ object SingBoxConfigImporter {
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val type = outbound.optString("type").lowercase()
-            if (type in setOf("direct", "block", "dns", "selector", "urltest", "fallback", "wireguard")) {
-                if (type == "wireguard") skipped += type
+            // These are routing/control outbounds, not importable proxy servers.
+            if (type in setOf("direct", "block", "dns", "selector", "urltest", "fallback")) {
+                continue
+            }
+            // WireGuard is intentionally not converted to a share link yet.
+            if (type == "wireguard") {
+                skipped += type
+                continue
+            }
+            // Report unknown outbound types explicitly instead of silently dropping them.
+            if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic")) {
+                skipped += type.ifBlank { "unknown" }
                 continue
             }
             val link = runCatching { toShareLink(outbound, type) }.getOrElse {
-                skipped += (type.ifBlank { "unknown" })
+                skipped += type
                 null
-            } ?: continue
+            } ?: run {
+                skipped += type
+                continue
+            }
             runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
                 entries[profile.identity] = link to profile
             }.onFailure { skipped += type }
