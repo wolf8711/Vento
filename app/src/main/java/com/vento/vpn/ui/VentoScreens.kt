@@ -689,7 +689,7 @@ fun ProfilesHub(modifier: Modifier) {
                 onValueChange = { input = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Ссылка профиля или URL подписки") },
-                placeholder = { Text("vless://… · vmess://… · trojan://… · https://…") },
+                placeholder = { Text("vless://… · vmess://… · trojan://… · ss://… · hy2://… · tuic://… · https://…") },
                 singleLine = true
             )
             Button(
