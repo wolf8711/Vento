@@ -316,6 +316,11 @@ fun HomeDashboard(
                         Text("Управление")
                     }
                 }
+                Text(
+                    pingStatus,
+                    color = if (pingingKey != null) Accent else Muted,
+                    style = MaterialTheme.typography.labelSmall
+                )
                 subscriptionUrls.forEach { url ->
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
@@ -345,15 +350,27 @@ fun HomeDashboard(
                                     Text(url.substringAfter("://").take(34), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                     Text("${sourceProfiles.size} серверов", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
-                                IconButton(
+                                TextButton(
                                     onClick = {
-                                        pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
-                                        manualPingRequest++
+                                        if (sourceProfiles.isEmpty()) {
+                                            pingStatus = "В этой подписке пока нет загруженных серверов"
+                                        } else {
+                                            pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
+                                            pingStatus = "Запрошена TCP-проверка подписки: ${sourceProfiles.size} серверов"
+                                            manualPingRequest++
+                                        }
                                     },
-                                    enabled = pingingKey == null,
-                                    modifier = Modifier.size(32.dp)
+                                    enabled = pingingKey == null && sourceProfiles.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 30.dp)
                                 ) {
-                                    Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Accent, modifier = Modifier.size(18.dp))
+                                    if (pingingKey == "batch") {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Accent, modifier = Modifier.size(16.dp))
+                                    }
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("ПИНГ", color = Accent, style = MaterialTheme.typography.labelSmall)
                                 }
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
                             }
