@@ -51,6 +51,7 @@ import javax.net.ssl.SSLSocketFactory
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 @Composable
 fun PingHub(modifier: Modifier = Modifier) {
@@ -89,6 +90,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     }
     var directTesting by remember { mutableStateOf(false) }
     var scanningKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var activeScanKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var scanCompleted by remember { mutableStateOf(0) }
     var scanTotal by remember { mutableStateOf(0) }
     var sortByLatency by remember { mutableStateOf(true) }
@@ -197,6 +199,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                         directTesting = true
                         status = "Подключаюсь к физической сети для проверки…"
                         scanningKeys = snapshot.mapTo(mutableSetOf()) { it.identity }
+                        activeScanKeys = emptySet()
                         scanCompleted = 0
                         scanTotal = snapshot.size
                         Thread({
@@ -218,6 +221,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 Handler(Looper.getMainLooper()).post {
                                     directTesting = false
                                     scanningKeys = emptySet()
+                                    activeScanKeys = emptySet()
                                     status = "Не удалось получить физическую Wi-Fi/мобильную сеть за 10 секунд. Проверьте интернет и нажмите один раз ещё раз."
                                 }
                                 return@Thread
@@ -227,49 +231,56 @@ fun PingHub(modifier: Modifier = Modifier) {
                             }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
-                            val executor = Executors.newFixedThreadPool(10)
+                            val dnsExecutor = Executors.newFixedThreadPool(32) { task ->
+                                Thread(task, "Vento-ping-dns").apply { isDaemon = true }
+                            }
+                            val executor = Executors.newFixedThreadPool(32) { task ->
+                                Thread(task, "Vento-ping-tcp").apply { isDaemon = true }
+                            }
                             snapshot.forEach { profile ->
                                 executor.execute {
                                     val key = profile.identity
+                                    Handler(Looper.getMainLooper()).post { activeScanKeys = activeScanKeys + key }
                                     val attempt = runCatching {
-                                        val address = physicalNetwork.getAllByName(profile.server).firstOrNull()
-                                            ?: error("DNS не вернул адрес сервера")
-                                        val samples = mutableListOf<Long>()
-                                        repeat(2) {
-                                            runCatching {
-                                                val started = System.nanoTime()
-                                                physicalNetwork.socketFactory.createSocket().use { socket ->
-                                                    socket.connect(InetSocketAddress(address, profile.port), 1500)
-                                                }
-                                                ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
-                                            }.onSuccess { samples += it }
+                                        val dnsFuture = dnsExecutor.submit<java.net.InetAddress?> {
+                                            physicalNetwork.getAllByName(profile.server).firstOrNull()
                                         }
-                                        if (samples.isEmpty()) "Ошибка: 0/2 TCP-попыток" else {
-                                            val sorted = samples.sorted()
-                                            val median = sorted[sorted.size / 2]
-                                            "${median} мс · ${samples.size}/2 TCP"
+                                        val address = try {
+                                            dnsFuture.get(1200, TimeUnit.MILLISECONDS)
+                                        } catch (timeout: Exception) {
+                                            dnsFuture.cancel(true)
+                                            throw IllegalStateException("DNS timeout", timeout)
+                                        } ?: error("DNS не вернул адрес")
+                                        val started = System.nanoTime()
+                                        physicalNetwork.socketFactory.createSocket().use { socket ->
+                                            socket.connect(InetSocketAddress(address, profile.port), 900)
                                         }
+                                        val latency = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
+                                        "${latency} мс · TCP"
                                     }
                                     Handler(Looper.getMainLooper()).post {
                                         val value = attempt.fold(
                                             onSuccess = { it },
-                                            onFailure = { "Ошибка: ${it.javaClass.simpleName}" }
+                                            onFailure = { if (it.message?.contains("DNS timeout") == true) "Нет ответа · DNS" else "Нет ответа · TCP" }
                                         )
                                         pendingResults[key] = value
                                         directResults = directResults + (key to value)
                                         scanningKeys = scanningKeys - key
+                                        activeScanKeys = activeScanKeys - key
                                         val checkedTime = System.currentTimeMillis()
                                         pingPrefs.edit().putString(key, value).putLong("${key}:checked_at", checkedTime).apply()
                                         checkedAt = checkedAt + (key to checkedTime)
                                         val done = completed.incrementAndGet()
                                         scanCompleted = done
-                                        status = "Прямая проверка: $done из ${snapshot.size} · ${profile.name}"
+                                        status = "Пинг: ${done} из ${snapshot.size} · ${profile.name}"
                                         if (done == snapshot.size) {
                                             directResults = directResults + pendingResults.toMap()
                                             directTesting = false
                                             scanningKeys = emptySet()
-                                            status = "Быстрый TCP-этап завершён: $done из ${snapshot.size}. Доступный порт ещё не означает рабочий VPN — запустите HTTPS-проверку кандидатов."
+                                            activeScanKeys = emptySet()
+                                            status = "Быстрый TCP-пинг завершён: ${done} из ${snapshot.size}. Это предварительный замер порта; рабочие серверы подтверждаются HTTPS-этапом."
                                             executor.shutdown()
+                                            dnsExecutor.shutdownNow()
                                         }
                                     }
                                 }
@@ -297,7 +308,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 val checked = checkedAt[profile.identity] ?: 0L
                                 val result = directResults[profile.identity].orEmpty()
                                 val latency = result.substringBefore(" ").toLongOrNull()
-                                if (checked >= System.currentTimeMillis() - 900000L && latency != null && (result.endsWith("1/2 TCP") || result.endsWith("2/2 TCP"))) profile to latency else null
+                                if (checked >= System.currentTimeMillis() - 900000L && latency != null && (result.endsWith("1/2 TCP") || result.endsWith("TCP"))) profile to latency else null
                             }.sortedBy { it.second }.take(5).map { it.first }
                             if (candidates.isEmpty()) batchProgress = "Нет кандидатов: сначала выполните быстрый TCP-этап."
                             else {
@@ -452,14 +463,14 @@ fun PingHub(modifier: Modifier = Modifier) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold)
                                 if (key in scanningKeys) {
-                                    Text("Идёт проверка TCP…", color = Color(0xFF9A8CFF), style = MaterialTheme.typography.labelSmall)
+                                    Text(if (key in activeScanKeys) "Проверка TCP…" else "В очереди…", color = Color(0xFF9A8CFF), style = MaterialTheme.typography.labelSmall)
                                 }
                                 Text("${profile.server}:${profile.port}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 if (key in scanningKeys) {
-                                    PingPulseDot()
+                                    PingLiveBars()
                                 }
                                 val measuredAt = checkedAt[key] ?: 0L
                                 val isFresh = measuredAt > 0L && System.currentTimeMillis() - measuredAt <= 15L * 60L * 1000L
@@ -566,27 +577,28 @@ private fun readAsciiLine(input: java.io.InputStream): String {
 
 
 @Composable
-private fun PingPulseDot() {
-    val transition = rememberInfiniteTransition(label = "ping-server-live")
-    val alpha by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(650), repeatMode = RepeatMode.Reverse),
-        label = "ping-dot-alpha"
-    )
-    val scale by transition.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(tween(650), repeatMode = RepeatMode.Reverse),
-        label = "ping-dot-scale"
-    )
-    androidx.compose.foundation.layout.Box(
-        modifier = Modifier.size(18.dp),
-        contentAlignment = androidx.compose.ui.Alignment.Center
+private fun PingLiveBars() {
+    val transition = rememberInfiniteTransition(label = "ping-live-bars")
+    val targets = listOf(0.35f, 0.65f, 1.0f)
+    Row(
+        modifier = Modifier.size(width = 30.dp, height = 22.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
     ) {
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier.size(10.dp).graphicsLayer(alpha = alpha, scaleX = scale, scaleY = scale)
-                .background(Color(0xFF9A8CFF), CircleShape)
-        )
+        targets.forEachIndexed { index, target ->
+            val height by transition.animateFloat(
+                initialValue = 5f,
+                targetValue = 7f + target * 13f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 350 + index * 130, delayMillis = index * 90),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "ping-bar-${index}"
+            )
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier.size(width = 5.dp, height = height.dp)
+                    .background(Color(0xFF9A8CFF), CircleShape)
+            )
+        }
     }
 }
