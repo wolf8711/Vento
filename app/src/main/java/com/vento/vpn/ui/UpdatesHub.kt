@@ -91,50 +91,44 @@ fun UpdatesHub(modifier: Modifier) {
     fun checkUpdates() {
         if (busy) return
         busy = true
+        release = null
+        downloadedFile = null
         status = "Проверяем GitHub Releases…"
         Thread({
             val result = runCatching {
-                val connection = (URL("https://api.github.com/repos/wolf8711/Vento/releases?per_page=20").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15000
-                    readTimeout = 15000
+                val connection = (URL("https://api.github.com/repos/wolf8711/Vento/releases/latest").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 30000
+                    readTimeout = 30000
                     setRequestProperty("Accept", "application/vnd.github+json")
                     setRequestProperty("User-Agent", "Vento-Android-Updater")
+                    setRequestProperty("Cache-Control", "no-cache")
                 }
                 try {
                     if (connection.responseCode !in 200..299) {
-                        if (connection.responseCode == 404) throw IllegalStateException("Релизы Vento пока недоступны.")
+                        if (connection.responseCode == 404) throw IllegalStateException("Опубликованный релиз Vento пока не найден.")
                         throw IllegalStateException("GitHub вернул HTTP ${connection.responseCode}.")
                     }
-                    val releases = org.json.JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+                    val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    if (json.optBoolean("draft", false) || json.optString("published_at").isBlank()) {
+                        throw IllegalStateException("Последний релиз ещё не опубликован.")
+                    }
+                    val tag = json.optString("tag_name")
+                    val assets = json.optJSONArray("assets") ?: throw IllegalStateException("В релизе нет списка файлов.")
                     val supported = Build.SUPPORTED_ABIS.map { it.lowercase(Locale.ROOT) }
-                    val validReleases = (0 until releases.length()).map { releases.getJSONObject(it) }
-                        .filter { !it.optBoolean("draft", false) && it.optString("published_at").isNotBlank() }
-                        .mapNotNull { item ->
-                            val tag = item.optString("tag_name")
-                            val versionCode = releaseVersionCode(tag)
-                            val assets = item.optJSONArray("assets") ?: return@mapNotNull null
-                            val apkAssets = (0 until assets.length()).map { assets.getJSONObject(it) }
-                                .filter { it.optString("name").lowercase(Locale.ROOT).endsWith(".apk") }
-                            val chosen = apkAssets.firstOrNull { asset ->
-                                val name = asset.optString("name").lowercase(Locale.ROOT)
-                                supported.any { abi -> name.contains(abi) }
-                            } ?: apkAssets.firstOrNull {
-                                it.optString("name").lowercase(Locale.ROOT).endsWith("universal.apk")
-                            }
-                            if (chosen == null) null else Triple(item, chosen, versionCode)
-                        }
-                    val selectedRelease = validReleases.maxWithOrNull(
-                        compareBy<Triple<JSONObject, JSONObject, Int>> { it.third }
-                            .thenBy { it.first.optString("published_at") }
-                    ) ?: throw IllegalStateException("Не найден опубликованный APK для архитектуры телефона.")
-                    val json = selectedRelease.first
-                    val chosen = selectedRelease.second
+                    val apkAssets = (0 until assets.length()).map { assets.getJSONObject(it) }
+                        .filter { it.optString("name").lowercase(Locale.ROOT).endsWith(".apk") }
+                    val chosen = apkAssets.firstOrNull { asset ->
+                        val name = asset.optString("name").lowercase(Locale.ROOT)
+                        supported.any { abi -> name.contains(abi) }
+                    } ?: apkAssets.firstOrNull {
+                        it.optString("name").lowercase(Locale.ROOT).endsWith("universal.apk")
+                    } ?: throw IllegalStateException("Для архитектуры телефона APK не найден.")
                     val downloadUrl = chosen.optString("browser_download_url")
                     if (!downloadUrl.startsWith("https://github.com/")) {
                         throw IllegalStateException("Ссылка на APK в релизе некорректна.")
                     }
                     VentoRelease(
-                        version = json.optString("tag_name", "новая версия"),
+                        version = tag.ifBlank { "новая версия" },
                         notes = json.optString("body", "").take(1200),
                         assetName = chosen.optString("name"),
                         downloadUrl = downloadUrl
@@ -154,6 +148,7 @@ fun UpdatesHub(modifier: Modifier) {
                         "Установлена последняя версия: $currentVersion"
                     }
                 }.onFailure {
+                    release = null
                     status = it.message ?: "Не удалось проверить обновления."
                 }
             }
@@ -226,19 +221,24 @@ fun UpdatesHub(modifier: Modifier) {
             Text("Текущая версия", fontWeight = FontWeight.SemiBold)
             Text(currentVersion, color = UpdateAccent, style = MaterialTheme.typography.titleLarge)
             Text(status, color = UpdateMuted, style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { checkUpdates() }, enabled = !busy) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { checkUpdates() },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     if (busy && downloadedFile == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     else androidx.compose.material3.Icon(Icons.Default.Refresh, contentDescription = null)
-                    Spacer(Modifier.size(6.dp))
+                    Spacer(Modifier.size(8.dp))
                     Text("Проверить обновления")
                 }
                 Button(
                     onClick = { downloadAndInstall() },
-                    enabled = !busy && release?.let { updateAvailable(it) } == true
+                    enabled = !busy && release?.let { updateAvailable(it) } == true,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     androidx.compose.material3.Icon(Icons.Default.Download, contentDescription = null)
-                    Spacer(Modifier.size(6.dp))
+                    Spacer(Modifier.size(8.dp))
                     Text("Скачать и установить")
                 }
             }
