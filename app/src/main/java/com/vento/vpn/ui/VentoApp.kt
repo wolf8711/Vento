@@ -43,6 +43,7 @@ fun VentoApp() {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
+    var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var vpnState by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -198,7 +199,7 @@ fun VentoApp() {
                     onAutoConnect = autoConnectAction,
                     autoConnectRunning = autoConnectRunning,
                     onOpenServers = { tab = VentoTab.SERVERS },
-                    onOpenProfiles = { showProfilesOverlay = true },
+                    onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
                     onOpenPing = { tab = VentoTab.PING },
                     onOpenSettings = { tab = VentoTab.MORE },
                     onSelectServer = {
@@ -228,7 +229,7 @@ fun VentoApp() {
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
             }
-            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false })
+            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false }, initialAction = profileImportAction)
         }
         }
     }
