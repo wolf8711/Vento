@@ -12,6 +12,7 @@ data class SubscriptionFetchResult(
     val title: String?,
     val description: String?,
     val supportUrl: String?,
+    val updateIntervalHours: Long?,
     val fetchedAtEpochMillis: Long = System.currentTimeMillis()
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
@@ -66,7 +67,11 @@ class VlessSubscriptionClient {
                             ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).first,
                         description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description")
                             ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).second,
-                        supportUrl = firstHeader(connection, "support-url", "profile-web-page-url", "web-page-url")
+                        supportUrl = firstHeader(connection, "support-url", "profile-web-page-url", "web-page-url"),
+                        updateIntervalHours = parseUpdateInterval(
+                            firstHeader(connection, "profile-update-interval", "x-profile-update-interval")
+                                ?: extractPayloadUpdateInterval(String(bytes, Charsets.UTF_8))
+                        )
                     )
                 }
             } finally { connection.disconnect() }
@@ -124,6 +129,30 @@ class VlessSubscriptionClient {
         }
         return title to description
     }
+
+    private fun extractPayloadUpdateInterval(payload: String): String? {
+        val candidates = ArrayList<String>()
+        candidates += payload
+        val compact = payload.trim()
+        if (compact.isNotEmpty() && compact.length <= 2 * 1024 * 1024 && compact.length % 4 == 0) {
+            runCatching {
+                candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8)
+            }
+        }
+        for (candidate in candidates) {
+            for (line in candidate.lineSequence().take(200)) {
+                val value = line.trim().removePrefix("#").removePrefix(";").trim()
+                val separator = value.indexOfAny(charArrayOf('=', ':'))
+                if (separator <= 0) continue
+                val key = value.substring(0, separator).trim().lowercase()
+                if (key == "profile-update-interval") return value.substring(separator + 1).trim()
+            }
+        }
+        return null
+    }
+
+    private fun parseUpdateInterval(raw: String?): Long? =
+        raw?.trim()?.toLongOrNull()?.takeIf { it in 1L..720L }
 
     private fun parseUserInfo(header: String?): Map<String, Long> {
         if (header.isNullOrBlank()) return emptyMap()
