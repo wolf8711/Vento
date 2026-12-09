@@ -265,6 +265,7 @@ fun HomeDashboard(
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var refreshProfilesRequest by remember { mutableStateOf(0) }
+    var addActionsExpanded by remember { mutableStateOf(false) }
     val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
     var subscriptionUrls by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
@@ -493,8 +494,16 @@ fun HomeDashboard(
                 Text("VENTO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
                 Text("Защита соединения", color = Muted, style = MaterialTheme.typography.labelSmall)
             }
-            IconButton(onClick = onOpenProfiles) {
-                Icon(Icons.Default.Add, contentDescription = "Добавить подписку", tint = Color(0xFFE7E4F5), modifier = Modifier.size(30.dp))
+            Box {
+                IconButton(onClick = { addActionsExpanded = true }) { Icon(Icons.Default.Add, contentDescription = "Добавить", tint = Color(0xFFE7E4F5), modifier = Modifier.size(30.dp)) }
+                DropdownMenu(expanded = addActionsExpanded, onDismissRequest = { addActionsExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Добавить подписку") }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
+                    DropdownMenuItem(text = { Text("Вставить из буфера обмена") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
+                    DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
+                    DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
+                    DropdownMenuItem(text = { Text("Вставить JSON") }, leadingIcon = { Icon(Icons.Default.DataObject, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
+                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
+                }
             }
         }
 
@@ -1153,7 +1162,7 @@ private data class ImportResult(
 )
 
 @Composable
-fun ProfilesHub(modifier: Modifier) {
+fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var pendingAlertText by remember { mutableStateOf("") }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1234,7 +1243,9 @@ fun ProfilesHub(modifier: Modifier) {
     var addMenuExpanded by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
-    ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(modifier = Modifier.fillMaxWidth().heightIn(max = 720.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.background) {
+    ScreenColumn(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Профили", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -2365,4 +2376,7 @@ private fun pingDisplayLabel(value: String?): String {
     if (value.isNullOrBlank()) return "—"
     val latency = pingLatencyMs(value)
     return if (latency != null) value else "Ошибка"
+    }
+    }
+
 }
