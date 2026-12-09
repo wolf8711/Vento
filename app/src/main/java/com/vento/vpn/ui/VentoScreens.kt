@@ -140,6 +140,7 @@ fun HomeDashboard(
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
     var subscriptionSettingsRevision by remember { mutableStateOf(0) }
+    var httpGetTestingFor by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
         profiles = initial.first
@@ -602,6 +603,75 @@ fun HomeDashboard(
                                                 }
                                             )
                                         }
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Проверить TCP") },
+                                            leadingIcon = { Icon(Icons.Default.Speed, null) },
+                                            onClick = {
+                                                if (sourceProfiles.isNotEmpty()) {
+                                                    pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
+                                                    pingStatus = "TCP-проверка подписки: ${sourceProfiles.size} серверов…"
+                                                    manualPingRequest++
+                                                }
+                                                subscriptionMenuFor = null
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(if (httpGetTestingFor == url) "HTTP GET: проверка…" else "HTTP GET напрямую") },
+                                            leadingIcon = { Icon(Icons.Default.Http, null) },
+                                            enabled = httpGetTestingFor == null && sourceProfiles.isNotEmpty(),
+                                            onClick = {
+                                                val snapshot = sourceProfiles.toList()
+                                                httpGetTestingFor = url
+                                                pingStatus = "HTTP GET напрямую: 0 из ${snapshot.size}"
+                                                subscriptionMenuFor = null
+                                                Thread({
+                                                    val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+                                                    val results = snapshot.map { profile ->
+                                                        val result = runCatching {
+                                                            check(network != null) { "Нет физической сети" }
+                                                            val scheme = if (profile.port == 443 || profile.port == 8443) "https" else "http"
+                                                            val connection = network.openConnection(java.net.URL("$scheme://${profile.server}:${profile.port}/")) as java.net.HttpURLConnection
+                                                            connection.requestMethod = "GET"
+                                                            connection.connectTimeout = 1500
+                                                            connection.readTimeout = 1500
+                                                            connection.instanceFollowRedirects = false
+                                                            try {
+                                                                val code = connection.responseCode
+                                                                "HTTP $code"
+                                                            } finally {
+                                                                connection.disconnect()
+                                                            }
+                                                        }.getOrElse { "Нет HTTP-ответа: ${it.javaClass.simpleName}" }
+                                                        profile.identity to result
+                                                    }
+                                                    results.forEach { (identity, result) ->
+                                                        pingPrefs.edit().putString("$identity:http_get_result", result)
+                                                            .putLong("$identity:http_get_checked_at", System.currentTimeMillis()).apply()
+                                                    }
+                                                    Handler(Looper.getMainLooper()).post {
+                                                        httpGetTestingFor = null
+                                                        pingStatus = "HTTP GET напрямую завершён: ${results.count { it.second.startsWith("HTTP ") }} из ${results.size} ответили"
+                                                    }
+                                                }, "Vento-direct-http-get").start()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Хранилище приложения") },
+                                            leadingIcon = { Icon(Icons.Default.Storage, null) },
+                                            onClick = {
+                                                subscriptionMenuFor = null
+                                                runCatching {
+                                                    val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                        data = android.net.Uri.parse("package:${context.packageName}")
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    context.startActivity(intent)
+                                                }.onFailure {
+                                                    Toast.makeText(context, "Не удалось открыть настройки хранилища", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                                 TextButton(
