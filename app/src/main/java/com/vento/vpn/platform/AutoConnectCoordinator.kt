@@ -68,9 +68,6 @@ class AutoConnectCoordinator private constructor(
                         log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}")
                         if (candidates.isNotEmpty()) break
                     }
-                    if (cancelled.get()) {
-                        probeCancel.set(true)
-                    }
                     candidates = eligibleProfiles()
                     log("После короткого speed shortlist: измеренных HTTPS+speed кандидатов=${candidates.size}")
                     if (cancelled.get()) {
