@@ -984,6 +984,17 @@ fun ProfilesHub(modifier: Modifier) {
                                     fetched?.title?.let { editor.putString("title_${source.hashCode()}", it) } ?: editor.remove("title_${source.hashCode()}")
                                     fetched?.description?.let { editor.putString("description_${source.hashCode()}", it) } ?: editor.remove("description_${source.hashCode()}")
                                     fetched?.supportUrl?.let { editor.putString("support_${source.hashCode()}", it) } ?: editor.remove("support_${source.hashCode()}")
+                                    val subscriptionKey = source.hashCode()
+                                    editor.putBoolean("auto_refresh_${subscriptionKey}", true)
+                                    val providerInterval = fetched?.updateIntervalHours
+                                    if (providerInterval != null) {
+                                        editor.putLong("provider_interval_hours_${subscriptionKey}", providerInterval)
+                                        if (!subscriptionPrefs.contains("custom_interval_hours_${subscriptionKey}")) {
+                                            editor.putLong("interval_hours_${subscriptionKey}", providerInterval)
+                                        }
+                                    } else if (!subscriptionPrefs.contains("interval_hours_${subscriptionKey}")) {
+                                        editor.putLong("interval_hours_${subscriptionKey}", 6L)
+                                    }
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
                                 }
                                 ImportResult(next, entries.size, savedProfiles, store.selected()?.identity)
@@ -1042,6 +1053,12 @@ fun ProfilesHub(modifier: Modifier) {
                                         fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
                                         fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                                         fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                        fetched.updateIntervalHours?.let { providerInterval ->
+                                            editor.putLong("provider_interval_hours_$key", providerInterval)
+                                            if (!subscriptionPrefs.contains("custom_interval_hours_$key")) {
+                                                editor.putLong("interval_hours_$key", providerInterval)
+                                            }
+                                        }
                                         check(editor.commit()) { "Не удалось сохранить метаданные подписки" }
                                         "${sourceUrl.substringAfter("://").take(32)}: обновлено, ${entries.size} серверов"
                                     }.getOrElse { error ->
