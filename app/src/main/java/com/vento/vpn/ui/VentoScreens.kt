@@ -9,6 +9,7 @@ import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.core.routing.AppRoutingSettings
 
 import com.vento.vpn.core.routing.AppRoutingMode
+import com.vento.vpn.core.routing.CidrRouting
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -1980,6 +1981,36 @@ fun RoutingHub(modifier: Modifier) {
                 style = MaterialTheme.typography.bodySmall
             )
             Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
+            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        PanelCard {
+            Text("Маршрутизация по IP / CIDR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Укажите подсети через VPN или напрямую. Поддерживаются IPv4 и IPv6, по одной записи на строку.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(
+                value = settings.proxyCidrs.joinToString("\n"),
+                onValueChange = { raw ->
+                    runCatching { CidrRouting.parseLines(raw) }.onSuccess { save(settings.copy(proxyCidrs = it)) }
+                        .onFailure { message = it.message ?: "Некорректный CIDR" }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 5,
+                label = { Text("Подсети через VPN") },
+                supportingText = { Text("Например: 10.20.0.0/16 или 2001:db8::/32") }
+            )
+            OutlinedTextField(
+                value = settings.directCidrs.joinToString("\n"),
+                onValueChange = { raw ->
+                    runCatching { CidrRouting.parseLines(raw) }.onSuccess { save(settings.copy(directCidrs = it)) }
+                        .onFailure { message = it.message ?: "Некорректный CIDR" }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 5,
+                label = { Text("Подсети напрямую (в обход VPN)") },
+                supportingText = { Text("Например: 192.168.0.0/16 или fd00::/8") }
+            )
+            Text("При совпадении подсетей приоритет у правила «напрямую». Остальной трафик идёт по основному режиму VPN.", color = Muted, style = MaterialTheme.typography.bodySmall)
             Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         PanelCard {
