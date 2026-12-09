@@ -39,7 +39,7 @@ object CidrRouting {
             octets.size == 4 && octets.all { part ->
                 part.isNotEmpty() && part.all(Char::isDigit) &&
                     (part.length == 1 || part[0] != '0') &&
-                    (part.toIntOrNull() in 0..255)
+                    (part.toIntOrNull()?.let { it in 0..255 } == true)
             }
         }
     }
