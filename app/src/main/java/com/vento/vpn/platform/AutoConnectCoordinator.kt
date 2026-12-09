@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,14 +24,21 @@ class AutoConnectCoordinator private constructor(
     private val store = VpnProfileStore(context)
     private val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
     private val pingPrefs = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
+    private val diagnostics = DiagnosticsStore(context)
+    private fun log(message: String) { diagnostics.add("AUTO: $message") }
 
     fun run() {
+        log("Запуск координатора")
         Thread({
             val original = runCatching { store.selected() }.getOrNull()
             try {
+                log("Профилей загружено: ${store.profiles().size}")
                 var candidates = eligibleProfiles()
+                log("Готовых TCP+HTTPS кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
-                    val tcpCandidates = tcpEligibleProfiles().take(MAX_HTTPS_CANDIDATES)
+                    val allTcpCandidates = tcpEligibleProfiles()
+                    log("Свежих успешных TCP кандидатов: ${allTcpCandidates.size}")
+                    val tcpCandidates = allTcpCandidates.take(MAX_HTTPS_CANDIDATES)
                     if (tcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
                         return@Thread
@@ -41,6 +49,7 @@ class AutoConnectCoordinator private constructor(
                         return@Thread
                     }
                     onProgress("Auto: проверяю HTTPS у ${tcpCandidates.size} лучших TCP-кандидатов по одному…")
+                    log("Запуск последовательной HTTPS-проверки: ${tcpCandidates.size}")
                     val completed = CountDownLatch(1)
                     val probeCancel = SequentialHttpsProbe.start(
                         context,
@@ -59,6 +68,7 @@ class AutoConnectCoordinator private constructor(
                         return@Thread
                     }
                     candidates = eligibleProfiles()
+                    log("После HTTPS-проверки пригодных кандидатов: ${candidates.size}")
                 }
                 if (candidates.isEmpty()) {
                     finish(false, "Первые TCP-кандидаты не прошли HTTPS-проверку. Попробуйте обновить список или повторить Auto.")
@@ -74,6 +84,7 @@ class AutoConnectCoordinator private constructor(
                         return@Thread
                     }
                     onProgress("Auto ${index + 1}/${candidates.size}: ${profile.name} · запуск и проверка полного TUN…")
+                    log("Кандидат ${index + 1}/${candidates.size}: ${profile.name}")
                     store.select(profile)
                     statusPrefs.edit()
                         .putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
@@ -81,6 +92,7 @@ class AutoConnectCoordinator private constructor(
                         .apply()
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
                     val result = awaitAttempt()
+                    log("Результат ${profile.name}: $result")
                     if (result == VentoVpnService.STATUS_CONNECTED) {
                         finish(true, "Подключено: ${profile.name}. Полный TUN и HTTPS подтверждены.")
                         return@Thread
@@ -101,7 +113,8 @@ class AutoConnectCoordinator private constructor(
                 }
                 original?.let { store.select(it) }
                 finish(false, "Все ${candidates.size} кандидатов не прошли проверку полного TUN. Исходный сервер восстановлен.")
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
+                log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
                 val stopped = runCatching { stopAndWait() }.getOrDefault(false)
                 original?.let { runCatching { store.select(it) } }
                 finish(false, if (stopped) "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}"
@@ -116,7 +129,8 @@ class AutoConnectCoordinator private constructor(
             val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
             val result = pingPrefs.getString(profile.identity, "").orEmpty()
             val latency = result.substringBefore(" ").toLongOrNull()
-            if (checkedAt >= freshAfter && latency != null && result.endsWith("TCP")) profile to latency else null
+            val successes = Regex("""·\s*(\d+)\s*/\s*(\d+)""").find(result)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            if (checkedAt >= freshAfter && latency != null && successes > 0) profile to latency else null
         }.sortedBy { it.second }.map { it.first }
     }
 
@@ -154,6 +168,7 @@ class AutoConnectCoordinator private constructor(
     }
 
     private fun finish(success: Boolean, message: String) {
+        log("Завершение success=$success: $message")
         onFinished(success, message)
     }
 
