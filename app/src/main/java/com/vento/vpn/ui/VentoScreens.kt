@@ -83,6 +83,10 @@ import com.vento.vpn.core.profile.TuicProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VlessSubscriptionParser
+import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Panel = Color(0xFF121D31)
 private val Muted = Color(0xFF9EABC2)
@@ -1227,9 +1231,77 @@ fun ProfilesHub(modifier: Modifier) {
     var bulkRefreshTotal by remember { mutableStateOf(0) }
     var bulkRefreshSummary by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
+    var addMenuExpanded by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
 
     ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
-        Header("Профили", "Подписки и серверы в одном месте")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Профили", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Подписки и серверы в одном месте", style = MaterialTheme.typography.bodyMedium, color = Muted)
+            }
+            Box {
+                FilledIconButton(onClick = { addMenuExpanded = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "Добавить")
+                }
+                DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Добавить подписку") }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) }, onClick = {
+                        addMenuExpanded = false
+                        Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("Вставить из буфера обмена") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }, onClick = {
+                        addMenuExpanded = false
+                        input = clipboard.getText()?.text.orEmpty()
+                        if (input.isBlank()) Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = {
+                        addMenuExpanded = false
+                        GmsBarcodeScanning.getClient(context).startScan()
+                            .addOnSuccessListener { barcode ->
+                                val value = barcode.rawValue.orEmpty()
+                                if (value.isNotBlank()) input = value
+                                else Toast.makeText(context, "В QR-коде нет текста или ссылки", Toast.LENGTH_LONG).show()
+                            }
+                            .addOnFailureListener { error ->
+                                Toast.makeText(context, "Не удалось прочитать QR-код: ${error.localizedMessage ?: "ошибка сканирования"}", Toast.LENGTH_LONG).show()
+                            }
+                    })
+                    DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = {
+                        addMenuExpanded = false
+                        input = ""
+                        Toast.makeText(context, "Введите ссылку или конфигурацию в поле ниже", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("Вставить JSON") }, leadingIcon = { Icon(Icons.Default.DataObject, null) }, onClick = {
+                        addMenuExpanded = false
+                        input = clipboard.getText()?.text.orEmpty()
+                        if (input.isBlank()) Toast.makeText(context, "В буфере обмена нет JSON", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = {
+                        addMenuExpanded = false
+                        val exported = runCatching {
+                            val outbounds = JSONArray()
+                            profiles.forEach { profile ->
+                                val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+                                val items = config.optJSONArray("outbounds") ?: JSONArray()
+                                for (index in 0 until items.length()) {
+                                    val outbound = items.optJSONObject(index) ?: continue
+                                    if (outbound.optString("tag") == "proxy") outbounds.put(outbound)
+                                }
+                            }
+                            require(outbounds.length() > 0) { "Нет профилей для экспорта" }
+                            outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+                            JSONObject().put("outbounds", outbounds).toString(2)
+                        }
+                        exported.onSuccess {
+                            clipboard.setText(AnnotatedString(it))
+                            Toast.makeText(context, "JSON скопирован: ${profiles.size} профилей", Toast.LENGTH_LONG).show()
+                        }.onFailure {
+                            Toast.makeText(context, it.message ?: "Не удалось сформировать JSON", Toast.LENGTH_LONG).show()
+                        }
+                    })
+                }
+            }
+        }
         if (subscriptionWarnings.isNotEmpty()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
