@@ -79,13 +79,25 @@ class AutoConnectCoordinator private constructor(
                     log("После проверки всей подписки измерено скоростей: ${candidates.size}")
                 }
                 if (candidates.isEmpty()) {
-                    finish(false, "Ни один из проверенных серверов не прошёл полный TUN и тест скорости.")
+                    // A server that passed the real full-TUN HTTPS check is still usable
+                    // when the throughput endpoint is slow or unavailable. Prefer a
+                    // measured-speed winner; use fresh HTTPS+TCP candidates as fallback.
+                    candidates = eligibleHttpsProfiles()
+                    log("Серверов с подтверждённым HTTPS, но без измеренной скорости: ${candidates.size}")
+                }
+                if (candidates.isEmpty()) {
+                    finish(false, "Ни один сервер не прошёл проверку полного TUN и HTTPS.")
                     return@Thread
                 }
                 val fastest = candidates.first()
                 val fastestMbps = pingPrefs.getFloat("${fastest.identity}:speed_mbps", 0f)
-                onProgress("Auto: самый быстрый из проверенных — ${fastest.name} · ${"%.2f".format(java.util.Locale.US, fastestMbps)} Мбит/с")
-                log("Выбран самый быстрый: ${fastest.name}, speed=$fastestMbps Mbps, checked=${candidates.size}")
+                val speedLabel = if (fastestMbps > 0f) {
+                    " · ${"%.2f".format(java.util.Locale.US, fastestMbps)} Мбит/с"
+                } else {
+                    " · HTTPS работает, скорость не измерена"
+                }
+                onProgress("Auto: лучший проверенный сервер — ${fastest.name}$speedLabel")
+                log("Выбран сервер: ${fastest.name}, speed=$fastestMbps Mbps, checked=${candidates.size}")
                 // Reconnect only the winner after benchmarking; the temporary probe is stopped.
                 store.select(fastest)
                 statusPrefs.edit()
@@ -96,7 +108,11 @@ class AutoConnectCoordinator private constructor(
                 val result = awaitAttempt()
                 log("Финальное подключение ${fastest.name}: $result")
                 if (result == VentoVpnService.STATUS_CONNECTED) {
-                    finish(true, "Подключено к самому быстрому серверу: ${fastest.name} · ${"%.2f".format(java.util.Locale.US, fastestMbps)} Мбит/с.")
+                    finish(true, if (fastestMbps > 0f) {
+                        "Подключено к самому быстрому проверенному серверу: ${fastest.name} · ${"%.2f".format(java.util.Locale.US, fastestMbps)} Мбит/с."
+                    } else {
+                        "Подключено к рабочему серверу: ${fastest.name}. HTTPS подтверждён, скорость измерить не удалось."
+                    })
                 } else {
                     val message = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Проверка не пройдена")
                     stopAndWait()
@@ -212,6 +228,16 @@ class AutoConnectCoordinator private constructor(
             if (httpsAt >= freshAfter && https.startsWith("HTTPS OK") &&
                 speedAt >= freshAfter && speed > 0f) profile to speed else null
         }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /** Fresh TCP + real full-TUN HTTPS candidates, even when the speed endpoint fails. */
+    private fun eligibleHttpsProfiles(): List<VpnProfile> {
+        val freshAfter = System.currentTimeMillis() - FRESH_MS
+        return tcpEligibleProfiles().mapNotNull { profile ->
+            val httpsAt = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
+            val https = pingPrefs.getString("${profile.identity}:https_result", "").orEmpty()
+            if (httpsAt >= freshAfter && https.startsWith("HTTPS OK")) profile else null
+        }
     }
 
     private fun awaitAttempt(): String {
