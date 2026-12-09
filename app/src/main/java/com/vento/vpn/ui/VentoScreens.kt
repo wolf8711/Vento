@@ -29,8 +29,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.rememberScrollState
@@ -108,6 +112,132 @@ private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
         colors = CardDefaults.cardColors(containerColor = Panel)
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+
+@Composable
+private fun EnergyPowerButton(
+    connected: Boolean,
+    connecting: Boolean,
+    onClick: () -> Unit
+) {
+    val transition = rememberInfiniteTransition(label = "vento-energy-button")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = tween(durationMillis = if (connecting) 1700 else 5200),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "vento-energy-ring-rotation"
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0.88f,
+        targetValue = if (connected || connecting) 1.08f else 0.94f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = tween(if (connecting) 520 else 1100),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "vento-energy-pulse"
+    )
+    val coreColor = when {
+        connected -> Color(0xFFD8FF55)
+        connecting -> Color(0xFFB8E83C)
+        else -> Color(0xFF536329)
+    }
+    val glowColor = when {
+        connected -> Color(0xFFBFFF35)
+        connecting -> Color(0xFFA8D92F)
+        else -> Color(0xFF718A32)
+    }
+
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier.size(184.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension * 0.43f
+                drawCircle(
+                    color = glowColor.copy(alpha = if (connected) 0.20f else if (connecting) 0.16f else 0.07f),
+                    radius = radius * 1.18f * pulse,
+                    center = c
+                )
+                drawArc(
+                    color = glowColor.copy(alpha = if (connected || connecting) 0.92f else 0.35f),
+                    startAngle = rotation,
+                    sweepAngle = 245f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(c.x - radius, c.y - radius),
+                    size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+                    style = Stroke(width = 2.4.dp.toPx())
+                )
+                drawArc(
+                    color = Color.White.copy(alpha = 0.45f),
+                    startAngle = -rotation * 0.72f,
+                    sweepAngle = 105f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(c.x - radius * 0.91f, c.y - radius * 0.91f),
+                    size = androidx.compose.ui.geometry.Size(radius * 1.82f, radius * 1.82f),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+                for (i in 0 until 34) {
+                    val angle = Math.toRadians((i * (360.0 / 34.0) + rotation).toDouble())
+                    val particleRadius = radius * (0.94f + (i % 3) * 0.045f)
+                    val x = c.x + kotlin.math.cos(angle).toFloat() * particleRadius
+                    val y = c.y + kotlin.math.sin(angle).toFloat() * particleRadius
+                    val alpha = if (connected || connecting) 0.35f + (i % 4) * 0.15f else 0.16f
+                    drawCircle(
+                        color = (if (i % 4 == 0) Color.White else glowColor).copy(alpha = alpha),
+                        radius = if (i % 5 == 0) 2.1.dp.toPx() else 1.1.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(x, y)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(116.dp)
+                    .graphicsLayer(scaleX = pulse, scaleY = pulse)
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(coreColor, if (connected || connecting) Color(0xFF91B92A) else Color(0xFF26351D))
+                        ),
+                        shape = CircleShape
+                    )
+                    .clickable(enabled = !connecting, onClick = onClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(
+                        Icons.Default.PowerSettingsNew,
+                        contentDescription = if (connected) "Отключить VPN" else "Подключить VPN",
+                        tint = Color(0xFF101609),
+                        modifier = Modifier.size(43.dp)
+                    )
+                    Text(
+                        when {
+                            connecting -> "Connecting"
+                            connected -> "Disconnect"
+                            else -> "Connect"
+                        },
+                        color = Color(0xFF263314),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        Text(
+            when {
+                connecting -> "Устанавливаем защищённое соединение"
+                connected -> "VPN подключён"
+                else -> "Нажмите для подключения"
+            },
+            color = Color(0xFFC5C9E6),
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 
@@ -379,36 +509,11 @@ fun HomeDashboard(
                         )
                     }
                 }
-                Surface(
-                    onClick = onToggleVpn,
-                    enabled = !isConnecting,
-                    shape = RoundedCornerShape(100),
-                    color = if (isConnected) Color(0xFF3A3B91) else Color(0xFF38358D),
-                    modifier = Modifier.size(96.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (vpnRunning) {
-                            Box(
-                                modifier = Modifier.size(78.dp).graphicsLayer(
-                                    alpha = vpnPulse,
-                                    scaleX = vpnPulseScale,
-                                    scaleY = vpnPulseScale
-                                ).then(
-                                    Modifier.background(
-                                        color = (if (isConnected) Color(0xFF62E0CF) else Accent).copy(alpha = 0.20f),
-                                        shape = RoundedCornerShape(50)
-                                    )
-                                )
-                            )
-                        }
-                        Icon(
-                            if (vpnRunning) Icons.Default.PowerSettingsNew else Icons.Default.PlayArrow,
-                            contentDescription = if (isConnected) "Отключить VPN" else "Подключить VPN",
-                            tint = Color(0xFF090D32),
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
-                }
+                EnergyPowerButton(
+                    connected = isConnected,
+                    connecting = isConnecting,
+                    onClick = onToggleVpn
+                )
                 Text(
                     if (isConnecting) "Подключаемся…" else if (isConnected) "Нажмите, чтобы отключить" else "Нажмите для подключения",
                     color = Color(0xFFC5C9E6),
