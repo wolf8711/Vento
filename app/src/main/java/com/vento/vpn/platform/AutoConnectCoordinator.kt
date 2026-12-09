@@ -35,8 +35,8 @@ class AutoConnectCoordinator private constructor(
                 var candidates = eligibleProfiles()
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
-                    val allTcpCandidates = refreshTcpShortlist()
-                    log("Свежих TCP-кандидатов для скоростного теста: ${allTcpCandidates.size} из всей подписки")
+                    val allTcpCandidates = refreshTcpShortlist().take(MAX_AUTO_CANDIDATES)
+                    log("Свежих TCP-кандидатов для полного теста: ${allTcpCandidates.size} (лимит $MAX_AUTO_CANDIDATES)")
                     if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
                         return@Thread
@@ -46,10 +46,9 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Для скоростного теста отключите активный VPN. Текущее соединение не прерывал.")
                         return@Thread
                     }
-                    // TCP-ping all imported profiles first, but spend time creating
-                    // full VPN tunnels only for small, latency-ranked batches.
-                    // If the first three fail, try the next three; stop as soon as
-                    // at least one full-TUN + speed-tested candidate is available.
+                    // TCP-ping profiles, then benchmark at most the 50 lowest-latency
+                    // candidates through full TUN. Check every candidate in this
+                    // bounded shortlist so the measured-speed winner is meaningful.
                     val speedBatches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
                     for ((batchIndex, batch) in speedBatches.withIndex()) {
                         if (cancelled.get()) break
@@ -68,7 +67,7 @@ class AutoConnectCoordinator private constructor(
                         log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}")
                     }
                     candidates = eligibleProfiles()
-                    log("После короткого speed shortlist: измеренных HTTPS+speed кандидатов=${candidates.size}")
+                    log("После полного теста shortlist ($MAX_AUTO_CANDIDATES максимум): измеренных HTTPS+speed кандидатов=${candidates.size}")
                     if (cancelled.get()) {
                         val stopped = stopAndWait()
                         original?.let { store.select(it) }
@@ -272,6 +271,7 @@ class AutoConnectCoordinator private constructor(
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_HTTPS_CANDIDATES = 3
+        private const val MAX_AUTO_CANDIDATES = 50
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 12_000L
         private const val POLL_MS = 300L
