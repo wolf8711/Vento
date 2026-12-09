@@ -565,7 +565,7 @@ fun HomeDashboard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
-                    TextButton(onClick = onOpenProfiles, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                    TextButton(onClick = { onOpenProfiles("subscription") }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                         Text("Управление")
                     }
                 }
