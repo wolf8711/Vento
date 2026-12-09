@@ -845,6 +845,7 @@ fun ProfilesHub(modifier: Modifier) {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
+    var intervalMenuFor by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     fun subscriptionProfileIds(url: String): Set<String> =
         subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
@@ -1151,6 +1152,57 @@ fun ProfilesHub(modifier: Modifier) {
                                 } else {
                                     Text("Срок действия: провайдер не передал дату окончания", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
+                            }
+                            val autoRefreshEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
+                            val refreshIntervalHours = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
+                            val providerIntervalHours = if (subscriptionPrefs.contains("provider_interval_hours_$subscriptionKey")) {
+                                subscriptionPrefs.getLong("provider_interval_hours_$subscriptionKey", 6L)
+                            } else null
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text("Автообновление", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        if (providerIntervalHours != null) "Интервал провайдера: $providerIntervalHours ч" else "По умолчанию: 6 ч",
+                                        color = Muted, style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                Box {
+                                    TextButton(
+                                        onClick = { intervalMenuFor = url },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("$refreshIntervalHours ч", color = Accent, style = MaterialTheme.typography.labelMedium)
+                                        Icon(Icons.Default.ArrowDropDown, null, tint = Accent)
+                                    }
+                                    DropdownMenu(
+                                        expanded = intervalMenuFor == url,
+                                        onDismissRequest = { intervalMenuFor = null }
+                                    ) {
+                                        listOf(1L, 3L, 6L, 12L, 24L).forEach { hours ->
+                                            DropdownMenuItem(
+                                                text = { Text("Каждые $hours ч") },
+                                                onClick = {
+                                                    subscriptionPrefs.edit()
+                                                        .putBoolean("custom_interval_hours_$subscriptionKey", true)
+                                                        .putLong("interval_hours_$subscriptionKey", hours)
+                                                        .apply()
+                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, hours)
+                                                    intervalMenuFor = null
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                Switch(
+                                    checked = autoRefreshEnabled,
+                                    onCheckedChange = { enabled ->
+                                        subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", enabled).apply()
+                                        com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, refreshIntervalHours)
+                                    }
+                                )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(
