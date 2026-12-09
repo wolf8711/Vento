@@ -319,6 +319,13 @@ fun HomeDashboard(
     var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pingStatus by remember { mutableStateOf("Пинг обновляется автоматически, если результат старше часа") }
     var initialSubscriptionPingHandled by remember { mutableStateOf(false) }
+    var autoPingRefreshTick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15L * 60L * 1000L)
+            autoPingRefreshTick++
+        }
+    }
     LaunchedEffect(subscriptionUrls, profiles) {
         if (!initialSubscriptionPingHandled && profiles.isNotEmpty()) {
             val pendingUrl = subscriptionUrls.firstOrNull { url ->
@@ -390,7 +397,7 @@ fun HomeDashboard(
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
-    LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded) {
+    LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick) {
         if (!pingHistoryLoaded) return@LaunchedEffect
         val forceAll = manualPingRequest > 0
         val now = System.currentTimeMillis()
@@ -402,7 +409,7 @@ fun HomeDashboard(
         } else {
             profiles.filter { profile ->
                 val lastChecked = pingCheckedAt[profile.identity] ?: 0L
-                now - lastChecked >= 60L * 60L * 1000L
+                now - lastChecked >= 15L * 60L * 1000L
             }.sortedBy { if (it.identity == selectedKey) 0 else 1 }.take(12)
         }
         if (candidates.isEmpty()) {
@@ -414,7 +421,7 @@ fun HomeDashboard(
             val checked = withContext(Dispatchers.IO) {
                 val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
                     ?: return@withContext emptyList()
-                val executor = Executors.newFixedThreadPool(32)
+                val executor = Executors.newFixedThreadPool(8)
                 try {
                     val tasks = candidates.map { profile ->
                         executor.submit(Callable {
