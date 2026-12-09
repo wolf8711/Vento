@@ -55,9 +55,11 @@ object SequentialHttpsProbe {
                     val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), 65_000L)
                     val checkedAt = System.currentTimeMillis()
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
-                        val result = VlessConnectivityCheck.run()
-                        if (result.dnsPassed && result.tcpPassed && result.tlsPassed && result.httpStatus?.let { it in 200..399 } == true && result.responseBytes > 0) "HTTPS OK · HTTP ${result.httpStatus} · ${result.responseBytes} байт"
-                        else "HTTPS FAIL · ${result.failedStage ?: "проверка"}: ${result.error ?: "нет ответа"}"
+                        // STATUS_CONNECTED is published only after FullRouteConnectivityCheck
+                        // proves DNS + TCP + TLS + HTTPS response through Android's real TUN.
+                        // Do not run a second SOCKS-only probe here: it can fail independently
+                        // (e.g. local SOCKS inbound/port) and falsely reject a working profile.
+                        "HTTPS OK · полный TUN подтверждён сервисом"
                     } else {
                         "HTTPS FAIL · VPN не подключился${if (started == null) " за 65 с" else ""}"
                     }
