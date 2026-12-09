@@ -184,6 +184,24 @@ fun HomeDashboard(
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var pingStatus by remember { mutableStateOf("Пинг обновляется автоматически, если результат старше часа") }
+    var initialSubscriptionPingHandled by remember { mutableStateOf(false) }
+    LaunchedEffect(subscriptionUrls, profiles) {
+        if (!initialSubscriptionPingHandled && profiles.isNotEmpty()) {
+            val pendingUrl = subscriptionUrls.firstOrNull { url ->
+                subscriptionPrefs.getBoolean("initial_ping_pending_${url.hashCode()}", false)
+            }
+            if (pendingUrl != null) {
+                expandedHomeSubscription = pendingUrl
+                val ids = subscriptionPrefs.getStringSet("profiles_${pendingUrl.hashCode()}", emptySet()).orEmpty()
+                if (ids.isNotEmpty()) {
+                    pingTargetIdentities = ids
+                    manualPingRequest++
+                }
+                subscriptionPrefs.edit().remove("initial_ping_pending_${pendingUrl.hashCode()}").apply()
+            }
+            initialSubscriptionPingHandled = true
+        }
+    }
     val isConnected = vpnState == "connected"
     val isConnecting = vpnState == "connecting"
     val vpnRunning = isConnected || isConnecting
@@ -243,24 +261,24 @@ fun HomeDashboard(
             pingStatus = if (forceAll) "Проверка TCP: ${candidates.size} серверов…" else "Обновление устаревших результатов"
             pingingKey = "batch"
             val checked = withContext(Dispatchers.IO) {
-                val executor = Executors.newFixedThreadPool(6)
+                val executor = Executors.newFixedThreadPool(32)
                 try {
                     val tasks = candidates.map { profile ->
                         executor.submit(Callable {
                             val samples = mutableListOf<Long>()
-                            repeat(3) {
+                            repeat(1) {
                                 runCatching {
                                     val address = network.getAllByName(profile.server).firstOrNull()
                                         ?: error("DNS")
                                     val started = System.nanoTime()
                                     network.socketFactory.createSocket().use { socket ->
-                                        socket.connect(InetSocketAddress(address, profile.port), 1800)
+                                        socket.connect(InetSocketAddress(address, profile.port), 900)
                                     }
                                     samples += ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
                                 }
                             }
-                            val value = if (samples.size >= 2) {
-                                "${samples.sorted()[samples.size / 2]} мс · ${samples.size}/3"
+                            val value = if (samples.isNotEmpty()) {
+                                "${samples.sorted()[samples.size / 2]} мс · ${samples.size}/1"
                             } else {
                                 "— · ${samples.size}/3"
                             }
