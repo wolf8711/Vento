@@ -1928,6 +1928,8 @@ fun RoutingHub(modifier: Modifier) {
     var settings by remember { mutableStateOf(store.load()) }
     var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
     var appSearch by remember { mutableStateOf("") }
+    var proxyCidrText by remember { mutableStateOf(settings.proxyCidrs.joinToString("\n")) }
+    var directCidrText by remember { mutableStateOf(settings.directCidrs.joinToString("\n")) }
     val filteredApps = remember(apps, appSearch) {
         val query = appSearch.trim()
         if (query.isEmpty()) apps else apps.filter {
@@ -1987,10 +1989,12 @@ fun RoutingHub(modifier: Modifier) {
             Text("Маршрутизация по IP / CIDR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text("Укажите подсети через VPN или напрямую. Поддерживаются IPv4 и IPv6, по одной записи на строку.", color = Muted, style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(
-                value = settings.proxyCidrs.joinToString("\n"),
+                value = proxyCidrText,
                 onValueChange = { raw ->
-                    runCatching { CidrRouting.parseLines(raw) }.onSuccess { save(settings.copy(proxyCidrs = it)) }
-                        .onFailure { message = it.message ?: "Некорректный CIDR" }
+                    proxyCidrText = raw
+                    runCatching { CidrRouting.parseLines(raw) }.onSuccess {
+                        save(settings.copy(proxyCidrs = it))
+                    }.onFailure { message = it.message ?: "Некорректный CIDR" }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
@@ -1999,10 +2003,12 @@ fun RoutingHub(modifier: Modifier) {
                 supportingText = { Text("Например: 10.20.0.0/16 или 2001:db8::/32") }
             )
             OutlinedTextField(
-                value = settings.directCidrs.joinToString("\n"),
+                value = directCidrText,
                 onValueChange = { raw ->
-                    runCatching { CidrRouting.parseLines(raw) }.onSuccess { save(settings.copy(directCidrs = it)) }
-                        .onFailure { message = it.message ?: "Некорректный CIDR" }
+                    directCidrText = raw
+                    runCatching { CidrRouting.parseLines(raw) }.onSuccess {
+                        save(settings.copy(directCidrs = it))
+                    }.onFailure { message = it.message ?: "Некорректный CIDR" }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
