@@ -219,7 +219,6 @@ private fun EnergyPowerButton(
                     .graphicsLayer(scaleX = pressScale, scaleY = pressScale)
                     .clickable(
                         interactionSource = pressInteractions,
-                        indication = androidx.compose.material.ripple.rememberRipple(bounded = true),
                         enabled = !connecting,
                         onClick = onClick
                     ),
@@ -2137,9 +2136,9 @@ private fun QuickCard(title: String, detail: String, icon: androidx.compose.ui.g
         label = "vento-quick-card-icon-glow"
     )
     Card(
-        onClick = onClick,
-        modifier = modifier.graphicsLayer(scaleX = pressScale, scaleY = pressScale),
-        interactionSource = pressInteractions,
+        modifier = modifier
+            .graphicsLayer(scaleX = pressScale, scaleY = pressScale)
+            .clickable(interactionSource = pressInteractions, indication = null, onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = Panel)
     ) {
