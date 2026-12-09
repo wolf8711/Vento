@@ -11,8 +11,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Tests up to 50 TCP-ranked profiles one at a time, measures real download
- * throughput through each successful full TUN, then connects the fastest.
+ * TCP-checks every imported profile, measures real download throughput
+ * through a small latency-ranked set of full TUN probes, then connects the fastest.
  */
 class AutoConnectCoordinator private constructor(
     private val context: Context,
@@ -36,7 +36,7 @@ class AutoConnectCoordinator private constructor(
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
                     val allTcpCandidates = refreshTcpShortlist()
-                    log("Свежих TCP-кандидатов для скоростного теста: ${allTcpCandidates.size} из максимум $MAX_AUTO_CANDIDATES")
+                    log("Свежих TCP-кандидатов для скоростного теста: ${allTcpCandidates.size} из всей подписки")
                     if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
                         return@Thread
@@ -77,7 +77,7 @@ class AutoConnectCoordinator private constructor(
                             else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
                         return@Thread
                     }
-                    log("После проверки до 50 серверов измерено скоростей: ${candidates.size}")
+                    log("После проверки всей подписки измерено скоростей: ${candidates.size}")
                 }
                 if (candidates.isEmpty()) {
                     finish(false, "Ни один из проверенных серверов не прошёл полный TUN и тест скорости.")
@@ -123,11 +123,11 @@ class AutoConnectCoordinator private constructor(
         val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
             ?: run {
                 log("Физическая Wi-Fi/мобильная сеть не найдена для TCP-предпроверки")
-                return tcpEligibleProfiles().take(MAX_AUTO_CANDIDATES)
+                return tcpEligibleProfiles()
             }
-        val snapshot = store.profiles().take(MAX_AUTO_CANDIDATES)
+        val snapshot = store.profiles()
         if (snapshot.isEmpty()) return emptyList()
-        onProgress("Auto: быстрый пинг первых ${snapshot.size} серверов…")
+        onProgress("Auto: быстрый пинг всех ${snapshot.size} серверов…")
         val executor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
         val dnsExecutor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
         val completed = CountDownLatch(snapshot.size)
@@ -243,8 +243,7 @@ class AutoConnectCoordinator private constructor(
 
     companion object {
         private const val FRESH_MS = 15L * 60L * 1000L
-        private const val MAX_AUTO_CANDIDATES = 50
-        private const val MAX_TCP_PARALLEL = 24
+                private const val MAX_TCP_PARALLEL = 24
         private const val MAX_HTTPS_CANDIDATES = 3
         private const val MAX_SPEED_BATCHES = 2
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
