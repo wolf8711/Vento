@@ -138,6 +138,8 @@ fun HomeDashboard(
     var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
+    var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
+    var subscriptionSettingsRevision by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
         profiles = initial.first
@@ -503,6 +505,93 @@ fun HomeDashboard(
                                 ) {
                                     Icon(Icons.Default.Edit, "Изменить название подписки", tint = Muted, modifier = Modifier.size(16.dp))
                                 }
+                                IconButton(
+                                    onClick = {
+                                        if (pingingKey == null) {
+                                            pingStatus = "Обновляю подписку…"
+                                            Thread({
+                                                val result = runCatching {
+                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+                                                    val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                                    require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
+                                                    val saved = store.saveAllAndGetProfiles(entries)
+                                                    val key = url.hashCode()
+                                                    val editor = subscriptionPrefs.edit()
+                                                        .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                                        .putLong("updated_$key", fetched.fetchedAtEpochMillis)
+                                                    fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
+                                                    fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
+                                                    fetched.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
+                                                    fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
+                                                    fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
+                                                    fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
+                                                    fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                    if (fetched.updateIntervalHours != null) {
+                                                        editor.putLong("provider_interval_hours_$key", fetched.updateIntervalHours)
+                                                        if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", fetched.updateIntervalHours)
+                                                    } else if (!subscriptionPrefs.contains("custom_interval_hours_$key")) {
+                                                        editor.remove("provider_interval_hours_$key")
+                                                        editor.putLong("interval_hours_$key", 6L)
+                                                    }
+                                                    check(editor.commit())
+                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
+                                                    saved.size
+                                                }
+                                                Handler(Looper.getMainLooper()).post {
+                                                    result.onSuccess { count ->
+                                                        refreshProfilesRequest++
+                                                        pingStatus = "Подписка обновлена: $count серверов"
+                                                    }.onFailure { pingStatus = "Ошибка обновления: ${it.message ?: "неизвестная ошибка"}" }
+                                                }
+                                            }, "Vento-home-subscription-refresh").start()
+                                        }
+                                    },
+                                    enabled = pingingKey == null,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку", tint = Muted, modifier = Modifier.size(17.dp))
+                                }
+                                Box {
+                                    IconButton(
+                                        onClick = { subscriptionMenuFor = url },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Настройки подписки", tint = Muted, modifier = Modifier.size(17.dp))
+                                    }
+                                    DropdownMenu(
+                                        expanded = subscriptionMenuFor == url,
+                                        onDismissRequest = { subscriptionMenuFor = null }
+                                    ) {
+                                        val autoEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
+                                        val selectedInterval = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
+                                        DropdownMenuItem(
+                                            text = { Text(if (autoEnabled) "Автообновление: ВКЛ" else "Автообновление: ВЫКЛ") },
+                                            onClick = {
+                                                val next = !autoEnabled
+                                                subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", next).apply()
+                                                com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, selectedInterval)
+                                                subscriptionSettingsRevision++
+                                                subscriptionMenuFor = null
+                                            },
+                                            leadingIcon = { Icon(if (autoEnabled) Icons.Default.Autorenew else Icons.Default.PauseCircleOutline, null) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Интервал: $selectedInterval ч") },
+                                            onClick = { subscriptionMenuFor = null }
+                                        )
+                                        listOf(1L, 3L, 6L, 12L, 24L).forEach { hours ->
+                                            DropdownMenuItem(
+                                                text = { Text("  Каждые $hours часов") },
+                                                onClick = {
+                                                    subscriptionPrefs.edit().putBoolean("custom_interval_hours_$subscriptionKey", true).putLong("interval_hours_$subscriptionKey", hours).apply()
+                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, hours)
+                                                    subscriptionSettingsRevision++
+                                                    subscriptionMenuFor = null
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                                 TextButton(
                                     onClick = {
                                         if (sourceProfiles.isEmpty()) {
@@ -522,8 +611,6 @@ fun HomeDashboard(
                                     } else {
                                         Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Accent, modifier = Modifier.size(16.dp))
                                     }
-                                    Spacer(Modifier.width(3.dp))
-                                    Text("ПИНГ", color = Accent, style = MaterialTheme.typography.labelSmall)
                                 }
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
                             }
