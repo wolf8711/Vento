@@ -1927,6 +1927,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit) {
             }
         )
     }
+    }
+    }
 }
 
 @Composable
@@ -2376,7 +2378,4 @@ private fun pingDisplayLabel(value: String?): String {
     if (value.isNullOrBlank()) return "—"
     val latency = pingLatencyMs(value)
     return if (latency != null) value else "Ошибка"
-    }
-    }
-
 }
