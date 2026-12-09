@@ -231,6 +231,5 @@ fun VentoApp() {
             }
             if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false }, initialAction = profileImportAction)
         }
-        }
     }
 }
