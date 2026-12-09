@@ -209,6 +209,25 @@ fun HomeDashboard(
     val isConnected = vpnState == "connected"
     val isConnecting = vpnState == "connecting"
     val vpnRunning = isConnected || isConnecting
+    var connectionStartedAt by remember { mutableStateOf<Long?>(null) }
+    var connectionElapsedSeconds by remember { mutableStateOf(0L) }
+    LaunchedEffect(isConnected) {
+        if (isConnected) {
+            if (connectionStartedAt == null) connectionStartedAt = System.currentTimeMillis()
+            while (true) {
+                connectionElapsedSeconds = ((System.currentTimeMillis() - (connectionStartedAt ?: System.currentTimeMillis())) / 1000L).coerceAtLeast(0L)
+                kotlinx.coroutines.delay(1000L)
+            }
+        } else {
+            connectionStartedAt = null
+            connectionElapsedSeconds = 0L
+        }
+    }
+    val connectionTimeLabel = "%02d:%02d:%02d".format(
+        connectionElapsedSeconds / 3600L,
+        (connectionElapsedSeconds % 3600L) / 60L,
+        connectionElapsedSeconds % 60L
+    )
     val vpnPulseTransition = rememberInfiniteTransition(label = "vento-vpn-live")
     val vpnPulse by vpnPulseTransition.animateFloat(
         initialValue = 0.35f,
@@ -338,7 +357,7 @@ fun HomeDashboard(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF171D55))
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background)
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 16.dp),
@@ -397,7 +416,7 @@ fun HomeDashboard(
                 )
                 selectedProfile?.let { profile ->
                     Text(
-                        "${if (isConnected) "Подключено к" else "Выбран сервер"}: ${profile.name} · ${profile.protocol.uppercase()}",
+                        if (isConnected) "Время подключения: $connectionTimeLabel" else "Время подключения: —",
                         color = Color(0xFFC5C9E6),
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1
@@ -411,6 +430,18 @@ fun HomeDashboard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
+                    TextButton(
+                        onClick = {
+                            val ids = subscriptionUrls.flatMap { homeSubscriptionProfiles[it].orEmpty() }.mapTo(mutableSetOf()) { it.identity }
+                            if (ids.isNotEmpty() && pingingKey == null) {
+                                pingTargetIdentities = ids
+                                pingStatus = "Проверка TCP: ${ids.size} серверов…"
+                                manualPingRequest++
+                            }
+                        },
+                        enabled = pingingKey == null,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) { Text("Пинг", color = Accent) }
                     TextButton(onClick = onOpenProfiles, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                         Text("Управление")
                     }
@@ -605,18 +636,6 @@ fun HomeDashboard(
                                             onClick = {
                                                 editingSubscriptionUrl = url
                                                 editingSubscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", "").orEmpty()
-                                                subscriptionMenuFor = null
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Проверить TCP") },
-                                            leadingIcon = { Icon(Icons.Default.Speed, null) },
-                                            onClick = {
-                                                if (sourceProfiles.isNotEmpty()) {
-                                                    pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
-                                                    pingStatus = "TCP-проверка подписки: ${sourceProfiles.size} серверов…"
-                                                    manualPingRequest++
-                                                }
                                                 subscriptionMenuFor = null
                                             }
                                         )
