@@ -576,7 +576,7 @@ private fun testVlessTunnel(method: String = "GET"): String {
             it.soTimeout = 8000
             it.startHandshake()
             it.getOutputStream().write(
-                "GET /cdn-cgi/trace HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nUser-Agent: VentoVPN\r\n\r\n"
+                "$method /cdn-cgi/trace HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nUser-Agent: VentoVPN\r\n\r\n"
                     .toByteArray(Charsets.US_ASCII)
             )
             it.getOutputStream().flush()
