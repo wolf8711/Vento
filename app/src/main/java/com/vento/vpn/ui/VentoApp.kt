@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.graphics.graphicsLayer
@@ -161,6 +162,11 @@ fun VentoApp() {
                             animationSpec = tween(220, easing = FastOutSlowInEasing),
                             label = "vento-tab-icon-scale-${itemTab.name}"
                         )
+                        val iconTint by animateColorAsState(
+                            targetValue = if (selected) accent else Color(0xFF8794AA),
+                            animationSpec = tween(220),
+                            label = "vento-tab-icon-color-${itemTab.name}"
+                        )
                         NavigationBarItem(
                             selected = selected,
                             onClick = { tab = itemTab },
@@ -168,7 +174,7 @@ fun VentoApp() {
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = itemTab.label,
-                                    tint = if (selected) accent else Color(0xFF8794AA),
+                                    tint = iconTint,
                                     modifier = androidx.compose.ui.Modifier.graphicsLayer(
                                         scaleX = iconScale,
                                         scaleY = iconScale
