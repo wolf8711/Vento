@@ -38,8 +38,7 @@ class AutoConnectCoordinator private constructor(
                 if (candidates.isEmpty()) {
                     val allTcpCandidates = tcpEligibleProfiles()
                     log("Свежих успешных TCP кандидатов: ${allTcpCandidates.size}")
-                    val tcpCandidates = allTcpCandidates.take(MAX_HTTPS_CANDIDATES)
-                    if (tcpCandidates.isEmpty()) {
+                    if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
                         return@Thread
                     }
@@ -48,17 +47,28 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Для первичной HTTPS-проверки отключите активный VPN. Текущее соединение не прерывал.")
                         return@Thread
                     }
-                    onProgress("Auto: проверяю HTTPS у ${tcpCandidates.size} лучших TCP-кандидатов по одному…")
-                    log("Запуск последовательной HTTPS-проверки: ${tcpCandidates.size}")
-                    val completed = CountDownLatch(1)
-                    val probeCancel = SequentialHttpsProbe.start(
-                        context,
-                        tcpCandidates,
-                        onProgress = onProgress,
-                        onFinished = { _, _ -> completed.countDown() }
-                    )
-                    while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
-                        if (cancelled.get()) probeCancel.set(true)
+                    // Walk the complete TCP-ranked list in small batches. Each probe starts
+                    // one VPN tunnel, validates full-TUN HTTPS, then confirms STOP before
+                    // the next profile. Stop early only after at least one HTTPS OK.
+                    val batches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
+                    for ((batchIndex, batch) in batches.withIndex()) {
+                        if (cancelled.get()) break
+                        onProgress("Auto: HTTPS-группа " + (batchIndex + 1) + "/" + batches.size + " · серверов " + batch.size)
+                        log("HTTPS batch " + (batchIndex + 1) + "/" + batches.size + ", candidates=" + batch.size)
+                        val completed = CountDownLatch(1)
+                        val probeCancel = SequentialHttpsProbe.start(
+                            context,
+                            batch,
+                            onProgress = onProgress,
+                            onFinished = { _, _ -> completed.countDown() }
+                        )
+                        while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
+                            if (cancelled.get()) probeCancel.set(true)
+                        }
+                        if (cancelled.get()) break
+                        candidates = eligibleProfiles()
+                        log("После HTTPS-группы " + (batchIndex + 1) + ": пригодных кандидатов=" + candidates.size)
+                        if (candidates.isNotEmpty()) break
                     }
                     if (cancelled.get()) {
                         val stopped = stopAndWait()
@@ -67,8 +77,7 @@ class AutoConnectCoordinator private constructor(
                             else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
                         return@Thread
                     }
-                    candidates = eligibleProfiles()
-                    log("После HTTPS-проверки пригодных кандидатов: ${candidates.size}")
+                    log("После полного перебора TCP-кандидатов пригодных HTTPS: " + candidates.size)
                 }
                 if (candidates.isEmpty()) {
                     finish(false, "Первые TCP-кандидаты не прошли HTTPS-проверку. Попробуйте обновить список или повторить Auto.")
