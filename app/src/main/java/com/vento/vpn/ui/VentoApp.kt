@@ -51,6 +51,7 @@ fun VentoApp() {
     }
     var autoConnectPending by remember { mutableStateOf(false) }
     var autoConnectRunning by remember { mutableStateOf(false) }
+    var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -81,7 +82,7 @@ fun VentoApp() {
         autoConnectRunning = true
         vpnState = VentoVpnService.STATUS_CONNECTING
         vpnMessage = "Auto: подготовка кандидатов…"
-        AutoConnectCoordinator.start(
+        autoConnectCancel = AutoConnectCoordinator.start(
             context,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
@@ -89,6 +90,7 @@ fun VentoApp() {
             onFinished = { _, message ->
                 Handler(Looper.getMainLooper()).post {
                     autoConnectRunning = false
+                    autoConnectCancel = null
                     vpnState = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
                         .getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                         ?: VentoVpnService.STATUS_DISCONNECTED
@@ -136,6 +138,12 @@ fun VentoApp() {
             autoConnectPending = false
             launchAutoCoordinator()
         } else permissionLauncher.launch(permission)
+    }
+    val autoConnectAction = {
+        if (autoConnectRunning) {
+            autoConnectCancel?.set(true)
+            vpnMessage = "Auto: запрошена отмена…"
+        } else beginAutoConnection()
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -186,7 +194,7 @@ fun VentoApp() {
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     vpnState = vpnState, vpnMessage = vpnMessage,
                     onToggleVpn = toggleVpn,
-                    onAutoConnect = beginAutoConnection,
+                    onAutoConnect = autoConnectAction,
                     autoConnectRunning = autoConnectRunning,
                     onOpenServers = { tab = VentoTab.SERVERS },
                     onOpenProfiles = { tab = VentoTab.PROFILES },
