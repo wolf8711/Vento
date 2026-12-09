@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Build
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Runs one temporary VPN profile at a time. Never interrupts an already active VPN. */
@@ -55,10 +57,7 @@ object SequentialHttpsProbe {
                     val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), 65_000L)
                     val checkedAt = System.currentTimeMillis()
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
-                        // STATUS_CONNECTED is published only after FullRouteConnectivityCheck
-                        // proves DNS + TCP + TLS + HTTPS response through Android's real TUN.
-                        // Do not run a second SOCKS-only probe here: it can fail independently
-                        // (e.g. local SOCKS inbound/port) and falsely reject a working profile.
+                        // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
                         "HTTPS OK · полный TUN подтверждён сервисом"
                     } else {
                         "HTTPS FAIL · VPN не подключился${if (started == null) " за 65 с" else ""}"
@@ -67,6 +66,29 @@ object SequentialHttpsProbe {
                         .putString("${profile.identity}:https_result", label)
                         .putLong("${profile.identity}:https_checked_at", checkedAt)
                         .apply()
+                    if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get()) {
+                        publish("Сервер ${index + 1}/${candidates.size}: HTTPS OK · измеряю скорость загрузки…")
+                        val speed = measureDownloadMbps()
+                        val speedAt = System.currentTimeMillis()
+                        pingPrefs.edit()
+                            .putFloat("${profile.identity}:speed_mbps", speed ?: 0f)
+                            .putLong("${profile.identity}:speed_checked_at", speedAt)
+                            .putString("${profile.identity}:speed_result",
+                                if (speed != null) "SPEED OK · ${"%.2f".format(java.util.Locale.US, speed)} Мбит/с"
+                                else "SPEED FAIL · тест загрузки не завершён")
+                            .apply()
+                        publish(if (speed != null) {
+                            "Сервер ${index + 1}/${candidates.size}: ${"%.2f".format(java.util.Locale.US, speed)} Мбит/с"
+                        } else {
+                            "Сервер ${index + 1}/${candidates.size}: HTTPS работает, скорость измерить не удалось"
+                        })
+                    } else {
+                        pingPrefs.edit()
+                            .putFloat("${profile.identity}:speed_mbps", 0f)
+                            .putLong("${profile.identity}:speed_checked_at", checkedAt)
+                            .putString("${profile.identity}:speed_result", "SPEED SKIP · HTTPS не пройден")
+                            .apply()
+                    }
                     outcomes += Outcome(profile.identity, label, checkedAt)
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
@@ -87,5 +109,36 @@ object SequentialHttpsProbe {
             }
         }, "Vento-sequential-https-probe").start()
         return cancel
+    }
+
+    /** Downloads a fixed 1 MiB payload through Android's active VPN default route. */
+    private fun measureDownloadMbps(): Float? {
+        val connection = (URL("https://speed.cloudflare.com/__down?bytes=1048576").openConnection() as HttpURLConnection)
+        return try {
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 8_000
+            connection.requestMethod = "GET"
+            connection.useCaches = false
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            val startedAt = System.nanoTime()
+            val code = connection.responseCode
+            if (code !in 200..299) return null
+            var total = 0L
+            val buffer = ByteArray(16 * 1024)
+            connection.inputStream.use { input ->
+                while (total < 1_048_576L) {
+                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 1_048_576L - total).toInt())
+                    if (count < 0) break
+                    total += count
+                }
+            }
+            val elapsedSeconds = (System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000_000.0
+            if (total < 256L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection.disconnect()
+        }
     }
 }
