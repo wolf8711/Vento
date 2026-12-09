@@ -14,10 +14,14 @@
     </queries>
 
     <application
+        android:enableOnBackInvokedCallback="true"
         android:allowBackup="false"
         android:label="Vento"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode" />
         <activity
             android:name=".MainActivity"
             android:exported="true">
