@@ -996,6 +996,7 @@ fun ProfilesHub(modifier: Modifier) {
                                         editor.putLong("interval_hours_${subscriptionKey}", 6L)
                                     }
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
+                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                 }
                                 ImportResult(next, entries.size, savedProfiles, store.selected()?.identity)
                             }
@@ -1060,6 +1061,7 @@ fun ProfilesHub(modifier: Modifier) {
                                             }
                                         }
                                         check(editor.commit()) { "Не удалось сохранить метаданные подписки" }
+                                        com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, sourceUrl, fetched.updateIntervalHours)
                                         "${sourceUrl.substringAfter("://").take(32)}: обновлено, ${entries.size} серверов"
                                     }.getOrElse { error ->
                                         "${sourceUrl.substringAfter("://").take(32)}: ошибка — ${error.message ?: "неизвестная ошибка"}"
@@ -1172,6 +1174,7 @@ fun ProfilesHub(modifier: Modifier) {
                                                     fetched.description?.let { editor.putString("description_${url.hashCode()}", it) } ?: editor.remove("description_${url.hashCode()}")
                                                     fetched.supportUrl?.let { editor.putString("support_${url.hashCode()}", it) } ?: editor.remove("support_${url.hashCode()}")
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
+                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
                                                     ImportResult(subscriptions, entries.size, savedProfiles, store.selected()?.identity)
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
