@@ -575,10 +575,22 @@ fun HomeDashboard(
                                             },
                                             leadingIcon = { Icon(if (autoEnabled) Icons.Default.Autorenew else Icons.Default.PauseCircleOutline, null) }
                                         )
+                                        val providerInterval = subscriptionPrefs.getLong("provider_interval_hours_$subscriptionKey", 0L)
                                         DropdownMenuItem(
-                                            text = { Text("Интервал: $selectedInterval ч") },
+                                            text = { Text("Сейчас: каждые $selectedInterval ч") },
                                             onClick = { subscriptionMenuFor = null }
                                         )
+                                        if (providerInterval > 0L) {
+                                            DropdownMenuItem(
+                                                text = { Text("Интервал провайдера: $providerInterval ч") },
+                                                onClick = {
+                                                    subscriptionPrefs.edit().putBoolean("custom_interval_hours_$subscriptionKey", false).putLong("interval_hours_$subscriptionKey", providerInterval).apply()
+                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url)
+                                                    subscriptionSettingsRevision++
+                                                    subscriptionMenuFor = null
+                                                }
+                                            )
+                                        }
                                         listOf(1L, 3L, 6L, 12L, 24L).forEach { hours ->
                                             DropdownMenuItem(
                                                 text = { Text("  Каждые $hours часов") },
