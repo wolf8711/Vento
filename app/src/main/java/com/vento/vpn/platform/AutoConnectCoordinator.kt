@@ -50,10 +50,10 @@ class AutoConnectCoordinator private constructor(
                     // full VPN tunnels only for small, latency-ranked batches.
                     // If the first three fail, try the next three; stop as soon as
                     // at least one full-TUN + speed-tested candidate is available.
-                    val speedBatches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES).take(MAX_SPEED_BATCHES)
+                    val speedBatches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
                     for ((batchIndex, batch) in speedBatches.withIndex()) {
                         if (cancelled.get()) break
-                        onProgress("Auto: проверяю группу ${batchIndex + 1}/${speedBatches.size} · ${batch.size} лучших по TCP")
+                        onProgress("Auto: проверяю группу ${batchIndex + 1}/${speedBatches.size} · ${batch.size} серверов")
                         log("Full-route speed batch ${batchIndex + 1}/${speedBatches.size}: ${batch.size} candidates")
                         val completed = CountDownLatch(1)
                         val probeCancel = SequentialHttpsProbe.start(
@@ -66,7 +66,6 @@ class AutoConnectCoordinator private constructor(
                         if (cancelled.get()) break
                         candidates = eligibleProfiles()
                         log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}")
-                        if (candidates.isNotEmpty()) break
                     }
                     candidates = eligibleProfiles()
                     log("После короткого speed shortlist: измеренных HTTPS+speed кандидатов=${candidates.size}")
@@ -196,8 +195,9 @@ class AutoConnectCoordinator private constructor(
             val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
             val result = pingPrefs.getString(profile.identity, "").orEmpty()
             val latency = result.substringBefore(" ").toLongOrNull()
-            val successes = Regex("""·\s*(\d+)\s*/\s*(\d+)""").find(result)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            if (checkedAt >= freshAfter && latency != null && successes > 0) profile to latency else null
+            val pingHubSuccesses = Regex("""·\s*(\d+)\s*/\s*(\d+)""").find(result)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val autoTcpSuccess = result.endsWith("· TCP")
+            if (checkedAt >= freshAfter && latency != null && (pingHubSuccesses > 0 || autoTcpSuccess)) profile to latency else null
         }.sortedBy { it.second }.map { it.first }
     }
 
@@ -245,7 +245,6 @@ class AutoConnectCoordinator private constructor(
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_HTTPS_CANDIDATES = 3
-        private const val MAX_SPEED_BATCHES = 2
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 12_000L
         private const val POLL_MS = 300L
