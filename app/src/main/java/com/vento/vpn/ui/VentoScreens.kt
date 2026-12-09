@@ -317,7 +317,7 @@ fun HomeDashboard(
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pingStatus by remember { mutableStateOf("Пинг обновляется автоматически, если результат старше часа") }
+    var pingStatus by remember { mutableStateOf("Автопроверка TCP: при открытом главном экране каждые 15 минут") }
     var initialSubscriptionPingHandled by remember { mutableStateOf(false) }
     var autoPingRefreshTick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
