@@ -26,6 +26,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -141,6 +144,13 @@ private fun EnergyPowerButton(
         ),
         label = "vento-energy-pulse"
     )
+    val pressInteractions = remember { MutableInteractionSource() }
+    val isPressed by pressInteractions.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = tween(durationMillis = 110, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "vento-power-press-scale"
+    )
     val coreColor = when {
         connected -> Color(0xFFD8FF55)
         connecting -> Color(0xFFB8E83C)
@@ -206,7 +216,13 @@ private fun EnergyPowerButton(
                         ),
                         shape = CircleShape
                     )
-                    .clickable(enabled = !connecting, onClick = onClick),
+                    .graphicsLayer(scaleX = pressScale, scaleY = pressScale)
+                    .clickable(
+                        interactionSource = pressInteractions,
+                        indication = androidx.compose.material.ripple.rememberRipple(bounded = true),
+                        enabled = !connecting,
+                        onClick = onClick
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -2103,14 +2119,32 @@ private fun SettingRow(title: String, detail: String) {
 
 @Composable
 private fun QuickCard(title: String, detail: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val pressInteractions = remember { MutableInteractionSource() }
+    val isPressed by pressInteractions.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = tween(120, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "vento-quick-card-press"
+    )
+    val iconTransition = rememberInfiniteTransition(label = "vento-quick-card-icon")
+    val iconGlow by iconTransition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = tween(900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "vento-quick-card-icon-glow"
+    )
     Card(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.graphicsLayer(scaleX = pressScale, scaleY = pressScale),
+        interactionSource = pressInteractions,
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = Panel)
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Icon(icon, null, tint = Accent)
+            Icon(icon, null, tint = Accent.copy(alpha = iconGlow))
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
