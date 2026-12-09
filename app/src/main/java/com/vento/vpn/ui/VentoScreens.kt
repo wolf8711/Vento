@@ -280,7 +280,7 @@ fun HomeDashboard(
                             val value = if (samples.isNotEmpty()) {
                                 "${samples.sorted()[samples.size / 2]} мс · ${samples.size}/1"
                             } else {
-                                "— · ${samples.size}/3"
+                                "— · ${samples.size}/1"
                             }
                             profile.identity to value
                         })
