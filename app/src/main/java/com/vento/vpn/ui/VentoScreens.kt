@@ -499,15 +499,6 @@ fun HomeDashboard(
                                 }
                                 IconButton(
                                     onClick = {
-                                        editingSubscriptionUrl = url
-                                        editingSubscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", "").orEmpty()
-                                    },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.Edit, "Изменить название подписки", tint = Muted, modifier = Modifier.size(16.dp))
-                                }
-                                IconButton(
-                                    onClick = {
                                         if (pingingKey == null) {
                                             pingStatus = "Обновляю подписку…"
                                             Thread({
@@ -605,6 +596,15 @@ fun HomeDashboard(
                                         }
                                         HorizontalDivider()
                                         DropdownMenuItem(
+                                            text = { Text("Изменить название подписки") },
+                                            leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                            onClick = {
+                                                editingSubscriptionUrl = url
+                                                editingSubscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", "").orEmpty()
+                                                subscriptionMenuFor = null
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Проверить TCP") },
                                             leadingIcon = { Icon(Icons.Default.Speed, null) },
                                             onClick = {
@@ -672,26 +672,6 @@ fun HomeDashboard(
                                                 }
                                             }
                                         )
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        if (sourceProfiles.isEmpty()) {
-                                            pingStatus = "В этой подписке пока нет загруженных серверов"
-                                        } else {
-                                            pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
-                                            pingStatus = "Запрошена TCP-проверка подписки: ${sourceProfiles.size} серверов"
-                                            manualPingRequest++
-                                        }
-                                    },
-                                    enabled = pingingKey == null && sourceProfiles.isNotEmpty(),
-                                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
-                                    modifier = Modifier.heightIn(min = 30.dp)
-                                ) {
-                                    if (pingingKey == "batch") {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Accent, modifier = Modifier.size(16.dp))
                                     }
                                 }
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
