@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.platform.AutoConnectCoordinator
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"),
@@ -48,6 +49,8 @@ fun VentoApp() {
                 ?: VentoVpnService.STATUS_DISCONNECTED
         )
     }
+    var autoConnectPending by remember { mutableStateOf(false) }
+    var autoConnectRunning by remember { mutableStateOf(false) }
     var vpnMessage by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -74,10 +77,39 @@ fun VentoApp() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
+    val launchAutoCoordinator = {
+        autoConnectRunning = true
+        vpnState = VentoVpnService.STATUS_CONNECTING
+        vpnMessage = "Auto: подготовка кандидатов…"
+        AutoConnectCoordinator.start(
+            context,
+            onProgress = { message ->
+                Handler(Looper.getMainLooper()).post { vpnMessage = message }
+            },
+            onFinished = { _, message ->
+                Handler(Looper.getMainLooper()).post {
+                    autoConnectRunning = false
+                    vpnState = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+                        .getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                        ?: VentoVpnService.STATUS_DISCONNECTED
+                    vpnMessage = message
+                }
+            }
+        )
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
+        if (autoConnectPending) {
+            autoConnectPending = false
+            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator()
+            else {
+                autoConnectRunning = false
+                vpnState = VentoVpnService.STATUS_FAILED
+                vpnMessage = "Разрешение VPN отклонено"
+            }
+        } else if (result.resultCode == Activity.RESULT_OK) {
             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
             vpnState = VentoVpnService.STATUS_CONNECTING
             vpnMessage = "Запуск VPN…"
@@ -96,11 +128,21 @@ fun VentoApp() {
         } else permissionLauncher.launch(permission)
     }
 
+    val beginAutoConnection = {
+        autoConnectPending = true
+        autoConnectRunning = true
+        val permission = VpnService.prepare(context)
+        if (permission == null) {
+            autoConnectPending = false
+            launchAutoCoordinator()
+        } else permissionLauncher.launch(permission)
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection() else beginVpnConnection()
     }
 
     val toggleVpn = {
@@ -144,6 +186,8 @@ fun VentoApp() {
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     vpnState = vpnState, vpnMessage = vpnMessage,
                     onToggleVpn = toggleVpn,
+                    onAutoConnect = beginAutoConnection,
+                    autoConnectRunning = autoConnectRunning,
                     onOpenServers = { tab = VentoTab.SERVERS },
                     onOpenProfiles = { tab = VentoTab.PROFILES },
                     onOpenPing = { tab = VentoTab.PING },
