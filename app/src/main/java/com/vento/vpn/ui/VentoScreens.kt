@@ -514,11 +514,6 @@ fun HomeDashboard(
                     connecting = isConnecting,
                     onClick = onToggleVpn
                 )
-                Text(
-                    if (isConnecting) "Подключаемся…" else if (isConnected) "Нажмите, чтобы отключить" else "Нажмите для подключения",
-                    color = Color(0xFFC5C9E6),
-                    style = MaterialTheme.typography.bodySmall
-                )
                 selectedProfile?.let { profile ->
                     Text(
                         if (isConnected) "Время подключения: $connectionTimeLabel" else "Время подключения: —",
