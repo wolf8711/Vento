@@ -139,8 +139,12 @@ class AutoConnectCoordinator private constructor(
                         val dns = dnsExecutor.submit<java.net.InetAddress?> {
                             network.getAllByName(profile.server).firstOrNull()
                         }
-                        val address = runCatching { dns.get(1_500L, TimeUnit.MILLISECONDS) }
-                            .getOrNull()
+                        val address = try {
+                            dns.get(1_500L, TimeUnit.MILLISECONDS)
+                        } catch (_: Exception) {
+                            dns.cancel(true)
+                            null
+                        }
                         val value = if (address == null) {
                             "Нет ответа · DNS"
                         } else {
@@ -177,7 +181,11 @@ class AutoConnectCoordinator private constructor(
             executor.shutdownNow()
             dnsExecutor.shutdownNow()
         }
-        val ranked = tcpEligibleProfiles().take(MAX_AUTO_CANDIDATES)
+        val ranked = snapshot.mapNotNull { profile ->
+            val result = pingPrefs.getString(profile.identity, "").orEmpty()
+            val latency = result.substringBefore(" ").toLongOrNull()
+            if (latency != null && result.endsWith("TCP")) profile to latency else null
+        }.sortedBy { it.second }.map { it.first }
         log("TCP shortlist завершён: ${ranked.size}/${snapshot.size} успешных")
         return ranked
     }
