@@ -181,9 +181,10 @@ class AutoConnectCoordinator private constructor(
             dnsExecutor.shutdownNow()
         }
         val ranked = snapshot.mapNotNull { profile ->
+            val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
             val result = pingPrefs.getString(profile.identity, "").orEmpty()
             val latency = result.substringBefore(" ").toLongOrNull()
-            if (latency != null && result.endsWith("TCP")) profile to latency else null
+            if (checkedAt == freshAt && latency != null && result.endsWith("TCP")) profile to latency else null
         }.sortedBy { it.second }.map { it.first }
         log("TCP shortlist завершён: ${ranked.size}/${snapshot.size} успешных")
         return ranked
