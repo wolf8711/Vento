@@ -60,7 +60,7 @@ object SequentialHttpsProbe {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
                         "HTTPS OK · полный TUN подтверждён сервисом"
                     } else {
-                        "HTTPS FAIL · VPN не подключился${if (started == null) " за 65 с" else ""}"
+                        "HTTPS FAIL · VPN не подключился${if (started == null) " за 35 с" else ""}"
                     }
                     pingPrefs.edit()
                         .putString("${profile.identity}:https_result", label)
