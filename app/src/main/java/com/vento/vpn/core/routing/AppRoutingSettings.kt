@@ -33,11 +33,13 @@ class AppRoutingStore(context: Context) {
     }
 
     fun save(settings: AppRoutingSettings) {
+        val directCidrs = CidrRouting.parseLines(settings.directCidrs.joinToString("\n"))
+        val proxyCidrs = CidrRouting.parseLines(settings.proxyCidrs.joinToString("\n"))
         prefs.edit()
             .putString(KEY_MODE, settings.mode.name)
             .putStringSet(KEY_PACKAGES, settings.packages.toSet())
-            .putString(KEY_DIRECT_CIDRS, settings.directCidrs.joinToString("\n"))
-            .putString(KEY_PROXY_CIDRS, settings.proxyCidrs.joinToString("\n"))
+            .putString(KEY_DIRECT_CIDRS, directCidrs.joinToString("\n"))
+            .putString(KEY_PROXY_CIDRS, proxyCidrs.joinToString("\n"))
             .apply()
     }
 
