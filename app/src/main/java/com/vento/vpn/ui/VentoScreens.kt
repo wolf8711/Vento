@@ -1231,6 +1231,16 @@ fun ProfilesHub(modifier: Modifier) {
                                                     fetched.title?.let { editor.putString("title_${url.hashCode()}", it) } ?: editor.remove("title_${url.hashCode()}")
                                                     fetched.description?.let { editor.putString("description_${url.hashCode()}", it) } ?: editor.remove("description_${url.hashCode()}")
                                                     fetched.supportUrl?.let { editor.putString("support_${url.hashCode()}", it) } ?: editor.remove("support_${url.hashCode()}")
+                                                    val providerInterval = fetched.updateIntervalHours
+                                                    if (providerInterval != null) {
+                                                        editor.putLong("provider_interval_hours_${url.hashCode()}", providerInterval)
+                                                        if (!subscriptionPrefs.contains("custom_interval_hours_${url.hashCode()}")) {
+                                                            editor.putLong("interval_hours_${url.hashCode()}", providerInterval)
+                                                        }
+                                                    } else if (!subscriptionPrefs.contains("custom_interval_hours_${url.hashCode()}")) {
+                                                        editor.remove("provider_interval_hours_${url.hashCode()}")
+                                                        editor.putLong("interval_hours_${url.hashCode()}", 6L)
+                                                    }
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
                                                     com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
                                                     ImportResult(subscriptions, entries.size, savedProfiles, store.selected()?.identity)
