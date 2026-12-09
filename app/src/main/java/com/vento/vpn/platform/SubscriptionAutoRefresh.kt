@@ -27,8 +27,9 @@ object SubscriptionAutoRefresh {
             WorkManager.getInstance(context).cancelUniqueWork(uniqueName)
             return
         }
-        val interval = (intervalHours
-            ?: prefs.getLong("interval_hours_$key", DEFAULT_INTERVAL_HOURS))
+        val customInterval = prefs.getBoolean("custom_interval_hours_$key", false)
+        val interval = (if (customInterval) prefs.getLong("interval_hours_$key", DEFAULT_INTERVAL_HOURS)
+            else intervalHours ?: prefs.getLong("interval_hours_$key", DEFAULT_INTERVAL_HOURS))
             .coerceIn(1L, 720L)
         val request = PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(
             interval, TimeUnit.HOURS
@@ -82,14 +83,18 @@ class SubscriptionRefreshWorker(
             fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
             fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
             fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
-            fetched.updateIntervalHours?.let { providerInterval ->
+            if (fetched.updateIntervalHours != null) {
+                val providerInterval = fetched.updateIntervalHours
                 editor.putLong("provider_interval_hours_$key", providerInterval)
-                if (!prefs.contains("custom_interval_hours_$key")) {
+                if (!prefs.getBoolean("custom_interval_hours_$key", false)) {
                     editor.putLong("interval_hours_$key", providerInterval)
                 }
+            } else if (!prefs.getBoolean("custom_interval_hours_$key", false)) {
+                editor.remove("provider_interval_hours_$key")
+                editor.putLong("interval_hours_$key", 6L)
             }
             check(editor.commit()) { "Не удалось сохранить обновлённую подписку" }
-            fetched.updateIntervalHours?.let { SubscriptionAutoRefresh.schedule(applicationContext, url, it) }
+            SubscriptionAutoRefresh.schedule(applicationContext, url)
             Result.success()
         }.getOrElse {
             if (runAttemptCount < 5) Result.retry() else Result.failure()
