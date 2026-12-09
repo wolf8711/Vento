@@ -153,6 +153,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     var batchProgress by remember { mutableStateOf("") }
     var batchCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }
+    var proxyMethod by remember { mutableStateOf("GET") }
     var status by remember { mutableStateOf("Прямой тест использует физическую сеть; HTTPS-тест идёт через локальный SOCKS-прокси активного туннеля.") }
 
     Column(
@@ -399,8 +400,12 @@ fun PingHub(modifier: Modifier = Modifier) {
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Proxy GET", fontWeight = FontWeight.SemiBold)
-                Text("HTTPS GET через локальный SOCKS5-прокси работающего туннеля. Результат сохраняется для выбранного профиля; это не проверка остальных серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Проверка через активный VPN", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { proxyMethod = "GET" }, enabled = !tunnelTesting) { Text(if (proxyMethod == "GET") "✓ GET" else "GET") }
+                    OutlinedButton(onClick = { proxyMethod = "HEAD" }, enabled = !tunnelTesting) { Text(if (proxyMethod == "HEAD") "✓ HEAD" else "HEAD") }
+                }
+                Text("HTTP $proxyMethod через локальный SOCKS5-прокси работающего туннеля. GET проверяет тело ответа, HEAD — доступность по заголовкам. Это не проверка остальных серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val selected = profiles.firstOrNull { it.identity == selectedKey }
@@ -410,7 +415,8 @@ fun PingHub(modifier: Modifier = Modifier) {
                             tunnelTesting = true
                             tunnelResult = "Проверяю TLS и HTTPS через активный туннель…"
                             Thread({
-                                val result = runCatching { testVlessTunnel() }
+                                val method = proxyMethod
+                                val result = runCatching { testVlessTunnel(method) }
                                 val checkedTime = System.currentTimeMillis()
                                 val label = result.fold(
                                     onSuccess = { "HTTPS OK · $it" },
@@ -530,7 +536,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     }
 }
 
-private fun testVlessTunnel(): String {
+private fun testVlessTunnel(method: String = "GET"): String {
     val started = System.nanoTime()
     val host = "www.cloudflare.com"
     Socket().use { raw ->
@@ -580,7 +586,7 @@ private fun testVlessTunnel(): String {
                 ?: error("Не удалось прочитать HTTP-код")
             check(code in 200..399) { "HTTPS вернул HTTP $code" }
             val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
-            return "VLESS + TLS + HTTPS: HTTP $code · $elapsed мс"
+            return "VLESS + TLS + HTTPS $method: HTTP $code · $elapsed мс"
         }
     }
 }
