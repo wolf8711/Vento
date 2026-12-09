@@ -430,18 +430,6 @@ fun HomeDashboard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
-                    TextButton(
-                        onClick = {
-                            val ids = subscriptionUrls.flatMap { homeSubscriptionProfiles[it].orEmpty() }.mapTo(mutableSetOf()) { it.identity }
-                            if (ids.isNotEmpty() && pingingKey == null) {
-                                pingTargetIdentities = ids
-                                pingStatus = "Проверка TCP: ${ids.size} серверов…"
-                                manualPingRequest++
-                            }
-                        },
-                        enabled = pingingKey == null,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                    ) { Text("Пинг", color = Accent) }
                     TextButton(onClick = onOpenProfiles, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                         Text("Управление")
                     }
@@ -630,6 +618,18 @@ fun HomeDashboard(
                                             )
                                         }
                                         HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Проверить TCP") },
+                                            leadingIcon = { Icon(Icons.Default.Speed, null) },
+                                            onClick = {
+                                                if (sourceProfiles.isNotEmpty() && pingingKey == null) {
+                                                    pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
+                                                    pingStatus = "TCP-проверка подписки: ${sourceProfiles.size} серверов…"
+                                                    manualPingRequest++
+                                                }
+                                                subscriptionMenuFor = null
+                                            }
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("Изменить название подписки") },
                                             leadingIcon = { Icon(Icons.Default.Edit, null) },
@@ -1056,6 +1056,10 @@ fun ProfilesHub(modifier: Modifier) {
         subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var subscriptionPingRunning by remember { mutableStateOf(false) }
+    var subscriptionPingProgress by remember { mutableStateOf(0) }
+    var subscriptionPingTotal by remember { mutableStateOf(0) }
+    var subscriptionPingStatus by remember { mutableStateOf("") }
     // Read ping history off the UI thread; a large subscription can contain hundreds of entries.
     LaunchedEffect(profiles) {
         pingResults = withContext(Dispatchers.IO) {
@@ -1234,6 +1238,77 @@ fun ProfilesHub(modifier: Modifier) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("МОИ ПОДПИСКИ", color = Muted, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                     Text("${subscriptions.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (!subscriptionPingRunning && subscriptionServerCount > 0) {
+                            subscriptionPingRunning = true
+                            subscriptionPingProgress = 0
+                            subscriptionPingTotal = subscriptionServerCount
+                            subscriptionPingStatus = "Подготовка TCP-проверки…"
+                            val candidates = subscriptionProfiles.values.flatten().distinctBy { it.identity }
+                            Thread({
+                                val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+                                if (network == null) {
+                                    Handler(Looper.getMainLooper()).post {
+                                        subscriptionPingRunning = false
+                                        subscriptionPingStatus = "Нет доступной Wi-Fi или мобильной сети"
+                                    }
+                                } else {
+                                    val executor = Executors.newFixedThreadPool(32)
+                                    try {
+                                        val tasks = candidates.map { profile ->
+                                            executor.submit(Callable {
+                                                val result = runCatching {
+                                                    val address = network.getAllByName(profile.server).firstOrNull() ?: error("DNS")
+                                                    val start = System.nanoTime()
+                                                    network.socketFactory.createSocket().use { socket ->
+                                                        socket.connect(InetSocketAddress(address, profile.port), 900)
+                                                    }
+                                                    "${((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)} мс · TCP"
+                                                }.getOrElse { "— · TCP" }
+                                                profile.identity to result
+                                            })
+                                        }
+                                        val results = mutableMapOf<String, String>()
+                                        tasks.forEach { task ->
+                                            runCatching { task.get() }.getOrNull()?.let { (identity, result) ->
+                                                results[identity] = result
+                                                pingPrefs.edit().putString(identity, result)
+                                                    .putLong("${identity}:checked_at", System.currentTimeMillis()).apply()
+                                                Handler(Looper.getMainLooper()).post {
+                                                    pingResults = pingResults + (identity to result)
+                                                    subscriptionPingProgress = results.size
+                                                    subscriptionPingStatus = "Проверено: ${results.size} из ${candidates.size}"
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        executor.shutdownNow()
+                                    }
+                                    Handler(Looper.getMainLooper()).post {
+                                        subscriptionPingRunning = false
+                                        subscriptionPingStatus = "Проверка завершена: ${candidates.size} серверов"
+                                    }
+                                }
+                            }, "Vento-subscriptions-tcp-scan").start()
+                        }
+                    },
+                    enabled = !subscriptionPingRunning && subscriptionServerCount > 0,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Speed, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (subscriptionPingRunning) "Проверка TCP…" else "Проверить пинг серверов")
+                }
+                if (subscriptionPingRunning) {
+                    LinearProgressIndicator(
+                        progress = { if (subscriptionPingTotal == 0) 0f else subscriptionPingProgress.toFloat() / subscriptionPingTotal },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (subscriptionPingStatus.isNotBlank()) {
+                    Text(subscriptionPingStatus, color = if (subscriptionPingRunning) Accent else Muted, style = MaterialTheme.typography.labelSmall)
                 }
                 OutlinedButton(
                     onClick = {
