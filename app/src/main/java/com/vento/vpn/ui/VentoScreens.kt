@@ -186,6 +186,7 @@ fun HomeDashboard(
     var pingingKey by remember { mutableStateOf<String?>(null) }
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
+    var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pingStatus by remember { mutableStateOf("Пинг обновляется автоматически, если результат старше часа") }
     var initialSubscriptionPingHandled by remember { mutableStateOf(false) }
     LaunchedEffect(subscriptionUrls, profiles) {
@@ -255,15 +256,15 @@ fun HomeDashboard(
                 now - lastChecked >= 60L * 60L * 1000L
             }.sortedBy { if (it.identity == selectedKey) 0 else 1 }.take(12)
         }
-        val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
         if (candidates.isEmpty()) {
             if (forceAll) pingStatus = "Нет серверов для проверки"
-        } else if (network == null) {
-            pingStatus = "Нет доступной Wi-Fi или мобильной сети"
         } else {
+            pingActiveIdentities = candidates.mapTo(mutableSetOf()) { it.identity }
             pingStatus = if (forceAll) "Проверка TCP: ${candidates.size} серверов…" else "Обновление устаревших результатов"
             pingingKey = "batch"
             val checked = withContext(Dispatchers.IO) {
+                val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+                    ?: return@withContext emptyList()
                 val executor = Executors.newFixedThreadPool(32)
                 try {
                     val tasks = candidates.map { profile ->
@@ -302,8 +303,9 @@ fun HomeDashboard(
             }
             pingResults = pingResults + checked.toMap()
             pingCheckedAt = pingCheckedAt + checked.associate { it.first to checkedAt }
+            pingActiveIdentities = emptySet()
             pingingKey = null
-            pingStatus = "Проверено: ${checked.size} из ${candidates.size}. TCP-задержка до порта, не ICMP."
+            pingStatus = if (checked.isEmpty()) "Нет доступной Wi-Fi или мобильной сети" else "Проверено: ${checked.size} из ${candidates.size}. TCP-задержка до порта, не ICMP."
         }
         if (forceAll) {
             manualPingRequest = 0
@@ -413,11 +415,13 @@ fun HomeDashboard(
                         Text("Управление")
                     }
                 }
-                Text(
-                    pingStatus,
-                    color = if (pingingKey != null) Accent else Muted,
-                    style = MaterialTheme.typography.labelSmall
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(pingStatus, modifier = Modifier.weight(1f), color = if (pingingKey != null) Accent else Muted, style = MaterialTheme.typography.labelSmall)
+                    if (pingActiveIdentities.isNotEmpty()) {
+                        HomePingLiveBars()
+                        Text("${pingActiveIdentities.size}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
                 subscriptionUrls.forEach { url ->
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
@@ -784,8 +788,9 @@ fun HomeDashboard(
                                             }
                                             val ping = pingResults[profile.identity]
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text("●", color = pingIndicatorColor(ping), style = MaterialTheme.typography.labelSmall)
-                                                Text(pingDisplayLabel(ping), color = if (ping == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                                                if (profile.identity in pingActiveIdentities) HomePingLiveBars()
+                                                else Text("●", color = pingIndicatorColor(ping), style = MaterialTheme.typography.labelSmall)
+                                                Text(if (profile.identity in pingActiveIdentities) "Проверка…" else pingDisplayLabel(ping), color = if (profile.identity in pingActiveIdentities) Accent else if (ping == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
                                             }
                                             if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
                                         }
@@ -831,6 +836,18 @@ fun HomeDashboard(
 
 
 
+    }
+}
+
+
+@Composable
+private fun HomePingLiveBars() {
+    val transition = rememberInfiniteTransition(label = "home-ping-live")
+    Row(modifier = Modifier.size(width = 25.dp, height = 18.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        listOf(0, 1, 2).forEach { index ->
+            val height by transition.animateFloat(initialValue = 4f, targetValue = 8f + index * 3f, animationSpec = androidx.compose.animation.core.infiniteRepeatable(animation = tween(durationMillis = 300 + index * 110, delayMillis = index * 70), repeatMode = RepeatMode.Reverse), label = "home-ping-bar-$index")
+            Box(modifier = Modifier.size(width = 4.dp, height = height.dp).background(Accent, RoundedCornerShape(50)))
+        }
     }
 }
 
