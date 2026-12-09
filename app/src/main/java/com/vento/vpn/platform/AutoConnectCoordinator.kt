@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.SystemClock
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -26,12 +28,43 @@ class AutoConnectCoordinator private constructor(
         Thread({
             val original = runCatching { store.selected() }.getOrNull()
             try {
-                val candidates = eligibleProfiles()
+                var candidates = eligibleProfiles()
                 if (candidates.isEmpty()) {
-                    finish(false, "Нет подходящих серверов: нужны успешные TCP и HTTPS-проверки не старше 15 минут.")
+                    val tcpCandidates = tcpEligibleProfiles().take(MAX_HTTPS_CANDIDATES)
+                    if (tcpCandidates.isEmpty()) {
+                        finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
+                        return@Thread
+                    }
+                    if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                        !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
+                        finish(false, "Для первичной HTTPS-проверки отключите активный VPN. Текущее соединение не прерывал.")
+                        return@Thread
+                    }
+                    onProgress("Auto: проверяю HTTPS у ${tcpCandidates.size} лучших TCP-кандидатов по одному…")
+                    val completed = CountDownLatch(1)
+                    val probeCancel = SequentialHttpsProbe.start(
+                        context,
+                        tcpCandidates,
+                        onProgress = onProgress,
+                        onFinished = { _, _ -> completed.countDown() }
+                    )
+                    while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
+                        if (cancelled.get()) probeCancel.set(true)
+                    }
+                    if (cancelled.get()) {
+                        val stopped = stopAndWait()
+                        original?.let { store.select(it) }
+                        finish(false, if (stopped) "Автоподключение отменено; исходный сервер восстановлен."
+                            else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
+                        return@Thread
+                    }
+                    candidates = eligibleProfiles()
+                }
+                if (candidates.isEmpty()) {
+                    finish(false, "Первые TCP-кандидаты не прошли HTTPS-проверку. Попробуйте обновить список или повторить Auto.")
                     return@Thread
                 }
-                onProgress("Auto: найдено кандидатов — ${candidates.size}")
+                onProgress("Auto: подтверждённых кандидатов — ${candidates.size}")
                 for ((index, profile) in candidates.withIndex()) {
                     if (cancelled.get()) {
                         val stopped = stopAndWait()
@@ -77,18 +110,23 @@ class AutoConnectCoordinator private constructor(
         }, "Vento-auto-connect").start()
     }
 
-    private fun eligibleProfiles(): List<VpnProfile> {
-        val now = System.currentTimeMillis()
-        val freshAfter = now - FRESH_MS
+    private fun tcpEligibleProfiles(): List<VpnProfile> {
+        val freshAfter = System.currentTimeMillis() - FRESH_MS
         return store.profiles().mapNotNull { profile ->
-            val tcpAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
-            val tcp = pingPrefs.getString(profile.identity, "").orEmpty()
-            val latency = tcp.substringBefore(" ").toLongOrNull()
-            val tcpOk = tcpAt >= freshAfter && latency != null &&
-                (tcp.endsWith("TCP") || tcp.endsWith("1/2 TCP") || tcp.endsWith("2/3 TCP") || tcp.endsWith("3/3 TCP"))
+            val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+            val result = pingPrefs.getString(profile.identity, "").orEmpty()
+            val latency = result.substringBefore(" ").toLongOrNull()
+            if (checkedAt >= freshAfter && latency != null && result.endsWith("TCP")) profile to latency else null
+        }.sortedBy { it.second }.map { it.first }
+    }
+
+    private fun eligibleProfiles(): List<VpnProfile> {
+        val freshAfter = System.currentTimeMillis() - FRESH_MS
+        return tcpEligibleProfiles().mapNotNull { profile ->
             val httpsAt = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
             val https = pingPrefs.getString("${profile.identity}:https_result", "").orEmpty()
-            if (tcpOk && httpsAt >= freshAfter && https.startsWith("HTTPS OK")) profile to latency!! else null
+            val latency = pingPrefs.getString(profile.identity, "").orEmpty().substringBefore(" ").toLongOrNull()
+            if (httpsAt >= freshAfter && https.startsWith("HTTPS OK") && latency != null) profile to latency else null
         }.sortedBy { it.second }.map { it.first }
     }
 
@@ -121,6 +159,7 @@ class AutoConnectCoordinator private constructor(
 
     companion object {
         private const val FRESH_MS = 15L * 60L * 1000L
+        private const val MAX_HTTPS_CANDIDATES = 5
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 12_000L
         private const val POLL_MS = 300L
