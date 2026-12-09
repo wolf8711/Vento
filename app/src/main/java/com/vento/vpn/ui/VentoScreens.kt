@@ -525,10 +525,10 @@ fun HomeDashboard(
                 )
                 OutlinedButton(
                     onClick = onAutoConnect,
-                    enabled = !autoConnectRunning && !vpnRunning && profiles.isNotEmpty(),
+                    enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (autoConnectRunning) "АВТОПОДКЛЮЧЕНИЕ…" else "АВТО · НАЙТИ РАБОЧИЙ СЕРВЕР")
+                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТОПОДКЛЮЧЕНИЕ" else "АВТО · НАЙТИ РАБОЧИЙ СЕРВЕР")
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Подключено:") ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов")) {
