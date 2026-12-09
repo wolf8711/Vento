@@ -111,12 +111,34 @@ fun PingHub(modifier: Modifier = Modifier) {
             if (tcpFreshAndStable && httpsFreshAndSuccessful) profile to latency!! else null
         }.minByOrNull { it.second }?.first
     }
-    val displayedProfiles = remember(profiles, directResults, sortByLatency) {
-        if (!sortByLatency) profiles else profiles.sortedWith(
-            compareBy<com.vento.vpn.core.profile.VpnProfile> {
-                directResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
-            }.thenBy { it.name.lowercase() }
-        )
+    val displayedProfiles = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, sortByLatency) {
+        if (!sortByLatency) profiles else {
+            val now = System.currentTimeMillis()
+            val freshnessLimit = now - 15L * 60L * 1000L
+            profiles.sortedWith(
+                compareBy<com.vento.vpn.core.profile.VpnProfile> { profile ->
+                    val id = profile.identity
+                    val tcpAt = checkedAt[id] ?: 0L
+                    val tcp = directResults[id].orEmpty()
+                    val tcpFresh = tcpAt >= freshnessLimit
+                    val tcpOk = tcpFresh && tcp.substringBefore(" ").toLongOrNull() != null &&
+                        (tcp.endsWith("TCP") || tcp.endsWith("1/2 TCP"))
+                    val httpsAt = httpsCheckedAt[id] ?: 0L
+                    val httpsOk = httpsAt >= freshnessLimit && httpsHistory[id].orEmpty().startsWith("HTTPS OK")
+                    when {
+                        tcpOk && httpsOk -> 0
+                        tcpOk -> 1
+                        tcpFresh -> 2
+                        else -> 3
+                    }
+                }.thenBy { profile ->
+                    val id = profile.identity
+                    if ((checkedAt[id] ?: 0L) >= freshnessLimit)
+                        directResults[id]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+                    else Long.MAX_VALUE
+                }.thenBy { it.name.lowercase() }
+            )
+        }
     }
     val filteredProfiles = remember(displayedProfiles, searchQuery) {
         val query = searchQuery.trim()
