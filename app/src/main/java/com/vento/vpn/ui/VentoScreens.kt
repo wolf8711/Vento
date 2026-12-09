@@ -247,6 +247,8 @@ fun HomeDashboard(
     vpnState: String,
     vpnMessage: String,
     onToggleVpn: () -> Unit,
+    onAutoConnect: () -> Unit,
+    autoConnectRunning: Boolean,
     onOpenServers: () -> Unit,
     onOpenProfiles: () -> Unit,
     onOpenPing: () -> Unit,
@@ -521,6 +523,18 @@ fun HomeDashboard(
                     connecting = isConnecting,
                     onClick = onToggleVpn
                 )
+                OutlinedButton(
+                    onClick = onAutoConnect,
+                    enabled = !autoConnectRunning && !vpnRunning && profiles.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (autoConnectRunning) "АВТОПОДКЛЮЧЕНИЕ…" else "АВТО · НАЙТИ РАБОЧИЙ СЕРВЕР")
+                }
+                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Подключено:") ||
+                    vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов")) {
+                    Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
+                        style = MaterialTheme.typography.labelSmall)
+                }
                 selectedProfile?.let { profile ->
                     Text(
                         if (isConnected) "Время подключения: $connectionTimeLabel" else "Время подключения: —",
