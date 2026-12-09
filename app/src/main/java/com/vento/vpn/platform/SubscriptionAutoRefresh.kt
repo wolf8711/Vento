@@ -1,0 +1,102 @@
+package com.vento.vpn.platform
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.vento.vpn.core.profile.VlessSubscriptionClient
+import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.VpnSubscriptionParser
+import java.util.concurrent.TimeUnit
+
+object SubscriptionAutoRefresh {
+    private const val PREFS = "vento_subscriptions"
+    private const val DEFAULT_INTERVAL_HOURS = 6L
+
+    fun schedule(context: Context, url: String, intervalHours: Long? = null) {
+        val key = url.hashCode()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val enabled = prefs.getBoolean("auto_refresh_$key", true)
+        val uniqueName = uniqueName(url)
+        if (!enabled) {
+            WorkManager.getInstance(context).cancelUniqueWork(uniqueName)
+            return
+        }
+        val interval = (intervalHours
+            ?: prefs.getLong("interval_hours_$key", DEFAULT_INTERVAL_HOURS))
+            .coerceIn(1L, 720L)
+        val request = PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(
+            interval, TimeUnit.HOURS
+        )
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .setInputData(workDataOf(SubscriptionRefreshWorker.KEY_URL to url))
+            .addTag("vento-subscription-refresh")
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            uniqueName,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
+    }
+
+    fun syncAll(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.getStringSet("urls", emptySet()).orEmpty().forEach { url ->
+            schedule(context, url)
+        }
+    }
+
+    fun uniqueName(url: String): String = "vento-subscription-${url.hashCode()}"
+}
+
+class SubscriptionRefreshWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : Worker(appContext, params) {
+    override fun doWork(): Result {
+        val url = inputData.getString(KEY_URL)?.takeIf { it.startsWith("https://", true) }
+            ?: return Result.failure()
+        return runCatching {
+            val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+            val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+            require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
+            VpnProfileStore(applicationContext).saveAllAndGetProfiles(entries)
+            val key = url.hashCode()
+            val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+                .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                .putLong("updated_$key", fetched.fetchedAtEpochMillis)
+            fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
+            fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
+            fetched.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
+            fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
+            fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
+            fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
+            fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+            fetched.updateIntervalHours?.let { providerInterval ->
+                editor.putLong("provider_interval_hours_$key", providerInterval)
+                if (!prefs.contains("custom_interval_hours_$key")) {
+                    editor.putLong("interval_hours_$key", providerInterval)
+                }
+            }
+            check(editor.commit()) { "Не удалось сохранить обновлённую подписку" }
+            fetched.updateIntervalHours?.let { SubscriptionAutoRefresh.schedule(applicationContext, url, it) }
+            Result.success()
+        }.getOrElse {
+            if (runAttemptCount < 5) Result.retry() else Result.failure()
+        }
+    }
+
+    companion object {
+        const val KEY_URL = "subscription_url"
+    }
+}
