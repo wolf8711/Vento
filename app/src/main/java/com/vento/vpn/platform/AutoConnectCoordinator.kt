@@ -34,8 +34,10 @@ class AutoConnectCoordinator private constructor(
                 onProgress("Auto: найдено кандидатов — ${candidates.size}")
                 for ((index, profile) in candidates.withIndex()) {
                     if (cancelled.get()) {
-                        stopAndWait()
-                        finish(false, "Автоподключение отменено.")
+                        val stopped = stopAndWait()
+                        original?.let { store.select(it) }
+                        finish(false, if (stopped) "Автоподключение отменено; исходный сервер восстановлен."
+                            else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
                         return@Thread
                     }
                     onProgress("Auto ${index + 1}/${candidates.size}: ${profile.name} · запуск и проверка полного TUN…")
@@ -51,8 +53,10 @@ class AutoConnectCoordinator private constructor(
                         return@Thread
                     }
                     if (cancelled.get()) {
-                        stopAndWait()
-                        finish(false, "Автоподключение отменено.")
+                        val stopped = stopAndWait()
+                        original?.let { store.select(it) }
+                        finish(false, if (stopped) "Автоподключение отменено; исходный сервер восстановлен."
+                            else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
                         return@Thread
                     }
                     val message = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Проверка не пройдена")
@@ -65,9 +69,10 @@ class AutoConnectCoordinator private constructor(
                 original?.let { store.select(it) }
                 finish(false, "Все ${candidates.size} кандидатов не прошли проверку полного TUN. Исходный сервер восстановлен.")
             } catch (error: Exception) {
-                runCatching { stopAndWait() }
+                val stopped = runCatching { stopAndWait() }.getOrDefault(false)
                 original?.let { runCatching { store.select(it) } }
-                finish(false, "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}")
+                finish(false, if (stopped) "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}"
+                    else "Ошибка Auto; остановка туннеля не подтверждена: ${error.message ?: error.javaClass.simpleName}")
             }
         }, "Vento-auto-connect").start()
     }
