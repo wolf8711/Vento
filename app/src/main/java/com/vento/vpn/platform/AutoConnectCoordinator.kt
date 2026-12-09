@@ -243,7 +243,7 @@ class AutoConnectCoordinator private constructor(
 
     companion object {
         private const val FRESH_MS = 15L * 60L * 1000L
-                private const val MAX_TCP_PARALLEL = 24
+        private const val MAX_TCP_PARALLEL = 24
         private const val MAX_HTTPS_CANDIDATES = 3
         private const val MAX_SPEED_BATCHES = 2
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
