@@ -46,23 +46,26 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Для скоростного теста отключите активный VPN. Текущее соединение не прерывал.")
                         return@Thread
                     }
-                    val batches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
-                    for ((batchIndex, batch) in batches.withIndex()) {
-                        if (cancelled.get()) break
-                        onProgress("Auto: скоростной тест, группа ${batchIndex + 1}/${batches.size} · серверов ${batch.size}")
-                        log("Speed batch ${batchIndex + 1}/${batches.size}, candidates=${batch.size}")
-                        val completed = CountDownLatch(1)
-                        val probeCancel = SequentialHttpsProbe.start(
-                            context, batch, onProgress = onProgress,
-                            onFinished = { _, _ -> completed.countDown() }
-                        )
-                        while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
-                            if (cancelled.get()) probeCancel.set(true)
-                        }
-                        if (cancelled.get()) break
-                        candidates = eligibleProfiles()
-                        log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}")
+                    // TCP-ping all imported profiles first, but only spend time creating
+                    // full VPN tunnels for the three lowest-latency candidates.
+                    // A full TUN + download benchmark for all 50 candidates made Auto
+                    // take several minutes even when a good server was near the top.
+                    val speedCandidates = allTcpCandidates.take(MAX_HTTPS_CANDIDATES)
+                    onProgress("Auto: проверяю ${speedCandidates.size} лучших по TCP из ${allTcpCandidates.size}")
+                    log("Full-route speed shortlist: ${speedCandidates.size} of ${allTcpCandidates.size}")
+                    val completed = CountDownLatch(1)
+                    val probeCancel = SequentialHttpsProbe.start(
+                        context, speedCandidates, onProgress = onProgress,
+                        onFinished = { _, _ -> completed.countDown() }
+                    )
+                    while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
+                        if (cancelled.get()) probeCancel.set(true)
                     }
+                    if (cancelled.get()) {
+                        probeCancel.set(true)
+                    }
+                    candidates = eligibleProfiles()
+                    log("После короткого speed shortlist: измеренных HTTPS+speed кандидатов=${candidates.size}")
                     if (cancelled.get()) {
                         val stopped = stopAndWait()
                         original?.let { store.select(it) }
@@ -161,7 +164,7 @@ class AutoConnectCoordinator private constructor(
     companion object {
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_AUTO_CANDIDATES = 50
-        private const val MAX_HTTPS_CANDIDATES = 5
+        private const val MAX_HTTPS_CANDIDATES = 3
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 12_000L
         private const val POLL_MS = 300L
