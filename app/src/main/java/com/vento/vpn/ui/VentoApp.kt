@@ -23,6 +23,10 @@ import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -135,9 +139,55 @@ fun VentoApp() {
             onSurfaceVariant = Color(0xFFA8B2C7)
         )
     ) {
+        val navigationItems = listOf(
+            Triple(VentoTab.HOME, Icons.Filled.Dashboard, Color(0xFF72DFAF)),
+            Triple(VentoTab.SERVERS, Icons.Filled.Dns, Color(0xFF63D8E8)),
+            Triple(VentoTab.PROFILES, Icons.Filled.Folder, Color(0xFFFFB45C)),
+            Triple(VentoTab.PING, Icons.Filled.Speed, Color(0xFFB69AFF)),
+            Triple(VentoTab.MORE, Icons.Filled.Settings, Color(0xFF72C7FF))
+        )
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {}
+            bottomBar = {
+                NavigationBar(
+                    containerColor = Color(0xFF0D1524),
+                    contentColor = Color(0xFFEAF0FF),
+                    tonalElevation = 0.dp
+                ) {
+                    navigationItems.forEach { (itemTab, icon, accent) ->
+                        val selected = tab == itemTab
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.16f else 1f,
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            label = "vento-tab-icon-scale-${itemTab.name}"
+                        )
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { tab = itemTab },
+                            icon = {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = itemTab.label,
+                                    tint = if (selected) accent else Color(0xFF8794AA),
+                                    modifier = androidx.compose.ui.Modifier.graphicsLayer(
+                                        scaleX = iconScale,
+                                        scaleY = iconScale
+                                    )
+                                )
+                            },
+                            label = { Text(itemTab.label) },
+                            alwaysShowLabel = true,
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = accent,
+                                selectedTextColor = accent,
+                                indicatorColor = accent.copy(alpha = 0.16f),
+                                unselectedIconColor = Color(0xFF8794AA),
+                                unselectedTextColor = Color(0xFF8794AA)
+                            )
+                        )
+                    }
+                }
+            }
         ) { padding ->
             when (tab) {
                 VentoTab.HOME -> HomeDashboard(
