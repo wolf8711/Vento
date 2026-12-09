@@ -111,30 +111,34 @@ object SequentialHttpsProbe {
         return cancel
     }
 
-    /** Downloads a fixed 1 MiB payload through Android's active VPN default route. */
+    /** Downloads up to 1 MiB through the active VPN, with a hard time budget.
+     * Partial transfers are useful too: a slow but working server must not stall Auto
+     * for ~40 seconds or be discarded just because the full payload did not finish.
+     */
     private fun measureDownloadMbps(): Float? {
         val connection = (URL("https://speed.cloudflare.com/__down?bytes=1048576").openConnection() as HttpURLConnection)
         return try {
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 8_000
+            connection.connectTimeout = 4_000
+            connection.readTimeout = 2_500
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept-Encoding", "identity")
             val startedAt = System.nanoTime()
+            val deadline = startedAt + 12_000_000_000L
             val code = connection.responseCode
             if (code !in 200..299) return null
             var total = 0L
             val buffer = ByteArray(16 * 1024)
             connection.inputStream.use { input ->
-                while (total < 1_048_576L) {
+                while (total < 1_048_576L && System.nanoTime() < deadline) {
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 1_048_576L - total).toInt())
                     if (count < 0) break
                     total += count
                 }
             }
             val elapsedSeconds = (System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000_000.0
-            if (total < 256L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
+            if (total < 32L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
         } catch (_: Exception) {
             null
         } finally {
