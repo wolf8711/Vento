@@ -562,8 +562,8 @@ fun HomeDashboard(
                                         expanded = subscriptionMenuFor == url,
                                         onDismissRequest = { subscriptionMenuFor = null }
                                     ) {
-                                        val autoEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
-                                        val selectedInterval = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
+                                        val autoEnabled = remember(url, subscriptionSettingsRevision) { subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true) }
+                                        val selectedInterval = remember(url, subscriptionSettingsRevision) { subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L) }
                                         DropdownMenuItem(
                                             text = { Text(if (autoEnabled) "Автообновление: ВКЛ" else "Автообновление: ВЫКЛ") },
                                             onClick = {
