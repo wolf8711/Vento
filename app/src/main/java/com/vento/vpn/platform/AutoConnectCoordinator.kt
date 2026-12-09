@@ -35,7 +35,7 @@ class AutoConnectCoordinator private constructor(
                 var candidates = eligibleProfiles()
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
-                    val allTcpCandidates = tcpEligibleProfiles().take(MAX_AUTO_CANDIDATES)
+                    val allTcpCandidates = refreshTcpShortlist()
                     log("Свежих TCP-кандидатов для скоростного теста: ${allTcpCandidates.size} из максимум $MAX_AUTO_CANDIDATES")
                     if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
@@ -114,6 +114,74 @@ class AutoConnectCoordinator private constructor(
         }, "Vento-auto-connect").start()
     }
 
+    /**
+     * Auto mode performs its own bounded preflight instead of requiring the user
+     * to open Ping and scan the whole subscription first. The full Ping screen
+     * remains responsible for checking every imported profile.
+     */
+    private fun refreshTcpShortlist(): List<VpnProfile> {
+        val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+            ?: run {
+                log("Физическая Wi-Fi/мобильная сеть не найдена для TCP-предпроверки")
+                return tcpEligibleProfiles().take(MAX_AUTO_CANDIDATES)
+            }
+        val snapshot = store.profiles().take(MAX_AUTO_CANDIDATES)
+        if (snapshot.isEmpty()) return emptyList()
+        onProgress("Auto: быстрый пинг первых ${snapshot.size} серверов…")
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
+        val dnsExecutor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
+        val completed = CountDownLatch(snapshot.size)
+        val freshAt = System.currentTimeMillis()
+        try {
+            snapshot.forEach { profile ->
+                executor.execute {
+                    try {
+                        val dns = dnsExecutor.submit<java.net.InetAddress?> {
+                            network.getAllByName(profile.server).firstOrNull()
+                        }
+                        val address = runCatching { dns.get(1_500L, TimeUnit.MILLISECONDS) }
+                            .getOrNull()
+                        val value = if (address == null) {
+                            "Нет ответа · DNS"
+                        } else {
+                            val started = System.nanoTime()
+                            val socket = network.socketFactory.createSocket()
+                            try {
+                                socket.connect(java.net.InetSocketAddress(address, profile.port), 1_500)
+                                val ms = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                                "${ms} мс · TCP"
+                            } finally {
+                                runCatching { socket.close() }
+                            }
+                        }
+                        pingPrefs.edit()
+                            .putString(profile.identity, value)
+                            .putLong("${profile.identity}:checked_at", freshAt)
+                            .apply()
+                    } catch (error: Exception) {
+                        pingPrefs.edit()
+                            .putString(profile.identity, "Нет ответа · TCP")
+                            .putLong("${profile.identity}:checked_at", freshAt)
+                            .apply()
+                    } finally {
+                        completed.countDown()
+                    }
+                }
+            }
+            while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
+                if (cancelled.get()) break
+                val done = snapshot.size - completed.count
+                onProgress("Auto: TCP-пинг $done/${snapshot.size}")
+            }
+        } finally {
+            executor.shutdownNow()
+            dnsExecutor.shutdownNow()
+        }
+        val ranked = tcpEligibleProfiles().take(MAX_AUTO_CANDIDATES)
+        log("TCP shortlist завершён: ${ranked.size}/${snapshot.size} успешных")
+        return ranked
+    }
+
     private fun tcpEligibleProfiles(): List<VpnProfile> {
         val freshAfter = System.currentTimeMillis() - FRESH_MS
         return store.profiles().mapNotNull { profile ->
@@ -168,6 +236,7 @@ class AutoConnectCoordinator private constructor(
     companion object {
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_AUTO_CANDIDATES = 50
+        private const val MAX_TCP_PARALLEL = 24
         private const val MAX_HTTPS_CANDIDATES = 3
         private const val MAX_SPEED_BATCHES = 2
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
