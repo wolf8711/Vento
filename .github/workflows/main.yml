@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell, feature/protocol-expansion, feature/new-shell-first-pass, feature/auto-select-safe-probes ]
   pull_request:
-    branches: [ main, feature/vless-import-foundation ]
+    branches: [ main, feature/vless-import-foundation, feature/auto-select-safe-probes ]
   workflow_dispatch:
 
 permissions:
