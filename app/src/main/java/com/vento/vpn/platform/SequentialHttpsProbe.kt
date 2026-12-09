@@ -54,7 +54,7 @@ object SequentialHttpsProbe {
                     publish("Сервер ${index + 1}/${candidates.size}: ${profile.name} — запуск VPN")
                     store.select(profile)
                     send(VentoVpnService.ACTION_START)
-                    val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), 65_000L)
+                    val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), 35_000L)
                     val checkedAt = System.currentTimeMillis()
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
