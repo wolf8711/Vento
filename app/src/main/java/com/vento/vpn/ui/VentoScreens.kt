@@ -142,6 +142,8 @@ fun HomeDashboard(
         val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
         profiles = initial.first
         selectedKey = initial.second
+        subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
+        com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context)
     }
     var showServers by remember { mutableStateOf(true) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
@@ -1009,6 +1011,10 @@ fun ProfilesHub(modifier: Modifier) {
                                     selectedKey = imported.selectedKey
                                     input = ""
                                     message = "Добавлено профилей: ${imported.count}. Всего сохранено: ${profiles.size}"
+                                    if (source.startsWith("https://", true)) {
+                                        expandedSubscription = source
+                                        subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
+                                    }
                                 }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
                             }
                         }, "Vento-profile-import").start()
