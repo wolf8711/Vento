@@ -1242,7 +1242,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
     var addMenuExpanded by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
-    LaunchedEffect(initialAction) {
+    LaunchedEffect(initialAction, profilesLoaded) {
+        // JSON export needs the complete profile snapshot; don't race the IO load.
+        if (initialAction == "export" && !profilesLoaded) return@LaunchedEffect
         when (initialAction) {
             "clipboard", "json" -> {
                 input = clipboard.getText()?.text.orEmpty()
