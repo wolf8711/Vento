@@ -255,7 +255,7 @@ fun HomeDashboard(
     onAutoConnect: () -> Unit,
     autoConnectRunning: Boolean,
     onOpenServers: () -> Unit,
-    onOpenProfiles: () -> Unit,
+    onOpenProfiles: (String) -> Unit,
     onOpenPing: () -> Unit,
     onOpenSettings: () -> Unit,
     onSelectServer: (VpnProfile) -> Unit
@@ -497,12 +497,12 @@ fun HomeDashboard(
             Box {
                 IconButton(onClick = { addActionsExpanded = true }) { Icon(Icons.Default.Add, contentDescription = "Добавить", tint = Color(0xFFE7E4F5), modifier = Modifier.size(30.dp)) }
                 DropdownMenu(expanded = addActionsExpanded, onDismissRequest = { addActionsExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Добавить подписку") }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
-                    DropdownMenuItem(text = { Text("Вставить из буфера обмена") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
-                    DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
-                    DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
-                    DropdownMenuItem(text = { Text("Вставить JSON") }, leadingIcon = { Icon(Icons.Default.DataObject, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
-                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { addActionsExpanded = false; onOpenProfiles() })
+                    DropdownMenuItem(text = { Text("Добавить подписку") }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("subscription") })
+                    DropdownMenuItem(text = { Text("Вставить из буфера обмена") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("clipboard") })
+                    DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("qr") })
+                    DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("manual") })
+                    DropdownMenuItem(text = { Text("Вставить JSON") }, leadingIcon = { Icon(Icons.Default.DataObject, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("json") })
+                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("export") })
                 }
             }
         }
@@ -1162,7 +1162,7 @@ private data class ImportResult(
 )
 
 @Composable
-fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit) {
+fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String) {
     val context = LocalContext.current
     var pendingAlertText by remember { mutableStateOf("") }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1242,6 +1242,36 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit) {
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
     var addMenuExpanded by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+    LaunchedEffect(initialAction) {
+        when (initialAction) {
+            "clipboard", "json" -> {
+                input = clipboard.getText()?.text.orEmpty()
+                if (input.isBlank()) Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+            }
+            "manual" -> input = ""
+            "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
+            "qr" -> GmsBarcodeScanning.getClient(context).startScan()
+                .addOnSuccessListener { barcode -> input = barcode.rawValue.orEmpty() }
+                .addOnFailureListener { error -> Toast.makeText(context, "Ошибка QR: ${error.localizedMessage ?: "сканирование отменено"}", Toast.LENGTH_LONG).show() }
+            "export" -> {
+                runCatching {
+                    val outbounds = JSONArray()
+                    profiles.forEach { profile ->
+                        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+                        val items = config.optJSONArray("outbounds") ?: JSONArray()
+                        for (index in 0 until items.length()) {
+                            val outbound = items.optJSONObject(index) ?: continue
+                            if (outbound.optString("tag") == "proxy") outbounds.put(outbound)
+                        }
+                    }
+                    require(outbounds.length() > 0) { "Нет профилей для экспорта" }
+                    outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+                    JSONObject().put("outbounds", outbounds).toString(2)
+                }.onSuccess { clipboard.setText(AnnotatedString(it)); Toast.makeText(context, "JSON скопирован", Toast.LENGTH_SHORT).show() }
+                 .onFailure { Toast.makeText(context, it.message ?: "Не удалось сформировать JSON", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
 
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Surface(modifier = Modifier.fillMaxWidth().heightIn(max = 720.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.background) {
