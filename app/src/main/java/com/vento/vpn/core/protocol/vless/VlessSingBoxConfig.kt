@@ -3,6 +3,7 @@ package com.vento.vpn.core.protocol.vless
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.routing.AppRoutingMode
 import com.vento.vpn.core.routing.AppRoutingSettings
+import com.vento.vpn.core.routing.CidrRouting
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -257,6 +258,11 @@ object VlessSingBoxConfig {
             }
         }
 
+        val route = JSONObject()
+            .put("final", "proxy")
+            .put("auto_detect_interface", true)
+        CidrRouting.appendRules(route, appRouting)
+
         return JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject()
@@ -275,9 +281,7 @@ object VlessSingBoxConfig {
             .put("outbounds", JSONArray()
                 .put(outbound)
                 .put(JSONObject().put("type", "direct").put("tag", "direct")))
-            .put("route", JSONObject()
-                .put("final", "proxy")
-                .put("auto_detect_interface", true))
+            .put("route", route)
             .toString()
     }
 }
