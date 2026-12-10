@@ -827,11 +827,13 @@ fun HomeDashboard(
                     val subscriptionTotal = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
                     val subscriptionExpiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
                     val sortByName = homeSubscriptionSortByName[url] == true
-                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortByName) {
-                        if (sortByName) {
-                            sourceProfiles.sortedBy { it.name.lowercase() }
-                        } else {
-                            sourceProfiles.sortedWith(
+                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortByName, pingingKey) {
+                        when {
+                            sortByName -> sourceProfiles.sortedBy { it.name.lowercase() }
+                            // Do not reshuffle server cards while ping results arrive one by one.
+                            // Apply latency sorting only after the current batch has completed.
+                            pingingKey != null -> sourceProfiles
+                            else -> sourceProfiles.sortedWith(
                                 compareBy<com.vento.vpn.core.profile.VpnProfile> {
                                     pingResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
                                 }.thenBy { it.name.lowercase() }
