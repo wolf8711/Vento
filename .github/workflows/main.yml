@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell, feature/protocol-expansion, feature/new-shell-first-pass, feature/auto-select-safe-probes, fix/auto-connect-faster ]
+    branches: [ main, feature/vless-import-foundation, feature/vento-rebuild-shell, feature/protocol-expansion, feature/new-shell-first-pass, feature/auto-select-safe-probes, fix/auto-connect-faster, experiment/six-screen-vento-ui ]
   pull_request:
     branches: [ main, feature/vless-import-foundation ]
   workflow_dispatch:
