@@ -1,6 +1,7 @@
 package com.vento.vpn.core.protocol.vless
 
 import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.core.profile.XrayRuntimePolicy
 import com.vento.vpn.core.routing.AppRoutingMode
 import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.routing.CidrRouting
@@ -142,7 +143,8 @@ object VlessSingBoxConfig {
         profile: VlessProfile,
         fullRoute: Boolean = false,
         appRouting: AppRoutingSettings = AppRoutingSettings(),
-        wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE
+        wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE,
+        runtimePolicy: String? = null
     ): String {
         require(profile.network in setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")) {
             "Транспорт VLESS ${profile.network} пока не поддерживается."
@@ -302,7 +304,7 @@ object VlessSingBoxConfig {
             .put("auto_detect_interface", true)
         CidrRouting.appendRules(route, appRouting)
 
-        return JSONObject()
+        val config = JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject()
                 .put("servers", JSONArray().put(bootstrapDns).put(dnsServer))
@@ -322,5 +324,6 @@ object VlessSingBoxConfig {
                 .put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", route)
             .toString()
+        return XrayRuntimePolicy.apply(config, runtimePolicy)
     }
 }
