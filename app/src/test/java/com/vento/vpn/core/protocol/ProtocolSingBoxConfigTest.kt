@@ -58,6 +58,79 @@ class ProtocolSingBoxConfigTest {
         assertEquals("proxy", vmessRules.getJSONObject(1).getString("outbound"))
     }
 
+
+    @Test fun shadowsocksOutboundUsesMethodAndPassword() {
+        val profile = VpnShareLinkParser.parse(
+            "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@ss.example:8388#SS"
+        )
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("shadowsocks", outbound.getString("type"))
+        assertEquals("aes-256-gcm", outbound.getString("method"))
+        assertEquals("password", outbound.getString("password"))
+        assertFalse(profile.toString().contains("password"))
+    }
+
+    @Test fun hysteriaOutboundPreservesAuthTlsAndObfuscation() {
+        val profile = VpnShareLinkParser.parse(
+            "hysteria://auth-token@hy.example:443?obfs=salamander&obfsParam=obfs-secret&sni=front.example&alpn=h3"
+        )
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("hysteria", outbound.getString("type"))
+        assertEquals("auth-token", outbound.getString("auth_str"))
+        assertEquals("front.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertEquals("salamander", outbound.getJSONObject("obfs").getString("type"))
+        assertEquals("obfs-secret", outbound.getJSONObject("obfs").getString("password"))
+        assertFalse(profile.toString().contains("auth-token"))
+        assertFalse(profile.toString().contains("obfs-secret"))
+    }
+
+    @Test fun hysteria2OutboundPreservesPasswordTlsAndObfuscation() {
+        val profile = VpnShareLinkParser.parse(
+            "hysteria2://hy2-secret@hy2.example:443?obfs=salamander&obfs-password=obfs-secret&sni=hy2-front.example"
+        )
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("hysteria2", outbound.getString("type"))
+        assertEquals("hy2-secret", outbound.getString("password"))
+        assertEquals("hy2-front.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertEquals("salamander", outbound.getJSONObject("obfs").getString("type"))
+        assertEquals("obfs-secret", outbound.getJSONObject("obfs").getString("password"))
+        assertFalse(profile.toString().contains("hy2-secret"))
+        assertFalse(profile.toString().contains("obfs-secret"))
+    }
+
+    @Test fun tuicOutboundPreservesCredentialsAndTransportSettings() {
+        val profile = VpnShareLinkParser.parse(
+            "tuic://123e4567-e89b-12d3-a456-426614174000:tuic-secret@tuic.example:443?congestion_control=bbr&udp_relay_mode=native&sni=tuic-front.example"
+        )
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("tuic", outbound.getString("type"))
+        assertEquals("123e4567-e89b-12d3-a456-426614174000", outbound.getString("uuid"))
+        assertEquals("tuic-secret", outbound.getString("password"))
+        assertEquals("bbr", outbound.getString("congestion_control"))
+        assertEquals("native", outbound.getString("udp_relay_mode"))
+        assertEquals("tuic-front.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertFalse(profile.toString().contains("tuic-secret"))
+    }
+
+    @Test fun extendedProtocolTlsVerificationIsNotDisabledByDefault() {
+        val links = listOf(
+            "trojan://secret@trojan.example:443",
+            "hysteria://auth@hy.example:443",
+            "hysteria2://secret@hy2.example:443",
+            "tuic://123e4567-e89b-12d3-a456-426614174000:secret@tuic.example:443"
+        )
+        links.forEach { link ->
+            val outbound = JSONObject(ProtocolSingBoxConfig.create(VpnShareLinkParser.parse(link)))
+                .getJSONArray("outbounds").getJSONObject(0)
+            assertFalse("TLS insecure must remain false for $link",
+                outbound.getJSONObject("tls").optBoolean("insecure", false))
+        }
+    }
+
     @Test fun vlessConfigStillDelegatesToOriginalBuilder() {
         val profile = VpnShareLinkParser.parse(
             "vless://123e4567-e89b-12d3-a456-426614174000@example.org:443?security=tls"
