@@ -131,7 +131,7 @@ object ProtocolSingBoxConfig {
             dnsServers.put(JSONObject().put("type", type).put("tag", "wg-dns-$index")
                 .put("server", host).put("detour", "proxy"))
         }
-        if (dnsServers.length() == 0) {
+        if (p.dns.isEmpty()) {
             dnsServers.put(JSONObject().put("type", "https").put("tag", "remote-dns")
                 .put("server", "1.1.1.1").put("server_port", 443).put("path", "/dns-query")
                 .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
