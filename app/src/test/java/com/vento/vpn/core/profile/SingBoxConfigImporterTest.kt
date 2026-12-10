@@ -120,7 +120,7 @@ class SingBoxConfigImporterTest {
 
     @Test fun appliesImportedPolicyWithoutChangingSelectedProxyOutbound() {
         val base = """{"dns":{"servers":[{"type":"local","tag":"bootstrap-dns"}],"final":"remote-dns"},"outbounds":[{"type":"vless","tag":"proxy","server":"a.example","server_port":443,"uuid":"id"},{"type":"direct","tag":"direct"}],"route":{"final":"proxy","rules":[]}}"""
-        val policy = """{"dns":{"servers":[{"type":"udp","tag":"xray-dns-0","server":"1.1.1.1","server_port":53}],"final":"xray-dns-0"},"route_rules":[{"domain_suffix":["youtube.com"],"action":"route","outbound":"proxy"},{"domain_suffix":["ads.example"],"action":"reject"}]}"""
+        val policy = """{"dns":{"servers":[{"type":"udp","tag":"xray-dns-0","server":"1.1.1.1","server_port":53}],"final":"xray-dns-0"},"route_rules":[{"domain_suffix":["youtube.com"],"action":"route","outbound":"proxy"},{"domain_suffix":["ads.example"],"action":"reject"}],"route_rule_sets":[{"type":"remote","tag":"test-rules","format":"binary","url":"https://example.com/test.srs","download_detour":"proxy"}]}"""
         val merged = org.json.JSONObject(XrayRuntimePolicy.apply(base, policy))
         assertEquals("proxy", merged.getJSONObject("route").getString("final"))
         assertEquals(3, merged.getJSONObject("route").getJSONArray("rules").length())
