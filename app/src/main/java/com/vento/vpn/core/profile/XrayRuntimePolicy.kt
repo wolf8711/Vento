@@ -137,7 +137,7 @@ object XrayRuntimePolicy {
                         if ((0 until ruleSets.length()).none { ruleSets.optJSONObject(it)?.optString("tag") == tag }) {
                             ruleSets.put(JSONObject().put("type", "remote").put("tag", tag).put("format", "binary")
                                 .put("url", "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs")
-                                .put("download_detour", "direct"))
+                                .put("download_detour", "proxy"))
                         }
                         cidrs.put("__RULESET__:$tag")
                     } else skipped += "routing.geoip:$code"
@@ -176,8 +176,9 @@ object XrayRuntimePolicy {
             val outbound = source.optString("outboundTag")
             val balancer = source.optString("balancerTag")
             when {
-                outbound == "direct" -> rule.put("action", "route").put("outbound", "direct")
-                outbound == "block" -> rule.put("action", "reject")
+                outbound in setOf("direct", "freedom") -> rule.put("action", "route").put("outbound", "direct")
+                outbound in setOf("block", "blackhole") -> rule.put("action", "reject")
+                outbound == "proxy" || outbound.startsWith("proxy-") -> rule.put("action", "route").put("outbound", "proxy")
                 outbound.isNotBlank() -> {
                     skipped += "routing.outbound:$outbound"
                     continue
