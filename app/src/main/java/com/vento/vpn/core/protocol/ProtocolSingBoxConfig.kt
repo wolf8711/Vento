@@ -13,10 +13,11 @@ object ProtocolSingBoxConfig {
     fun create(
         profile: VpnProfile,
         fullRoute: Boolean = false,
-        appRouting: AppRoutingSettings = AppRoutingSettings()
+        appRouting: AppRoutingSettings = AppRoutingSettings(),
+        runtimePolicy: String? = null
     ): String {
         if (profile is VlessVpnProfile) {
-            return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting)
+            return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
         }
         val outbound = when (profile) {
             is VmessProfile -> vmess(profile)
@@ -53,7 +54,7 @@ object ProtocolSingBoxConfig {
             .put("detour", "proxy")
         val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
         CidrRouting.appendRules(route, appRouting)
-        return JSONObject()
+        val config = JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject().put("servers", JSONArray().put(bootstrap).put(remoteDns))
                 .put("final", "remote-dns").put("strategy", "prefer_ipv4"))
@@ -63,6 +64,7 @@ object ProtocolSingBoxConfig {
             .put("outbounds", JSONArray().put(outbound).put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", route)
             .toString()
+        return XrayRuntimePolicy.apply(config, runtimePolicy)
     }
 
     private fun vmess(p: VmessProfile): JSONObject {
