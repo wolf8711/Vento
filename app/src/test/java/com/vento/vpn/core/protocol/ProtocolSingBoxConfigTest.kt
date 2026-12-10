@@ -170,6 +170,53 @@ class ProtocolSingBoxConfigTest {
         assertFalse(config.has("outbounds") && config.getJSONArray("outbounds").toString().contains("\"type\":\"wireguard\""))
     }
 
+    @Test fun amneziaWireGuardOptionsAreMappedToEndpointRoot() {
+        val awg = wireGuardConfig
+            .replace("MTU = 1380", """MTU = 1280
+        Jc = 4
+        Jmin = 10
+        Jmax = 50
+        S1 = 55
+        S2 = 42
+        H1 = 1234567890
+        H2 = 1234567891
+        H3 = 1234567892
+        H4 = 1234567893
+        I1 = <b 0x000100002112a442><r 12>""")
+        val profile = VpnShareLinkParser.parse(awg) as WireGuardProfile
+        assertEquals("4", profile.amneziaOptions["jc"])
+        assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
+        val endpoint = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+            .getJSONArray("endpoints").getJSONObject(0)
+        assertEquals(4, endpoint.getInt("jc"))
+        assertEquals(10, endpoint.getInt("jmin"))
+        assertEquals(1234567890L, endpoint.getLong("h1"))
+        assertEquals("<b 0x000100002112a442><r 12>", endpoint.getString("i1"))
+        assertFalse(profile.toString().contains(profile.privateKey))
+    }
+
+    @Test fun amneziaWireGuardSupportsHeaderProtectionFields() {
+        val awg3 = wireGuardConfig.replace("MTU = 1380", """MTU = 1280
+        S3 = 40
+        S4 = 12
+        Header_Protection_Key = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+        Content_Padding_Addition = 10-100
+        Rekey_After_Time = 100-120
+        Rekey_Timeout = 3-7
+        Reject_After_Time = 150-180
+        Keepalive_Timeout = 5-15
+        Max_Handshake_Attempts = 15-20
+        Random_Trailers = true
+        Disable_Cookies = false""")
+        val profile = VpnShareLinkParser.parse(awg3) as WireGuardProfile
+        val endpoint = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+            .getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("10-100", endpoint.getString("content_padding_addition"))
+        assertEquals("100-120", endpoint.getString("rekey_after_time"))
+        assertTrue(endpoint.getBoolean("random_trailers"))
+        assertFalse(endpoint.getBoolean("disable_cookies"))
+    }
+
     @Test fun wireGuardSubscriptionImportAcceptsWgQuickConfig() {
         val parsed = VpnSubscriptionParser.parseDetailed(wireGuardConfig)
         assertEquals(1, parsed.entries.size)
