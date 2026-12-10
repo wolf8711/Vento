@@ -242,7 +242,7 @@ class VentoVpnService : VpnService() {
                             synchronized(lifecycleLock) {
                                 if (!isCurrentStart(requestGeneration)) return@Thread
                                 engine = fullEngine
-                                fullEngine.start(profile, fullRoute = true, appRouting = appRouting, wsHostMode = selectedWsHostMode)
+                                fullEngine.start(profile, fullRoute = true, appRouting = appRouting, wsHostMode = selectedWsHostMode, runtimePolicy = runtimePolicy)
                             }
                             if (!isCurrentStart(requestGeneration)) {
                                 fullEngine.stop()
