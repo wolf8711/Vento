@@ -201,8 +201,8 @@ class AutoConnectCoordinator private constructor(
     }
 
     /**
-     * Auto mode performs its own bounded preflight instead of requiring the user
-     * to open Ping and scan the whole subscription first. The full Ping screen
+     * Auto mode performs its own bounded preflight inside the explicitly selected
+     * subscription/profile scope instead of scanning unrelated saved subscriptions. The full Ping screen
      * remains responsible for checking every imported profile.
      */
     private fun refreshTcpShortlist(): List<VpnProfile> {
