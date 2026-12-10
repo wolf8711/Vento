@@ -1434,12 +1434,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
             "manual" -> input = ""
             "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
+            "qr" -> launchVentoQrScan(context) { input = it }
+            "file" -> fileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
             else -> if (initialAction.startsWith("subscription|")) {
                 input = initialAction.substringAfter("subscription|")
-            } else if (initialAction == "qr") {
-                launchVentoQrScan(context) { input = it }
             }
-            "file" -> fileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
             "export" -> {
                 runCatching {
                     val outbounds = JSONArray()
