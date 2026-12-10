@@ -277,6 +277,35 @@ private fun EnergyPowerButton(
 }
 
 @Composable
+private fun AddActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(Color(0xFF182541), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            Modifier.size(42.dp).background(Color(0xFF292452), RoundedCornerShape(13.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = Muted, fontSize = 11.sp)
+        }
+        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Accent)
+    }
+}
+
+@Composable
 fun HomeDashboard(
     modifier: Modifier,
     vpnState: String,
@@ -525,14 +554,60 @@ fun HomeDashboard(
                 Text("Защита соединения", color = Muted, style = MaterialTheme.typography.labelSmall)
             }
             Box {
-                IconButton(onClick = { addActionsExpanded = true }) { Icon(Icons.Default.Add, contentDescription = "Добавить", tint = Color(0xFFE7E4F5), modifier = Modifier.size(30.dp)) }
-                DropdownMenu(expanded = addActionsExpanded, onDismissRequest = { addActionsExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Добавить подписку") }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("subscription") })
-                    DropdownMenuItem(text = { Text("Вставить из буфера обмена") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("clipboard") })
-                    DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("qr") })
-                    DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("manual") })
-                    DropdownMenuItem(text = { Text("Вставить JSON") }, leadingIcon = { Icon(Icons.Default.DataObject, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("json") })
-                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("export") })
+                FilledIconButton(
+                    onClick = { addActionsExpanded = true },
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = Color(0xFF242044),
+                        contentColor = Color(0xFFDCD6FF)
+                    )
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Добавить", modifier = Modifier.size(27.dp))
+                }
+                if (addActionsExpanded) {
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { addActionsExpanded = false },
+                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color(0xFF101A2D),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF354563)),
+                            shadowElevation = 20.dp
+                        ) {
+                            Column(
+                                Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Добавить", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                        Text("Выберите способ импорта", color = Muted, fontSize = 12.sp)
+                                    }
+                                    IconButton(onClick = { addActionsExpanded = false }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Muted)
+                                    }
+                                }
+                                AddActionRow(Icons.Default.Link, "По ссылке", "Добавить подписку по URL") {
+                                    addActionsExpanded = false
+                                    onOpenProfiles("subscription")
+                                }
+                                AddActionRow(Icons.Default.QrCodeScanner, "QR-код", "Сканировать ссылку или профиль") {
+                                    addActionsExpanded = false
+                                    onOpenProfiles("qr")
+                                }
+                                AddActionRow(Icons.Default.FolderOpen, "Из файла", "Импортировать TXT или JSON") {
+                                    addActionsExpanded = false
+                                    onOpenProfiles("file")
+                                }
+                                AddActionRow(Icons.Default.Edit, "Ручной ввод", "Вставить или ввести ссылку") {
+                                    addActionsExpanded = false
+                                    onOpenProfiles("manual")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
