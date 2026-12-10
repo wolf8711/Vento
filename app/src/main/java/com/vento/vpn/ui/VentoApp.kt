@@ -55,6 +55,7 @@ fun VentoApp() {
     }
     var autoConnectPending by remember { mutableStateOf(false) }
     var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
+    var pendingAutoProfileIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
     var autoConnectRunning by remember { mutableStateOf(false) }
     var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
@@ -83,13 +84,14 @@ fun VentoApp() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    val launchAutoCoordinator: (AutoConnectMode) -> Unit = { mode ->
+    val launchAutoCoordinator: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
         autoConnectRunning = true
         vpnState = VentoVpnService.STATUS_CONNECTING
         vpnMessage = "Auto: подготовка кандидатов…"
         autoConnectCancel = AutoConnectCoordinator.start(
             context,
             mode = mode,
+            allowedProfileIdentities = profileIdentities,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
@@ -111,7 +113,7 @@ fun VentoApp() {
     ) { result ->
         if (autoConnectPending) {
             autoConnectPending = false
-            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode)
+            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode, pendingAutoProfileIdentities)
             else {
                 autoConnectRunning = false
                 vpnState = VentoVpnService.STATUS_FAILED
@@ -136,21 +138,22 @@ fun VentoApp() {
         } else permissionLauncher.launch(permission)
     }
 
-    val beginAutoConnection: (AutoConnectMode) -> Unit = { mode ->
+    val beginAutoConnection: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
         pendingAutoMode = mode
+        pendingAutoProfileIdentities = profileIdentities
         autoConnectPending = true
         autoConnectRunning = true
         val permission = VpnService.prepare(context)
         if (permission == null) {
             autoConnectPending = false
-            launchAutoCoordinator(mode)
+            launchAutoCoordinator(mode, profileIdentities)
         } else permissionLauncher.launch(permission)
     }
-    val autoConnectAction: (AutoConnectMode) -> Unit = { mode ->
+    val autoConnectAction: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
         if (autoConnectRunning) {
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-        } else beginAutoConnection(mode)
+        } else beginAutoConnection(mode, profileIdentities)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
