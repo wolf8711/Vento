@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -677,14 +678,23 @@ fun HomeDashboard(
                                             if (source.isNotBlank() && !subscriptionImportLoading) {
                                                 subscriptionImportLoading = true
                                                 subscriptionImportMessage = "Загружаю подписку…"
+                                                val importStartedAt = SystemClock.elapsedRealtime()
+                                                val importDiagnostics = DiagnosticsStore(context)
+                                                importDiagnostics.add("SUB_IMPORT start")
                                                 Thread({
                                                     val result = runCatching {
                                                         require(source.startsWith("https://", true)) { "Укажите HTTPS-ссылку подписки" }
+                                                        val fetchStartedAt = SystemClock.elapsedRealtime()
                                                         val fetched = VlessSubscriptionClient().downloadWithMetadata(source)
+                                                        importDiagnostics.add("SUB_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${fetched.payload.length}")
+                                                        val parseStartedAt = SystemClock.elapsedRealtime()
                                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
-                                                         val entries = parsedSubscription.entries
+                                                        val entries = parsedSubscription.entries
+                                                        importDiagnostics.add("SUB_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} new_profiles=${entries.size}")
                                                         require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
+                                                        val saveStartedAt = SystemClock.elapsedRealtime()
                                                         val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                                        importDiagnostics.add("SUB_IMPORT store_ms=${SystemClock.elapsedRealtime() - saveStartedAt} total_profiles=${savedProfiles.size}")
                                                         val nextSubscriptions = (subscriptionUrls + source).distinct().sorted()
                                                         val key = source.hashCode()
                                                         val editor = subscriptionPrefs.edit()
@@ -717,13 +727,17 @@ fun HomeDashboard(
                                                         } else if (!subscriptionPrefs.contains("interval_hours_$key")) {
                                                             editor.putLong("interval_hours_$key", 6L)
                                                         }
+                                                        val metadataSaveStartedAt = SystemClock.elapsedRealtime()
                                                         check(editor.commit()) { "Не удалось сохранить подписку" }
+                                                        importDiagnostics.add("SUB_IMPORT metadata_ms=${SystemClock.elapsedRealtime() - metadataSaveStartedAt}")
                                                         com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched.updateIntervalHours)
                                                         Triple(nextSubscriptions, savedProfiles, store.selected()?.identity)
                                                     }
                                                     Handler(Looper.getMainLooper()).post {
+                                                        importDiagnostics.add("SUB_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                         subscriptionImportLoading = false
                                                         result.onSuccess { imported ->
+                                                            importDiagnostics.add("SUB_IMPORT ui_applied profiles=${imported.second.size}")
                                                             subscriptionUrls = imported.first
                                                             profiles = imported.second
                                                             selectedKey = imported.third
@@ -733,6 +747,7 @@ fun HomeDashboard(
                                                             subscriptionImportMessage = null
                                                             showSubscriptionLinkDialog = false
                                                         }.onFailure { error ->
+                                                            importDiagnostics.add("SUB_IMPORT failed type=${error.javaClass.simpleName} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                             subscriptionImportMessage = error.message ?: "Не удалось добавить подписку"
                                                         }
                                                     }
@@ -1888,13 +1903,22 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     if (source.isNotEmpty() && !loading) {
                         loading = true
                         message = "Загружаю источник и добавляю найденные профили…"
+                        val importStartedAt = SystemClock.elapsedRealtime()
+                        val importDiagnostics = DiagnosticsStore(context)
+                        importDiagnostics.add("PROFILE_IMPORT start")
                         Thread({
                             val result = runCatching {
+                                val fetchStartedAt = SystemClock.elapsedRealtime()
                                 val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source) else null
                                 val payload = fetched?.payload ?: source
+                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${payload.length}")
+                                val parseStartedAt = SystemClock.elapsedRealtime()
                                 val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
-                                 val entries = parsedSubscription.entries
+                                val entries = parsedSubscription.entries
+                                importDiagnostics.add("PROFILE_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} new_profiles=${entries.size}")
+                                val saveStartedAt = SystemClock.elapsedRealtime()
                                 val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                importDiagnostics.add("PROFILE_IMPORT store_ms=${SystemClock.elapsedRealtime() - saveStartedAt} total_profiles=${savedProfiles.size}")
                                 val isRemoteSubscription = source.startsWith("https://", true)
                                 val localProfileSource = "vento-file://${source.hashCode()}"
                                 val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
@@ -1938,14 +1962,18 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     } else if (!subscriptionPrefs.contains("interval_hours_${subscriptionKey}")) {
                                         editor.putLong("interval_hours_${subscriptionKey}", 6L)
                                     }
+                                    val metadataSaveStartedAt = SystemClock.elapsedRealtime()
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
+                                    importDiagnostics.add("PROFILE_IMPORT metadata_ms=${SystemClock.elapsedRealtime() - metadataSaveStartedAt}")
                                     if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                 }
                                 ImportResult(next, entries.size, savedProfiles, store.selected()?.identity)
                             }
                             Handler(Looper.getMainLooper()).post {
+                                importDiagnostics.add("PROFILE_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                 loading = false
                                 result.onSuccess { imported ->
+                                    importDiagnostics.add("PROFILE_IMPORT ui_applied profiles=${imported.profiles.size}")
                                     subscriptions = imported.subscriptions
                                     profiles = imported.profiles
                                     selectedKey = imported.selectedKey
@@ -1958,7 +1986,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     } else if (subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false)) {
                                         onDismiss()
                                     }
-                                }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
+                                }.onFailure { error ->
+                                    importDiagnostics.add("PROFILE_IMPORT failed type=${error.javaClass.simpleName} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
+                                    message = error.message ?: "Не удалось импортировать профили"
+                                }
                             }
                         }, "Vento-profile-import").start()
                     }
