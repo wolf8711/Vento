@@ -191,6 +191,7 @@ object SingBoxConfigImporter {
             .put("dns", policy.dns)
             .put("route_rules", policy.routeRules)
             .put("route_rule_sets", policy.ruleSets)
+            .put("warnings", JSONArray(policy.skipped))
             .toString()
             .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
         return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
