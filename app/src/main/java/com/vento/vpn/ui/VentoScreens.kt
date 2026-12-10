@@ -1317,6 +1317,20 @@ fun HomeDashboard(
                                                             Text(if (groupExpanded) "Свернуть" else "Показать", color = Accent, style = MaterialTheme.typography.labelSmall)
                                                             Icon(if (groupExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Accent)
                                                         }
+                                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                                            TextButton(
+                                                                enabled = !vpnRunning && !autoConnectRunning && members.isNotEmpty(),
+                                                                onClick = {
+                                                                    homeSubscriptionGroupSelection = homeSubscriptionGroupSelection + (url to group.tag)
+                                                                    onAutoConnect(AutoConnectMode.FAST, group.memberTags.toSet())
+                                                                },
+                                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                                            ) {
+                                                                Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(14.dp))
+                                                                Spacer(Modifier.width(5.dp))
+                                                                Text("АВТО · подобрать лучший", style = MaterialTheme.typography.labelSmall)
+                                                            }
+                                                        }
                                                         if (groupExpanded) {
                                                             HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
                                                             members.forEach { member ->
