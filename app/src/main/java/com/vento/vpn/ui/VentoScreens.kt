@@ -700,6 +700,12 @@ fun HomeDashboard(
                                                         fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
                                                         fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                                                         fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                        fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                        fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
+                                                    fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                                    fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
+                                                        fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                                        fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
                                                      fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
                                                      fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
                                                         editor.putBoolean("auto_refresh_$key", true)
@@ -1796,6 +1802,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     fetched?.title?.let { editor.putString("title_${source.hashCode()}", it) } ?: editor.remove("title_${source.hashCode()}")
                                     fetched?.description?.let { editor.putString("description_${source.hashCode()}", it) } ?: editor.remove("description_${source.hashCode()}")
                                     fetched?.supportUrl?.let { editor.putString("support_${source.hashCode()}", it) } ?: editor.remove("support_${source.hashCode()}")
+                                    fetched??.webPageUrl?.let { editor.putString("webpage_${source.hashCode()}", it) } ?: editor.remove("webpage_${source.hashCode()}")
+                                    fetched??.renewUrl?.let { editor.putString("renew_${source.hashCode()}", it) } ?: editor.remove("renew_${source.hashCode()}")
                                     val subscriptionKey = source.hashCode()
                                     editor.putBoolean("auto_refresh_${subscriptionKey}", true)
                                     val providerInterval = fetched?.updateIntervalHours
@@ -2125,6 +2133,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     fetched.title?.let { editor.putString("title_${url.hashCode()}", it) } ?: editor.remove("title_${url.hashCode()}")
                                                     fetched.description?.let { editor.putString("description_${url.hashCode()}", it) } ?: editor.remove("description_${url.hashCode()}")
                                                     fetched.supportUrl?.let { editor.putString("support_${url.hashCode()}", it) } ?: editor.remove("support_${url.hashCode()}")
+                                                    fetched?.webPageUrl?.let { editor.putString("webpage_${url.hashCode()}", it) } ?: editor.remove("webpage_${url.hashCode()}")
+                                                    fetched?.renewUrl?.let { editor.putString("renew_${url.hashCode()}", it) } ?: editor.remove("renew_${url.hashCode()}")
                                                     val providerInterval = fetched.updateIntervalHours
                                                     if (providerInterval != null) {
                                                         editor.putLong("provider_interval_hours_${url.hashCode()}", providerInterval)
