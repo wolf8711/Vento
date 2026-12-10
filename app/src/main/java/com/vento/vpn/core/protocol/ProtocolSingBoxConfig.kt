@@ -106,8 +106,13 @@ object ProtocolSingBoxConfig {
             .put("system", false).put("mtu", p.mtu ?: 1408)
             .put("address", JSONArray(p.addresses))
             .put("private_key", p.privateKey)
+            // Resolve a hostname-based peer through the device's physical DNS,
+            // never through the tunnel that is waiting for this peer to connect.
+            .put("domain_resolver", "bootstrap-dns")
             .put("peers", JSONArray().put(peer))
-        val dnsServers = JSONArray()
+        val dnsServers = JSONArray().put(
+            JSONObject().put("type", "local").put("tag", "bootstrap-dns")
+        )
         p.dns.forEachIndexed { index, server ->
             val host = server.substringBefore('/')
             val type = if (host.contains(':')) "udp" else "udp"
