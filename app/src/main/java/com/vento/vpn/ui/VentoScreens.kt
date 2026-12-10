@@ -833,7 +833,6 @@ fun HomeDashboard(
                             .filter { group -> group.memberTags.any { id -> sourceProfiles.any { it.identity == id } } }
                     }
                     val selectedGroupTag = homeSubscriptionGroupSelection[url]
-                    val selectedGroup = subscriptionGroups.firstOrNull { it.tag == selectedGroupTag }
 
                     val subscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
                         ?: subscriptionPrefs.getString("title_$subscriptionKey", null)?.takeIf {
@@ -1164,7 +1163,7 @@ fun HomeDashboard(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "Найдено: ${displayedSourceProfiles.size} из ${sourceProfiles.size}",
+                                            "Отдельных серверов: ${displayedSourceProfiles.size} · всего: ${sourceProfiles.size}",
                                             color = Muted,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.weight(1f)
