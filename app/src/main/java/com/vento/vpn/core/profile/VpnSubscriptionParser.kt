@@ -11,11 +11,13 @@ object VpnSubscriptionParser {
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
 
     fun parseDetailed(payload: String): ParsedSubscription {
-        val raw = payload.trim()
+        val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
         // A wg-quick .conf is a single profile, not a URI subscription.
-        if (raw.startsWith("[Interface]", ignoreCase = true)) {
+        val firstConfigLine = raw.lineSequence().map(String::trim)
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
+        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) {
             val profile = VpnShareLinkParser.parse(raw)
             return ParsedSubscription(listOf(raw to profile), emptyList())
         }
@@ -47,7 +49,7 @@ object VpnSubscriptionParser {
         }
         val entries = accepted.values.toList().takeIf { it.isNotEmpty() }
             ?: throw VpnShareLinkParseException(
-                lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2 или TUIC"
+                lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
         return ParsedSubscription(entries, emptyList())
     }
