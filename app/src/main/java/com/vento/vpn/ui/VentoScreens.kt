@@ -2051,8 +2051,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                 }
                 OutlinedButton(
                     onClick = {
-                        if (!loading && subscriptions.isNotEmpty()) {
-                            val sources = subscriptions.toList()
+                        if (!loading && subscriptions.any { it.startsWith("https://", true) }) {
+                            val sources = subscriptions.filter { it.startsWith("https://", true) }
                             loading = true
                             bulkRefreshProgress = 0
                             bulkRefreshTotal = sources.size
@@ -2120,12 +2120,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             }, "Vento-bulk-subscription-refresh").start()
                         }
                     },
-                    enabled = !loading && subscriptions.isNotEmpty(),
+                    enabled = !loading && subscriptions.any { it.startsWith("https://", true) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Refresh, null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (loading && bulkRefreshTotal > 0) "Обновление ${bulkRefreshProgress}/${bulkRefreshTotal}" else "Обновить все подписки")
+                    Text(if (loading && bulkRefreshTotal > 0) "Обновление ${bulkRefreshProgress}/${bulkRefreshTotal}" else "Обновить все HTTPS-подписки")
                 }
                 if (loading && bulkRefreshTotal > 0) {
                     LinearProgressIndicator(
