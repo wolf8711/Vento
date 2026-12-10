@@ -133,8 +133,15 @@ internal object VlessConnectivityCheck {
                     return Result(dnsPassed, tcpPassed, tlsPassed, status, responseBytes)
                 } catch (error: Exception) {
                     lastError = error
+                    if (TlsTrustFailure.isTrustChainFailure(error)) {
+                        lastStage = "TLS_CERTIFICATE_TRUST:$host"
+                    }
                     stage = lastStage
                     Log.w(TAG, "VLESS HTTPS probe failed for $host at $lastStage", error)
+                    // A broken/untrusted CA chain is local to the Android trust path,
+                    // not evidence that the next public HTTPS hostname will work.
+                    // Keep strict TLS validation and fail this probe without host retries.
+                    if (TlsTrustFailure.isTrustChainFailure(error)) break
                 }
             }
             throw lastError ?: IllegalStateException("Не удалось проверить HTTPS через VLESS")
