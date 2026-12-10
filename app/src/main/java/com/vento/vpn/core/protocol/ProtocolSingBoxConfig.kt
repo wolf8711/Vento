@@ -19,6 +19,7 @@ object ProtocolSingBoxConfig {
         if (profile is VlessVpnProfile) {
             return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
         }
+        if (profile is WireGuardProfile) return wireGuard(profile, fullRoute, appRouting, runtimePolicy)
         val outbound = when (profile) {
             is VmessProfile -> vmess(profile)
             is TrojanProfile -> trojan(profile)
@@ -64,6 +65,70 @@ object ProtocolSingBoxConfig {
             .put("outbounds", JSONArray().put(outbound).put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", route)
             .toString()
+        return XrayRuntimePolicy.apply(config, runtimePolicy)
+    }
+
+    private fun wireGuard(
+        p: WireGuardProfile,
+        fullRoute: Boolean,
+        appRouting: AppRoutingSettings,
+        runtimePolicy: String?
+    ): String {
+        require(fullRoute) { "WireGuard требует полного VPN-маршрута" }
+        val tun = JSONObject()
+            .put("type", "tun").put("tag", "vento-tun")
+            .put("interface_name", "vento0")
+            .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+            .put("mtu", 1500).put("auto_route", true).put("strict_route", true)
+            .put("route_address", JSONArray().put("0.0.0.0/0").put("::/0"))
+        when (appRouting.mode) {
+            AppRoutingMode.ALL -> Unit
+            AppRoutingMode.INCLUDE -> {
+                require(appRouting.packages.isNotEmpty()) { "Не выбраны приложения для маршрутизации" }
+                tun.put("include_package", JSONArray(appRouting.packages.sorted()))
+            }
+            AppRoutingMode.EXCLUDE -> if (appRouting.packages.isNotEmpty()) {
+                tun.put("exclude_package", JSONArray(appRouting.packages.sorted()))
+            }
+        }
+        val peer = JSONObject()
+            .put("address", p.server).put("port", p.port)
+            .put("public_key", p.peerPublicKey)
+            .put("allowed_ips", JSONArray(p.allowedIps))
+        p.presharedKey?.let { peer.put("pre_shared_key", it) }
+        p.persistentKeepalive?.let { peer.put("persistent_keepalive_interval", it) }
+        val endpoint = JSONObject()
+            .put("type", "wireguard").put("tag", "proxy")
+            .put("system", false).put("mtu", p.mtu ?: 1408)
+            .put("address", JSONArray(p.addresses))
+            .put("private_key", p.privateKey)
+            .put("peers", JSONArray().put(peer))
+        val dnsServers = JSONArray()
+        p.dns.forEachIndexed { index, server ->
+            val host = server.substringBefore('/')
+            val type = if (host.contains(':')) "udp" else "udp"
+            dnsServers.put(JSONObject().put("type", type).put("tag", "wg-dns-$index")
+                .put("server", host).put("detour", "proxy"))
+        }
+        if (dnsServers.length() == 0) {
+            dnsServers.put(JSONObject().put("type", "https").put("tag", "remote-dns")
+                .put("server", "1.1.1.1").put("server_port", 443).put("path", "/dns-query")
+                .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+                .put("detour", "proxy"))
+        }
+        val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
+        CidrRouting.appendRules(route, appRouting)
+        val config = JSONObject()
+            .put("log", JSONObject().put("level", "debug").put("timestamp", true))
+            .put("dns", JSONObject().put("servers", dnsServers)
+                .put("final", if (p.dns.isNotEmpty()) "wg-dns-0" else "remote-dns")
+                .put("strategy", "prefer_ipv4"))
+            .put("inbounds", JSONArray().put(tun).put(JSONObject()
+                .put("type", "mixed").put("tag", "vento-self-test")
+                .put("listen", "127.0.0.1").put("listen_port", 20808)))
+            .put("endpoints", JSONArray().put(endpoint))
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "direct").put("tag", "direct")))
+            .put("route", route).toString()
         return XrayRuntimePolicy.apply(config, runtimePolicy)
     }
 
