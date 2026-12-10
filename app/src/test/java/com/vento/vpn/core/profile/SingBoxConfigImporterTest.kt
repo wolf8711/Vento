@@ -123,9 +123,11 @@ class SingBoxConfigImporterTest {
         val policy = """{"dns":{"servers":[{"type":"udp","tag":"xray-dns-0","server":"1.1.1.1","server_port":53}],"final":"xray-dns-0"},"route_rules":[{"domain_suffix":["youtube.com"],"action":"route","outbound":"proxy"},{"domain_suffix":["ads.example"],"action":"reject"}]}"""
         val merged = org.json.JSONObject(XrayRuntimePolicy.apply(base, policy))
         assertEquals("proxy", merged.getJSONObject("route").getString("final"))
-        assertEquals(2, merged.getJSONObject("route").getJSONArray("rules").length())
+        assertEquals(3, merged.getJSONObject("route").getJSONArray("rules").length())
+        assertEquals("sniff", merged.getJSONObject("route").getJSONArray("rules").getJSONObject(0).getString("action"))
         assertEquals("xray-dns-0", merged.getJSONObject("dns").getString("final"))
-        assertEquals("reject", merged.getJSONObject("route").getJSONArray("rules").getJSONObject(1).getString("action"))
+        assertEquals("reject", merged.getJSONObject("route").getJSONArray("rules").getJSONObject(2).getString("action"))
+        assertTrue(merged.getJSONObject("dns").getBoolean("reverse_mapping"))
     }
 
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
