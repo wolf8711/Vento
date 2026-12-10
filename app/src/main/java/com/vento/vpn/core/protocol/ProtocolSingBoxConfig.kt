@@ -117,7 +117,7 @@ object ProtocolSingBoxConfig {
                 "jc", "jmin", "jmax", "s1", "s2", "s3", "s4" ->
                     value.toIntOrNull() ?: error("Некорректный AmneziaWG параметр $key")
                 "h1", "h2", "h3", "h4" -> value.toLongOrNull()?.let { it } ?: value
-                "random_trailers", "disable_cookies" -> value.equals("true", true) || value == "1"
+                "random_trailers", "disable_cookies" -> value.equals("true", true) || value.equals("on", true) || value == "1"
                 else -> value
             }
             endpoint.put(key, jsonValue)
