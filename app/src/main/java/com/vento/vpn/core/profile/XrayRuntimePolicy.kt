@@ -32,8 +32,19 @@ object XrayRuntimePolicy {
                 ?: normalized
             val port = normalized.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
             val tag = "xray-dns-$i"
-            servers.put(JSONObject().put("type", "udp").put("tag", tag)
-                .put("server", host).put("server_port", port))
+            val dnsServer = when (host) {
+                "1.1.1.1" -> JSONObject().put("type", "https").put("tag", tag)
+                    .put("server", host).put("server_port", 443).put("path", "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+                    .put("detour", "proxy")
+                "94.140.14.14", "94.140.15.15" -> JSONObject().put("type", "https").put("tag", tag)
+                    .put("server", host).put("server_port", 443).put("path", "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", "dns.adguard-dns.com"))
+                    .put("detour", "proxy")
+                else -> JSONObject().put("type", "udp").put("tag", tag)
+                    .put("server", host).put("server_port", port).put("detour", "proxy")
+            }
+            servers.put(dnsServer)
             val domains = (item as? JSONObject)?.optJSONArray("domains") ?: JSONArray()
             if (domains.length() == 0 && defaultServerTag == null) defaultServerTag = tag
             val domainRule = JSONObject()
@@ -98,7 +109,7 @@ object XrayRuntimePolicy {
                             if ((0 until ruleSets.length()).none { ruleSets.optJSONObject(it)?.optString("tag") == tag }) {
                                 ruleSets.put(JSONObject().put("type", "remote").put("tag", tag).put("format", "binary")
                                     .put("url", "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs")
-                                    .put("download_detour", "direct"))
+                                     .put("download_detour", "proxy"))
                             }
                         } else skipped += "routing.geosite:$code"
                     }
