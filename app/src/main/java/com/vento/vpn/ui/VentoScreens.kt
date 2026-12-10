@@ -1,5 +1,6 @@
 package com.vento.vpn.ui
 
+import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.platform.TunTrafficStats
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
 import java.net.InetSocketAddress
@@ -316,7 +317,7 @@ fun HomeDashboard(
     vpnState: String,
     vpnMessage: String,
     onToggleVpn: () -> Unit,
-    onAutoConnect: () -> Unit,
+    onAutoConnect: (AutoConnectMode) -> Unit,
     autoConnectRunning: Boolean,
     onOpenServers: () -> Unit,
     onOpenProfiles: (String) -> Unit,
@@ -765,12 +766,17 @@ fun HomeDashboard(
                     connecting = isConnecting,
                     onClick = onToggleVpn
                 )
-                OutlinedButton(
-                    onClick = onAutoConnect,
-                    enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТОПОДКЛЮЧЕНИЕ" else "АВТО · НАЙТИ РАБОЧИЙ СЕРВЕР")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onAutoConnect(AutoConnectMode.FAST) },
+                        enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (autoConnectRunning) "ОТМЕНИТЬ" else "БЫСТРО", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { onAutoConnect(AutoConnectMode.FASTEST) },
+                        enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (autoConnectRunning) "ОТМЕНИТЬ" else "НАЙТИ БЫСТРЫЙ", fontSize = 12.sp) }
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Подключено:") ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
