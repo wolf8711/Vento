@@ -96,6 +96,15 @@ class VentoVpnService : VpnService() {
                         val selectedProfile = VpnProfileStore(this).selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
                         val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile)
+                        if (!runtimePolicy.isNullOrBlank()) {
+                            val warnings = runCatching {
+                                val array = org.json.JSONObject(runtimePolicy).optJSONArray("warnings")
+                                (0 until (array?.length() ?: 0)).map { array!!.optString(it) }.filter(String::isNotBlank)
+                            }.getOrDefault(emptyList())
+                            if (warnings.isNotEmpty()) {
+                                DiagnosticsStore(this).add("Xray policy: часть параметров требует отдельной реализации: ${warnings.joinToString("; ")}")
+                            }
+                        }
 
                         // Do not create the libbox command server or start a VLESS
                         // probe until Android exposes a real physical upstream.
