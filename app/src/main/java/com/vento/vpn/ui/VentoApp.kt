@@ -44,6 +44,7 @@ fun VentoApp() {
     var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
+    var homeRefreshToken by remember { mutableIntStateOf(0) }
     var vpnState by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -194,6 +195,7 @@ fun VentoApp() {
             when (tab) {
                 VentoTab.HOME -> HomeDashboard(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
+                    refreshFromImport = homeRefreshToken,
                     vpnState = vpnState, vpnMessage = vpnMessage,
                     onToggleVpn = toggleVpn,
                     onAutoConnect = autoConnectAction,
@@ -229,7 +231,7 @@ fun VentoApp() {
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
             }
-            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false }, initialAction = profileImportAction)
+            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
         }
     }
 }
