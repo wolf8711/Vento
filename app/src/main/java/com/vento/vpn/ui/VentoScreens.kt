@@ -847,7 +847,7 @@ fun HomeDashboard(
                         }
                     }
                     Card(
-                        modifier = Modifier.fillMaxWidth().animateContentSize(),
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(13.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A3953))
@@ -1147,7 +1147,7 @@ fun HomeDashboard(
                                         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                    items(filteredSourceProfiles, key = { it.identity }) { profile ->
+                                    items(filteredSourceProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                                         val active = profile.identity == selectedKey
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
@@ -1345,7 +1345,7 @@ fun ServersHub(modifier: Modifier) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                items(filteredProfiles, key = { it.identity }) { profile ->
+                items(filteredProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                     val key = profile.identity
                     // Cache display strings per immutable profile; selection/ping updates
                     // otherwise rebuild transport and server-detail text for visible rows.
@@ -1887,7 +1887,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     val total = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
                     val expiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
                     Card(
-                        modifier = Modifier.fillMaxWidth().animateContentSize(),
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
                         border = androidx.compose.foundation.BorderStroke(1.dp, if (isExpanded) Accent.copy(alpha = 0.65f) else Color(0xFF2A3953))
@@ -2055,7 +2055,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            items(linkedProfiles, key = { it.identity }) { profile ->
+                                            items(linkedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                                             val ping = pingResults[profile.identity]
                                             Card(
                                                 onClick = {
