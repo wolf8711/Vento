@@ -49,7 +49,9 @@ class AutoConnectCoordinator private constructor(
                     // TCP-ping profiles, then benchmark at most the 50 lowest-latency
                     // candidates through full TUN. Check every candidate in this
                     // bounded shortlist so the measured-speed winner is meaningful.
-                    val speedBatches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
+                    val speedCandidates = allTcpCandidates.take(MAX_FULL_TUN_CANDIDATES)
+                    log("Полный TUN/скорость: проверяю до ${speedCandidates.size} лучших из ${allTcpCandidates.size} TCP-кандидатов")
+                    val speedBatches = speedCandidates.chunked(MAX_HTTPS_CANDIDATES)
                     for ((batchIndex, batch) in speedBatches.withIndex()) {
                         if (cancelled.get()) break
                         onProgress("Auto: проверяю группу ${batchIndex + 1}/${speedBatches.size} · ${batch.size} серверов")
@@ -147,9 +149,11 @@ class AutoConnectCoordinator private constructor(
                 log("Физическая Wi-Fi/мобильная сеть не найдена для TCP-предпроверки")
                 return tcpEligibleProfiles()
             }
-        val snapshot = store.profiles()
+        val allProfiles = store.profiles()
+        // Auto intentionally limits its quick preflight to 50 profiles; the full Ping screen can still scan the whole subscription.
+        val snapshot = allProfiles.take(MAX_AUTO_CANDIDATES)
         if (snapshot.isEmpty()) return emptyList()
-        onProgress("Auto: быстрый пинг всех ${snapshot.size} серверов…")
+        onProgress("Auto: быстрый TCP-пинг ${snapshot.size} из ${allProfiles.size} серверов…")
         val executor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
         val dnsExecutor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
         val completed = CountDownLatch(snapshot.size)
@@ -279,6 +283,7 @@ class AutoConnectCoordinator private constructor(
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_HTTPS_CANDIDATES = 3
+        private const val MAX_FULL_TUN_CANDIDATES = 6
         private const val MAX_AUTO_CANDIDATES = 50
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 12_000L
