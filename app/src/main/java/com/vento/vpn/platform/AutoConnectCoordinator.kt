@@ -14,9 +14,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * TCP-checks every imported profile, measures real download throughput
  * through a small latency-ranked set of full TUN probes, then connects the fastest.
  */
+enum class AutoConnectMode { FAST, FASTEST }
+
 class AutoConnectCoordinator private constructor(
     private val context: Context,
     private val cancelled: AtomicBoolean,
+    private val mode: AutoConnectMode,
     private val onProgress: (String) -> Unit,
     private val onFinished: (Boolean, String) -> Unit
 ) {
@@ -27,7 +30,7 @@ class AutoConnectCoordinator private constructor(
     private fun log(message: String) { diagnostics.add("AUTO: $message") }
 
     fun run() {
-        log("Запуск координатора")
+        log("Запуск координатора mode=$mode")
         Thread({
             val original = runCatching { store.selected() }.getOrNull()
             try {
@@ -35,7 +38,9 @@ class AutoConnectCoordinator private constructor(
                 var candidates = eligibleProfiles()
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
-                    val allTcpCandidates = refreshTcpShortlist()
+                    val scannedTcpCandidates = refreshTcpShortlist()
+                    val allTcpCandidates = if (mode == AutoConnectMode.FAST) scannedTcpCandidates.take(MAX_FAST_CANDIDATES) else scannedTcpCandidates
+                    if (mode == AutoConnectMode.FAST) log("Быстрый режим: отобрано ${allTcpCandidates.size} TCP-кандидатов из ${scannedTcpCandidates.size}")
                     log("Свежих TCP-кандидатов для полного теста: ${allTcpCandidates.size}; ограничение по количеству отключено")
                     if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
@@ -56,7 +61,10 @@ class AutoConnectCoordinator private constructor(
                         log("Full-route speed batch ${batchIndex + 1}/${speedBatches.size}: ${batch.size} candidates")
                         val completed = CountDownLatch(1)
                         val probeCancel = SequentialHttpsProbe.start(
-                            context, batch, onProgress = onProgress,
+                            context, batch, measureSpeed = mode == AutoConnectMode.FASTEST,
+                            stopAfterFirstSuccess = mode == AutoConnectMode.FAST,
+                            connectTimeoutMs = if (mode == AutoConnectMode.FAST) FAST_CONNECT_TIMEOUT_MS else FULL_CONNECT_TIMEOUT_MS,
+                            onProgress = onProgress,
                             onFinished = { _, _ -> completed.countDown() }
                         )
                         while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
@@ -67,6 +75,10 @@ class AutoConnectCoordinator private constructor(
                         val workingHttps = eligibleHttpsProfiles()
                         log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}; подтверждённых HTTPS=${workingHttps.size}")
                         if (workingHttps.isNotEmpty()) {
+                            if (mode == AutoConnectMode.FAST) {
+                                log("Быстрый режим: рабочий сервер найден, перебор остановлен")
+                                break
+                            }
                             log("В этой группе подтверждён HTTPS у ${workingHttps.size} серверов; продолжаю проверку остальных TCP-кандидатов для сравнения скорости")
                         }
                     }
@@ -274,6 +286,9 @@ class AutoConnectCoordinator private constructor(
     companion object {
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
+        private const val MAX_FAST_CANDIDATES = 6
+        private const val FAST_CONNECT_TIMEOUT_MS = 15_000L
+        private const val FULL_CONNECT_TIMEOUT_MS = 35_000L
         private const val MAX_HTTPS_CANDIDATES = 3
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 12_000L
@@ -282,10 +297,11 @@ class AutoConnectCoordinator private constructor(
         fun start(
             context: Context,
             cancelled: AtomicBoolean = AtomicBoolean(false),
+            mode: AutoConnectMode = AutoConnectMode.FAST,
             onProgress: (String) -> Unit,
             onFinished: (Boolean, String) -> Unit
         ): AtomicBoolean {
-            AutoConnectCoordinator(context.applicationContext, cancelled, onProgress, onFinished).run()
+            AutoConnectCoordinator(context.applicationContext, cancelled, mode, onProgress, onFinished).run()
             return cancelled
         }
     }
