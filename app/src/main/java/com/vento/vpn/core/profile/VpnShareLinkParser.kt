@@ -84,7 +84,7 @@ object VpnShareLinkParser {
             "i1", "i2", "i3", "i4", "i5", "headerprotectionkey",
             "contentpaddingaddition", "rekeyaftertime", "rekeytimeout",
             "rejectaftertime", "keepalivetimeout", "maxhandshakeattempts",
-            "randomtrailers", "disablecookies"
+            "randomtrailers", "disablecookies", "id", "ip", "ib"
         )
         val interfaceLines = buildList {
             add("[Interface]")
