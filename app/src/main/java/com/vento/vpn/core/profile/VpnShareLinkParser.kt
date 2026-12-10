@@ -11,9 +11,11 @@ class VpnShareLinkParseException(message: String) : IllegalArgumentException(mes
 /** Dispatches share links without changing the existing VLESS parser. */
 object VpnShareLinkParser {
     fun parse(link: String): VpnProfile {
-        val value = link.trim()
+        val value = link.trim().removePrefix("\uFEFF").trimStart()
         require(value.isNotEmpty()) { "Пустая ссылка профиля" }
-        if (value.startsWith("[Interface]", ignoreCase = true)) return parseWireGuardConfig(value)
+        val firstConfigLine = value.lineSequence().map(String::trim)
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
+        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) return parseWireGuardConfig(value)
         val scheme = value.substringBefore("://", "").lowercase()
         return when (scheme) {
             "vless" -> VlessVpnProfile(VlessUriParser.parse(value))
@@ -23,7 +25,7 @@ object VpnShareLinkParser {
             "hysteria" -> parseHysteria(value)
             "hysteria2", "hy2" -> parseHysteria2(value)
             "tuic" -> parseTuic(value)
-            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2 и TUIC")
+            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC и WireGuard (.conf)")
         }
     }
 
