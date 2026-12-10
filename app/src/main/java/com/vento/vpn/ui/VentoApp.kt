@@ -194,21 +194,34 @@ fun VentoApp() {
             bottomBar = {
                 if (experimentalUi) {
                     NavigationBar(containerColor = Color(0xFF101A2D), contentColor = Color(0xFFF4F2FF)) {
-                        val items = listOf(
-                            Triple(VentoTab.HOME, "Главная", androidx.compose.material.icons.filled.Home),
-                            Triple(VentoTab.SERVERS, "Серверы", androidx.compose.material.icons.filled.Dns),
-                            Triple(VentoTab.PING, "Пинг", androidx.compose.material.icons.filled.Speed),
-                            Triple(VentoTab.MORE, "Ещё", androidx.compose.material.icons.filled.Settings)
+                        NavigationBarItem(
+                            selected = tab == VentoTab.HOME,
+                            onClick = { tab = VentoTab.HOME },
+                            icon = { Icon(Icons.Filled.Dashboard, contentDescription = "Главная") },
+                            label = { Text("Главная") },
+                            alwaysShowLabel = true
                         )
-                        items.forEach { (destination, label, icon) ->
-                            NavigationBarItem(
-                                selected = tab == destination,
-                                onClick = { tab = destination },
-                                icon = { Icon(icon, contentDescription = label) },
-                                label = { Text(label) },
-                                alwaysShowLabel = true
-                            )
-                        }
+                        NavigationBarItem(
+                            selected = tab == VentoTab.SERVERS,
+                            onClick = { tab = VentoTab.SERVERS },
+                            icon = { Icon(Icons.Filled.Dns, contentDescription = "Серверы") },
+                            label = { Text("Серверы") },
+                            alwaysShowLabel = true
+                        )
+                        NavigationBarItem(
+                            selected = tab == VentoTab.PING,
+                            onClick = { tab = VentoTab.PING },
+                            icon = { Icon(Icons.Filled.Speed, contentDescription = "Пинг") },
+                            label = { Text("Пинг") },
+                            alwaysShowLabel = true
+                        )
+                        NavigationBarItem(
+                            selected = tab == VentoTab.MORE,
+                            onClick = { tab = VentoTab.MORE },
+                            icon = { Icon(Icons.Filled.Settings, contentDescription = "Ещё") },
+                            label = { Text("Ещё") },
+                            alwaysShowLabel = true
+                        )
                     }
                 }
             }
