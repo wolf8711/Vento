@@ -100,8 +100,8 @@ class VlessSubscriptionClient {
     private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
         names.asSequence()
             .mapNotNull { name -> connection.getHeaderField(name) }
-            .mapNotNull(::cleanMetadataValue)
-            .firstOrNull()
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() && it.length <= 2048 }
 
     private fun cleanMetadataValue(raw: String): String? {
         val value = raw.trim().removePrefix("\\uFEFF").trim()
@@ -144,7 +144,7 @@ class VlessSubscriptionClient {
                 val key = comment.substring(0, separator).trim().lowercase()
                 if (key !in allowed || key in result) continue
                 val rawValue = comment.substring(separator + 1).trim()
-                val value = if (key.endsWith("-url")) {
+                val value = if (key.endsWith("-url") || key.endsWith("-link")) {
                     rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
                 } else cleanMetadataValue(rawValue)
                 if (value != null) result[key] = value
