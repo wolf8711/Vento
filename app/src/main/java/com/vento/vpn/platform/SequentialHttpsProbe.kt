@@ -151,9 +151,10 @@ object SequentialHttpsProbe {
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            code = connection.responseCode
-            if (code !in 200..299) {
-                failure = "HTTP $code"
+            val responseCode = connection.responseCode
+            code = responseCode
+            if (responseCode !in 200..299) {
+                failure = "HTTP $responseCode"
             } else {
                 val deadline = startedAt + 8_000_000_000L
                 val buffer = ByteArray(16 * 1024)
@@ -166,7 +167,7 @@ object SequentialHttpsProbe {
                 }
             }
             val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
-            val speed = if (code in 200..299 && total >= 32L * 1024L) {
+            val speed = if (code != null && code in 200..299 && total >= 32L * 1024L) {
                 ((total * 8.0 / (elapsedMs / 1000.0)) / 1_000_000.0).toFloat()
             } else null
             if (speed == null && failure == null) {
