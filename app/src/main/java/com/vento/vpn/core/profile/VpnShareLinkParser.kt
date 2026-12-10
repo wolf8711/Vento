@@ -43,8 +43,18 @@ object VpnShareLinkParser {
             } else {
                 val split = line.indexOf('=')
                 if (split > 0 && current.isNotEmpty()) {
-                    sections.getOrPut(current) { linkedMapOf() }[line.substring(0, split).trim().lowercase()] =
-                        line.substring(split + 1).trim()
+                    val rawKey = line.substring(0, split).trim().lowercase().replace("_", "").replace("-", "")
+                    val key = when (rawKey) {
+                        "headerprotectionkey" -> "header_protection_key"
+                        "contentpaddingaddition" -> "content_padding_addition"
+                        "rekeyaftertime" -> "rekey_after_time"
+                        "rekeytimeout" -> "rekey_timeout"
+                        "rejectaftertime" -> "reject_after_time"
+                        "keepalivetimeout" -> "keepalive_timeout"
+                        "maxhandshakeattempts" -> "max_handshake_attempts"
+                        else -> rawKey
+                    }
+                    sections.getOrPut(current) { linkedMapOf() }[key] = line.substring(split + 1).trim()
                 }
             }
         }
@@ -79,11 +89,14 @@ object VpnShareLinkParser {
             endpointPort = endpoint.substring(colon + 1).toIntOrNull() ?: 0
         }
         if (endpointPort !in 1..65535) throw VpnShareLinkParseException("Некорректный порт WireGuard")
-        val addresses = list(iface, "address")
+        val addresses = list(iface, "address").map { address ->
+            if ('/' in address) address else if (':' in address) "$address/128" else "$address/32"
+        }
         if (addresses.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует Address")
-        val allowed = list(peer, "allowedips")
+        val allowed = list(peer, "allowedips").ifEmpty { listOf("0.0.0.0/0", "::/0") }
         if (allowed.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует AllowedIPs")
-        val mtu = iface["mtu"]?.toIntOrNull()?.takeIf { it in 576..9000 }
+        val rawMtu = iface["mtu"]?.toIntOrNull()?.takeIf { it in 576..9000 }
+        val mtu = if (awgOptions.isNotEmpty()) minOf(rawMtu ?: 1280, 1280) else rawMtu
         val keepalive = peer["persistentkeepalive"]?.takeIf(String::isNotBlank)?.also {
             val parts = it.split('-', limit = 2)
             val valid = parts.size in 1..2 && parts.all { part -> part.toIntOrNull()?.let { n -> n in 0..65535 } == true } &&
@@ -112,8 +125,26 @@ object VpnShareLinkParser {
             }
         }
         listOf("random_trailers", "disable_cookies").forEach { key ->
-            awgOptions[key]?.let { if (!it.equals("true", true) && !it.equals("false", true) && it !in setOf("0", "1"))
+            awgOptions[key]?.let { if (!it.equals("true", true) && !it.equals("false", true) &&
+                !it.equals("on", true) && !it.equals("off", true) && it !in setOf("0", "1"))
                 throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}") }
+        }
+        awgOptions["header_protection_key"]?.let { encoded ->
+            val decoded = runCatching { java.util.Base64.getDecoder().decode(encoded) }.getOrNull()
+            if (decoded?.size != 32) throw VpnShareLinkParseException("HeaderProtectionKey должен содержать 32 байта")
+            listOf("s1", "s2", "s3", "s4").forEach { key ->
+                if (awgOptions[key]?.toIntOrNull()?.let { it >= 12 } != true)
+                    throw VpnShareLinkParseException("Для HeaderProtectionKey параметр ${key.uppercase()} должен быть не меньше 12")
+            }
+        }
+        listOf("content_padding_addition", "rekey_after_time", "rekey_timeout",
+            "reject_after_time", "keepalive_timeout", "max_handshake_attempts").forEach { key ->
+            awgOptions[key]?.let { raw ->
+                val parts = raw.split('-', limit = 2)
+                val valid = parts.size in 1..2 && parts.all { it.toLongOrNull()?.let { n -> n >= 0 } == true } &&
+                    (parts.size == 1 || parts[0].toLong() <= parts[1].toLong())
+                if (!valid) throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}")
+            }
         }
         val name = value.lineSequence().firstOrNull { it.trim().startsWith("#") }
             ?.trim()?.removePrefix("#")?.trim()?.takeIf(String::isNotBlank) ?: endpointHost
