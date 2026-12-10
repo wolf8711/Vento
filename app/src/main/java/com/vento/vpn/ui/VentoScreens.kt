@@ -2209,11 +2209,6 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     }
                 }
             }
-            }
-        }
-    }
-            }
-        }
     }
 
     pendingDeleteSubscription?.let { url ->
