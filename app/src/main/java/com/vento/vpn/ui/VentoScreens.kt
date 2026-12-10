@@ -329,6 +329,9 @@ fun HomeDashboard(
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var refreshProfilesRequest by remember { mutableStateOf(0) }
     var addActionsExpanded by remember { mutableStateOf(false) }
+    var showSubscriptionLinkDialog by remember { mutableStateOf(false) }
+    var subscriptionLinkInput by remember { mutableStateOf("") }
+    val homeClipboard = LocalClipboardManager.current
     val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
     var subscriptionUrls by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
@@ -590,7 +593,8 @@ fun HomeDashboard(
                     )
                     AddActionRow(Icons.Default.Link, "По ссылке", "Добавить подписку по URL") {
                         addActionsExpanded = false
-                        onOpenProfiles("subscription")
+                        subscriptionLinkInput = ""
+                        showSubscriptionLinkDialog = true
                     }
                     AddActionRow(Icons.Default.QrCodeScanner, "QR-код", "Сканировать ссылку или профиль") {
                         addActionsExpanded = false
@@ -603,6 +607,65 @@ fun HomeDashboard(
                     AddActionRow(Icons.Default.Edit, "Ручной ввод", "Вставить или ввести ссылку") {
                         addActionsExpanded = false
                         onOpenProfiles("manual")
+                    }
+                }
+                if (showSubscriptionLinkDialog) {
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { showSubscriptionLinkDialog = false }
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().widthIn(max = 340.dp),
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xFF101A2D),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF354563)),
+                            shadowElevation = 16.dp
+                        ) {
+                            Column(
+                                Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Добавить подписку", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { showSubscriptionLinkDialog = false }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Muted)
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = subscriptionLinkInput,
+                                    onValueChange = { subscriptionLinkInput = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text("Ссылка подписки") },
+                                    placeholder = { Text("https://...") }
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            subscriptionLinkInput = homeClipboard.getText()?.text.orEmpty()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.ContentPaste, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Вставить")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val url = subscriptionLinkInput.trim()
+                                            if (url.isNotBlank()) {
+                                                showSubscriptionLinkDialog = false
+                                                onOpenProfiles("subscription|$url")
+                                            }
+                                        },
+                                        enabled = subscriptionLinkInput.isNotBlank(),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Далее") }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1371,7 +1434,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
             "manual" -> input = ""
             "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
-            "qr" -> launchVentoQrScan(context) { input = it }
+            else -> if (initialAction.startsWith("subscription|")) {
+                input = initialAction.substringAfter("subscription|")
+            } else if (initialAction == "qr") {
+                launchVentoQrScan(context) { input = it }
+            }
             "file" -> fileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
             "export" -> {
                 runCatching {
