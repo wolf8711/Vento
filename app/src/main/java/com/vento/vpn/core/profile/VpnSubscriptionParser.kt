@@ -14,6 +14,12 @@ object VpnSubscriptionParser {
         val raw = payload.trim()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
+        // A wg-quick .conf is a single profile, not a URI subscription.
+        if (raw.startsWith("[Interface]", ignoreCase = true)) {
+            val profile = VpnShareLinkParser.parse(raw)
+            return ParsedSubscription(listOf(raw to profile), emptyList())
+        }
+
         // sing-box/Xray exports are JSON documents, not newline-delimited share links.
         if (raw.startsWith("{")) {
             val imported = SingBoxConfigImporter.parse(raw)
