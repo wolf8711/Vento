@@ -5,6 +5,7 @@ import org.json.JSONObject
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
+import java.net.URI
 
 /** Safe importer for the common Clash/Mihomo proxy and group subset. */
 object ClashYamlImporter {
@@ -131,12 +132,20 @@ object ClashYamlImporter {
         val dns = root["dns"] as? Map<*, *>
         val nameservers = dns?.value("nameserver", "default-nameserver")
         strings(nameservers).forEachIndexed { index, addressValue ->
-            val address = addressValue.trim().removePrefix("https://").removePrefix("http://").substringBefore('/')
-            val host = address.substringBeforeLast(':').takeIf { address.count { ch -> ch == ':' } == 1 } ?: address
-            val port = address.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
+            val rawAddress = addressValue.trim()
+            val uri = runCatching { URI(rawAddress) }.getOrNull()
+            val isHttps = uri?.scheme.equals("https", ignoreCase = true) && !uri?.host.isNullOrBlank()
+            val address = rawAddress.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val host = if (isHttps) uri!!.host else address.substringBeforeLast(':').takeIf { address.count { ch -> ch == ':' } == 1 } ?: address
+            val port = if (isHttps) (uri!!.port.takeIf { it in 1..65535 } ?: 443) else
+                address.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
             if (host.isBlank()) return@forEachIndexed
             val tag = "clash-dns-$index"
-            val server = when (host) {
+            val server = if (isHttps) {
+                JSONObject().put("type", "https").put("tag", tag).put("server", host).put("server_port", port)
+                    .put("path", uri!!.rawPath?.takeIf(String::isNotBlank) ?: "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", host)).put("detour", "proxy")
+            } else when (host) {
                 "1.1.1.1", "1.0.0.1" -> JSONObject().put("type", "https").put("tag", tag)
                     .put("server", host).put("server_port", 443).put("path", "/dns-query")
                     .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com")).put("detour", "proxy")
