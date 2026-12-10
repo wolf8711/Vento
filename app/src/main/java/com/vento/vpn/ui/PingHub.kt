@@ -89,6 +89,7 @@ fun PingHub(modifier: Modifier = Modifier) {
         }.toMap()
     }
     var directTesting by remember { mutableStateOf(false) }
+    var batchTesting by remember { mutableStateOf(false) }
     var scanningKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeScanKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var scanCompleted by remember { mutableStateOf(0) }
@@ -111,8 +112,10 @@ fun PingHub(modifier: Modifier = Modifier) {
             if (tcpFreshAndStable && httpsFreshAndSuccessful) profile to latency!! else null
         }.minByOrNull { it.second }?.first
     }
-    val displayedProfiles = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, sortByLatency) {
-        if (!sortByLatency) profiles else {
+    val displayedProfiles = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, sortByLatency, directTesting, batchTesting) {
+        // Keep the subscription's original order stable while direct or HTTPS batch results arrive.
+        // Apply latency sorting only after the active scan has finished.
+        if (!sortByLatency || directTesting || batchTesting) profiles else {
             val now = System.currentTimeMillis()
             val freshnessLimit = now - 15L * 60L * 1000L
             profiles.sortedWith(
@@ -149,7 +152,6 @@ fun PingHub(modifier: Modifier = Modifier) {
         }
     }
     var tunnelTesting by remember { mutableStateOf(false) }
-    var batchTesting by remember { mutableStateOf(false) }
     var batchProgress by remember { mutableStateOf("") }
     var batchCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }

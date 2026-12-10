@@ -32,6 +32,7 @@ import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AutoConnectCoordinator
+import com.vento.vpn.platform.AutoConnectMode
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PING("Пинг"),
@@ -44,6 +45,7 @@ fun VentoApp() {
     var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
+    var homeRefreshToken by remember { mutableIntStateOf(0) }
     var vpnState by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -52,6 +54,7 @@ fun VentoApp() {
         )
     }
     var autoConnectPending by remember { mutableStateOf(false) }
+    var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
     var autoConnectRunning by remember { mutableStateOf(false) }
     var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
@@ -80,12 +83,13 @@ fun VentoApp() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    val launchAutoCoordinator = {
+    val launchAutoCoordinator: (AutoConnectMode) -> Unit = { mode ->
         autoConnectRunning = true
         vpnState = VentoVpnService.STATUS_CONNECTING
         vpnMessage = "Auto: подготовка кандидатов…"
         autoConnectCancel = AutoConnectCoordinator.start(
             context,
+            mode = mode,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
@@ -107,7 +111,7 @@ fun VentoApp() {
     ) { result ->
         if (autoConnectPending) {
             autoConnectPending = false
-            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator()
+            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode)
             else {
                 autoConnectRunning = false
                 vpnState = VentoVpnService.STATUS_FAILED
@@ -132,27 +136,28 @@ fun VentoApp() {
         } else permissionLauncher.launch(permission)
     }
 
-    val beginAutoConnection = {
+    val beginAutoConnection: (AutoConnectMode) -> Unit = { mode ->
+        pendingAutoMode = mode
         autoConnectPending = true
         autoConnectRunning = true
         val permission = VpnService.prepare(context)
         if (permission == null) {
             autoConnectPending = false
-            launchAutoCoordinator()
+            launchAutoCoordinator(mode)
         } else permissionLauncher.launch(permission)
     }
-    val autoConnectAction = {
+    val autoConnectAction: (AutoConnectMode) -> Unit = { mode ->
         if (autoConnectRunning) {
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-        } else beginAutoConnection()
+        } else beginAutoConnection(mode)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection() else beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection(pendingAutoMode) else beginVpnConnection()
     }
 
     val toggleVpn = {
@@ -194,6 +199,7 @@ fun VentoApp() {
             when (tab) {
                 VentoTab.HOME -> HomeDashboard(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
+                    refreshFromImport = homeRefreshToken,
                     vpnState = vpnState, vpnMessage = vpnMessage,
                     onToggleVpn = toggleVpn,
                     onAutoConnect = autoConnectAction,
@@ -229,7 +235,7 @@ fun VentoApp() {
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
             }
-            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false }, initialAction = profileImportAction)
+            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
         }
     }
 }

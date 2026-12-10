@@ -30,6 +30,8 @@ class VentoVpnService : VpnService() {
     @Volatile private var starting = false
     @Volatile private var startGeneration = 0L
     @Volatile private var userRequestedStop = false
+    @Volatile private var stopping = false
+    @Volatile private var restartAfterStop = false
     private var reconnectAttempts = 0
     private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
@@ -44,10 +46,31 @@ class VentoVpnService : VpnService() {
                 userRequestedStop = true
                 getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
                 cancelReconnect()
-                stopEngine()
-                publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
-                removeForegroundNotification()
-                stopSelf()
+                if (!stopping) {
+                    stopping = true
+                    restartAfterStop = false
+                    publishStatus(STATUS_CONNECTING, "Отключение VPN…")
+                    // sing-box shutdown can block while native sockets and TUN are released.
+                    // Never do that work on Android's service main thread.
+                    Thread({
+                        try {
+                            stopEngine()
+                            publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
+                            removeForegroundNotification()
+                        } finally {
+                            stopping = false
+                            val restart = restartAfterStop && !userRequestedStop
+                            restartAfterStop = false
+                            stopSelf(startId)
+                            if (restart) {
+                                DiagnosticsStore(this).add("VPN: получена команда включения во время остановки; запускаю после освобождения TUN")
+                                val restartIntent = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(restartIntent)
+                                else startService(restartIntent)
+                            }
+                        }
+                    }, "Vento-vpn-stop").start()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_RECONNECT -> {
@@ -55,6 +78,11 @@ class VentoVpnService : VpnService() {
                     userRequestedStop = false
                     reconnectAttempts = 0
                     getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
+                }
+                if (stopping) {
+                    // Preserve a fast OFF→ON tap without starting a second libbox/TUN instance.
+                    restartAfterStop = true
+                    return START_STICKY
                 }
                 if (userRequestedStop || starting || engine != null) return START_STICKY
                 cancelReconnect()
@@ -207,7 +235,8 @@ class VentoVpnService : VpnService() {
                                         selectedWsHostMode = mode
                                         successfulProbe = currentProbe
                                     }
-                                    diagnostics.add("WS Host A/B: вариант $modeLabel прошёл проверку; продолжу сравнение")
+                                    diagnostics.add("WS Host A/B: вариант $modeLabel прошёл проверку; лишний запуск второго варианта пропускаю")
+                                    break
                                 }
                             } finally {
                                 candidateEngine.stop()
