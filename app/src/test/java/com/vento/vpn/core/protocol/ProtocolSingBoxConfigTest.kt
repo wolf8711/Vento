@@ -201,6 +201,10 @@ class ProtocolSingBoxConfigTest {
         S2 = 42
         S3 = 40
         S4 = 12
+        H1 = 1234567890
+        H2 = 1234567891
+        H3 = 1234567892
+        H4 = 1234567893
         HeaderProtectionKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
         ContentPaddingAddition = 10-100
         RekeyAfterTime = 100-120
