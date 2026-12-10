@@ -11,9 +11,11 @@ object ClashYamlImporter {
     private const val LIMIT = 2 * 1024 * 1024
 
     fun looksLikeConfig(value: String): Boolean {
-        val text = value.trimStart().removePrefix("\uFEFF").trimStart()
-        return text.startsWith("proxies:") || text.startsWith("proxy-groups:") ||
-            text.startsWith("mixed-port:") || (text.startsWith("port:") && text.contains("\nproxies:"))
+        val text = value.removePrefix("\uFEFF").trimStart()
+        val first = text.lineSequence().map(String::trim)
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && it != "---" }.orEmpty()
+        return first.startsWith("proxies:") || first.startsWith("proxy-groups:") ||
+            first.startsWith("mixed-port:") || (first.startsWith("port:") && text.contains("\nproxies:"))
     }
 
     fun parse(source: String): SingBoxConfigImporter.Result {
