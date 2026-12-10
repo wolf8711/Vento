@@ -29,12 +29,14 @@ object VpnShareLinkParser {
 
     private fun parseWireGuardConfig(value: String): WireGuardProfile {
         val sections = linkedMapOf<String, MutableMap<String, String>>()
+        var peerCount = 0
         var current = ""
         value.lineSequence().forEach { raw ->
             val line = raw.substringBefore('#').substringBefore(';').trim()
             if (line.isEmpty()) return@forEach
             if (line.startsWith("[") && line.endsWith("]")) {
                 current = line.substring(1, line.length - 1).trim().lowercase()
+                if (current == "peer") peerCount++
                 sections.getOrPut(current) { linkedMapOf() }
             } else {
                 val split = line.indexOf('=')
@@ -45,15 +47,21 @@ object VpnShareLinkParser {
             }
         }
         val iface = sections["interface"] ?: throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует [Interface]")
-        val peerSections = sections.filterKeys { it == "peer" }
-        if (peerSections.size != 1) throw VpnShareLinkParseException("Пока поддерживается один [Peer] в WireGuard конфигурации")
-        val peer = peerSections.values.first()
+        if (peerCount != 1) throw VpnShareLinkParseException("Пока поддерживается один [Peer] в WireGuard конфигурации")
+        val peer = sections["peer"] ?: throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует [Peer]")
         fun required(map: Map<String, String>, key: String, label: String): String =
             map[key]?.takeIf(String::isNotBlank) ?: throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует $label")
         fun list(map: Map<String, String>, key: String): List<String> =
             map[key].orEmpty().split(',').map(String::trim).filter(String::isNotBlank)
+        fun validateKey(key: String, label: String) {
+            val decoded = runCatching { java.util.Base64.getDecoder().decode(key) }.getOrNull()
+            if (decoded?.size != 32) throw VpnShareLinkParseException("$label должен быть Base64-ключом WireGuard длиной 32 байта")
+        }
         val privateKey = required(iface, "privatekey", "PrivateKey")
         val publicKey = required(peer, "publickey", "PublicKey")
+        validateKey(privateKey, "PrivateKey")
+        validateKey(publicKey, "PublicKey")
+        peer["presharedkey"]?.takeIf(String::isNotBlank)?.let { validateKey(it, "PresharedKey") }
         val endpoint = required(peer, "endpoint", "Endpoint")
         val endpointHost: String
         val endpointPort: Int
