@@ -208,6 +208,7 @@ object XrayRuntimePolicy {
             val importedRules = dnsPolicy.optJSONArray("rules") ?: JSONArray()
             for (i in 0 until importedRules.length()) existingRules.put(importedRules.get(i))
             if (existingRules.length() > 0) dns.put("rules", existingRules)
+            dns.put("reverse_mapping", true)
             dnsPolicy.optString("final").takeIf(String::isNotBlank)?.let { dns.put("final", it) }
             dnsPolicy.optString("strategy").takeIf(String::isNotBlank)?.let { dns.put("strategy", it) }
             config.put("dns", dns)
@@ -217,6 +218,7 @@ object XrayRuntimePolicy {
         val importedRules = policy.optJSONArray("route_rules") ?: JSONArray()
         // Provider rules are ordered and must run before Vento's generic final route.
         val merged = JSONArray()
+        merged.put(JSONObject().put("action", "sniff"))
         for (i in 0 until importedRules.length()) merged.put(importedRules.get(i))
         for (i in 0 until currentRules.length()) merged.put(currentRules.get(i))
         if (merged.length() > 0) route.put("rules", merged)
