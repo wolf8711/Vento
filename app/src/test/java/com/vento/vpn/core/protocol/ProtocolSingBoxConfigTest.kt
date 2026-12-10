@@ -171,7 +171,7 @@ class ProtocolSingBoxConfigTest {
     }
 
     @Test fun wireGuardWithoutProfileDnsUsesReachableRemoteDnsFallback() {
-        val noDns = wireGuardConfig.replace("        DNS = 1.1.1.1, 9.9.9.9\n", "")
+        val noDns = wireGuardConfig.replace("DNS = 1.1.1.1, 9.9.9.9\n", "")
         val config = JSONObject(ProtocolSingBoxConfig.create(
             VpnShareLinkParser.parse(noDns) as WireGuardProfile,
             fullRoute = true
