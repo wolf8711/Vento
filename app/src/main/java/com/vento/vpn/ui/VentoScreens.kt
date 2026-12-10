@@ -312,6 +312,7 @@ private fun AddActionRow(
 @Composable
 fun HomeDashboard(
     modifier: Modifier,
+    refreshFromImport: Int,
     vpnState: String,
     vpnMessage: String,
     onToggleVpn: () -> Unit,
@@ -351,6 +352,15 @@ fun HomeDashboard(
         selectedKey = initial.second
         subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
         com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context)
+    }
+    LaunchedEffect(refreshFromImport) {
+        if (refreshFromImport > 0) {
+            val refreshed = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+            profiles = refreshed.first
+            selectedKey = refreshed.second
+            subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
+            expandedHomeSubscription = subscriptionUrls.lastOrNull()
+        }
     }
     var showServers by remember { mutableStateOf(true) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
@@ -1643,6 +1653,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     if (source.startsWith("https://", true)) {
                                         expandedSubscription = source
                                         subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
+                                        onDismiss()
                                     }
                                 }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
                             }
