@@ -849,6 +849,8 @@ fun HomeDashboard(
                     val displaySubscriptionTitle = subscriptionTitle ?: url.substringAfter("://").substringBefore('/').take(34)
                     val subscriptionDescription = subscriptionPrefs.getString("description_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
                     val subscriptionSupportUrl = subscriptionPrefs.getString("support_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) }
+                    val subscriptionRenewUrl = subscriptionPrefs.getString("renew_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+                    val subscriptionWebPageUrl = subscriptionPrefs.getString("webpage_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
                     val subscriptionUpdatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
                     val subscriptionUpload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
                     val subscriptionDownload = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
@@ -954,6 +956,8 @@ fun HomeDashboard(
                                                     fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
                                                     fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                                                     fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                    fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                                    fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
                                                     if (fetched.updateIntervalHours != null) {
                                                         editor.putLong("provider_interval_hours_$key", fetched.updateIntervalHours)
                                                         if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", fetched.updateIntervalHours)
@@ -1136,6 +1140,18 @@ fun HomeDashboard(
                                     "Окончание: $expiryLabel",
                                     color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1
                                 )
+                                if (subscriptionExpiresAt != null && subscriptionExpiresAt > 0L && subscriptionExpiresAt * 1000L <= System.currentTimeMillis()) {
+                                    val paymentUrl = subscriptionRenewUrl ?: subscriptionWebPageUrl ?: subscriptionSupportUrl
+                                    Text("Срок подписки истёк", color = Color(0xFFFF9A9A), style = MaterialTheme.typography.labelSmall)
+                                    if (paymentUrl != null) {
+                                        TextButton(onClick = {
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(paymentUrl))) }
+                                                .onFailure { Toast.makeText(context, "Не удалось открыть страницу продления", Toast.LENGTH_LONG).show() }
+                                        }) { Text("Продлить / оплатить") }
+                                    } else {
+                                        Text("Ссылка на оплату не предоставлена провайдером", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                                 if (subscriptionTotal != null && subscriptionTotal > 0L) {
                                     LinearProgressIndicator(
                                         progress = { (usedBytes.toFloat() / subscriptionTotal.toFloat()).coerceIn(0f, 1f) },
@@ -1953,6 +1969,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
                                         fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                                         fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                        fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                        fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
                                         fetched.updateIntervalHours?.let { providerInterval ->
                                             editor.putLong("provider_interval_hours_$key", providerInterval)
                                             if (!subscriptionPrefs.contains("custom_interval_hours_$key")) {
