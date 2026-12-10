@@ -679,13 +679,16 @@ fun HomeDashboard(
                                                     val result = runCatching {
                                                         require(source.startsWith("https://", true)) { "Укажите HTTPS-ссылку подписки" }
                                                         val fetched = VlessSubscriptionClient().downloadWithMetadata(source)
-                                                        val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                                        val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                         val entries = parsedSubscription.entries
                                                         require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
                                                         val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                         val nextSubscriptions = (subscriptionUrls + source).distinct().sorted()
                                                         val key = source.hashCode()
                                                         val editor = subscriptionPrefs.edit()
                                                             .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                                                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                             .putStringSet("urls", nextSubscriptions.toSet())
                                                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
                                                         fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
@@ -895,12 +898,15 @@ fun HomeDashboard(
                                             Thread({
                                                 val result = runCatching {
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
-                                                    val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                                    val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                         val entries = parsedSubscription.entries
                                                     require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
                                                     val saved = store.saveAllAndGetProfiles(entries)
                                                     val key = url.hashCode()
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                                                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                         .putLong("updated_$key", fetched.fetchedAtEpochMillis)
                                                     fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
                                                     fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
@@ -1669,13 +1675,15 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             val result = runCatching {
                                 val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source) else null
                                 val payload = fetched?.payload ?: source
-                                val entries = VpnSubscriptionParser.parseEntries(payload)
+                                val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
+                                 val entries = parsedSubscription.entries
                                 val savedProfiles = store.saveAllAndGetProfiles(entries)
                                 val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
                                 if (source.startsWith("https://", true)) {
                                     val ids = entries.map { it.second.identity }.toSet()
                                     val editor = subscriptionPrefs.edit()
                                         .putStringSet("profiles_${source.hashCode()}", ids)
+                                         .putString("groups_${source.hashCode()}", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                         .putStringSet("urls", next.toSet())
                                         .putLong("updated_${source.hashCode()}", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
                                     fetched?.uploadBytes?.let { editor.putLong("upload_${source.hashCode()}", it) } ?: editor.remove("upload_${source.hashCode()}")
@@ -1817,12 +1825,15 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 for ((index, sourceUrl) in sources.withIndex()) {
                                     val outcome = runCatching {
                                         val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl)
-                                        val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                        val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                         val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
                                         latestProfiles = store.saveAllAndGetProfiles(entries)
                                         val key = sourceUrl.hashCode()
                                         val editor = subscriptionPrefs.edit()
                                             .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                                                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
                                         fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
                                         fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
@@ -1989,10 +2000,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             Thread({
                                                 val result = runCatching {
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
-                                                    val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                                    val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                         val entries = parsedSubscription.entries
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet())
+                                                         .putString("groups_${url.hashCode()}", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                         .putLong("updated_${url.hashCode()}", fetched.fetchedAtEpochMillis)
                                                     fetched.uploadBytes?.let { editor.putLong("upload_${url.hashCode()}", it) } ?: editor.remove("upload_${url.hashCode()}")
                                                     fetched.downloadBytes?.let { editor.putLong("download_${url.hashCode()}", it) } ?: editor.remove("download_${url.hashCode()}")
