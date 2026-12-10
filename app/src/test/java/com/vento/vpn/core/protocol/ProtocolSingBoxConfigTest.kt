@@ -225,6 +225,28 @@ class ProtocolSingBoxConfigTest {
         assertFalse(endpoint.getBoolean("disable_cookies"))
     }
 
+    @Test fun wireGuardUriParsesRawBase64PrivateKeyAndEndpoint() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { -1 })
+        val publicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val profile = VpnShareLinkParser.parse(
+            "wireguard://$privateKey@wg.example:51820?publickey=$publicKey&address=10.8.0.2/32&allowedips=0.0.0.0/0,::/0&keepalive=25#WG"
+        ) as WireGuardProfile
+        assertEquals(privateKey, profile.privateKey)
+        assertEquals("wg.example", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals("WG", profile.name)
+        assertEquals("25", profile.persistentKeepalive)
+    }
+
+    @Test fun amneziaBase64ConfigUriImportsFullWgQuickProfile() {
+        val encoded = Base64.getEncoder().withoutPadding().encodeToString(wireGuardConfig.toByteArray(Charsets.UTF_8))
+        val profile = VpnShareLinkParser.parse("awg://$encoded#AWG-Panel") as WireGuardProfile
+        assertEquals("AWG-Panel", profile.name)
+        assertEquals("2001:db8::1", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals(25, profile.persistentKeepalive?.toInt())
+    }
+
     @Test fun wireGuardSubscriptionImportAcceptsWgQuickConfig() {
         val parsed = VpnSubscriptionParser.parseDetailed(wireGuardConfig)
         assertEquals(1, parsed.entries.size)
