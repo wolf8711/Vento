@@ -21,7 +21,7 @@ internal object VlessConnectivityCheck {
     private const val TARGET_HOST = "www.cloudflare.com"
     private const val TARGET_PORT = 443
     private const val TARGET_PATH = "/cdn-cgi/trace"
-    private const val TIMEOUT_MS = 5_000
+    private const val TIMEOUT_MS = 3_000
 
     data class Result(
         val dnsPassed: Boolean,
@@ -47,7 +47,7 @@ internal object VlessConnectivityCheck {
         }
     } catch (_: Exception) { false }
 
-    private fun awaitProxyReady(timeoutMs: Long = 8_000): Boolean {
+    private fun awaitProxyReady(timeoutMs: Long = 3_500): Boolean {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         while (System.nanoTime() < deadline) {
             if (isProxyReady()) return true
