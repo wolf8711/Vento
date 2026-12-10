@@ -100,7 +100,9 @@ object ProtocolSingBoxConfig {
             .put("public_key", p.peerPublicKey)
             .put("allowed_ips", JSONArray(p.allowedIps))
         p.presharedKey?.let { peer.put("pre_shared_key", it) }
-        p.persistentKeepalive?.let { peer.put("persistent_keepalive_interval", it) }
+        p.persistentKeepalive?.let { value ->
+            peer.put("persistent_keepalive_interval", value.toIntOrNull() ?: value)
+        }
         val endpoint = JSONObject()
             .put("type", "wireguard").put("tag", "proxy")
             .put("system", false).put("mtu", p.mtu ?: 1408)
@@ -110,6 +112,16 @@ object ProtocolSingBoxConfig {
             // never through the tunnel that is waiting for this peer to connect.
             .put("domain_resolver", "bootstrap-dns")
             .put("peers", JSONArray().put(peer))
+        p.amneziaOptions.forEach { (key, value) ->
+            val jsonValue: Any = when (key) {
+                "jc", "jmin", "jmax", "s1", "s2", "s3", "s4" ->
+                    value.toIntOrNull() ?: error("Некорректный AmneziaWG параметр $key")
+                "h1", "h2", "h3", "h4" -> value.toLongOrNull()?.let { it } ?: value
+                "random_trailers", "disable_cookies" -> value.equals("true", true) || value == "1"
+                else -> value
+            }
+            endpoint.put(key, jsonValue)
+        }
         val dnsServers = JSONArray().put(
             JSONObject().put("type", "local").put("tag", "bootstrap-dns")
         )
