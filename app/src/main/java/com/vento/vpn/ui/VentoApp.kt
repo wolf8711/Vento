@@ -32,6 +32,7 @@ import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AutoConnectCoordinator
+import com.vento.vpn.platform.AutoConnectMode
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PING("Пинг"),
@@ -53,6 +54,7 @@ fun VentoApp() {
         )
     }
     var autoConnectPending by remember { mutableStateOf(false) }
+    var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
     var autoConnectRunning by remember { mutableStateOf(false) }
     var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
@@ -81,12 +83,13 @@ fun VentoApp() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    val launchAutoCoordinator = {
+    val launchAutoCoordinator: (AutoConnectMode) -> Unit = { mode ->
         autoConnectRunning = true
         vpnState = VentoVpnService.STATUS_CONNECTING
         vpnMessage = "Auto: подготовка кандидатов…"
         autoConnectCancel = AutoConnectCoordinator.start(
             context,
+            mode = mode,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
@@ -108,7 +111,7 @@ fun VentoApp() {
     ) { result ->
         if (autoConnectPending) {
             autoConnectPending = false
-            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator()
+            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode)
             else {
                 autoConnectRunning = false
                 vpnState = VentoVpnService.STATUS_FAILED
@@ -133,7 +136,8 @@ fun VentoApp() {
         } else permissionLauncher.launch(permission)
     }
 
-    val beginAutoConnection = {
+    val beginAutoConnection: (AutoConnectMode) -> Unit = { mode ->
+        pendingAutoMode = mode
         autoConnectPending = true
         autoConnectRunning = true
         val permission = VpnService.prepare(context)
@@ -146,7 +150,7 @@ fun VentoApp() {
         if (autoConnectRunning) {
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-        } else beginAutoConnection()
+        } else beginAutoConnection(mode)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
