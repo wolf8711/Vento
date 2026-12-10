@@ -341,10 +341,10 @@ class AutoConnectCoordinator private constructor(
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_TCP_SCAN = 50
         private const val MAX_FAST_CANDIDATES = 3
-        private const val MAX_FASTEST_CANDIDATES = 12
-        private const val MAX_SPEED_COMPARISONS = 3
+        private const val MAX_FASTEST_CANDIDATES = 6
+        private const val MAX_SPEED_COMPARISONS = 6
         private const val FAST_CONNECT_TIMEOUT_MS = 45_000L
-        private const val FULL_CONNECT_TIMEOUT_MS = 45_000L
+        private const val FULL_CONNECT_TIMEOUT_MS = 30_000L
         private const val MAX_HTTPS_CANDIDATES = 3
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 5_000L
