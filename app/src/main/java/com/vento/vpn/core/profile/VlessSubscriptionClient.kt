@@ -15,6 +15,13 @@ data class SubscriptionFetchResult(
     val webPageUrl: String?,
     val renewUrl: String?,
     val updateIntervalHours: Long?,
+    val subExpireEnabled: Boolean? = null,
+    val subExpireButtonLink: String? = null,
+    val subInfoText: String? = null,
+    val subInfoColor: String? = null,
+    val subInfoButtonText: String? = null,
+    val subInfoButtonLink: String? = null,
+    val deviceLimitMessage: String? = null,
     val fetchedAtEpochMillis: Long = System.currentTimeMillis()
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
@@ -44,8 +51,8 @@ class VlessSubscriptionClient {
                     require(current.protocol.equals("https", true)) { "Небезопасная HTTP-переадресация запрещена" }
                 } else {
                     if (code !in 200..299) error("Сервер подписки ответил HTTP $code")
-                    val info = parseUserInfo(connection.getHeaderField("subscription-userinfo")
-                        ?: connection.getHeaderField("Subscription-Userinfo"))
+                    val headerUserInfo = connection.getHeaderField("subscription-userinfo")
+                        ?: connection.getHeaderField("Subscription-Userinfo")
                     val bytes = connection.inputStream.use { input ->
                         val output = java.io.ByteArrayOutputStream()
                         val buffer = ByteArray(8192)
@@ -59,23 +66,30 @@ class VlessSubscriptionClient {
                         }
                         output.toByteArray()
                     }
+                    val payload = String(bytes, Charsets.UTF_8)
+                    val metadata = extractPayloadMetadata(payload)
+                    val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
                     return SubscriptionFetchResult(
-                        payload = String(bytes, Charsets.UTF_8),
+                        payload = payload,
                         uploadBytes = info["upload"],
                         downloadBytes = info["download"],
                         totalBytes = info["total"],
                         expiresAtEpochSeconds = info["expire"],
                         title = firstHeader(connection, "profile-title", "subscription-name", "x-subscription-name")
-                            ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).first,
+                            ?.let(::cleanMetadataValue) ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"],
                         description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description")
-                            ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).second,
-                        supportUrl = safeWebUrl(firstHeader(connection, "support-url")),
-                        webPageUrl = safeWebUrl(firstHeader(connection, "profile-web-page-url", "web-page-url")),
-                        renewUrl = safeWebUrl(firstHeader(connection, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")),
-                        updateIntervalHours = parseUpdateInterval(
-                            firstHeader(connection, "profile-update-interval", "x-profile-update-interval")
-                                ?: extractPayloadUpdateInterval(String(bytes, Charsets.UTF_8))
-                        )
+                            ?.let(::cleanMetadataValue) ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
+                        supportUrl = safeWebUrl(firstHeader(connection, "support-url") ?: metadata["support-url"]),
+                        webPageUrl = safeWebUrl(firstHeader(connection, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
+                        renewUrl = safeWebUrl(firstHeader(connection, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url") ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
+                        updateIntervalHours = parseUpdateInterval(firstHeader(connection, "profile-update-interval", "x-profile-update-interval") ?: metadata["profile-update-interval"]),
+                        subExpireEnabled = parseEnabled(firstHeader(connection, "sub-expire") ?: metadata["sub-expire"]),
+                        subExpireButtonLink = safeWebUrl(firstHeader(connection, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
+                        subInfoText = firstHeader(connection, "sub-info-text") ?: metadata["sub-info-text"],
+                        subInfoColor = (firstHeader(connection, "sub-info-color") ?: metadata["sub-info-color"])?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
+                        subInfoButtonText = (firstHeader(connection, "sub-info-button-text") ?: metadata["sub-info-button-text"])?.take(25),
+                        subInfoButtonLink = safeWebUrl(firstHeader(connection, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
+                        deviceLimitMessage = firstHeader(connection, "device-limit-message", "device-limit", "hwid-message") ?: metadata["device-limit-message"] ?: metadata["device-limit"]
                     )
                 }
             } finally { connection.disconnect() }
@@ -104,56 +118,48 @@ class VlessSubscriptionClient {
         return value.takeIf { it.length <= 160 && it.none(Char::isISOControl) }
     }
 
-    private fun extractPayloadMetadata(payload: String): Pair<String?, String?> {
+    /** Reads provider metadata comments from the first ten lines, before the server list. */
+    private fun extractPayloadMetadata(payload: String): Map<String, String> {
         val candidates = ArrayList<String>()
         candidates += payload
-        if (payload.length <= 2 * 1024 * 1024) {
-            val compact = payload.trim()
-            if (compact.isNotEmpty() && compact.length % 4 == 0) {
-                runCatching {
-                    candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8)
-                }
-            }
+        val compact = payload.trim()
+        if (compact.isNotEmpty() && compact.length <= 2 * 1024 * 1024 && compact.length % 4 == 0) {
+            runCatching { candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8) }
         }
-        var title: String? = null
-        var description: String? = null
-        val titleKeys = setOf("profile-title", "profile-name", "subscription-name", "name", "title", "remarks")
-        val descriptionKeys = setOf("profile-description", "subscription-description", "description", "announce", "announcement")
+        val allowed = setOf(
+            "profile-title", "profile-name", "subscription-name", "announce",
+            "profile-description", "subscription-description", "support-url",
+            "profile-web-page-url", "subscription-userinfo", "profile-update-interval",
+            "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
+            "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
+            "device-limit", "device-limit-message"
+        )
+        val result = linkedMapOf<String, String>()
         for (candidate in candidates) {
-            for (line in candidate.lineSequence().take(200)) {
+            for (line in candidate.lineSequence().take(10)) {
                 val trimmed = line.trim().removePrefix("\\uFEFF")
                 val comment = trimmed.removePrefix("#").removePrefix(";").removePrefix("//").trim()
                 val separator = comment.indexOfAny(charArrayOf('=', ':'))
                 if (separator <= 0) continue
                 val key = comment.substring(0, separator).trim().lowercase()
-                val value = cleanMetadataValue(comment.substring(separator + 1)) ?: continue
-                if (title == null && key in titleKeys) title = value
-                if (description == null && key in descriptionKeys) description = value
+                if (key !in allowed || key in result) continue
+                val rawValue = comment.substring(separator + 1).trim()
+                val value = if (key.endsWith("-url")) {
+                    rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+                } else cleanMetadataValue(rawValue)
+                if (value != null) result[key] = value
             }
         }
-        return title to description
+        return result
     }
 
-    private fun extractPayloadUpdateInterval(payload: String): String? {
-        val candidates = ArrayList<String>()
-        candidates += payload
-        val compact = payload.trim()
-        if (compact.isNotEmpty() && compact.length <= 2 * 1024 * 1024 && compact.length % 4 == 0) {
-            runCatching {
-                candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8)
-            }
-        }
-        for (candidate in candidates) {
-            for (line in candidate.lineSequence().take(200)) {
-                val value = line.trim().removePrefix("#").removePrefix(";").trim()
-                val separator = value.indexOfAny(charArrayOf('=', ':'))
-                if (separator <= 0) continue
-                val key = value.substring(0, separator).trim().lowercase()
-                if (key == "profile-update-interval") return value.substring(separator + 1).trim()
-            }
-        }
-        return null
+    private fun parseEnabled(raw: String?): Boolean? = when (raw?.trim()?.lowercase()) {
+        "1", "true", "yes", "on" -> true
+        "0", "false", "no", "off" -> false
+        else -> null
     }
+
+    private fun extractPayloadUpdateInterval(payload: String): String? = extractPayloadMetadata(payload)["profile-update-interval"]
 
     private fun safeWebUrl(raw: String?): String? =
         raw?.trim()?.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
