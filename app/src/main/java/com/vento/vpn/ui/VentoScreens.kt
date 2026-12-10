@@ -775,7 +775,13 @@ fun HomeDashboard(
                     onClick = {
                         val openUrl = expandedHomeSubscription
                         val allowed = if (openUrl != null) {
-                            subscriptionPrefs.getStringSet("profiles_${openUrl.hashCode()}", emptySet()).orEmpty()
+                            val key = openUrl.hashCode()
+                            val selectedTag = homeSubscriptionGroupSelection[openUrl]
+                            val selectedBalancer = SingBoxConfigImporter.decodeGroups(
+                                subscriptionPrefs.getString("groups_$key", null)
+                            ).firstOrNull { it.tag == selectedTag }
+                            selectedBalancer?.memberTags?.toSet()
+                                ?: subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
                         } else emptySet()
                         onAutoConnect(AutoConnectMode.FAST, allowed)
                     },
@@ -864,9 +870,13 @@ fun HomeDashboard(
                                 profile.protocol.contains(query, ignoreCase = true)
                         }
                     }
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, selectedGroup) {
-                        if (selectedGroup == null) filteredSourceProfiles
-                        else filteredSourceProfiles.filter { it.identity in selectedGroup.memberTags }
+                    val groupedProfileIds = remember(subscriptionGroups) {
+                        subscriptionGroups.flatMap { it.memberTags }.toSet()
+                    }
+                    // Balancer members are rendered inside their own expandable profile card;
+                    // the flat server list below contains only independent subscription nodes.
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds) {
+                        filteredSourceProfiles.filterNot { it.identity in groupedProfileIds }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1169,29 +1179,70 @@ fun HomeDashboard(
                                         }
                                     }
                                     if (subscriptionGroups.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            (listOf("Все серверы" to null) + subscriptionGroups.map { it.name to it.tag }).forEach { (label, tag) ->
-                                                val activeGroup = selectedGroupTag == tag
-                                                Surface(
-                                                    modifier = Modifier.clickable {
-                                                        homeSubscriptionGroupSelection = homeSubscriptionGroupSelection + (url to tag)
-                                                    },
-                                                    shape = RoundedCornerShape(18.dp),
-                                                    color = if (activeGroup) Accent.copy(alpha = 0.20f) else Color(0xFF202D43),
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            subscriptionGroups.forEach { group ->
+                                                val groupExpanded = selectedGroupTag == group.tag
+                                                val members = filteredSourceProfiles.filter { it.identity in group.memberTags }
+                                                Card(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF111E32)),
                                                     border = androidx.compose.foundation.BorderStroke(
-                                                        1.dp, if (activeGroup) Accent else Color(0xFF35445B)
+                                                        1.dp, if (groupExpanded) Accent.copy(alpha = 0.75f) else Color(0xFF2A3953)
                                                     )
                                                 ) {
-                                                    Text(
-                                                        label,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                        color = if (activeGroup) Accent else Color.White,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        maxLines = 1
-                                                    )
+                                                    Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth().clickable {
+                                                                homeSubscriptionGroupSelection = homeSubscriptionGroupSelection +
+                                                                    (url to if (groupExpanded) null else group.tag)
+                                                            },
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Icon(Icons.Default.AutoAwesome, null, tint = Accent, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(8.dp))
+                                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                                Text(group.name, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                                                Text("${members.size} серверов · ${group.type.substringAfter(':')}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                            }
+                                                            Text(if (groupExpanded) "Свернуть" else "Показать", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                                            Icon(if (groupExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Accent)
+                                                        }
+                                                        if (groupExpanded) {
+                                                            HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
+                                                            members.forEach { member ->
+                                                                val activeMember = member.identity == selectedKey
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth().clickable {
+                                                                        pingStatus = "Переключаю выбранный сервер…"
+                                                                        Thread({
+                                                                            val saved = runCatching { store.select(member) }
+                                                                            Handler(Looper.getMainLooper()).post {
+                                                                                saved.onSuccess {
+                                                                                    selectedKey = member.identity
+                                                                                    pingStatus = "Выбран сервер: ${member.name}"
+                                                                                    onSelectServer(member)
+                                                                                }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
+                                                                            }
+                                                                        }, "Vento-home-balancer-select").start()
+                                                                    }.padding(vertical = 6.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically
+                                                                ) {
+                                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                                        Text(member.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Normal)
+                                                                        Text("${member.server}:${member.port} · ${member.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                                    }
+                                                                    val memberPing = pingResults[member.identity]
+                                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                                        if (member.identity in pingActiveIdentities) HomePingLiveBars()
+                                                                        else Text("●", color = pingIndicatorColor(memberPing), style = MaterialTheme.typography.labelSmall)
+                                                                        Text(if (member.identity in pingActiveIdentities) "Проверка…" else pingDisplayLabel(memberPing), color = if (member.identity in pingActiveIdentities) Accent else if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
+                                                                    }
+                                                                    if (activeMember) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
