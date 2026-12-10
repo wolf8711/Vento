@@ -21,7 +21,7 @@ internal object VlessConnectivityCheck {
     private const val TARGET_HOST = "www.cloudflare.com"
     private const val TARGET_PORT = 443
     private const val TARGET_PATH = "/cdn-cgi/trace"
-    private const val TIMEOUT_MS = 3_000
+    private const val TIMEOUT_MS = 5_000
 
     data class Result(
         val dnsPassed: Boolean,
