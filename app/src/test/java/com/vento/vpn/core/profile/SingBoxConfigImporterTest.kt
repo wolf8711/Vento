@@ -97,7 +97,7 @@ class SingBoxConfigImporterTest {
               {"type":"field","domain":["domain:youtube.com","regexp:(^|\\\\.)example\\\\.com$"],"balancerTag":"bal","ruleTag":"youtube"},
               {"type":"field","protocol":["bittorrent"],"outboundTag":"direct"},
               {"type":"field","domain":["domain:ads.example"],"outboundTag":"block"},
-              {"type":"field","ip":["45.9.40.43","geoip:ru"],"outboundTag":"direct"}
+              {"type":"field","domain":["geosite:category-ru"],"ip":["45.9.40.43","geoip:ru"],"outboundTag":"direct"}
             ]}
         }"""
         val parsed = VpnSubscriptionParser.parseDetailed(json)
@@ -112,6 +112,9 @@ class SingBoxConfigImporterTest {
         assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
         assertEquals("reject", rules.getJSONObject(2).getString("action"))
         assertEquals("45.9.40.43/32", rules.getJSONObject(3).getJSONArray("ip_cidr").getString(0))
+        assertEquals("xray-geosite-category-ru", rules.getJSONObject(3).getJSONArray("rule_set").getString(0))
+        assertEquals("xray-geoip-ru", rules.getJSONObject(3).getJSONArray("rule_set").getString(1))
+        assertEquals(2, policy.getJSONArray("route_rule_sets").length())
         assertTrue(parsed.runtimePolicy!!.contains("route_rules"))
     }
 
