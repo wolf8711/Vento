@@ -104,10 +104,37 @@ object VlessSingBoxConfig {
         putBoolean("no_grpc_header", "no_grpc_header", "noGRPCHeader")
         putBoolean("no_sse_header", "no_sse_header", "noSSEHeader")
 
-        // Xray's xmux is a nested object. Pass it only when the bundled
-        // sing-box-lx transport schema can consume it as an object.
-        value("xmux")?.let { xmux ->
-            if (xmux is JSONObject) transport.put("xmux", xmux)
+        // Xray subscription JSON uses camelCase XMUX keys, while the
+        // bundled sing-box-lx core accepts only its snake_case option names.
+        // Never forward the raw object: one unknown key rejects the whole
+        // outbound during config decoding.
+        (value("xmux") as? JSONObject)?.let { source ->
+            val xmux = JSONObject()
+            val rangeFields = listOf(
+                "max_concurrency" to arrayOf("max_concurrency", "maxConcurrency"),
+                "max_connections" to arrayOf("max_connections", "maxConnections"),
+                "c_max_reuse_times" to arrayOf("c_max_reuse_times", "cMaxReuseTimes"),
+                "h_max_request_times" to arrayOf("h_max_request_times", "hMaxRequestTimes"),
+                "h_max_reusable_secs" to arrayOf("h_max_reusable_secs", "hMaxReusableSecs")
+            )
+            for ((target, aliases) in rangeFields) {
+                val item = source.opt(aliases.firstOrNull { source.has(it) } ?: continue)
+                when (item) {
+                    is String -> if (item.isNotBlank()) xmux.put(target, item)
+                    is Number -> xmux.put(target, "${item.toLong()}-${item.toLong()}")
+                    is JSONArray -> xmux.put(target, item)
+                    is JSONObject -> xmux.put(target, item)
+                }
+            }
+            val keepAlive = source.opt("h_keep_alive_period")
+                ?: source.opt("hKeepAlivePeriod")
+            if (keepAlive is Number) xmux.put("h_keep_alive_period", keepAlive)
+            // The core forbids setting both limits. Keep Xray's explicit
+            // max_concurrency when both aliases are present.
+            if (xmux.has("max_concurrency") && xmux.has("max_connections")) {
+                xmux.remove("max_connections")
+            }
+            if (xmux.length() > 0) transport.put("xmux", xmux)
         }
     }
 
