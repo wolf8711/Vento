@@ -1296,7 +1296,9 @@ fun HomeDashboard(
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             subscriptionGroups.forEach { group ->
                                                 val groupExpanded = selectedGroupTag == group.tag
-                                                val members = filteredSourceProfiles.filter { it.identity in group.memberTags }
+                                                val members = remember(filteredSourceProfiles, group.memberTags) {
+                                                    filteredSourceProfiles.filter { it.identity in group.memberTags }
+                                                }
                                                 Card(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     shape = RoundedCornerShape(12.dp),
@@ -2399,7 +2401,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     HorizontalDivider(color = Color(0xFF30415D))
                                     linkedGroups.forEach { group ->
                                         val groupExpanded = expandedGroupTag == group.tag
-                                        val members = linkedProfiles.filter { it.identity in group.memberTags }
+                                        val members = remember(linkedProfiles, group.memberTags) {
+                                            linkedProfiles.filter { it.identity in group.memberTags }
+                                        }
                                         Card(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(12.dp),
@@ -2466,6 +2470,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             items(standaloneLinkedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
+                                                val transport = remember(profile) { profile.transportLabel() }
+                                                val details = remember(profile) { profile.serverDetails() }
                                             val ping = pingResults[profile.identity]
                                             Card(
                                                 onClick = {
@@ -2487,8 +2493,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                 Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                         Text(profile.name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                                                        Text("${profile.server}:${profile.port} · ${profile.protocol} · ${profile.transportLabel()}", color = Muted, style = MaterialTheme.typography.labelSmall)
-                                                        Text(profile.serverDetails(), color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                                        Text("${profile.server}:${profile.port} · ${profile.protocol} · $transport", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                        Text(details, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
                                                     }
                                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                         Icon(if (selectedKey == profile.identity) Icons.Default.CheckCircle else Icons.Default.Dns, null, tint = if (selectedKey == profile.identity) Color(0xFF62E0CF) else Accent)
