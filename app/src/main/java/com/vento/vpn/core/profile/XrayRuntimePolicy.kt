@@ -102,7 +102,7 @@ object XrayRuntimePolicy {
             for (j in 0 until ips.length()) {
                 val value = ips.optString(j).trim()
                 if (value.startsWith("geoip:")) skipped += "routing.geoip"
-                else if (value.contains('/') || value.matches(Regex("""\\d{1,3}(\\.\\d{1,3}){3}"""))) {
+                else if (value.contains('/') || value.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
                     cidrs.put(if (value.contains('/')) value else "$value/32")
                 } else if (value.isNotBlank()) skipped += "routing.ip"
             }
