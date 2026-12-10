@@ -43,7 +43,7 @@ object ClashYamlImporter {
             }
             val server = p.str("server")
             val port = p.value("port")?.toString()?.toIntOrNull()
-            if (server.isBlank() || port !in 1..65535) { skipped += type; return@forEachIndexed }
+            if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; return@forEachIndexed }
             val tag = unique(name, used)
             val out = JSONObject().put("type", normalized).put("tag", tag).put("server", server).put("server_port", port)
             when (normalized) {
