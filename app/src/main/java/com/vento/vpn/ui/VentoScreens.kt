@@ -332,6 +332,8 @@ fun HomeDashboard(
     var addActionsExpanded by remember { mutableStateOf(false) }
     var showSubscriptionLinkDialog by remember { mutableStateOf(false) }
     var subscriptionLinkInput by remember { mutableStateOf("") }
+    var subscriptionImportLoading by remember { mutableStateOf(false) }
+    var subscriptionImportMessage by remember { mutableStateOf<String?>(null) }
     val homeClipboard = LocalClipboardManager.current
     val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
     var subscriptionUrls by remember {
@@ -646,8 +648,12 @@ fun HomeDashboard(
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true,
                                     label = { Text("Ссылка подписки") },
-                                    placeholder = { Text("https://...") }
+                                    placeholder = { Text("https://...") },
+                                    isError = subscriptionImportMessage != null
                                 )
+                                subscriptionImportMessage?.let { error ->
+                                    Text(error, color = Color(0xFFFF9A9A), fontSize = 12.sp)
+                                }
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -664,15 +670,63 @@ fun HomeDashboard(
                                     }
                                     Button(
                                         onClick = {
-                                            val url = subscriptionLinkInput.trim()
-                                            if (url.isNotBlank()) {
-                                                showSubscriptionLinkDialog = false
-                                                onOpenProfiles("subscription|$url")
+                                            val source = subscriptionLinkInput.trim()
+                                            if (source.isNotBlank() && !subscriptionImportLoading) {
+                                                subscriptionImportLoading = true
+                                                subscriptionImportMessage = "Загружаю подписку…"
+                                                Thread({
+                                                    val result = runCatching {
+                                                        require(source.startsWith("https://", true)) { "Укажите HTTPS-ссылку подписки" }
+                                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(source)
+                                                        val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                                        require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
+                                                        val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                                        val nextSubscriptions = (subscriptionUrls + source).distinct().sorted()
+                                                        val key = source.hashCode()
+                                                        val editor = subscriptionPrefs.edit()
+                                                            .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                                            .putStringSet("urls", nextSubscriptions.toSet())
+                                                            .putLong("updated_$key", fetched.fetchedAtEpochMillis)
+                                                        fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
+                                                        fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
+                                                        fetched.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
+                                                        fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
+                                                        fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
+                                                        fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
+                                                        fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                        editor.putBoolean("auto_refresh_$key", true)
+                                                        val providerInterval = fetched.updateIntervalHours
+                                                        if (providerInterval != null) {
+                                                            editor.putLong("provider_interval_hours_$key", providerInterval)
+                                                            if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", providerInterval)
+                                                        } else if (!subscriptionPrefs.contains("interval_hours_$key")) {
+                                                            editor.putLong("interval_hours_$key", 6L)
+                                                        }
+                                                        check(editor.commit()) { "Не удалось сохранить подписку" }
+                                                        com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched.updateIntervalHours)
+                                                        Triple(nextSubscriptions, savedProfiles, store.selected()?.identity)
+                                                    }
+                                                    Handler(Looper.getMainLooper()).post {
+                                                        subscriptionImportLoading = false
+                                                        result.onSuccess { imported ->
+                                                            subscriptionUrls = imported.first
+                                                            profiles = imported.second
+                                                            selectedKey = imported.third
+                                                            expandedHomeSubscription = source
+                                                            subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
+                                                            subscriptionLinkInput = ""
+                                                            subscriptionImportMessage = null
+                                                            showSubscriptionLinkDialog = false
+                                                        }.onFailure { error ->
+                                                            subscriptionImportMessage = error.message ?: "Не удалось добавить подписку"
+                                                        }
+                                                    }
+                                                }, "Vento-home-subscription-import").start()
                                             }
                                         },
-                                        enabled = subscriptionLinkInput.isNotBlank(),
+                                        enabled = subscriptionLinkInput.isNotBlank() && !subscriptionImportLoading,
                                         modifier = Modifier.weight(1f)
-                                    ) { Text("Далее") }
+                                    ) { Text(if (subscriptionImportLoading) "Загрузка…" else "Добавить") }
                                 }
                             }
                         }
