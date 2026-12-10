@@ -138,4 +138,59 @@ class SingBoxConfigImporterTest {
         assertTrue(result.entries.isEmpty())
         assertEquals(listOf("ssh"), result.skippedTypes)
     }
+    @Test fun importsMihomoYamlNodesAndProxyGroups() {
+        val yaml = """
+            mixed-port: 7890
+            proxies:
+              - name: "Reality WS"
+                type: vless
+                server: reality.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                flow: xtls-rprx-vision
+                tls: true
+                servername: front.example
+                client-fingerprint: chrome
+                reality-opts:
+                  public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                  short-id: 1234
+                network: ws
+                ws-opts:
+                  path: /api/connect
+                  headers:
+                    Host: cdn.example
+              - name: "SS node"
+                type: ss
+                server: ss.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret
+            proxy-groups:
+              - name: "AUTO"
+                type: url-test
+                proxies:
+                  - "Reality WS"
+                  - "SS node"
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(yaml)
+        assertEquals(2, parsed.entries.size)
+        val vless = parsed.entries.single { it.second is VlessVpnProfile }.first
+        assertTrue(vless.contains("security=reality"))
+        assertTrue(vless.contains("pbk="))
+        assertTrue(vless.contains("sid=1234"))
+        assertTrue(vless.contains("path=%2Fapi%2Fconnect"))
+        assertTrue(vless.contains("host=cdn.example"))
+        assertEquals(1, parsed.groups.size)
+        assertEquals("AUTO", parsed.groups.single().name)
+        assertEquals("urltest", parsed.groups.single().type)
+        assertEquals(2, parsed.groups.single().memberTags.size)
+    }
+
+    @Test fun malformedMihomoYamlFailsWithImportError() {
+        val error = runCatching {
+            VpnSubscriptionParser.parseEntries("proxies:\\n  - [broken")
+        }.exceptionOrNull()
+        assertTrue(error is VpnShareLinkParseException)
+    }
+
 }
