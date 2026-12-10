@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1347,6 +1348,24 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
     var addMenuExpanded by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+    val importScope = rememberCoroutineScope()
+    val fileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            importScope.launch {
+                val content = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(4 * 1024 * 1024) }
+                    }.getOrNull()
+                }
+                if (!content.isNullOrBlank()) {
+                    input = content
+                    message = "Файл загружен. Нажмите «Импортировать», чтобы добавить профили."
+                } else {
+                    Toast.makeText(context, "Не удалось прочитать файл или он пуст", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     LaunchedEffect(initialAction, profilesLoaded) {
         // JSON export needs the complete profile snapshot; don't race the IO load.
         if (initialAction == "export" && !profilesLoaded) return@LaunchedEffect
@@ -1358,6 +1377,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             "manual" -> input = ""
             "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
             "qr" -> launchVentoQrScan(context) { input = it }
+            "file" -> fileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
             "export" -> {
                 runCatching {
                     val outbounds = JSONArray()
