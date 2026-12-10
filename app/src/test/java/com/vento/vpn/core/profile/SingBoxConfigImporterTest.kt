@@ -64,6 +64,22 @@ class SingBoxConfigImporterTest {
         assertFalse(result.entries.any { it.second.server == "direct" || it.second.server == "block" })
     }
 
+    @Test fun subscriptionParserKeepsXrayBalancerProfileNameAndMembers() {
+        val json = """{
+          "remarks":"⚡ Авто",
+          "outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"a.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example"}}},
+            {"protocol":"vless","tag":"proxy-2","settings":{"vnext":[{"address":"b.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"b.example"}}},
+            {"protocol":"freedom","tag":"direct"}
+          ],
+          "routing":{"balancers":[{"tag":"bal","selector":["proxy"],"strategy":{"type":"leastPing"}}]}
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(json)
+        assertEquals(2, parsed.entries.size)
+        assertEquals("⚡ Авто", parsed.groups.single().name)
+        assertEquals(2, parsed.groups.single().memberTags.size)
+    }
+
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
         val result = SingBoxConfigImporter.parse(
             """{"outbounds":[{"type":"ssh","tag":"not-supported","server":"x.example","server_port":22}]}"""
