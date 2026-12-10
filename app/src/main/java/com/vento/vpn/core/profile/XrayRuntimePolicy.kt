@@ -34,8 +34,8 @@ object XrayRuntimePolicy {
             val tag = "xray-dns-$i"
             servers.put(JSONObject().put("type", "udp").put("tag", tag)
                 .put("server", host).put("server_port", port))
-            if (defaultServerTag == null) defaultServerTag = tag
             val domains = (item as? JSONObject)?.optJSONArray("domains") ?: JSONArray()
+            if (domains.length() == 0 && defaultServerTag == null) defaultServerTag = tag
             val domainRule = JSONObject()
             val suffixes = JSONArray()
             val exact = JSONArray()
