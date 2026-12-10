@@ -4,7 +4,8 @@ package com.vento.vpn.core.profile
 object VpnSubscriptionParser {
     data class ParsedSubscription(
         val entries: List<Pair<String, VpnProfile>>,
-        val groups: List<SingBoxConfigImporter.Group>
+        val groups: List<SingBoxConfigImporter.Group>,
+        val runtimePolicy: String? = null
     )
 
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
@@ -16,7 +17,7 @@ object VpnSubscriptionParser {
         // sing-box/Xray exports are JSON documents, not newline-delimited share links.
         if (raw.startsWith("{")) {
             val imported = SingBoxConfigImporter.parse(raw)
-            if (imported.entries.isNotEmpty()) return ParsedSubscription(imported.entries, imported.groups)
+            if (imported.entries.isNotEmpty()) return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В JSON не найдены поддерживаемые outbound-профили"
                 else "Не удалось импортировать outbound-типы: ${imported.skippedTypes.joinToString()}"
