@@ -39,9 +39,10 @@ class AutoConnectCoordinator private constructor(
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
                     val scannedTcpCandidates = refreshTcpShortlist()
-                    val allTcpCandidates = if (mode == AutoConnectMode.FAST) scannedTcpCandidates.take(MAX_FAST_CANDIDATES) else scannedTcpCandidates
+                    val candidateLimit = if (mode == AutoConnectMode.FAST) MAX_FAST_CANDIDATES else MAX_FASTEST_CANDIDATES
+                    val allTcpCandidates = scannedTcpCandidates.take(candidateLimit)
                     if (mode == AutoConnectMode.FAST) log("Быстрый режим: отобрано ${allTcpCandidates.size} TCP-кандидатов из ${scannedTcpCandidates.size}")
-                    log("Свежих TCP-кандидатов для полного теста: ${allTcpCandidates.size}; ограничение по количеству отключено")
+                    log("Короткий список для полного теста: ${allTcpCandidates.size} из ${scannedTcpCandidates.size} TCP-кандидатов; лимит режима=$candidateLimit")
                     if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
                         return@Thread
@@ -51,9 +52,9 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Для скоростного теста отключите активный VPN. Текущее соединение не прерывал.")
                         return@Thread
                     }
-                    // TCP-ping profiles, then benchmark at most the 50 lowest-latency
-                    // candidates through full TUN. Check every candidate in this
-                    // bounded shortlist so the measured-speed winner is meaningful.
+                    // First rank every imported profile with parallel TCP checks. Full TUN is
+                    // exclusive on Android, so only a small best-latency shortlist is
+                    // tested sequentially; FASTEST speed-compares up to three live nodes.
                     val speedBatches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
                     for ((batchIndex, batch) in speedBatches.withIndex()) {
                         if (cancelled.get()) break
@@ -79,7 +80,11 @@ class AutoConnectCoordinator private constructor(
                                 log("Быстрый режим: рабочий сервер найден, перебор остановлен")
                                 break
                             }
-                            log("В этой группе подтверждён HTTPS у ${workingHttps.size} серверов; продолжаю проверку остальных TCP-кандидатов для сравнения скорости")
+                            if (candidates.size >= MAX_SPEED_COMPARISONS || workingHttps.size >= MAX_SPEED_COMPARISONS) {
+                                log("Достаточно рабочих серверов для сравнения скорости (${maxOf(candidates.size, workingHttps.size)}); дальнейшие TUN-проверки остановлены")
+                                break
+                            }
+                            log("Рабочих HTTPS-серверов пока ${workingHttps.size}; проверяю следующую короткую группу")
                         }
                     }
                     candidates = eligibleProfiles()
@@ -287,11 +292,13 @@ class AutoConnectCoordinator private constructor(
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_FAST_CANDIDATES = 6
-        private const val FAST_CONNECT_TIMEOUT_MS = 15_000L
-        private const val FULL_CONNECT_TIMEOUT_MS = 35_000L
+        private const val MAX_FASTEST_CANDIDATES = 12
+        private const val MAX_SPEED_COMPARISONS = 3
+        private const val FAST_CONNECT_TIMEOUT_MS = 8_000L
+        private const val FULL_CONNECT_TIMEOUT_MS = 8_000L
         private const val MAX_HTTPS_CANDIDATES = 3
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
-        private const val STOP_TIMEOUT_MS = 12_000L
+        private const val STOP_TIMEOUT_MS = 5_000L
         private const val POLL_MS = 300L
 
         fun start(
