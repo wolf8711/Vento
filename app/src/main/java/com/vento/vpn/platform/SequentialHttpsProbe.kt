@@ -49,18 +49,18 @@ object SequentialHttpsProbe {
                 require(state() == VentoVpnService.STATUS_DISCONNECTED || state() == VentoVpnService.STATUS_FAILED) {
                     "Сначала отключите действующий VPN; сканирование не прерывает активное соединение"
                 }
-                candidates.forEachIndexed { index, profile ->
-                    if (cancel.get()) return@forEachIndexed
+                for ((index, profile) in candidates.withIndex()) {
+                    if (cancel.get()) break
                     publish("Сервер ${index + 1}/${candidates.size}: ${profile.name} — запуск VPN")
                     store.select(profile)
                     send(VentoVpnService.ACTION_START)
-                    val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), 65_000L)
+                    val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), 35_000L)
                     val checkedAt = System.currentTimeMillis()
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
                         "HTTPS OK · полный TUN подтверждён сервисом"
                     } else {
-                        "HTTPS FAIL · VPN не подключился${if (started == null) " за 65 с" else ""}"
+                        "HTTPS FAIL · VPN не подключился${if (started == null) " за 35 с" else ""}"
                     }
                     pingPrefs.edit()
                         .putString("${profile.identity}:https_result", label)
@@ -96,6 +96,13 @@ object SequentialHttpsProbe {
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
                     }
+                    // Full-route CONNECTED is the acceptance criterion. Do not start
+                    // another profile after finding a working one; the coordinator will
+                    // reconnect only this winner after the temporary tunnel is closed.
+                    if (started == VentoVpnService.STATUS_CONNECTED) {
+                        publish("Найден рабочий сервер ${profile.name}; дальнейший перебор остановлен")
+                        break
+                    }
                 }
             } catch (error: Exception) {
                 publish("Сканирование остановлено: ${error.message ?: error.javaClass.simpleName}")
@@ -111,30 +118,34 @@ object SequentialHttpsProbe {
         return cancel
     }
 
-    /** Downloads a fixed 1 MiB payload through Android's active VPN default route. */
+    /** Downloads up to 1 MiB through the active VPN, with a hard time budget.
+     * Partial transfers are useful too: a slow but working server must not stall Auto
+     * for ~40 seconds or be discarded just because the full payload did not finish.
+     */
     private fun measureDownloadMbps(): Float? {
         val connection = (URL("https://speed.cloudflare.com/__down?bytes=1048576").openConnection() as HttpURLConnection)
         return try {
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 8_000
+            connection.connectTimeout = 4_000
+            connection.readTimeout = 2_500
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept-Encoding", "identity")
             val startedAt = System.nanoTime()
+            val deadline = startedAt + 12_000_000_000L
             val code = connection.responseCode
             if (code !in 200..299) return null
             var total = 0L
             val buffer = ByteArray(16 * 1024)
             connection.inputStream.use { input ->
-                while (total < 1_048_576L) {
+                while (total < 1_048_576L && System.nanoTime() < deadline) {
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 1_048_576L - total).toInt())
                     if (count < 0) break
                     total += count
                 }
             }
             val elapsedSeconds = (System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000_000.0
-            if (total < 256L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
+            if (total < 32L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
         } catch (_: Exception) {
             null
         } finally {

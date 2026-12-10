@@ -3,6 +3,7 @@ package com.vento.vpn.core.protocol
 import com.vento.vpn.core.profile.*
 import com.vento.vpn.core.routing.AppRoutingMode
 import com.vento.vpn.core.routing.AppRoutingSettings
+import com.vento.vpn.core.routing.CidrRouting
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,6 +51,8 @@ object ProtocolSingBoxConfig {
             .put("server", "1.1.1.1").put("server_port", 443).put("path", "/dns-query")
             .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
             .put("detour", "proxy")
+        val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
+        CidrRouting.appendRules(route, appRouting)
         return JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject().put("servers", JSONArray().put(bootstrap).put(remoteDns))
@@ -58,7 +61,7 @@ object ProtocolSingBoxConfig {
                 .put("type", "mixed").put("tag", "vento-self-test")
                 .put("listen", "127.0.0.1").put("listen_port", 20808)))
             .put("outbounds", JSONArray().put(outbound).put(JSONObject().put("type", "direct").put("tag", "direct")))
-            .put("route", JSONObject().put("final", "proxy").put("auto_detect_interface", true))
+            .put("route", route)
             .toString()
     }
 

@@ -34,7 +34,7 @@ import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AutoConnectCoordinator
 
 private enum class VentoTab(val label: String) {
-    HOME("Главная"), SERVERS("Серверы"), PROFILES("Профили"), PING("Пинг"),
+    HOME("Главная"), SERVERS("Серверы"), PING("Пинг"),
     MORE("Ещё"), ROUTING("Маршрут"), DIAGNOSTICS("Диагностика"), UPDATES("Обновление")
 }
 
@@ -42,6 +42,8 @@ private enum class VentoTab(val label: String) {
 fun VentoApp() {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
+    var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
+    var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var vpnState by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -170,8 +172,8 @@ fun VentoApp() {
         DiagnosticsStore(context).add(if (connected) "VPN: запрошена остановка" else "VPN: запрошено подключение")
     }
 
-    BackHandler(enabled = tab != VentoTab.HOME) {
-        tab = VentoTab.HOME
+    BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) {
+        if (showProfilesOverlay) showProfilesOverlay = false else tab = VentoTab.HOME
     }
 
     MaterialTheme(
@@ -197,7 +199,7 @@ fun VentoApp() {
                     onAutoConnect = autoConnectAction,
                     autoConnectRunning = autoConnectRunning,
                     onOpenServers = { tab = VentoTab.SERVERS },
-                    onOpenProfiles = { tab = VentoTab.PROFILES },
+                    onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
                     onOpenPing = { tab = VentoTab.PING },
                     onOpenSettings = { tab = VentoTab.MORE },
                     onSelectServer = {
@@ -216,7 +218,6 @@ fun VentoApp() {
                 VentoTab.SERVERS -> ServersHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding)
                 )
-                VentoTab.PROFILES -> ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
@@ -228,6 +229,7 @@ fun VentoApp() {
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
             }
+            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false }, initialAction = profileImportAction)
         }
     }
 }

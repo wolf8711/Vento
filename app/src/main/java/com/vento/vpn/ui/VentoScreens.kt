@@ -9,6 +9,7 @@ import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.core.routing.AppRoutingSettings
 
 import com.vento.vpn.core.routing.AppRoutingMode
+import com.vento.vpn.core.routing.CidrRouting
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -17,10 +18,12 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 
 import android.content.Context
+import android.content.ContextWrapper
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -82,10 +85,42 @@ import com.vento.vpn.core.profile.TuicProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VlessSubscriptionParser
+import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Panel = Color(0xFF121D31)
 private val Muted = Color(0xFF9EABC2)
 private val Accent = Color(0xFF9A8CFF)
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun launchVentoQrScan(context: Context, onValue: (String) -> Unit) {
+    val activity = context.findActivity()
+    if (activity == null) {
+        Toast.makeText(context, "Не удалось открыть сканер QR", Toast.LENGTH_LONG).show()
+        return
+    }
+    runCatching { GmsBarcodeScanning.getClient(activity).startScan() }
+        .onSuccess { task ->
+            task.addOnSuccessListener { barcode ->
+                val value = barcode.rawValue.orEmpty().trim()
+                if (value.isNotEmpty()) onValue(value)
+                else Toast.makeText(context, "В QR-коде нет текста или ссылки", Toast.LENGTH_LONG).show()
+            }.addOnFailureListener { error ->
+                val details = error.localizedMessage?.takeIf { it.isNotBlank() } ?: "проверьте Google Play Services"
+                Toast.makeText(context, "QR-сканер: $details", Toast.LENGTH_LONG).show()
+            }
+        }
+        .onFailure { error ->
+            Toast.makeText(context, "Не удалось запустить QR-сканер: ${error.localizedMessage ?: "ошибка"}", Toast.LENGTH_LONG).show()
+        }
+}
 
 @Composable
 private fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -250,7 +285,7 @@ fun HomeDashboard(
     onAutoConnect: () -> Unit,
     autoConnectRunning: Boolean,
     onOpenServers: () -> Unit,
-    onOpenProfiles: () -> Unit,
+    onOpenProfiles: (String) -> Unit,
     onOpenPing: () -> Unit,
     onOpenSettings: () -> Unit,
     onSelectServer: (VpnProfile) -> Unit
@@ -260,6 +295,7 @@ fun HomeDashboard(
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var refreshProfilesRequest by remember { mutableStateOf(0) }
+    var addActionsExpanded by remember { mutableStateOf(false) }
     val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
     var subscriptionUrls by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
@@ -488,8 +524,16 @@ fun HomeDashboard(
                 Text("VENTO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
                 Text("Защита соединения", color = Muted, style = MaterialTheme.typography.labelSmall)
             }
-            IconButton(onClick = onOpenProfiles) {
-                Icon(Icons.Default.Add, contentDescription = "Добавить подписку", tint = Color(0xFFE7E4F5), modifier = Modifier.size(30.dp))
+            Box {
+                IconButton(onClick = { addActionsExpanded = true }) { Icon(Icons.Default.Add, contentDescription = "Добавить", tint = Color(0xFFE7E4F5), modifier = Modifier.size(30.dp)) }
+                DropdownMenu(expanded = addActionsExpanded, onDismissRequest = { addActionsExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Добавить подписку") }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("subscription") })
+                    DropdownMenuItem(text = { Text("Вставить из буфера обмена") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("clipboard") })
+                    DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("qr") })
+                    DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("manual") })
+                    DropdownMenuItem(text = { Text("Вставить JSON") }, leadingIcon = { Icon(Icons.Default.DataObject, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("json") })
+                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { addActionsExpanded = false; onOpenProfiles("export") })
+                }
             }
         }
 
@@ -551,7 +595,7 @@ fun HomeDashboard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
-                    TextButton(onClick = onOpenProfiles, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                    TextButton(onClick = { onOpenProfiles("subscription") }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                         Text("Управление")
                     }
                 }
@@ -1148,7 +1192,7 @@ private data class ImportResult(
 )
 
 @Composable
-fun ProfilesHub(modifier: Modifier) {
+fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String) {
     val context = LocalContext.current
     var pendingAlertText by remember { mutableStateOf("") }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1226,9 +1270,110 @@ fun ProfilesHub(modifier: Modifier) {
     var bulkRefreshTotal by remember { mutableStateOf(0) }
     var bulkRefreshSummary by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("Добавьте свою HTTPS-ссылку подписки или отдельную ссылку профиля") }
+    var addMenuExpanded by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    LaunchedEffect(initialAction, profilesLoaded) {
+        // JSON export needs the complete profile snapshot; don't race the IO load.
+        if (initialAction == "export" && !profilesLoaded) return@LaunchedEffect
+        when (initialAction) {
+            "clipboard", "json" -> {
+                input = clipboard.getText()?.text.orEmpty()
+                if (input.isBlank()) Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+            }
+            "manual" -> input = ""
+            "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
+            "qr" -> launchVentoQrScan(context) { input = it }
+            "export" -> {
+                runCatching {
+                    val outbounds = JSONArray()
+                    profiles.forEach { profile ->
+                        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+                        val items = config.optJSONArray("outbounds") ?: JSONArray()
+                        for (index in 0 until items.length()) {
+                            val outbound = items.optJSONObject(index) ?: continue
+                            if (outbound.optString("tag") == "proxy") outbounds.put(outbound)
+                        }
+                    }
+                    require(outbounds.length() > 0) { "Нет профилей для экспорта" }
+                    outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+                    JSONObject().put("outbounds", outbounds).toString(2)
+                }.onSuccess { clipboard.setText(AnnotatedString(it)); Toast.makeText(context, "JSON скопирован", Toast.LENGTH_SHORT).show() }
+                 .onFailure { Toast.makeText(context, it.message ?: "Не удалось сформировать JSON", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
 
-    ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
-        Header("Профили", "Подписки и серверы в одном месте")
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = true)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 430.dp).heightIn(max = 560.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF0D1627),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF344563)),
+            shadowElevation = 18.dp
+        ) {
+    ScreenColumn(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Профили", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Подписки и серверы в одном месте", style = MaterialTheme.typography.bodyMedium, color = Muted)
+            }
+            Box {
+                FilledIconButton(onClick = { addMenuExpanded = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "Добавить")
+                }
+                DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Добавить подписку") }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) }, onClick = {
+                        addMenuExpanded = false
+                        Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("Вставить из буфера обмена") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }, onClick = {
+                        addMenuExpanded = false
+                        input = clipboard.getText()?.text.orEmpty()
+                        if (input.isBlank()) Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = {
+                        addMenuExpanded = false
+                        launchVentoQrScan(context) { input = it }
+                    })
+                    DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = {
+                        addMenuExpanded = false
+                        input = ""
+                        Toast.makeText(context, "Введите ссылку или конфигурацию в поле ниже", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("Вставить JSON") }, leadingIcon = { Icon(Icons.Default.DataObject, null) }, onClick = {
+                        addMenuExpanded = false
+                        input = clipboard.getText()?.text.orEmpty()
+                        if (input.isBlank()) Toast.makeText(context, "В буфере обмена нет JSON", Toast.LENGTH_SHORT).show()
+                    })
+                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = {
+                        addMenuExpanded = false
+                        val exported = runCatching {
+                            val outbounds = JSONArray()
+                            profiles.forEach { profile ->
+                                val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+                                val items = config.optJSONArray("outbounds") ?: JSONArray()
+                                for (index in 0 until items.length()) {
+                                    val outbound = items.optJSONObject(index) ?: continue
+                                    if (outbound.optString("tag") == "proxy") outbounds.put(outbound)
+                                }
+                            }
+                            require(outbounds.length() > 0) { "Нет профилей для экспорта" }
+                            outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+                            JSONObject().put("outbounds", outbounds).toString(2)
+                        }
+                        exported.onSuccess {
+                            clipboard.setText(AnnotatedString(it))
+                            Toast.makeText(context, "JSON скопирован: ${profiles.size} профилей", Toast.LENGTH_LONG).show()
+                        }.onFailure {
+                            Toast.makeText(context, it.message ?: "Не удалось сформировать JSON", Toast.LENGTH_LONG).show()
+                        }
+                    })
+                }
+            }
+        }
         if (subscriptionWarnings.isNotEmpty()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -1843,6 +1988,8 @@ fun ProfilesHub(modifier: Modifier) {
             }
         )
     }
+    }
+    }
 }
 
 @Composable
@@ -1927,6 +2074,8 @@ fun RoutingHub(modifier: Modifier) {
     var settings by remember { mutableStateOf(store.load()) }
     var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
     var appSearch by remember { mutableStateOf("") }
+    var proxyCidrText by remember { mutableStateOf(settings.proxyCidrs.joinToString("\n")) }
+    var directCidrText by remember { mutableStateOf(settings.directCidrs.joinToString("\n")) }
     val filteredApps = remember(apps, appSearch) {
         val query = appSearch.trim()
         if (query.isEmpty()) apps else apps.filter {
@@ -1980,6 +2129,40 @@ fun RoutingHub(modifier: Modifier) {
                 style = MaterialTheme.typography.bodySmall
             )
             Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
+            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        PanelCard {
+            Text("Маршрутизация по IP / CIDR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Укажите подсети через VPN или напрямую. Поддерживаются IPv4 и IPv6, по одной записи на строку.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(
+                value = proxyCidrText,
+                onValueChange = { raw ->
+                    proxyCidrText = raw
+                    runCatching { CidrRouting.parseLines(raw) }.onSuccess {
+                        save(settings.copy(proxyCidrs = it))
+                    }.onFailure { message = it.message ?: "Некорректный CIDR" }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 5,
+                label = { Text("Подсети через VPN") },
+                supportingText = { Text("Например: 10.20.0.0/16 или 2001:db8::/32") }
+            )
+            OutlinedTextField(
+                value = directCidrText,
+                onValueChange = { raw ->
+                    directCidrText = raw
+                    runCatching { CidrRouting.parseLines(raw) }.onSuccess {
+                        save(settings.copy(directCidrs = it))
+                    }.onFailure { message = it.message ?: "Некорректный CIDR" }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 5,
+                label = { Text("Подсети напрямую (в обход VPN)") },
+                supportingText = { Text("Например: 192.168.0.0/16 или fd00::/8") }
+            )
+            Text("При совпадении подсетей приоритет у правила «напрямую». Остальной трафик идёт по основному режиму VPN.", color = Muted, style = MaterialTheme.typography.bodySmall)
             Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         PanelCard {
