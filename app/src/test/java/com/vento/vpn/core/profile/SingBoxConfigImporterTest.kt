@@ -188,7 +188,8 @@ class SingBoxConfigImporterTest {
 
     @Test fun malformedMihomoYamlFailsWithImportError() {
         val error = runCatching {
-            VpnSubscriptionParser.parseEntries("proxies:\\n  - [broken")
+            VpnSubscriptionParser.parseEntries("""proxies:
+  - [broken""")
         }.exceptionOrNull()
         assertTrue(error is VpnShareLinkParseException)
     }
