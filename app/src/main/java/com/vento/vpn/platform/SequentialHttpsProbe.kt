@@ -145,8 +145,8 @@ object SequentialHttpsProbe {
         var code: Int? = null
         var failure: String? = null
         return try {
-            connection.connectTimeout = 4_000
-            connection.readTimeout = 2_500
+            connection.connectTimeout = 2_500
+            connection.readTimeout = 1_800
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
@@ -156,22 +156,22 @@ object SequentialHttpsProbe {
             if (responseCode !in 200..299) {
                 failure = "HTTP $responseCode"
             } else {
-                val deadline = startedAt + 8_000_000_000L
+                val deadline = startedAt + 6_000_000_000L
                 val buffer = ByteArray(16 * 1024)
                 connection.inputStream.use { input ->
-                    while (total < 524_288L && System.nanoTime() < deadline) {
-                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 524_288L - total).toInt())
+                    while (total < 1_048_576L && System.nanoTime() < deadline) {
+                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 1_048_576L - total).toInt())
                         if (count < 0) break
                         total += count
                     }
                 }
             }
             val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
-            val speed = if (code != null && code in 200..299 && total >= 32L * 1024L) {
+            val speed = if (code != null && code in 200..299 && total >= 64L * 1024L) {
                 ((total * 8.0 / (elapsedMs / 1000.0)) / 1_000_000.0).toFloat()
             } else null
             if (speed == null && failure == null) {
-                failure = if (total < 32L * 1024L) "меньше 32 KiB получено" else "скорость не рассчитана"
+                failure = if (total < 64L * 1024L) "меньше 64 KiB получено" else "скорость не рассчитана"
             }
             SpeedMeasurement(speed, code, total, elapsedMs, failure)
         } catch (error: Exception) {
