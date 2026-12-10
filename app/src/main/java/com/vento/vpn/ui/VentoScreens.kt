@@ -876,6 +876,13 @@ fun HomeDashboard(
                         }
                     val displaySubscriptionTitle = subscriptionTitle ?: url.substringAfter("://").substringBefore('/').take(34)
                     val subscriptionDescription = subscriptionPrefs.getString("description_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subscriptionDeviceLimitMessage = subscriptionPrefs.getString("device_limit_message_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subscriptionSubExpireEnabled = subscriptionPrefs.getBoolean("sub_expire_$subscriptionKey", false)
+                    val subscriptionSubExpireLink = subscriptionPrefs.getString("sub_expire_link_$subscriptionKey", null)
+                    val subscriptionSubInfoText = subscriptionPrefs.getString("sub_info_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() && it != "0" }
+                    val subscriptionSubInfoColor = subscriptionPrefs.getString("sub_info_color_$subscriptionKey", "blue")
+                    val subscriptionSubInfoButtonText = subscriptionPrefs.getString("sub_info_button_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subscriptionSubInfoButtonLink = subscriptionPrefs.getString("sub_info_button_link_$subscriptionKey", null)
                     val subscriptionSupportUrl = subscriptionPrefs.getString("support_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) }
                     val subscriptionRenewUrl = subscriptionPrefs.getString("renew_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
                     val subscriptionWebPageUrl = subscriptionPrefs.getString("webpage_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
@@ -1175,6 +1182,47 @@ fun HomeDashboard(
                                     "Окончание: $expiryLabel",
                                     color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1
                                 )
+                                val nowSeconds = System.currentTimeMillis() / 1000L
+                                val secondsToExpire = subscriptionExpiresAt?.minus(nowSeconds)
+                                val expiryNoticeActive = subscriptionSubExpireEnabled && secondsToExpire != null &&
+                                    secondsToExpire <= 3L * 24L * 60L * 60L
+                                if (expiryNoticeActive) {
+                                    val expired = secondsToExpire!! <= 0L
+                                    val days = kotlin.math.ceil(secondsToExpire.coerceAtLeast(0L) / 86400.0).toInt()
+                                    Text(
+                                        if (expired) "Подписка закончилась!" else "Подписка заканчивается через $days дн.",
+                                        color = Color(0xFFFF9A9A),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    val renewLink = subscriptionSubExpireLink ?: subscriptionRenewUrl
+                                    if (renewLink != null) {
+                                        TextButton(onClick = {
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(renewLink))) }
+                                                .onFailure { Toast.makeText(context, "Не удалось открыть страницу продления", Toast.LENGTH_LONG).show() }
+                                        }) { Text("Продлить") }
+                                    }
+                                }
+                                if (!expiryNoticeActive && subscriptionSubInfoText != null) {
+                                    val infoColor = when (subscriptionSubInfoColor) {
+                                        "red" -> Color(0xFFFF8B8B)
+                                        "green" -> Color(0xFF75D9A5)
+                                        else -> Color(0xFF8DBBFF)
+                                    }
+                                    Text(subscriptionSubInfoText, color = infoColor, style = MaterialTheme.typography.bodySmall)
+                                    if (subscriptionSubInfoButtonText != null && subscriptionSubInfoButtonLink != null) {
+                                        TextButton(onClick = {
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(subscriptionSubInfoButtonLink))) }
+                                                .onFailure { Toast.makeText(context, "Не удалось открыть ссылку провайдера", Toast.LENGTH_LONG).show() }
+                                        }) { Text(subscriptionSubInfoButtonText) }
+                                    }
+                                }
+                                subscriptionDeviceLimitMessage?.let {
+                                    Text(it, color = Color(0xFFFF9A9A), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                                if (subscriptionDescription != null) {
+                                    Text(subscriptionDescription, color = Muted, style = MaterialTheme.typography.bodySmall)
+                                }
                                 if (subscriptionExpiresAt != null && subscriptionExpiresAt > 0L && subscriptionExpiresAt * 1000L <= System.currentTimeMillis()) {
                                     val paymentUrl = subscriptionRenewUrl ?: subscriptionWebPageUrl ?: subscriptionSupportUrl
                                     Text("Срок подписки истёк", color = Color(0xFFFF9A9A), style = MaterialTheme.typography.labelSmall)
