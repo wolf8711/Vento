@@ -2124,6 +2124,17 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     val download = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
                     val total = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
                     val expiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
+                    val providerTitle = subscriptionPrefs.getString("title_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val providerDescription = subscriptionPrefs.getString("description_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val deviceLimitMessage = subscriptionPrefs.getString("device_limit_message_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subExpireEnabled = subscriptionPrefs.getBoolean("sub_expire_$subscriptionKey", false)
+                    val subExpireLink = subscriptionPrefs.getString("sub_expire_link_$subscriptionKey", null)
+                    val subInfoText = subscriptionPrefs.getString("sub_info_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() && it != "0" }
+                    val subInfoButtonText = subscriptionPrefs.getString("sub_info_button_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
+                    val subInfoButtonLink = subscriptionPrefs.getString("sub_info_button_link_$subscriptionKey", null)
+                    val renewLink = subExpireLink ?: subscriptionPrefs.getString("renew_$subscriptionKey", null)
+                    val webPageLink = subscriptionPrefs.getString("webpage_$subscriptionKey", null)
+                    val supportLink = subscriptionPrefs.getString("support_$subscriptionKey", null)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -2135,7 +2146,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(7.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(url.substringAfter("://").take(38), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                                    Text(providerTitle ?: url.substringAfter("://").take(38), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                                     Text("${linkedProfiles.size} серверов · HTTPS-подписка", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
                                 IconButton(onClick = { expandedSubscription = if (isExpanded) null else url }) {
@@ -2166,6 +2177,33 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 } else {
                                     Text("Срок действия: провайдер не передал дату окончания", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
+                                val nowSeconds = System.currentTimeMillis() / 1000L
+                                val secondsToExpire = expiresAt?.minus(nowSeconds)
+                                val expiryNoticeActive = subExpireEnabled && secondsToExpire != null && secondsToExpire <= 3L * 86400L
+                                if (expiryNoticeActive) {
+                                    val expired = secondsToExpire!! <= 0L
+                                    val days = kotlin.math.ceil(secondsToExpire!!.coerceAtLeast(0L) / 86400.0).toInt()
+                                    Text(if (expired) "Подписка закончилась!" else "Подписка заканчивается через $days дн.",
+                                        color = Color(0xFFFF9A9A), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                                    val actionUrl = renewLink ?: webPageLink ?: supportLink
+                                    if (actionUrl != null) {
+                                        TextButton(onClick = {
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(actionUrl))) }
+                                                .onFailure { message = "Не удалось открыть ссылку провайдера" }
+                                        }) { Text("Продлить") }
+                                    }
+                                }
+                                if (!expiryNoticeActive && subInfoText != null) {
+                                    Text(subInfoText, color = Color(0xFF8DBBFF), style = MaterialTheme.typography.bodySmall)
+                                    if (subInfoButtonText != null && subInfoButtonLink != null) {
+                                        TextButton(onClick = {
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(subInfoButtonLink))) }
+                                                .onFailure { message = "Не удалось открыть ссылку провайдера" }
+                                        }) { Text(subInfoButtonText) }
+                                    }
+                                }
+                                deviceLimitMessage?.let { Text(it, color = Color(0xFFFF9A9A), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall) }
+                                providerDescription?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
                             }
                             val autoRefreshEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
                             val refreshIntervalHours = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
@@ -2243,6 +2281,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     fetched.supportUrl?.let { editor.putString("support_${url.hashCode()}", it) } ?: editor.remove("support_${url.hashCode()}")
                                                     fetched?.webPageUrl?.let { editor.putString("webpage_${url.hashCode()}", it) } ?: editor.remove("webpage_${url.hashCode()}")
                                                     fetched?.renewUrl?.let { editor.putString("renew_${url.hashCode()}", it) } ?: editor.remove("renew_${url.hashCode()}")
+                                                    fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_${url.hashCode()}", it) } ?: editor.remove("sub_expire_${url.hashCode()}")
+                                                    fetched?.subExpireButtonLink?.let { editor.putString("sub_expire_link_${url.hashCode()}", it) } ?: editor.remove("sub_expire_link_${url.hashCode()}")
+                                                    fetched?.subInfoText?.let { editor.putString("sub_info_text_${url.hashCode()}", it) } ?: editor.remove("sub_info_text_${url.hashCode()}")
+                                                    fetched?.subInfoColor?.let { editor.putString("sub_info_color_${url.hashCode()}", it) } ?: editor.remove("sub_info_color_${url.hashCode()}")
+                                                    fetched?.subInfoButtonText?.let { editor.putString("sub_info_button_text_${url.hashCode()}", it) } ?: editor.remove("sub_info_button_text_${url.hashCode()}")
+                                                    fetched?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_${url.hashCode()}", it) } ?: editor.remove("sub_info_button_link_${url.hashCode()}")
+                                                    fetched?.deviceLimitMessage?.let { editor.putString("device_limit_message_${url.hashCode()}", it) } ?: editor.remove("device_limit_message_${url.hashCode()}")
                                                     val providerInterval = fetched.updateIntervalHours
                                                     if (providerInterval != null) {
                                                         editor.putLong("provider_interval_hours_${url.hashCode()}", providerInterval)
