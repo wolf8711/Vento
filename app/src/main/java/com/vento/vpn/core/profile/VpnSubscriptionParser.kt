@@ -22,6 +22,18 @@ object VpnSubscriptionParser {
             return ParsedSubscription(listOf(raw to profile), emptyList())
         }
 
+        // Clash/Mihomo YAML is parsed separately from sing-box JSON and share-link lists.
+        if (ClashYamlImporter.looksLikeConfig(raw)) {
+            val imported = ClashYamlImporter.parse(raw)
+            if (imported.entries.isNotEmpty()) {
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
+            }
+            throw VpnShareLinkParseException(
+                if (imported.skippedTypes.isEmpty()) "В Clash/Mihomo YAML не найдены поддерживаемые прокси"
+                else "Не удалось импортировать типы Clash/Mihomo: ${imported.skippedTypes.joinToString()}"
+            )
+        }
+
         // sing-box/Xray exports are JSON documents, not newline-delimited share links.
         if (raw.startsWith("{")) {
             val imported = SingBoxConfigImporter.parse(raw)
