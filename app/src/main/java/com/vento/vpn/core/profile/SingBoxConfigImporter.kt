@@ -32,7 +32,9 @@ object SingBoxConfigImporter {
         val outbounds = root.optJSONArray("outbounds")
             ?: throw VpnShareLinkParseException("В sing-box JSON отсутствует массив outbounds")
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
-        val skipped = linkedSetOf<String>()\n        val profileIdentityByTag = LinkedHashMap<String, String>()\n        val groups = mutableListOf<Group>()
+        val skipped = linkedSetOf<String>()
+        val profileIdentityByTag = LinkedHashMap<String, String>()
+        val groups = mutableListOf<Group>()
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val type = outbound.optString("type").lowercase()
