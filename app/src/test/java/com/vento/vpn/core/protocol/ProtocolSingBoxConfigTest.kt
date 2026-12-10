@@ -161,7 +161,7 @@ class ProtocolSingBoxConfigTest {
         assertEquals("proxy", endpoint.getString("tag"))
         assertEquals("bootstrap-dns", endpoint.getString("domain_resolver"))
         assertEquals(profile.privateKey, endpoint.getString("private_key"))
-        assertEquals("local", config.getJSONArray("dns").getJSONArray(0).getJSONObject(0).getString("type"))
+        assertEquals("local", config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("type"))
         val peer = endpoint.getJSONArray("peers").getJSONObject(0)
         assertEquals("2001:db8::1", peer.getString("address"))
         assertEquals(51820, peer.getInt("port"))
