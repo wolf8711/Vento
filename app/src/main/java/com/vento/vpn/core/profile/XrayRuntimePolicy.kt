@@ -1,0 +1,177 @@
+package com.vento.vpn.core.profile
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Converts the routing and DNS subset used by Xray exports into sing-box route
+ * and DNS fragments. Unknown geosite/geoip references are skipped explicitly;
+ * they are never emitted as invalid sing-box rules.
+ */
+object XrayRuntimePolicy {
+    data class Converted(val dns: JSONObject, val routeRules: JSONArray, val skipped: List<String>)
+
+    fun parse(root: JSONObject): Converted {
+        val skipped = linkedSetOf<String>()
+        val dnsOut = JSONObject()
+        val dnsRules = JSONArray()
+        val servers = JSONArray()
+        val dns = root.optJSONObject("dns")
+        val sourceServers = dns?.optJSONArray("servers") ?: JSONArray()
+        var defaultServerTag: String? = null
+        for (i in 0 until sourceServers.length()) {
+            val item = sourceServers.opt(i)
+            val address = when (item) {
+                is String -> item
+                is JSONObject -> item.optString("address")
+                else -> ""
+            }.trim()
+            if (address.isBlank()) continue
+            val normalized = address.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val host = normalized.substringBeforeLast(':').takeIf { normalized.count { ch -> ch == ':' } == 1 }
+                ?: normalized
+            val port = normalized.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
+            val tag = "xray-dns-$i"
+            servers.put(JSONObject().put("type", "udp").put("tag", tag)
+                .put("server", host).put("server_port", port))
+            if (defaultServerTag == null) defaultServerTag = tag
+            val domains = (item as? JSONObject)?.optJSONArray("domains") ?: JSONArray()
+            val domainRule = JSONObject()
+            val suffixes = JSONArray()
+            val exact = JSONArray()
+            val regexes = JSONArray()
+            for (j in 0 until domains.length()) {
+                val value = domains.optString(j).trim()
+                when {
+                    value.startsWith("domain:") -> suffixes.put(value.removePrefix("domain:"))
+                    value.startsWith("full:") -> exact.put(value.removePrefix("full:"))
+                    value.startsWith("regexp:") -> regexes.put(value.removePrefix("regexp:"))
+                    value.startsWith("geosite:") -> skipped += "dns.geosite"
+                    value.isNotBlank() -> suffixes.put(value)
+                }
+            }
+            if (suffixes.length() > 0) domainRule.put("domain_suffix", suffixes)
+            if (exact.length() > 0) domainRule.put("domain", exact)
+            if (regexes.length() > 0) domainRule.put("domain_regex", regexes)
+            if (domainRule.length() > 0) {
+                domainRule.put("server", tag)
+                dnsRules.put(domainRule)
+            }
+        }
+        val strategy = dns?.optString("queryStrategy").orEmpty()
+        val singBoxStrategy = when (strategy.lowercase()) {
+            "useipv4" -> "ipv4_only"
+            "useipv6" -> "ipv6_only"
+            "useip" -> "prefer_ipv4"
+            else -> null
+        }
+        if (singBoxStrategy != null) dnsOut.put("strategy", singBoxStrategy)
+        if (servers.length() > 0) dnsOut.put("servers", servers)
+        if (dnsRules.length() > 0) dnsOut.put("rules", dnsRules)
+        defaultServerTag?.let { dnsOut.put("final", it) }
+
+        val routeRules = JSONArray()
+        val routing = root.optJSONObject("routing")
+        val sourceRules = routing?.optJSONArray("rules") ?: JSONArray()
+        for (i in 0 until sourceRules.length()) {
+            val source = sourceRules.optJSONObject(i) ?: continue
+            val rule = JSONObject()
+            val domains = source.optJSONArray("domain") ?: JSONArray()
+            val suffixes = JSONArray()
+            val exact = JSONArray()
+            val regexes = JSONArray()
+            for (j in 0 until domains.length()) {
+                val value = domains.optString(j).trim()
+                when {
+                    value.startsWith("domain:") -> suffixes.put(value.removePrefix("domain:"))
+                    value.startsWith("full:") -> exact.put(value.removePrefix("full:"))
+                    value.startsWith("regexp:") -> regexes.put(value.removePrefix("regexp:"))
+                    value.startsWith("geosite:") -> skipped += "routing.geosite"
+                    value.isNotBlank() -> suffixes.put(value)
+                }
+            }
+            if (suffixes.length() > 0) rule.put("domain_suffix", suffixes)
+            if (exact.length() > 0) rule.put("domain", exact)
+            if (regexes.length() > 0) rule.put("domain_regex", regexes)
+
+            val ips = source.optJSONArray("ip") ?: JSONArray()
+            val cidrs = JSONArray()
+            for (j in 0 until ips.length()) {
+                val value = ips.optString(j).trim()
+                if (value.startsWith("geoip:")) skipped += "routing.geoip"
+                else if (value.contains('/') || value.matches(Regex("""\\d{1,3}(\\.\\d{1,3}){3}"""))) {
+                    cidrs.put(if (value.contains('/')) value else "$value/32")
+                } else if (value.isNotBlank()) skipped += "routing.ip"
+            }
+            if (cidrs.length() > 0) rule.put("ip_cidr", cidrs)
+
+            source.optJSONArray("protocol")?.let { values ->
+                val supported = JSONArray()
+                for (j in 0 until values.length()) {
+                    val value = values.optString(j)
+                    if (value in setOf("http", "tls", "quic", "dns", "bittorrent")) supported.put(value)
+                    else skipped += "routing.protocol:$value"
+                }
+                if (supported.length() > 0) rule.put("protocol", supported)
+            }
+            source.optString("network").takeIf(String::isNotBlank)?.let { rule.put("network", it) }
+            source.optString("port").takeIf(String::isNotBlank)?.let { rule.put("port", it) }
+            source.optJSONArray("sourcePort")?.let { rule.put("source_port", it) }
+
+            val outbound = source.optString("outboundTag")
+            val balancer = source.optString("balancerTag")
+            when {
+                outbound == "direct" -> rule.put("action", "route").put("outbound", "direct")
+                outbound == "block" -> rule.put("action", "reject")
+                outbound.isNotBlank() -> {
+                    skipped += "routing.outbound:$outbound"
+                    continue
+                }
+                balancer.isNotBlank() -> rule.put("action", "route").put("outbound", "proxy")
+                else -> {
+                    skipped += "routing.rule-without-target"
+                    continue
+                }
+            }
+            if (rule.length() > 2) routeRules.put(rule) else skipped += "routing.empty-rule"
+        }
+        return Converted(dnsOut, routeRules, skipped.toList())
+    }
+
+    fun apply(configText: String, policyText: String?): String {
+        if (policyText.isNullOrBlank()) return configText
+        val policy = JSONObject(policyText)
+        val config = JSONObject(configText)
+        val dnsPolicy = policy.optJSONObject("dns") ?: JSONObject()
+        if (dnsPolicy.length() > 0) {
+            val dns = config.optJSONObject("dns") ?: JSONObject()
+            val existingServers = dns.optJSONArray("servers") ?: JSONArray()
+            val importedServers = dnsPolicy.optJSONArray("servers") ?: JSONArray()
+            for (i in 0 until importedServers.length()) existingServers.put(importedServers.get(i))
+            dns.put("servers", existingServers)
+            val existingRules = dns.optJSONArray("rules") ?: JSONArray()
+            val importedRules = dnsPolicy.optJSONArray("rules") ?: JSONArray()
+            for (i in 0 until importedRules.length()) existingRules.put(importedRules.get(i))
+            if (existingRules.length() > 0) dns.put("rules", existingRules)
+            dnsPolicy.optString("final").takeIf(String::isNotBlank)?.let { dns.put("final", it) }
+            dnsPolicy.optString("strategy").takeIf(String::isNotBlank)?.let { dns.put("strategy", it) }
+            config.put("dns", dns)
+        }
+        val route = config.optJSONObject("route") ?: JSONObject()
+        val currentRules = route.optJSONArray("rules") ?: JSONArray()
+        val importedRules = policy.optJSONArray("route_rules") ?: JSONArray()
+        // Provider rules are ordered and must run before Vento's generic final route.
+        val merged = JSONArray()
+        for (i in 0 until importedRules.length()) merged.put(importedRules.get(i))
+        for (i in 0 until currentRules.length()) merged.put(currentRules.get(i))
+        if (merged.length() > 0) route.put("rules", merged)
+        route.put("final", "proxy")
+        config.put("route", route)
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        if ((0 until outbounds.length()).none { outbounds.optJSONObject(it)?.optString("tag") == "block" }) {
+            outbounds.put(JSONObject().put("type", "block").put("tag", "block"))
+        }
+        config.put("outbounds", outbounds)
+        return config.toString()
+    }
+}
