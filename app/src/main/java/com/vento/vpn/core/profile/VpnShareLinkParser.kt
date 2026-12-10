@@ -13,6 +13,7 @@ object VpnShareLinkParser {
     fun parse(link: String): VpnProfile {
         val value = link.trim()
         require(value.isNotEmpty()) { "Пустая ссылка профиля" }
+        if (value.startsWith("[Interface]", ignoreCase = true)) return parseWireGuardConfig(value)
         val scheme = value.substringBefore("://", "").lowercase()
         return when (scheme) {
             "vless" -> VlessVpnProfile(VlessUriParser.parse(value))
@@ -24,6 +25,64 @@ object VpnShareLinkParser {
             "tuic" -> parseTuic(value)
             else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2 и TUIC")
         }
+    }
+
+    private fun parseWireGuardConfig(value: String): WireGuardProfile {
+        val sections = linkedMapOf<String, MutableMap<String, String>>()
+        var current = ""
+        value.lineSequence().forEach { raw ->
+            val line = raw.substringBefore('#').substringBefore(';').trim()
+            if (line.isEmpty()) return@forEach
+            if (line.startsWith("[") && line.endsWith("]")) {
+                current = line.substring(1, line.length - 1).trim().lowercase()
+                sections.getOrPut(current) { linkedMapOf() }
+            } else {
+                val split = line.indexOf('=')
+                if (split > 0 && current.isNotEmpty()) {
+                    sections.getOrPut(current) { linkedMapOf() }[line.substring(0, split).trim().lowercase()] =
+                        line.substring(split + 1).trim()
+                }
+            }
+        }
+        val iface = sections["interface"] ?: throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует [Interface]")
+        val peerSections = sections.filterKeys { it == "peer" }
+        if (peerSections.size != 1) throw VpnShareLinkParseException("Пока поддерживается один [Peer] в WireGuard конфигурации")
+        val peer = peerSections.values.first()
+        fun required(map: Map<String, String>, key: String, label: String): String =
+            map[key]?.takeIf(String::isNotBlank) ?: throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует $label")
+        fun list(map: Map<String, String>, key: String): List<String> =
+            map[key].orEmpty().split(',').map(String::trim).filter(String::isNotBlank)
+        val privateKey = required(iface, "privatekey", "PrivateKey")
+        val publicKey = required(peer, "publickey", "PublicKey")
+        val endpoint = required(peer, "endpoint", "Endpoint")
+        val endpointHost: String
+        val endpointPort: Int
+        if (endpoint.startsWith("[")) {
+            val end = endpoint.indexOf(']')
+            if (end < 0 || endpoint.getOrNull(end + 1) != ':') throw VpnShareLinkParseException("Некорректный WireGuard Endpoint")
+            endpointHost = endpoint.substring(1, end)
+            endpointPort = endpoint.substring(end + 2).toIntOrNull() ?: 0
+        } else {
+            val colon = endpoint.lastIndexOf(':')
+            if (colon <= 0) throw VpnShareLinkParseException("Некорректный WireGuard Endpoint")
+            endpointHost = endpoint.substring(0, colon)
+            endpointPort = endpoint.substring(colon + 1).toIntOrNull() ?: 0
+        }
+        if (endpointPort !in 1..65535) throw VpnShareLinkParseException("Некорректный порт WireGuard")
+        val addresses = list(iface, "address")
+        if (addresses.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует Address")
+        val allowed = list(peer, "allowedips")
+        if (allowed.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует AllowedIPs")
+        val mtu = iface["mtu"]?.toIntOrNull()?.takeIf { it in 576..9000 }
+        val keepalive = peer["persistentkeepalive"]?.toIntOrNull()?.takeIf { it in 0..65535 }
+        val name = value.lineSequence().firstOrNull { it.trim().startsWith("#") }
+            ?.trim()?.removePrefix("#")?.trim()?.takeIf(String::isNotBlank) ?: endpointHost
+        return WireGuardProfile(
+            privateKey = privateKey, addresses = addresses, dns = list(iface, "dns"), mtu = mtu,
+            peerPublicKey = publicKey, presharedKey = peer["presharedkey"]?.takeIf(String::isNotBlank),
+            server = endpointHost, port = endpointPort, name = name,
+            allowedIps = allowed, persistentKeepalive = keepalive
+        )
     }
 
     private fun parseVmess(value: String): VmessProfile {
