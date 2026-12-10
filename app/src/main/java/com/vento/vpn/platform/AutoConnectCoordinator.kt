@@ -46,9 +46,9 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Для скоростного теста отключите активный VPN. Текущее соединение не прерывал.")
                         return@Thread
                     }
-                    // TCP-ping profiles, then benchmark at most the 50 lowest-latency
-                    // candidates through full TUN. Check every candidate in this
-                    // bounded shortlist so the measured-speed winner is meaningful.
+                    // TCP-ping at most 50 imported profiles, then benchmark only the six
+                    // lowest-latency candidates through full TUN. Three-server batches
+                    // compare measured throughput without cycling dozens of tunnels.
                     val speedCandidates = allTcpCandidates.take(MAX_FULL_TUN_CANDIDATES)
                     log("Полный TUN/скорость: проверяю до ${speedCandidates.size} лучших из ${allTcpCandidates.size} TCP-кандидатов")
                     val speedBatches = speedCandidates.chunked(MAX_HTTPS_CANDIDATES)
@@ -77,7 +77,7 @@ class AutoConnectCoordinator private constructor(
                         }
                     }
                     candidates = eligibleProfiles()
-                    log("После полного теста shortlist ($MAX_AUTO_CANDIDATES максимум): измеренных HTTPS+speed кандидатов=${candidates.size}")
+                    log("После полного теста shortlist ($MAX_FULL_TUN_CANDIDATES максимум): измеренных HTTPS+speed кандидатов=${candidates.size}")
                     if (cancelled.get()) {
                         val stopped = stopAndWait()
                         original?.let { store.select(it) }
@@ -85,7 +85,7 @@ class AutoConnectCoordinator private constructor(
                             else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
                         return@Thread
                     }
-                    log("После проверки всей подписки измерено скоростей: ${candidates.size}")
+                    log("После проверки ограниченного TUN-shortlist измерено скоростей: ${candidates.size}")
                 }
                 if (candidates.isEmpty()) {
                     // A server that passed the real full-TUN HTTPS check is still usable
