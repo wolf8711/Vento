@@ -1469,18 +1469,113 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
 
+    val compactSubscriptionImport = initialAction.startsWith("subscription|")
     androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!loading) onDismiss() },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = true)
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 430.dp).heightIn(max = 560.dp),
-            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 430.dp).heightIn(max = 330.dp),
+            shape = RoundedCornerShape(22.dp),
             color = Color(0xFF0D1627),
             border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF344563)),
             shadowElevation = 18.dp
         ) {
-    ScreenColumn(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            if (compactSubscriptionImport) {
+                Column(
+                    Modifier.fillMaxWidth().padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Добавить подписку", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { if (!loading) onDismiss() }, enabled = !loading) {
+                            Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Muted)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Ссылка подписки") },
+                        placeholder = { Text("https://…") }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { input = clipboard.getText()?.text.orEmpty() },
+                            enabled = !loading,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.ContentPaste, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Вставить")
+                        }
+                        Button(
+                            onClick = {
+                                val source = input.trim()
+                                if (source.isNotEmpty() && !loading) {
+                                    loading = true
+                                    message = "Загружаю подписку…"
+                                    Thread({
+                                        val result = runCatching {
+                                            require(source.startsWith("https://", true)) { "Укажите HTTPS-ссылку подписки" }
+                                            val fetched = VlessSubscriptionClient().downloadWithMetadata(source)
+                                            val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+                                            require(entries.isNotEmpty()) { "В подписке не найдено профилей" }
+                                            val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                            val next = (subscriptions + source).distinct().sorted()
+                                            val ids = entries.map { it.second.identity }.toSet()
+                                            val editor = subscriptionPrefs.edit()
+                                                .putStringSet("profiles_${source.hashCode()}", ids)
+                                                .putStringSet("urls", next.toSet())
+                                                .putLong("updated_${source.hashCode()}", fetched.fetchedAtEpochMillis)
+                                            fetched.uploadBytes?.let { editor.putLong("upload_${source.hashCode()}", it) } ?: editor.remove("upload_${source.hashCode()}")
+                                            fetched.downloadBytes?.let { editor.putLong("download_${source.hashCode()}", it) } ?: editor.remove("download_${source.hashCode()}")
+                                            fetched.totalBytes?.let { editor.putLong("total_${source.hashCode()}", it) } ?: editor.remove("total_${source.hashCode()}")
+                                            fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_${source.hashCode()}", it) } ?: editor.remove("expire_${source.hashCode()}")
+                                            fetched.title?.let { editor.putString("title_${source.hashCode()}", it) } ?: editor.remove("title_${source.hashCode()}")
+                                            fetched.description?.let { editor.putString("description_${source.hashCode()}", it) } ?: editor.remove("description_${source.hashCode()}")
+                                            fetched.supportUrl?.let { editor.putString("support_${source.hashCode()}", it) } ?: editor.remove("support_${source.hashCode()}")
+                                            val key = source.hashCode()
+                                            editor.putBoolean("auto_refresh_$key", true)
+                                            fetched.updateIntervalHours?.let { interval ->
+                                                editor.putLong("provider_interval_hours_$key", interval)
+                                                if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", interval)
+                                            } ?: if (!subscriptionPrefs.contains("interval_hours_$key")) editor.putLong("interval_hours_$key", 6L)
+                                            check(editor.commit()) { "Не удалось сохранить подписку" }
+                                            com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched.updateIntervalHours)
+                                            ImportResult(next, entries.size, savedProfiles, store.selected()?.identity)
+                                        }
+                                        Handler(Looper.getMainLooper()).post {
+                                            loading = false
+                                            result.onSuccess { imported ->
+                                                subscriptions = imported.subscriptions
+                                                profiles = imported.profiles
+                                                selectedKey = imported.selectedKey
+                                                input = ""
+                                                subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
+                                                message = "Добавлено серверов: ${imported.count}"
+                                                onDismiss()
+                                            }.onFailure { error ->
+                                                message = error.message ?: "Не удалось импортировать подписку"
+                                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }, "Vento-quick-subscription-import").start()
+                                }
+                            },
+                            enabled = input.isNotBlank() && !loading,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Text("Добавить")
+                        }
+                    }
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (message.isNotBlank()) Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+            } else {
+                    ScreenColumn(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Профили", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -2117,6 +2212,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
         }
     }
+            }
+        }
+    }
+
     pendingDeleteSubscription?.let { url ->
         val linkedIds = subscriptionProfileIds(url)
         val alsoLinkedElsewhere = subscriptions.filterNot { it == url }
