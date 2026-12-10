@@ -87,6 +87,7 @@ import com.vento.vpn.core.profile.HysteriaProfile
 import com.vento.vpn.core.profile.Hysteria2Profile
 import com.vento.vpn.core.profile.TuicProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
+import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VlessSubscriptionParser
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
