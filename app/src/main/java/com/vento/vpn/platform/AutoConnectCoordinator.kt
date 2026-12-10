@@ -35,8 +35,8 @@ class AutoConnectCoordinator private constructor(
                 var candidates = eligibleProfiles()
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
-                    val allTcpCandidates = refreshTcpShortlist().take(MAX_AUTO_CANDIDATES)
-                    log("Свежих TCP-кандидатов для полного теста: ${allTcpCandidates.size} (лимит $MAX_AUTO_CANDIDATES)")
+                    val allTcpCandidates = refreshTcpShortlist()
+                    log("Свежих TCP-кандидатов для полного теста: ${allTcpCandidates.size}; ограничение по количеству отключено")
                     if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
                         return@Thread
@@ -67,15 +67,11 @@ class AutoConnectCoordinator private constructor(
                         val workingHttps = eligibleHttpsProfiles()
                         log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}; подтверждённых HTTPS=${workingHttps.size}")
                         if (workingHttps.isNotEmpty()) {
-                            // Candidates are already ordered by TCP latency. Once a server
-                            // passes full-TUN HTTPS, keep it as the winner instead of tearing
-                            // it down and needlessly cycling through more temporary tunnels.
-                            log("Найден рабочий сервер ${workingHttps.first().name}; прекращаю перебор")
-                            break
+                            log("В этой группе подтверждён HTTPS у ${workingHttps.size} серверов; продолжаю проверку остальных TCP-кандидатов для сравнения скорости")
                         }
                     }
                     candidates = eligibleProfiles()
-                    log("После полного теста shortlist ($MAX_AUTO_CANDIDATES максимум): измеренных HTTPS+speed кандидатов=${candidates.size}")
+                    log("После проверки всех TCP-кандидатов: измеренных HTTPS+speed кандидатов=${candidates.size}")
                     if (cancelled.get()) {
                         val stopped = stopAndWait()
                         original?.let { store.select(it) }
@@ -83,7 +79,7 @@ class AutoConnectCoordinator private constructor(
                             else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
                         return@Thread
                     }
-                    log("После проверки всей подписки измерено скоростей: ${candidates.size}")
+                    log("Полная проверка завершена. Измерено скоростей: ${candidates.size}; TCP-кандидатов было: ${allTcpCandidates.size}")
                 }
                 if (candidates.isEmpty()) {
                     // A server that passed the real full-TUN HTTPS check is still usable
@@ -279,7 +275,6 @@ class AutoConnectCoordinator private constructor(
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_HTTPS_CANDIDATES = 3
-        private const val MAX_AUTO_CANDIDATES = 50
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 12_000L
         private const val POLL_MS = 300L
