@@ -1352,35 +1352,40 @@ fun HomeDashboard(
                                                         }
                                                         if (groupExpanded) {
                                                             HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
-                                                            members.forEach { member ->
-                                                                val activeMember = member.identity == selectedKey
-                                                                Row(
-                                                                    modifier = Modifier.fillMaxWidth().clickable {
-                                                                        pingStatus = "Переключаю выбранный сервер…"
-                                                                        Thread({
-                                                                            val saved = runCatching { store.select(member) }
-                                                                            Handler(Looper.getMainLooper()).post {
-                                                                                saved.onSuccess {
-                                                                                    selectedKey = member.identity
-                                                                                    pingStatus = "Выбран сервер: ${member.name}"
-                                                                                    onSelectServer(member)
-                                                                                }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
-                                                                            }
-                                                                        }, "Vento-home-balancer-select").start()
-                                                                    }.padding(vertical = 6.dp),
-                                                                    verticalAlignment = Alignment.CenterVertically
-                                                                ) {
-                                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                                        Text(member.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Normal)
-                                                                        Text("${member.server}:${member.port} · ${member.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                            LazyColumn(
+                                                                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                                                            ) {
+                                                                items(members, key = { it.identity }, contentType = { "server" }) { member ->
+                                                                    val activeMember = member.identity == selectedKey
+                                                                    Row(
+                                                                        modifier = Modifier.fillMaxWidth().clickable {
+                                                                            pingStatus = "Переключаю выбранный сервер…"
+                                                                            Thread({
+                                                                                val saved = runCatching { store.select(member) }
+                                                                                Handler(Looper.getMainLooper()).post {
+                                                                                    saved.onSuccess {
+                                                                                        selectedKey = member.identity
+                                                                                        pingStatus = "Выбран сервер: ${member.name}"
+                                                                                        onSelectServer(member)
+                                                                                    }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
+                                                                                }
+                                                                            }, "Vento-home-balancer-select").start()
+                                                                        }.padding(vertical = 6.dp),
+                                                                        verticalAlignment = Alignment.CenterVertically
+                                                                    ) {
+                                                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                                            Text(member.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Normal)
+                                                                            Text("${member.server}:${member.port} · ${member.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                                        }
+                                                                        val memberPing = pingResults[member.identity]
+                                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                                            if (member.identity in pingActiveIdentities) HomePingLiveBars()
+                                                                            else Text("●", color = pingIndicatorColor(memberPing), style = MaterialTheme.typography.labelSmall)
+                                                                            Text(if (member.identity in pingActiveIdentities) "Проверка…" else pingDisplayLabel(memberPing), color = if (member.identity in pingActiveIdentities) Accent else if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
+                                                                        }
+                                                                        if (activeMember) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
                                                                     }
-                                                                    val memberPing = pingResults[member.identity]
-                                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                                        if (member.identity in pingActiveIdentities) HomePingLiveBars()
-                                                                        else Text("●", color = pingIndicatorColor(memberPing), style = MaterialTheme.typography.labelSmall)
-                                                                        Text(if (member.identity in pingActiveIdentities) "Проверка…" else pingDisplayLabel(memberPing), color = if (member.identity in pingActiveIdentities) Accent else if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
-                                                                    }
-                                                                    if (activeMember) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
                                                                 }
                                                             }
                                                         }
