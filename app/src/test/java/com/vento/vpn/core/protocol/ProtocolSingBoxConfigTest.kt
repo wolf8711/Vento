@@ -131,6 +131,63 @@ class ProtocolSingBoxConfigTest {
         }
     }
 
+    private val wireGuardConfig = """
+        # Vento test profile
+        [Interface]
+        PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        Address = 10.66.0.2/32, fd00::2/128
+        DNS = 1.1.1.1, 9.9.9.9
+        MTU = 1380
+
+        [Peer]
+        PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        PresharedKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+        Endpoint = [2001:db8::1]:51820
+        AllowedIPs = 0.0.0.0/0, ::/0
+        PersistentKeepalive = 25
+    """.trimIndent()
+
+    @Test fun wireGuardConfigImportsAndBuildsModernEndpoint() {
+        val profile = VpnShareLinkParser.parse(wireGuardConfig) as WireGuardProfile
+        assertEquals("2001:db8::1", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals(listOf("10.66.0.2/32", "fd00::2/128"), profile.addresses)
+        assertEquals(listOf("1.1.1.1", "9.9.9.9"), profile.dns)
+        assertFalse(profile.toString().contains("AAAAAAAA"))
+
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+        val endpoint = config.getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("wireguard", endpoint.getString("type"))
+        assertEquals("proxy", endpoint.getString("tag"))
+        assertEquals(profile.privateKey, endpoint.getString("private_key"))
+        val peer = endpoint.getJSONArray("peers").getJSONObject(0)
+        assertEquals("2001:db8::1", peer.getString("address"))
+        assertEquals(51820, peer.getInt("port"))
+        assertEquals(25, peer.getInt("persistent_keepalive_interval"))
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+        assertFalse(config.has("outbounds") && config.getJSONArray("outbounds").toString().contains("\"type\":\"wireguard\""))
+    }
+
+    @Test fun wireGuardSubscriptionImportAcceptsWgQuickConfig() {
+        val parsed = VpnSubscriptionParser.parseDetailed(wireGuardConfig)
+        assertEquals(1, parsed.entries.size)
+        assertTrue(parsed.entries.single().second is WireGuardProfile)
+    }
+
+    @Test fun wireGuardRejectsInvalidKeyAndMultiplePeers() {
+        val invalidKey = wireGuardConfig.replace(
+            "PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "PrivateKey = not-a-wireguard-key"
+        )
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse(invalidKey)
+        }
+        val twoPeers = wireGuardConfig + "\n\n[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nEndpoint = wg2.example:51820\nAllowedIPs = 10.0.0.0/8"
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse(twoPeers)
+        }
+    }
+
     @Test fun vlessConfigStillDelegatesToOriginalBuilder() {
         val profile = VpnShareLinkParser.parse(
             "vless://123e4567-e89b-12d3-a456-426614174000@example.org:443?security=tls"
