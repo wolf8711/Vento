@@ -64,6 +64,8 @@ fun PingHub(modifier: Modifier = Modifier) {
     var checkedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var httpsHistory by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var httpsCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var speedHistory by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var speedCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) {
             val loadedProfiles = store.profiles()
@@ -85,6 +87,13 @@ fun PingHub(modifier: Modifier = Modifier) {
         }.toMap()
         httpsCheckedAt = initial.first.first.mapNotNull { profile ->
             val checked = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
+            if (checked > 0L) profile.identity to checked else null
+        }.toMap()
+        speedHistory = initial.first.first.mapNotNull { profile ->
+            pingPrefs.getString("${profile.identity}:speed_result", null)?.let { profile.identity to it }
+        }.toMap()
+        speedCheckedAt = initial.first.first.mapNotNull { profile ->
+            val checked = pingPrefs.getLong("${profile.identity}:speed_checked_at", 0L)
             if (checked > 0L) profile.identity to checked else null
         }.toMap()
     }
@@ -214,14 +223,40 @@ fun PingHub(modifier: Modifier = Modifier) {
                             val checked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
                             if (checked > 0L) profile.identity to checked else null
                         }.toMap()
-                        Triple(loadedProfiles, store.selected()?.identity, savedPings) to savedTimes
+                        val savedHttps = loadedProfiles.mapNotNull { profile ->
+                            pingPrefs.getString("${profile.identity}:https_result", null)?.let { profile.identity to it }
+                        }.toMap()
+                        val savedHttpsTimes = loadedProfiles.mapNotNull { profile ->
+                            val checked = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
+                            if (checked > 0L) profile.identity to checked else null
+                        }.toMap()
+                        val savedSpeeds = loadedProfiles.mapNotNull { profile ->
+                            pingPrefs.getString("${profile.identity}:speed_result", null)?.let { profile.identity to it }
+                        }.toMap()
+                        val savedSpeedTimes = loadedProfiles.mapNotNull { profile ->
+                            val checked = pingPrefs.getLong("${profile.identity}:speed_checked_at", 0L)
+                            if (checked > 0L) profile.identity to checked else null
+                        }.toMap()
+                        data class SavedPingState(
+                            val directTimes: Map<String, Long>,
+                            val https: Map<String, String>,
+                            val httpsTimes: Map<String, Long>,
+                            val speeds: Map<String, String>,
+                            val speedTimes: Map<String, Long>
+                        )
+                        Triple(loadedProfiles, store.selected()?.identity, savedPings) to
+                            SavedPingState(savedTimes, savedHttps, savedHttpsTimes, savedSpeeds, savedSpeedTimes)
                     }
                     Handler(Looper.getMainLooper()).post {
                         latest.onSuccess {
                             profiles = it.first.first
                             selectedKey = it.first.second
                             directResults = it.first.third
-                            checkedAt = it.second
+                            checkedAt = it.second.directTimes
+                            httpsHistory = it.second.https
+                            httpsCheckedAt = it.second.httpsTimes
+                            speedHistory = it.second.speeds
+                            speedCheckedAt = it.second.speedTimes
                             status = "Список обновлён: ${it.first.first.size} серверов"
                         }.onFailure { status = "Не удалось обновить список: ${it.message}" }
                     }
@@ -532,6 +567,21 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     )
                                 } else {
                                     Text("Нет истории", color = Color(0xFF9EABC2), style = MaterialTheme.typography.labelSmall)
+                                }
+                                speedHistory[key]?.let { speed ->
+                                    val speedAt = speedCheckedAt[key] ?: 0L
+                                    Text(
+                                        speed + if (speedAt > 0L) " · " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(speedAt)) else "",
+                                        color = if (speed.startsWith("SPEED OK")) Color(0xFF62E0CF) else Color(0xFF9EABC2),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                httpsHistory[key]?.let { https ->
+                                    Text(
+                                        https,
+                                        color = if (https.startsWith("HTTPS OK")) Color(0xFF62E0CF) else Color(0xFFFF8A80),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
                                 }
                             }
                         }
