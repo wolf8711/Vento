@@ -1436,9 +1436,6 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
             "qr" -> launchVentoQrScan(context) { input = it }
             "file" -> fileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
-            else -> if (initialAction.startsWith("subscription|")) {
-                input = initialAction.substringAfter("subscription|")
-            }
             "export" -> {
                 runCatching {
                     val outbounds = JSONArray()
@@ -1455,6 +1452,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     JSONObject().put("outbounds", outbounds).toString(2)
                 }.onSuccess { clipboard.setText(AnnotatedString(it)); Toast.makeText(context, "JSON скопирован", Toast.LENGTH_SHORT).show() }
                  .onFailure { Toast.makeText(context, it.message ?: "Не удалось сформировать JSON", Toast.LENGTH_LONG).show() }
+            }
+            else -> if (initialAction.startsWith("subscription|")) {
+                input = initialAction.substringAfter("subscription|")
             }
         }
     }
