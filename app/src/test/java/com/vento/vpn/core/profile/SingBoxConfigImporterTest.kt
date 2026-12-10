@@ -41,6 +41,29 @@ class SingBoxConfigImporterTest {
         assertTrue(parsed.any { it.second is TuicProfile })
     }
 
+    @Test fun importsXrayRemarksAndExpandsBalancerPrefixMembers() {
+        val json = """{
+          "remarks":"🎮 Авто Игры",
+          "outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"one.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"one.example","fingerprint":"firefox","publicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","shortId":"1234"}}},
+            {"protocol":"vless","tag":"proxy-2","settings":{"vnext":[{"address":"two.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"two.example"}}},
+            {"protocol":"hysteria","tag":"proxy-hy-1","settings":{"address":"hy.example","port":8459,"version":2},"streamSettings":{"network":"hysteria","hysteriaSettings":{"version":2,"auth":"hy-secret"},"tlsSettings":{"serverName":"hy.example"}}},
+            {"protocol":"freedom","tag":"direct"},
+            {"protocol":"blackhole","tag":"block"}
+          ],
+          "routing":{"balancers":[{"tag":"bal","selector":["proxy"],"fallbackTag":"proxy","strategy":{"type":"leastPing"}}]}
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(3, result.entries.size)
+        assertEquals(1, result.groups.size)
+        assertEquals("🎮 Авто Игры", result.groups.single().name)
+        assertEquals("xray-balancer:leastPing", result.groups.single().type)
+        assertEquals(3, result.groups.single().memberTags.size)
+        assertTrue(result.entries.any { it.second is VlessVpnProfile && it.second.server == "one.example" })
+        assertTrue(result.entries.any { it.second is Hysteria2Profile && it.second.server == "hy.example" })
+        assertFalse(result.entries.any { it.second.server == "direct" || it.second.server == "block" })
+    }
+
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
         val result = SingBoxConfigImporter.parse(
             """{"outbounds":[{"type":"ssh","tag":"not-supported","server":"x.example","server_port":22}]}"""
