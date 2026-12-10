@@ -19,6 +19,7 @@ object SubscriptionAutoRefresh {
     private const val DEFAULT_INTERVAL_HOURS = 6L
 
     fun schedule(context: Context, url: String, intervalHours: Long? = null) {
+        if (!url.startsWith("https://", true)) return
         val key = url.hashCode()
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val enabled = prefs.getBoolean("auto_refresh_$key", true)
@@ -51,9 +52,9 @@ object SubscriptionAutoRefresh {
 
     fun syncAll(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.getStringSet("urls", emptySet()).orEmpty().forEach { url ->
-            schedule(context, url)
-        }
+        prefs.getStringSet("urls", emptySet()).orEmpty()
+            .filter { it.startsWith("https://", true) }
+            .forEach { url -> schedule(context, url) }
     }
 
     fun uniqueName(url: String): String = "vento-subscription-${url.hashCode()}"
