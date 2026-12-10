@@ -114,13 +114,84 @@ object ClashYamlImporter {
 
         (root["proxy-groups"] as? List<*>).orEmpty().forEachIndexed { index,item ->
             val g=item as? Map<*,*> ?: return@forEachIndexed
-            val type=when(g.str("type").lowercase()){"select"->"selector";"url-test"->"urltest";"fallback"->"fallback";else->{skipped+="proxy-group:${g.str("type")}";return@forEachIndexed}}
+            val type=when(g.str("type").lowercase()){"select"->"selector";"url-test"->"urltest";"fallback"->"fallback";"load-balance"->"load-balance";else->{skipped+="proxy-group:${g.str("type")}";return@forEachIndexed}}
             val members=(g["proxies"] as? List<*>).orEmpty().mapNotNull { it?.toString()?.let(names::get) }.distinct()
             if(members.isNotEmpty())outbounds.put(JSONObject().put("type",type).put("tag",g.str("name").ifBlank{"group-${index+1}"}).put("outbounds",JSONArray(members)))
         }
         if(outbounds.length()==0)return SingBoxConfigImporter.Result(emptyList(),skipped.toList())
         val result=SingBoxConfigImporter.parse(JSONObject().put("outbounds",outbounds).toString())
-        return result.copy(skippedTypes=(skipped+result.skippedTypes).distinct())
+        val policy = buildRuntimePolicy(root, skipped)
+        return result.copy(skippedTypes=(skipped+result.skippedTypes).distinct(), runtimePolicy=policy)
+    }
+
+    /** Import common Clash DNS nameservers and rule grammar into Vento runtime policy. */
+    private fun buildRuntimePolicy(root: Map<*, *>, skipped: MutableSet<String>): String? {
+        val dnsOut = JSONObject()
+        val dnsServers = JSONArray()
+        val dns = root["dns"] as? Map<*, *>
+        val nameservers = dns?.value("nameserver", "default-nameserver")
+        strings(nameservers).forEachIndexed { index, addressValue ->
+            val address = addressValue.trim().removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val host = address.substringBeforeLast(':').takeIf { address.count { ch -> ch == ':' } == 1 } ?: address
+            val port = address.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
+            if (host.isBlank()) return@forEachIndexed
+            val tag = "clash-dns-$index"
+            val server = when (host) {
+                "1.1.1.1", "1.0.0.1" -> JSONObject().put("type", "https").put("tag", tag)
+                    .put("server", host).put("server_port", 443).put("path", "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com")).put("detour", "proxy")
+                "8.8.8.8", "8.8.4.4" -> JSONObject().put("type", "https").put("tag", tag)
+                    .put("server", host).put("server_port", 443).put("path", "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", "dns.google")).put("detour", "proxy")
+                else -> JSONObject().put("type", "udp").put("tag", tag).put("server", host).put("server_port", port).put("detour", "proxy")
+            }
+            dnsServers.put(server)
+        }
+        if (dnsServers.length() > 0) {
+            dnsOut.put("servers", dnsServers).put("final", dnsServers.optJSONObject(0)?.optString("tag"))
+            dnsOut.put("reverse_mapping", true)
+        }
+        when (dns?.str("ipv6")?.lowercase()) {
+            "false" -> dnsOut.put("strategy", "ipv4_only")
+            "true" -> dnsOut.put("strategy", "prefer_ipv6")
+        }
+
+        val rules = JSONArray()
+        val sourceRules = root["rules"] as? List<*> ?: emptyList<Any>()
+        sourceRules.forEach { raw ->
+            val line = raw?.toString()?.trim().orEmpty()
+            if (line.isBlank() || line.startsWith("#")) return@forEach
+            val parts = line.split(',').map(String::trim)
+            if (parts.size < 2) { skipped += "clash-rule:malformed"; return@forEach }
+            val kind = parts[0].uppercase()
+            val value = parts.getOrNull(1).orEmpty()
+            val target = parts.getOrNull(2).orEmpty()
+            val rule = JSONObject()
+            when (kind) {
+                "DOMAIN" -> rule.put("domain", JSONArray().put(value))
+                "DOMAIN-SUFFIX" -> rule.put("domain_suffix", JSONArray().put(value.removePrefix(".")))
+                "DOMAIN-KEYWORD" -> rule.put("domain_keyword", JSONArray().put(value))
+                "IP-CIDR", "IP-CIDR6" -> rule.put("ip_cidr", JSONArray().put(value))
+                "SRC-IP-CIDR" -> rule.put("source_ip_cidr", JSONArray().put(value))
+                "DST-PORT" -> value.toIntOrNull()?.takeIf { it in 1..65535 }?.let { rule.put("port", it) }
+                    ?: run { skipped += "clash-rule:$kind"; return@forEach }
+                "NETWORK" -> if (value.lowercase() in setOf("tcp", "udp")) rule.put("network", value.lowercase())
+                    else { skipped += "clash-rule:$kind"; return@forEach }
+                "MATCH", "FINAL" -> return@forEach
+                "GEOIP", "GEOSITE", "RULE-SET" -> { skipped += "clash-rule:$kind"; return@forEach }
+                else -> { skipped += "clash-rule:$kind"; return@forEach }
+            }
+            when (target.uppercase()) {
+                "DIRECT" -> rule.put("action", "route").put("outbound", "direct")
+                "REJECT", "REJECT-DROP", "REJECT-TINYGIF" -> rule.put("action", "reject")
+                else -> rule.put("action", "route").put("outbound", "proxy")
+            }
+            rules.put(rule)
+        }
+        val policy = JSONObject()
+        if (dnsOut.length() > 0) policy.put("dns", dnsOut)
+        if (rules.length() > 0) policy.put("route_rules", rules)
+        return policy.toString().takeIf { policy.length() > 0 }
     }
 
     private fun addObfs(out:JSONObject,value:Any?){
