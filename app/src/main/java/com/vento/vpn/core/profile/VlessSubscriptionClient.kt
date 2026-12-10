@@ -176,9 +176,9 @@ class VlessSubscriptionClient {
 
     private fun contentDispositionName(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val extended = Regex("""filename\\*\\s*=\\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
+        val extended = Regex("""filename\*\s*=\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
             .find(raw)?.groupValues?.getOrNull(1)
-        val plain = extended ?: Regex("""filename\\s*=\\s*["']?([^;"']+)""", RegexOption.IGNORE_CASE)
+        val plain = extended ?: Regex("""filename\s*=\s*["']?([^;"']+)""", RegexOption.IGNORE_CASE)
             .find(raw)?.groupValues?.getOrNull(1)
         val decoded = plain?.let { runCatching { java.net.URLDecoder.decode(it.trim(), "UTF-8") }.getOrDefault(it.trim()) }
             ?.substringAfterLast('/')?.substringBeforeLast('.')
