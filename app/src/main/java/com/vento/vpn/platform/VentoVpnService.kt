@@ -95,6 +95,7 @@ class VentoVpnService : VpnService() {
                         if (!isCurrentStart(requestGeneration)) return@Thread
                         val selectedProfile = VpnProfileStore(this).selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
+                        val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile)
 
                         // Do not create the libbox command server or start a VLESS
                         // probe until Android exposes a real physical upstream.
@@ -123,7 +124,7 @@ class VentoVpnService : VpnService() {
                             synchronized(lifecycleLock) {
                                 if (!isCurrentStart(requestGeneration)) return@Thread
                                 engine = fullEngine
-                                fullEngine.startProfile(selectedProfile, fullRoute = true, appRouting = appRouting)
+                                fullEngine.startProfile(selectedProfile, fullRoute = true, appRouting = appRouting, runtimePolicy = runtimePolicy)
                             }
                             if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
                                 throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
@@ -185,7 +186,8 @@ class VentoVpnService : VpnService() {
                                     profile,
                                     fullRoute = false,
                                     appRouting = appRouting,
-                                    wsHostMode = mode
+                                    wsHostMode = mode,
+                                    runtimePolicy = runtimePolicy
                                 )
                             }
                             if (!isCurrentStart(requestGeneration)) {
