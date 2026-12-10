@@ -52,7 +52,7 @@ object VpnShareLinkParser {
 
         // A raw slash is legal inside a base64 private key but terminates URI user-info.
         val schemeEnd = value.indexOf("://") + 3
-        val authorityEnd = value.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd).let { if (it < 0) value.length else it }
+        val authorityEnd = value.indexOfAny(charArrayOf('?', '#'), schemeEnd).let { if (it < 0) value.length else it }
         val authority = value.substring(schemeEnd, authorityEnd)
         val userInfoEnd = authority.lastIndexOf('@')
         val safeValue = if (userInfoEnd >= 0) {
