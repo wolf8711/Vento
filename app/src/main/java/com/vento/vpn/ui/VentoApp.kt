@@ -43,6 +43,8 @@ fun VentoApp() {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
+    val uiPrefs = remember { context.getSharedPreferences("vento_ui_experiments", Context.MODE_PRIVATE) }
+    var experimentalUi by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("six_screen_enabled", false)) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var vpnState by rememberSaveable {
         mutableStateOf(
@@ -189,7 +191,40 @@ fun VentoApp() {
     ) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {}
+            bottomBar = {
+                if (experimentalUi) {
+                    NavigationBar(containerColor = Color(0xFF101A2D), contentColor = Color(0xFFF4F2FF)) {
+                        NavigationBarItem(
+                            selected = tab == VentoTab.HOME,
+                            onClick = { tab = VentoTab.HOME },
+                            icon = { Icon(Icons.Filled.Dashboard, contentDescription = "Главная") },
+                            label = { Text("Главная") },
+                            alwaysShowLabel = true
+                        )
+                        NavigationBarItem(
+                            selected = tab == VentoTab.SERVERS,
+                            onClick = { tab = VentoTab.SERVERS },
+                            icon = { Icon(Icons.Filled.Dns, contentDescription = "Серверы") },
+                            label = { Text("Серверы") },
+                            alwaysShowLabel = true
+                        )
+                        NavigationBarItem(
+                            selected = tab == VentoTab.PING,
+                            onClick = { tab = VentoTab.PING },
+                            icon = { Icon(Icons.Filled.Speed, contentDescription = "Пинг") },
+                            label = { Text("Пинг") },
+                            alwaysShowLabel = true
+                        )
+                        NavigationBarItem(
+                            selected = tab == VentoTab.MORE,
+                            onClick = { tab = VentoTab.MORE },
+                            icon = { Icon(Icons.Filled.Settings, contentDescription = "Ещё") },
+                            label = { Text("Ещё") },
+                            alwaysShowLabel = true
+                        )
+                    }
+                }
+            }
         ) { padding ->
             when (tab) {
                 VentoTab.HOME -> HomeDashboard(
@@ -223,7 +258,12 @@ fun VentoApp() {
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
-                    onOpenUpdates = { tab = VentoTab.UPDATES }
+                    onOpenUpdates = { tab = VentoTab.UPDATES },
+                    experimentalUi = experimentalUi,
+                    onExperimentalUiChange = { enabled ->
+                        experimentalUi = enabled
+                        uiPrefs.edit().putBoolean("six_screen_enabled", enabled).apply()
+                    }
                 )
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
