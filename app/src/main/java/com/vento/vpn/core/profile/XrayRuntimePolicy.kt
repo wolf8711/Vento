@@ -9,7 +9,7 @@ import org.json.JSONObject
  * they are never emitted as invalid sing-box rules.
  */
 object XrayRuntimePolicy {
-    data class Converted(val dns: JSONObject, val routeRules: JSONArray, val skipped: List<String>)
+    data class Converted(val dns: JSONObject, val routeRules: JSONArray, val skipped: List<String>, val ruleSets: JSONArray = JSONArray())
 
     fun parse(root: JSONObject): Converted {
         val skipped = linkedSetOf<String>()
@@ -71,6 +71,7 @@ object XrayRuntimePolicy {
         defaultServerTag?.let { dnsOut.put("final", it) }
 
         val routeRules = JSONArray()
+        val ruleSets = JSONArray()
         val routing = root.optJSONObject("routing")
         routing?.optString("domainStrategy")?.takeIf(String::isNotBlank)?.let {
             skipped += "routing.domainStrategy:$it (no direct sing-box 1.14 equivalent)"
@@ -89,11 +90,28 @@ object XrayRuntimePolicy {
                     value.startsWith("domain:") -> suffixes.put(value.removePrefix("domain:"))
                     value.startsWith("full:") -> exact.put(value.removePrefix("full:"))
                     value.startsWith("regexp:") -> regexes.put(value.removePrefix("regexp:"))
-                    value.startsWith("geosite:") -> skipped += "routing.geosite"
+                    value.startsWith("geosite:") -> {
+                        val code = value.removePrefix("geosite:")
+                        if (code == "category-ru") {
+                            val tag = "xray-geosite-category-ru"
+                            suffixes.put("__RULESET__:$tag")
+                            if ((0 until ruleSets.length()).none { ruleSets.optJSONObject(it)?.optString("tag") == tag }) {
+                                ruleSets.put(JSONObject().put("type", "remote").put("tag", tag).put("format", "binary")
+                                    .put("url", "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs")
+                                    .put("download_detour", "direct"))
+                            }
+                        } else skipped += "routing.geosite:$code"
+                    }
                     value.isNotBlank() -> suffixes.put(value)
                 }
             }
-            if (suffixes.length() > 0) rule.put("domain_suffix", suffixes)
+            val ruleSetTags = JSONArray()
+            for (j in 0 until suffixes.length()) {
+                val value = suffixes.optString(j)
+                if (value.startsWith("__RULESET__:")) ruleSetTags.put(value.removePrefix("__RULESET__:"))
+                else rule.put("domain_suffix", (rule.optJSONArray("domain_suffix") ?: JSONArray()).put(value))
+            }
+            if (ruleSetTags.length() > 0) rule.put("rule_set", ruleSetTags)
             if (exact.length() > 0) rule.put("domain", exact)
             if (regexes.length() > 0) rule.put("domain_regex", regexes)
 
@@ -101,12 +119,35 @@ object XrayRuntimePolicy {
             val cidrs = JSONArray()
             for (j in 0 until ips.length()) {
                 val value = ips.optString(j).trim()
-                if (value.startsWith("geoip:")) skipped += "routing.geoip"
+                if (value.startsWith("geoip:")) {
+                    val code = value.removePrefix("geoip:")
+                    if (code == "ru") {
+                        val tag = "xray-geoip-ru"
+                        if ((0 until ruleSets.length()).none { ruleSets.optJSONObject(it)?.optString("tag") == tag }) {
+                            ruleSets.put(JSONObject().put("type", "remote").put("tag", tag).put("format", "binary")
+                                .put("url", "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs")
+                                .put("download_detour", "direct"))
+                        }
+                        cidrs.put("__RULESET__:$tag")
+                    } else skipped += "routing.geoip:$code"
+                }
                 else if (value.contains('/') || value.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
                     cidrs.put(if (value.contains('/')) value else "$value/32")
                 } else if (value.isNotBlank()) skipped += "routing.ip"
             }
-            if (cidrs.length() > 0) rule.put("ip_cidr", cidrs)
+            val ipRuleSets = JSONArray()
+            val literalCidrs = JSONArray()
+            for (j in 0 until cidrs.length()) {
+                val value = cidrs.optString(j)
+                if (value.startsWith("__RULESET__:")) ipRuleSets.put(value.removePrefix("__RULESET__:"))
+                else literalCidrs.put(value)
+            }
+            if (literalCidrs.length() > 0) rule.put("ip_cidr", literalCidrs)
+            if (ipRuleSets.length() > 0) {
+                val existing = rule.optJSONArray("rule_set") ?: JSONArray()
+                for (j in 0 until ipRuleSets.length()) existing.put(ipRuleSets.get(j))
+                rule.put("rule_set", existing)
+            }
 
             source.optJSONArray("protocol")?.let { values ->
                 val supported = JSONArray()
@@ -138,7 +179,7 @@ object XrayRuntimePolicy {
             }
             if (rule.length() > 2) routeRules.put(rule) else skipped += "routing.empty-rule"
         }
-        return Converted(dnsOut, routeRules, skipped.toList())
+        return Converted(dnsOut, routeRules, skipped.toList(), ruleSets)
     }
 
     fun apply(configText: String, policyText: String?): String {
@@ -168,6 +209,15 @@ object XrayRuntimePolicy {
         for (i in 0 until importedRules.length()) merged.put(importedRules.get(i))
         for (i in 0 until currentRules.length()) merged.put(currentRules.get(i))
         if (merged.length() > 0) route.put("rules", merged)
+        val currentRuleSets = route.optJSONArray("rule_set") ?: JSONArray()
+        val importedRuleSets = policy.optJSONArray("route_rule_sets") ?: JSONArray()
+        for (i in 0 until importedRuleSets.length()) {
+            val item = importedRuleSets.optJSONObject(i) ?: continue
+            if ((0 until currentRuleSets.length()).none { currentRuleSets.optJSONObject(it)?.optString("tag") == item.optString("tag") }) {
+                currentRuleSets.put(item)
+            }
+        }
+        if (currentRuleSets.length() > 0) route.put("rule_set", currentRuleSets)
         route.put("final", "proxy")
         config.put("route", route)
         return config.toString()
