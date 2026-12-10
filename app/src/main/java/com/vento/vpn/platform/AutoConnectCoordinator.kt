@@ -68,8 +68,8 @@ class AutoConnectCoordinator private constructor(
                         log("Full-route speed batch ${batchIndex + 1}/${speedBatches.size}: ${batch.size} candidates")
                         val completed = CountDownLatch(1)
                         val probeCancel = SequentialHttpsProbe.start(
-                            context, batch, measureSpeed = mode == AutoConnectMode.FASTEST,
-                            stopAfterFirstSuccess = mode == AutoConnectMode.FAST,
+                            context, batch, measureSpeed = true,
+                            stopAfterFirstSuccess = false,
                             connectTimeoutMs = if (mode == AutoConnectMode.FAST) FAST_CONNECT_TIMEOUT_MS else FULL_CONNECT_TIMEOUT_MS,
                             onProgress = onProgress,
                             onFinished = { _, _ -> completed.countDown() }
@@ -82,15 +82,16 @@ class AutoConnectCoordinator private constructor(
                         val workingHttps = eligibleHttpsProfiles()
                         log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}; подтверждённых HTTPS=${workingHttps.size}")
                         if (workingHttps.isNotEmpty()) {
-                            if (mode == AutoConnectMode.FAST) {
-                                log("Быстрый режим: рабочий сервер найден, перебор остановлен")
+                            val requiredComparisons = if (mode == AutoConnectMode.FAST) {
+                                MAX_FAST_SPEED_COMPARISONS
+                            } else {
+                                MAX_SPEED_COMPARISONS
+                            }
+                            if (workingHttps.size >= requiredComparisons) {
+                                log("Достаточно рабочих HTTPS-серверов для сравнения скорости (${workingHttps.size}/$requiredComparisons); дальнейшие TUN-проверки остановлены")
                                 break
                             }
-                            if (candidates.size >= MAX_SPEED_COMPARISONS || workingHttps.size >= MAX_SPEED_COMPARISONS) {
-                                log("Достаточно рабочих серверов для сравнения скорости (${maxOf(candidates.size, workingHttps.size)}); дальнейшие TUN-проверки остановлены")
-                                break
-                            }
-                            log("Рабочих HTTPS-серверов пока ${workingHttps.size}; проверяю следующую короткую группу")
+                            log("Рабочих HTTPS-серверов ${workingHttps.size}/$requiredComparisons; проверяю следующую короткую группу")
                         }
                     }
                     candidates = eligibleProfiles()
@@ -343,6 +344,7 @@ class AutoConnectCoordinator private constructor(
         private const val MAX_FAST_CANDIDATES = MAX_TCP_SCAN
         private const val MAX_FASTEST_CANDIDATES = 6
         private const val MAX_SPEED_COMPARISONS = 6
+        private const val MAX_FAST_SPEED_COMPARISONS = 3
         private const val FAST_CONNECT_TIMEOUT_MS = 15_000L
         private const val FULL_CONNECT_TIMEOUT_MS = 30_000L
         private const val MAX_HTTPS_CANDIDATES = 3
