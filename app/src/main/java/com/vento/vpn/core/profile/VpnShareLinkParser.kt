@@ -127,6 +127,8 @@ object VpnShareLinkParser {
                         "rejectaftertime" -> "reject_after_time"
                         "keepalivetimeout" -> "keepalive_timeout"
                         "maxhandshakeattempts" -> "max_handshake_attempts"
+                        "randomtrailers" -> "random_trailers"
+                        "disablecookies" -> "disable_cookies"
                         else -> rawKey
                     }
                     sections.getOrPut(current) { linkedMapOf() }[key] = line.substring(split + 1).trim()
