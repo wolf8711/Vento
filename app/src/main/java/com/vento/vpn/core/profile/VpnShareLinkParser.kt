@@ -96,7 +96,6 @@ object VpnShareLinkParser {
         val allowed = list(peer, "allowedips").ifEmpty { listOf("0.0.0.0/0", "::/0") }
         if (allowed.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует AllowedIPs")
         val rawMtu = iface["mtu"]?.toIntOrNull()?.takeIf { it in 576..9000 }
-        val mtu = if (awgOptions.isNotEmpty()) minOf(rawMtu ?: 1280, 1280) else rawMtu
         val keepalive = peer["persistentkeepalive"]?.takeIf(String::isNotBlank)?.also {
             val parts = it.split('-', limit = 2)
             val valid = parts.size in 1..2 && parts.all { part -> part.toIntOrNull()?.let { n -> n in 0..65535 } == true } &&
@@ -111,6 +110,7 @@ object VpnShareLinkParser {
             "random_trailers", "disable_cookies"
         )
         val awgOptions = iface.filterKeys { it in awgKeys }
+        val mtu = if (awgOptions.isNotEmpty()) minOf(rawMtu ?: 1280, 1280) else rawMtu
         val numericAwg = setOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4")
         numericAwg.forEach { key ->
             if (key in awgOptions && awgOptions[key]?.toIntOrNull()?.let { it >= 0 } != true)
