@@ -72,6 +72,12 @@ object XrayRuntimePolicy {
 
         val routeRules = JSONArray()
         val routing = root.optJSONObject("routing")
+        val domainStrategy = when (routing?.optString("domainStrategy")?.lowercase()) {
+            "ipifnonmatch" -> "ip_if_non_match"
+            "ipondemand" -> "ip_on_demand"
+            "asis" -> "prefer_ipv4"
+            else -> null
+        }
         val sourceRules = routing?.optJSONArray("rules") ?: JSONArray()
         for (i in 0 until sourceRules.length()) {
             val source = sourceRules.optJSONObject(i) ?: continue
@@ -165,13 +171,11 @@ object XrayRuntimePolicy {
         for (i in 0 until importedRules.length()) merged.put(importedRules.get(i))
         for (i in 0 until currentRules.length()) merged.put(currentRules.get(i))
         if (merged.length() > 0) route.put("rules", merged)
+        policy.optString("domain_strategy").takeIf { it.isNotBlank() && it != "null" }?.let {
+            route.put("domain_strategy", it)
+        }
         route.put("final", "proxy")
         config.put("route", route)
-        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
-        if ((0 until outbounds.length()).none { outbounds.optJSONObject(it)?.optString("tag") == "block" }) {
-            outbounds.put(JSONObject().put("type", "block").put("tag", "block"))
-        }
-        config.put("outbounds", outbounds)
         return config.toString()
     }
 }
