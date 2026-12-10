@@ -2140,6 +2140,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     val isExpanded = expandedSubscription == url
                     val linkedProfiles = subscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
+                    val isRemoteSubscription = url.startsWith("https://", true)
                     val linkedGroups = remember(url, profiles) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                     }
@@ -2175,8 +2176,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(7.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(providerTitle ?: url.substringAfter("://").take(38), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
-                                    Text("${linkedProfiles.size} серверов · HTTPS-подписка", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    Text(providerTitle ?: if (isRemoteSubscription) url.substringAfter("://").take(38) else "Импортированный JSON", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                                    Text("${linkedProfiles.size} серверов · ${if (isRemoteSubscription) "HTTPS-подписка" else "локальный JSON"}", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
                                 IconButton(onClick = { expandedSubscription = if (isExpanded) null else url }) {
                                     Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Развернуть серверы", tint = Color.White)
@@ -2252,6 +2253,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 }
                                 Box {
                                     TextButton(
+                                        enabled = isRemoteSubscription,
                                         onClick = { intervalMenuFor = url },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
@@ -2278,6 +2280,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     }
                                 }
                                 Switch(
+                                    enabled = isRemoteSubscription,
                                     checked = autoRefreshEnabled,
                                     onCheckedChange = { enabled ->
                                         subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", enabled).apply()
@@ -2342,13 +2345,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             }, "Vento-subscription-refresh").start()
                                         }
                                     },
-                                    enabled = !loading,
+                                    enabled = !loading && isRemoteSubscription,
                                     modifier = Modifier.weight(1f).heightIn(min = 34.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, null, modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(5.dp))
-                                    Text("Обновить")
+                                    Text(if (isRemoteSubscription) "Обновить" else "Только локальный файл")
                                 }
                                 OutlinedButton(
                                     onClick = { pendingDeleteSubscription = url },
