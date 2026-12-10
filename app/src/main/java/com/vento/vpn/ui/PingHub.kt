@@ -111,8 +111,10 @@ fun PingHub(modifier: Modifier = Modifier) {
             if (tcpFreshAndStable && httpsFreshAndSuccessful) profile to latency!! else null
         }.minByOrNull { it.second }?.first
     }
-    val displayedProfiles = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, sortByLatency) {
-        if (!sortByLatency) profiles else {
+    val displayedProfiles = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, sortByLatency, directTesting) {
+        // Keep the subscription's original order stable while individual ping results arrive.
+        // Apply latency sorting once the complete scan has finished.
+        if (!sortByLatency || directTesting) profiles else {
             val now = System.currentTimeMillis()
             val freshnessLimit = now - 15L * 60L * 1000L
             profiles.sortedWith(
