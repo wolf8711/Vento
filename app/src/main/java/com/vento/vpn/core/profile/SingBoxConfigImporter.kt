@@ -11,7 +11,19 @@ import java.util.Base64
  * representation. Unsupported outbound types are skipped rather than guessed.
  */
 object SingBoxConfigImporter {
-    data class Result(val entries: List<Pair<String, VpnProfile>>, val skippedTypes: List<String>)
+    data class Group(
+        val tag: String,
+        val name: String,
+        val type: String,
+        val memberTags: List<String>,
+        val defaultTag: String?
+    )
+
+    data class Result(
+        val entries: List<Pair<String, VpnProfile>>,
+        val skippedTypes: List<String>,
+        val groups: List<Group> = emptyList()
+    )
 
     fun parse(jsonText: String): Result {
         val root = try { JSONObject(jsonText) } catch (_: Exception) {
@@ -20,14 +32,28 @@ object SingBoxConfigImporter {
         val outbounds = root.optJSONArray("outbounds")
             ?: throw VpnShareLinkParseException("В sing-box JSON отсутствует массив outbounds")
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
-        val skipped = linkedSetOf<String>()
+        val skipped = linkedSetOf<String>()\n        val profileIdentityByTag = LinkedHashMap<String, String>()\n        val groups = mutableListOf<Group>()
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val type = outbound.optString("type").lowercase()
             // These are routing/control outbounds, not importable proxy servers.
-            if (type in setOf("direct", "block", "dns", "selector", "urltest", "fallback")) {
+            if (type in setOf("selector", "urltest", "fallback")) {
+                val members = outbound.optJSONArray("outbounds")?.let { array ->
+                    (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+                }.orEmpty()
+                if (members.isNotEmpty()) {
+                    val tag = outbound.optString("tag").ifBlank { "$type-${i + 1}" }
+                    groups += Group(
+                        tag = tag,
+                        name = tag,
+                        type = type,
+                        memberTags = members,
+                        defaultTag = outbound.optString("default").takeIf(String::isNotBlank)
+                    )
+                }
                 continue
             }
+            if (type in setOf("direct", "block", "dns")) continue
             // WireGuard is intentionally not converted to a share link yet.
             if (type == "wireguard") {
                 skipped += type
@@ -48,9 +74,17 @@ object SingBoxConfigImporter {
             }
             runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
                 entries[profile.identity] = link to profile
+                outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentityByTag[it] = profile.identity }
             }.onFailure { skipped += type }
         }
-        return Result(entries.values.toList(), skipped.toList())
+        val resolvedGroups = groups.mapNotNull { group ->
+            val members = group.memberTags.mapNotNull(profileIdentityByTag::get).distinct()
+            if (members.isEmpty()) null else group.copy(
+                memberTags = members,
+                defaultTag = group.defaultTag?.let(profileIdentityByTag::get)
+            )
+        }
+        return Result(entries.values.toList(), skipped.toList(), resolvedGroups)
     }
 
     private fun toShareLink(o: JSONObject, type: String): String? {
