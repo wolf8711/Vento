@@ -45,7 +45,7 @@ object VpnShareLinkParser {
                 String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
             }.getOrNull()
             if (decoded?.contains("[Interface]", ignoreCase = true) == true) {
-                val labeled = if (fragment.isBlank()) decoded else "# $fragment\\n$decoded"
+                val labeled = if (fragment.isBlank()) decoded else "# $fragment\n$decoded"
                 return parseWireGuardConfig(labeled)
             }
         }
@@ -99,8 +99,8 @@ object VpnShareLinkParser {
             add("Endpoint = ${if (host.contains(':')) "[$host]" else host}:$port")
             add("AllowedIPs = $allowed")
             q("keepalive")?.let { add("PersistentKeepalive = $it") }
-        }.joinToString("\\n")
-        val labeled = if (fragment.isBlank()) interfaceLines else "# $fragment\\n$interfaceLines"
+        }.joinToString("\n")
+        val labeled = if (fragment.isBlank()) interfaceLines else "# $fragment\n$interfaceLines"
         return parseWireGuardConfig(labeled)
     }
 
