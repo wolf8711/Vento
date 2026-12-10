@@ -274,9 +274,6 @@ object SingBoxConfigImporter {
         }
     }
 
-    private fun JSONArray.strings(): List<String> =
-        (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }
-
     private fun toShareLink(o: JSONObject, type: String): String? {
         val host = o.optString("server").takeIf(String::isNotBlank) ?: return null
         val port = o.optInt("server_port").takeIf { it in 1..65535 } ?: return null
