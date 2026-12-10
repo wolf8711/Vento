@@ -121,9 +121,7 @@ class SingBoxConfigImporterTest {
         assertEquals("proxy", merged.getJSONObject("route").getString("final"))
         assertEquals(2, merged.getJSONObject("route").getJSONArray("rules").length())
         assertEquals("xray-dns-0", merged.getJSONObject("dns").getString("final"))
-        assertTrue((0 until merged.getJSONArray("outbounds").length()).any {
-            merged.getJSONArray("outbounds").getJSONObject(it).optString("tag") == "block"
-        })
+        assertEquals("ip_if_non_match", merged.getJSONObject("route").getString("domain_strategy"))
     }
 
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
