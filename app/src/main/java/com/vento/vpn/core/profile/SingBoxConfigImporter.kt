@@ -289,6 +289,8 @@ object SingBoxConfigImporter {
         val port = o.optInt("server_port").takeIf { it in 1..65535 } ?: return null
         val name = o.optString("tag").ifBlank { "$type-$host" }
         val tls = o.optJSONObject("tls")
+        val reality = tls?.optJSONObject("reality")
+        val realityEnabled = reality?.optBoolean("enabled", false) == true
         val sni = tls?.optString("server_name").orEmpty()
         val fp = tls?.optJSONObject("utls")?.optString("fingerprint").orEmpty()
         val insecure = tls?.optBoolean("insecure", false) == true
@@ -304,6 +306,11 @@ object SingBoxConfigImporter {
         if (fp.isNotBlank()) params["fp"] = fp
         if (alpn.isNotBlank()) params["alpn"] = alpn
         if (insecure) params["insecure"] = "1"
+        if (realityEnabled) {
+            params["security"] = "reality"
+            reality?.optString("public_key")?.takeIf(String::isNotBlank)?.let { params["pbk"] = it }
+            reality?.optString("short_id")?.takeIf(String::isNotBlank)?.let { params["sid"] = it }
+        }
         if (network.isNotBlank()) params["type"] = network
         if (path.isNotBlank()) params["path"] = path
         if (hostHeader.isNotBlank()) params["host"] = hostHeader
@@ -311,7 +318,11 @@ object SingBoxConfigImporter {
         return when (type) {
             "vless" -> {
                 val id = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
-                val security = if (tls?.optBoolean("enabled", false) == true) "tls" else "none"
+                val security = when {
+                    realityEnabled -> "reality"
+                    tls?.optBoolean("enabled", false) == true -> "tls"
+                    else -> "none"
+                }
                 params["security"] = security
                 val flow = o.optString("flow")
                 if (flow.isNotBlank()) params["flow"] = flow
