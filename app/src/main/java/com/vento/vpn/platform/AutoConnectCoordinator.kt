@@ -21,6 +21,7 @@ class AutoConnectCoordinator private constructor(
     private val context: Context,
     private val cancelled: AtomicBoolean,
     private val mode: AutoConnectMode,
+    private val allowedProfileIdentities: Set<String>,
     private val onProgress: (String) -> Unit,
     private val onFinished: (Boolean, String) -> Unit
 ) {
@@ -28,6 +29,10 @@ class AutoConnectCoordinator private constructor(
     private val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
     private val pingPrefs = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
     private val diagnostics = DiagnosticsStore(context)
+    private val scopedProfiles: List<VpnProfile> by lazy {
+        val allowed = allowedProfileIdentities
+        scopedProfiles.filter { it.identity in allowed }
+    }
     private fun log(message: String) { diagnostics.add("AUTO: $message") }
 
     fun run() {
@@ -35,7 +40,15 @@ class AutoConnectCoordinator private constructor(
         Thread({
             val original = runCatching { store.selected() }.getOrNull()
             try {
-                log("Профилей загружено: ${store.profiles().size}")
+                if (allowedProfileIdentities.isEmpty()) {
+                    finish(false, "Откройте нужную подписку: AUTO проверяет только серверы выбранной подписки.")
+                    return@Thread
+                }
+                log("Профилей в выбранной подписке: ${scopedProfiles.size}")
+                if (scopedProfiles.isEmpty()) {
+                    finish(false, "В выбранной подписке нет сохранённых серверов.")
+                    return@Thread
+                }
                 var candidates = eligibleProfiles()
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
@@ -198,7 +211,7 @@ class AutoConnectCoordinator private constructor(
                 log("Физическая Wi-Fi/мобильная сеть не найдена для TCP-предпроверки")
                 return tcpEligibleProfiles()
             }
-        val allProfiles = store.profiles()
+        val allProfiles = scopedProfiles
         if (allProfiles.isEmpty()) return emptyList()
         // Ping tab checks the full subscription; Auto checks a bounded sample.
         val snapshot = allProfiles.withIndex()
@@ -277,7 +290,7 @@ class AutoConnectCoordinator private constructor(
 
     private fun tcpEligibleProfiles(): List<VpnProfile> {
         val freshAfter = System.currentTimeMillis() - FRESH_MS
-        return store.profiles().mapNotNull { profile ->
+        return scopedProfiles.mapNotNull { profile ->
             val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
             val result = pingPrefs.getString(profile.identity, "").orEmpty()
             val latency = result.substringBefore(" ").toLongOrNull()
@@ -363,10 +376,11 @@ class AutoConnectCoordinator private constructor(
             context: Context,
             cancelled: AtomicBoolean = AtomicBoolean(false),
             mode: AutoConnectMode = AutoConnectMode.FAST,
+            allowedProfileIdentities: Set<String>,
             onProgress: (String) -> Unit,
             onFinished: (Boolean, String) -> Unit
         ): AtomicBoolean {
-            AutoConnectCoordinator(context.applicationContext, cancelled, mode, onProgress, onFinished).run()
+            AutoConnectCoordinator(context.applicationContext, cancelled, mode, allowedProfileIdentities.toSet(), onProgress, onFinished).run()
             return cancelled
         }
     }
