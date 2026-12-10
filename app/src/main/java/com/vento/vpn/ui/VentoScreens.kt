@@ -1919,6 +1919,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         .putLong("updated_$storedKey", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
                                     if (isGroupedLocalConfig) {
                                         editor.putString("title_$storedKey", parsedSubscription.groups.first().name)
+                                        editor.putBoolean("local_group_$storedKey", true)
                                         editor.putBoolean("auto_refresh_$storedKey", false)
                                     }
                                     fetched?.uploadBytes?.let { editor.putLong("upload_$storedKey", it) } ?: editor.remove("upload_$storedKey")
@@ -1958,8 +1959,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         expandedSubscription = source
                                         subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
                                         onDismiss()
-                                    } else if (profiles.isNotEmpty()) {
-                                        expandedSubscription = "vento-file://${source.hashCode()}"
+                                    } else if (subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false)) {
+                                        onDismiss()
                                     }
                                 }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
                             }
