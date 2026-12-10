@@ -300,6 +300,10 @@ object SingBoxConfigImporter {
         val headers = transport?.optJSONObject("headers")
         val hostHeader = headers?.optString("Host").orEmpty()
         val service = transport?.optString("service_name").orEmpty()
+        val mode = transport?.optString("mode").orEmpty()
+        val extra = transport?.opt("extra")?.takeIf { it != JSONObject.NULL }?.let {
+            if (it is JSONObject || it is JSONArray) it.toString() else it.toString()
+        }.orEmpty()
         val alpn = tls?.optJSONArray("alpn")?.strings()?.joinToString(",").orEmpty()
         val params = linkedMapOf<String, String>()
         if (sni.isNotBlank()) params["sni"] = sni
@@ -315,6 +319,8 @@ object SingBoxConfigImporter {
         if (path.isNotBlank()) params["path"] = path
         if (hostHeader.isNotBlank()) params["host"] = hostHeader
         if (service.isNotBlank()) params["serviceName"] = service
+        if (mode.isNotBlank()) params["mode"] = mode
+        if (extra.isNotBlank()) params["extra"] = extra
         return when (type) {
             "vless" -> {
                 val id = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
