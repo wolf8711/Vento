@@ -2,14 +2,21 @@ package com.vento.vpn.core.profile
 
 /** Plain-text, Base64 and sing-box JSON subscription parser. */
 object VpnSubscriptionParser {
-    fun parseEntries(payload: String): List<Pair<String, VpnProfile>> {
+    data class ParsedSubscription(
+        val entries: List<Pair<String, VpnProfile>>,
+        val groups: List<SingBoxConfigImporter.Group>
+    )
+
+    fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
+
+    fun parseDetailed(payload: String): ParsedSubscription {
         val raw = payload.trim()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
         // sing-box exports are JSON documents, not newline-delimited share links.
         if (raw.startsWith("{")) {
             val imported = SingBoxConfigImporter.parse(raw)
-            if (imported.entries.isNotEmpty()) return imported.entries
+            if (imported.entries.isNotEmpty()) return ParsedSubscription(imported.entries, imported.groups)
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В sing-box JSON не найдены поддерживаемые outbound-профили"
                 else "Не удалось импортировать outbound-типы: ${imported.skippedTypes.joinToString()}"
@@ -31,10 +38,11 @@ object VpnSubscriptionParser {
                     }
                 }
         }
-        return accepted.values.toList().takeIf { it.isNotEmpty() }
+        val entries = accepted.values.toList().takeIf { it.isNotEmpty() }
             ?: throw VpnShareLinkParseException(
                 lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2 или TUIC"
             )
+        return ParsedSubscription(entries, emptyList())
     }
 
     private fun decodeBase64(value: String): String? {
