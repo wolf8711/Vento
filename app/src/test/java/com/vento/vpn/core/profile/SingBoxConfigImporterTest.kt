@@ -81,7 +81,9 @@ class SingBoxConfigImporterTest {
         val policy = org.json.JSONObject(parsed.runtimePolicy!!)
         val dns = policy.getJSONObject("dns")
         assertEquals("ipv4_only", dns.getString("strategy"))
-        assertEquals(2, dns.getJSONArray("servers").length())
+        assertEquals(3, dns.getJSONArray("servers").length())
+        assertEquals("https", dns.getJSONArray("servers").getJSONObject(2).getString("type"))
+        assertEquals("/dns-query", dns.getJSONArray("servers").getJSONObject(2).getString("path"))
         val rules = policy.getJSONArray("route_rules")
         assertEquals(3, rules.length())
         assertEquals("direct", rules.getJSONObject(0).getString("outbound"))
@@ -156,6 +158,7 @@ class SingBoxConfigImporterTest {
               nameserver:
                 - 1.1.1.1
                 - 8.8.8.8
+                - https://dns.google/dns-query
             rules:
               - DOMAIN-SUFFIX,example.org,DIRECT
               - DOMAIN-KEYWORD,ads,REJECT
