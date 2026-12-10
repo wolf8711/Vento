@@ -58,7 +58,10 @@ class VlessSubscriptionClient {
                         val bodyNotice = extractPayloadMetadata(errorBody)["device-limit-message"]
                             ?: extractPayloadMetadata(errorBody)["announce"]
                             ?: extractPayloadMetadata(errorBody)["sub-info-text"]
-                        val notice = providerNotice ?: bodyNotice
+                        val plainError = errorBody.trim().takeIf {
+                            it.isNotBlank() && it.length <= 500 && !it.startsWith("<!doctype", true) && !it.startsWith("<html", true)
+                        }
+                        val notice = providerNotice ?: bodyNotice ?: plainError
                         error(if (!notice.isNullOrBlank()) notice else "Сервер подписки ответил HTTP $code")
                     }
                     val headerUserInfo = connection.getHeaderField("subscription-userinfo")
