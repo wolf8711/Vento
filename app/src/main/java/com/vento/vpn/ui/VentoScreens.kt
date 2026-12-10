@@ -945,12 +945,6 @@ fun HomeDashboard(
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(displaySubscriptionTitle, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                     Text("${sourceProfiles.size} серверов · ${url.substringAfter("://").substringBefore('/')}", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                    subscriptionDescription?.let {
-                                        Text(it, color = Color(0xFFC5C9E6), style = MaterialTheme.typography.labelSmall, maxLines = 2)
-                                    }
-                                    subscriptionSupportUrl?.let {
-                                        Text("Поддержка: ${it.substringAfter("://").take(48)}", color = Accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                    }
                                 }
                                 IconButton(
                                     onClick = {
@@ -1162,10 +1156,11 @@ fun HomeDashboard(
                                 }
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
                             }
-                            Column(
-                                Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 1.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
+                            AnimatedVisibility(visible = expanded) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 1.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                 val usedBytes = (subscriptionUpload ?: 0L) + (subscriptionDownload ?: 0L)
                                 val updatedLabel = if (subscriptionUpdatedAt > 0L) {
                                     java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
@@ -1244,6 +1239,26 @@ fun HomeDashboard(
                                         progress = { (usedBytes.toFloat() / subscriptionTotal.toFloat()).coerceIn(0f, 1f) },
                                         modifier = Modifier.fillMaxWidth().height(3.dp)
                                     )
+                                }
+                                }
+                            }
+                            if (!expanded && displayedSourceProfiles.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    displayedSourceProfiles.take(2).forEach { preview ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                                Text(preview.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                Text("${preview.server}:${preview.port} · ${preview.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            Text(pingDisplayLabel(pingResults[preview.identity]), color = Muted, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    if (displayedSourceProfiles.size > 2) {
+                                        Text("Ещё ${displayedSourceProfiles.size - 2} серверов — нажмите, чтобы открыть", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                             AnimatedVisibility(visible = expanded) {
