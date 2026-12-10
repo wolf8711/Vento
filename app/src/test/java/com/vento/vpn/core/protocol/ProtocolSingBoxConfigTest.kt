@@ -197,6 +197,8 @@ class ProtocolSingBoxConfigTest {
 
     @Test fun amneziaWireGuardSupportsHeaderProtectionFields() {
         val awg3 = wireGuardConfig.replace("MTU = 1380", """MTU = 1280
+        S1 = 55
+        S2 = 42
         S3 = 40
         S4 = 12
         Header_Protection_Key = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
