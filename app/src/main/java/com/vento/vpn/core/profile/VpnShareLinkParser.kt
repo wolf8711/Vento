@@ -219,7 +219,7 @@ object VpnShareLinkParser {
         }
         awgOptions["header_protection_key"]?.let { encoded ->
             val decoded = runCatching { java.util.Base64.getDecoder().decode(encoded) }.getOrNull()
-            if (decoded?.size != 32 || decoded.all { it == 0.toByte() })
+            if (decoded == null || decoded.size != 32 || decoded.all { it == 0.toByte() })
                 throw VpnShareLinkParseException("HeaderProtectionKey должен быть ненулевым Base64-ключом длиной 32 байта")
             listOf("s1", "s2", "s3", "s4").forEach { key ->
                 if (awgOptions[key]?.toIntOrNull()?.let { it >= 12 } != true)
