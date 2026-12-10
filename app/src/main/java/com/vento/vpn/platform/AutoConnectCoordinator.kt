@@ -197,9 +197,20 @@ class AutoConnectCoordinator private constructor(
                 log("Физическая Wi-Fi/мобильная сеть не найдена для TCP-предпроверки")
                 return tcpEligibleProfiles()
             }
-        val snapshot = store.profiles()
-        if (snapshot.isEmpty()) return emptyList()
-        onProgress("Auto: быстрый пинг всех ${snapshot.size} серверов…")
+        val allProfiles = store.profiles()
+        if (allProfiles.isEmpty()) return emptyList()
+        // Ping tab checks the full subscription; Auto checks a bounded sample.
+        val snapshot = allProfiles.withIndex()
+            .sortedWith(compareBy<IndexedValue<VpnProfile>> {
+                val checkedAt = pingPrefs.getLong("${it.value.identity}:checked_at", 0L)
+                val result = pingPrefs.getString(it.value.identity, "").orEmpty()
+                val latency = result.substringBefore(" ").toLongOrNull()
+                if (checkedAt > 0L) latency ?: Long.MAX_VALUE else Long.MAX_VALUE
+            }.thenBy { it.index })
+            .take(MAX_TCP_SCAN)
+            .map { it.value }
+        onProgress("Auto: быстрый пинг до ${snapshot.size} из ${allProfiles.size} серверов…")
+        log("Ограниченный TCP-скан: ${snapshot.size}/${allProfiles.size}; полный пинг всех серверов остаётся во вкладке Ping")
         val executor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
         val dnsExecutor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
         val completed = CountDownLatch(snapshot.size)
@@ -328,7 +339,8 @@ class AutoConnectCoordinator private constructor(
     companion object {
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
-        private const val MAX_FAST_CANDIDATES = 6
+        private const val MAX_TCP_SCAN = 50
+        private const val MAX_FAST_CANDIDATES = 3
         private const val MAX_FASTEST_CANDIDATES = 12
         private const val MAX_SPEED_COMPARISONS = 3
         private const val FAST_CONNECT_TIMEOUT_MS = 45_000L
