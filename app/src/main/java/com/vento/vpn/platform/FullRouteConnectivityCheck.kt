@@ -14,7 +14,7 @@ import javax.net.ssl.SSLSocketFactory
  */
 internal object FullRouteConnectivityCheck {
     private const val PORT = 443
-    private const val TIMEOUT_MS = 10_000
+    private const val TIMEOUT_MS = 4_000
 
     data class Result(
         val dnsPassed: Boolean,
