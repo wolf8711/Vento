@@ -108,36 +108,15 @@ class VentoVpnService : VpnService() {
 
                         val diagnostics = DiagnosticsStore(this)
                         if (selectedProfile !is VlessVpnProfile) {
+                            // Start the final TUN directly. The old flow launched a DNS-only
+                            // probe engine, ran DNS/TCP/TLS/HTTPS, stopped it, and then launched
+                            // a second full-route engine. FullRouteConnectivityCheck below is
+                            // the authoritative end-to-end verification, so the extra engine
+                            // lifecycle only added latency without increasing final confidence.
                             val appRouting = AppRoutingStore(this).load()
                             diagnostics.add(
-                                "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; проверяю через sing-box"
+                                "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; запускаю полный TUN без промежуточного probe"
                             )
-                            val probeEngine = SingBoxEngine(this) {
-                                runOnUiThread { handleUnexpectedEngineStop() }
-                            }
-                            synchronized(lifecycleLock) {
-                                if (!isCurrentStart(requestGeneration)) return@Thread
-                                engine = probeEngine
-                                probeEngine.startProfile(selectedProfile, fullRoute = false, appRouting = appRouting)
-                            }
-                            try {
-                                if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
-                                    throw IllegalStateException("sing-box не подтвердил физический интерфейс")
-                                }
-                                val probe = VlessConnectivityCheck.run()
-                                probeEngine.assertUpstreamSocketsProtected()
-                                diagnostics.add(
-                                    "${selectedProfile.protocol} проверка: DNS=${probe.dnsPassed}, TCP=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}"
-                                )
-                                check(probe.dnsPassed && probe.tcpPassed && probe.tlsPassed &&
-                                    probe.httpStatus in 200..399 && probe.responseBytes > 0) {
-                                    "${selectedProfile.protocol} не прошёл проверку TCP/DNS/TLS/HTTPS: ${probe.error ?: probe.failedStage}"
-                                }
-                            } finally {
-                                probeEngine.stop()
-                                synchronized(lifecycleLock) { if (engine === probeEngine) engine = null }
-                            }
-                            if (!isCurrentStart(requestGeneration)) return@Thread
                             val fullEngine = SingBoxEngine(this) {
                                 runOnUiThread { handleUnexpectedEngineStop() }
                             }
