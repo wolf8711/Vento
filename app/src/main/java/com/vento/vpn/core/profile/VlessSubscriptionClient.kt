@@ -12,6 +12,8 @@ data class SubscriptionFetchResult(
     val title: String?,
     val description: String?,
     val supportUrl: String?,
+    val webPageUrl: String?,
+    val renewUrl: String?,
     val updateIntervalHours: Long?,
     val fetchedAtEpochMillis: Long = System.currentTimeMillis()
 ) {
@@ -67,7 +69,9 @@ class VlessSubscriptionClient {
                             ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).first,
                         description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description")
                             ?.let(::cleanMetadataValue) ?: extractPayloadMetadata(String(bytes, Charsets.UTF_8)).second,
-                        supportUrl = firstHeader(connection, "support-url", "profile-web-page-url", "web-page-url"),
+                        supportUrl = safeWebUrl(firstHeader(connection, "support-url")),
+                        webPageUrl = safeWebUrl(firstHeader(connection, "profile-web-page-url", "web-page-url")),
+                        renewUrl = safeWebUrl(firstHeader(connection, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")),
                         updateIntervalHours = parseUpdateInterval(
                             firstHeader(connection, "profile-update-interval", "x-profile-update-interval")
                                 ?: extractPayloadUpdateInterval(String(bytes, Charsets.UTF_8))
@@ -150,6 +154,9 @@ class VlessSubscriptionClient {
         }
         return null
     }
+
+    private fun safeWebUrl(raw: String?): String? =
+        raw?.trim()?.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
 
     private fun parseUpdateInterval(raw: String?): Long? =
         raw?.trim()?.toLongOrNull()?.takeIf { it in 1L..720L }
