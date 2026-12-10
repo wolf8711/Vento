@@ -230,7 +230,14 @@ object XrayRuntimePolicy {
                 currentRuleSets.put(item)
             }
         }
-        if (currentRuleSets.length() > 0) route.put("rule_set", currentRuleSets)
+        if (currentRuleSets.length() > 0) {
+            route.put("rule_set", currentRuleSets)
+            val experimental = config.optJSONObject("experimental") ?: JSONObject()
+            val cacheFile = experimental.optJSONObject("cache_file") ?: JSONObject()
+            cacheFile.put("enabled", true)
+            experimental.put("cache_file", cacheFile)
+            config.put("experimental", experimental)
+        }
         route.put("final", "proxy")
         config.put("route", route)
         return config.toString()
