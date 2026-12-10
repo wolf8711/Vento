@@ -16,9 +16,12 @@ data class WireGuardProfile(
     override val port: Int,
     override val name: String,
     val allowedIps: List<String>,
-    val persistentKeepalive: Int?
+    val persistentKeepalive: String?,
+    /** AmneziaWG parameters promoted onto the sing-box WireGuard endpoint. */
+    val amneziaOptions: Map<String, String> = emptyMap()
 ) : VpnProfile {
-    override val identity get() = "wireguard:$server:$port:$peerPublicKey:" + secretDigest(privateKey)
+    override val identity get() = "wireguard:$server:$port:$peerPublicKey:" +
+        secretDigest(privateKey + amneziaOptions.toSortedMap().toString())
     override val protocol get() = "WireGuard"
     override fun toString() = "WireGuardProfile(server=$server, port=$port, name=$name)"
 }
