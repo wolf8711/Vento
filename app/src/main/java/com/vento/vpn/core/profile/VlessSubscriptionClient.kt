@@ -50,7 +50,17 @@ class VlessSubscriptionClient {
                     current = URL(current, location)
                     require(current.protocol.equals("https", true)) { "Небезопасная HTTP-переадресация запрещена" }
                 } else {
-                    if (code !in 200..299) error("Сервер подписки ответил HTTP $code")
+                    if (code !in 200..299) {
+                        val providerNotice = firstHeader(connection, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
+                        val errorBody = runCatching {
+                            connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(1200) }
+                        }.getOrNull().orEmpty()
+                        val bodyNotice = extractPayloadMetadata(errorBody)["device-limit-message"]
+                            ?: extractPayloadMetadata(errorBody)["announce"]
+                            ?: extractPayloadMetadata(errorBody)["sub-info-text"]
+                        val notice = providerNotice ?: bodyNotice
+                        error(if (!notice.isNullOrBlank()) notice else "Сервер подписки ответил HTTP $code")
+                    }
                     val headerUserInfo = connection.getHeaderField("subscription-userinfo")
                         ?: connection.getHeaderField("Subscription-Userinfo")
                     val bytes = connection.inputStream.use { input ->
