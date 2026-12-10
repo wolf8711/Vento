@@ -2234,9 +2234,30 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit) {
+fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit, experimentalUi: Boolean, onExperimentalUiChange: (Boolean) -> Unit) {
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
+        PanelCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Экспериментальный интерфейс", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Новая нижняя навигация и оформление экранов. Главная карточка и кнопка VPN остаются прежними.",
+                        color = Muted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        if (experimentalUi) "Включён · можно вернуться в любой момент" else "Выключен · основной интерфейс не меняется",
+                        color = if (experimentalUi) Color(0xFF62E0CF) else Muted,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                Switch(checked = experimentalUi, onCheckedChange = onExperimentalUiChange)
+            }
+        }
         PanelCard {
             Text("ПОДКЛЮЧЕНИЕ", color = Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
