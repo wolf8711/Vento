@@ -293,9 +293,16 @@ class AutoConnectCoordinator private constructor(
             val httpsAt = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
             val https = pingPrefs.getString("${profile.identity}:https_result", "").orEmpty()
             val speedAt = pingPrefs.getLong("${profile.identity}:speed_checked_at", 0L)
-            val speed = pingPrefs.getFloat("${profile.identity}:speed_mbps", 0f)
-            if (httpsAt >= freshAfter && https.startsWith("HTTPS OK") &&
-                speedAt >= freshAfter && speed > 0f) profile to speed else null
+            val measuredSpeed = pingPrefs.getFloat("${profile.identity}:speed_mbps", 0f)
+            if (httpsAt >= freshAfter && https.startsWith("HTTPS OK")) {
+                // A failed/blocked throughput endpoint must not disqualify a server
+                // whose full-TUN HTTPS connectivity was already proven. Keep it as a
+                // zero-speed fallback after measured candidates, preserving TCP order.
+                val speed = if (speedAt >= freshAfter && measuredSpeed > 0f) measuredSpeed else 0f
+                profile to speed
+            } else {
+                null
+            }
         }.sortedByDescending { it.second }.map { it.first }
     }
 
