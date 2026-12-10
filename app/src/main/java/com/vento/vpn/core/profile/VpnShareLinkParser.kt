@@ -195,10 +195,22 @@ object VpnShareLinkParser {
         listOf("h1", "h2", "h3", "h4").forEach { key ->
             awgOptions[key]?.let { raw ->
                 val parts = raw.split('-', limit = 2)
-                val valid = parts.size in 1..2 && parts.all { it.toLongOrNull()?.let { n -> n in 1..4294967295L } == true } &&
+                val valid = parts.size in 1..2 && parts.all { it.toLongOrNull()?.let { n -> n in 5..4294967295L } == true } &&
                     (parts.size == 1 || parts[0].toLong() <= parts[1].toLong())
                 if (!valid) throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}")
             }
+        }
+        val headerRanges = listOf("h1", "h2", "h3", "h4").mapNotNull { key ->
+            awgOptions[key]?.let { raw ->
+                val parts = raw.split('-', limit = 2).map(String::toLong)
+                key to (parts.first()..(parts.last()))
+            }
+        }
+        for (i in headerRanges.indices) for (j in i + 1 until headerRanges.size) {
+            val a = headerRanges[i].second
+            val b = headerRanges[j].second
+            if (a.first <= b.last && b.first <= a.last)
+                throw VpnShareLinkParseException("Диапазоны AmneziaWG H-параметров пересекаются")
         }
         listOf("random_trailers", "disable_cookies").forEach { key ->
             awgOptions[key]?.let { if (!it.equals("true", true) && !it.equals("false", true) &&
@@ -207,7 +219,8 @@ object VpnShareLinkParser {
         }
         awgOptions["header_protection_key"]?.let { encoded ->
             val decoded = runCatching { java.util.Base64.getDecoder().decode(encoded) }.getOrNull()
-            if (decoded?.size != 32) throw VpnShareLinkParseException("HeaderProtectionKey должен содержать 32 байта")
+            if (decoded?.size != 32 || decoded.all { it == 0.toByte() })
+                throw VpnShareLinkParseException("HeaderProtectionKey должен быть ненулевым Base64-ключом длиной 32 байта")
             listOf("s1", "s2", "s3", "s4").forEach { key ->
                 if (awgOptions[key]?.toIntOrNull()?.let { it >= 12 } != true)
                     throw VpnShareLinkParseException("Для HeaderProtectionKey параметр ${key.uppercase()} должен быть не меньше 12")
@@ -216,7 +229,7 @@ object VpnShareLinkParser {
         awgOptions["ip"]?.let { if (it.lowercase() !in setOf("quic", "dns", "stun", "sip"))
             throw VpnShareLinkParseException("Некорректный AmneziaWG параметр IP") }
         awgOptions["ib"]?.let { browser ->
-            if (browser.lowercase() !in setOf("chrome", "firefox", "curl") || awgOptions["ip"] != "quic")
+            if (browser.lowercase() !in setOf("chrome", "firefox", "curl") || !awgOptions["ip"].equals("quic", true))
                 throw VpnShareLinkParseException("Параметр AmneziaWG IB поддерживается только с IP=quic")
         }
         awgOptions["id"]?.let { domain ->
