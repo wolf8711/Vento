@@ -344,6 +344,7 @@ fun HomeDashboard(
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var homeSubscriptionGroupSelection by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
@@ -814,6 +815,13 @@ fun HomeDashboard(
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
+                    val subscriptionGroups = remember(url, profiles) {
+                        SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
+                            .filter { group -> group.memberTags.any { id -> sourceProfiles.any { it.identity == id } } }
+                    }
+                    val selectedGroupTag = homeSubscriptionGroupSelection[url]
+                    val selectedGroup = subscriptionGroups.firstOrNull { it.tag == selectedGroupTag }
+
                     val subscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
                         ?: subscriptionPrefs.getString("title_$subscriptionKey", null)?.takeIf {
                             it.isNotBlank() && !it.startsWith("base64:", true) && !it.startsWith("http", true)
@@ -848,6 +856,10 @@ fun HomeDashboard(
                                 profile.server.contains(query, ignoreCase = true) ||
                                 profile.protocol.contains(query, ignoreCase = true)
                         }
+                    }
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, selectedGroup) {
+                        if (selectedGroup == null) filteredSourceProfiles
+                        else filteredSourceProfiles.filter { it.identity in selectedGroup.memberTags }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1135,7 +1147,7 @@ fun HomeDashboard(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "Найдено: ${filteredSourceProfiles.size} из ${sourceProfiles.size}",
+                                            "Найдено: ${displayedSourceProfiles.size} из ${sourceProfiles.size}",
                                             color = Muted,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.weight(1f)
@@ -1149,11 +1161,39 @@ fun HomeDashboard(
                                             Text(if (sortByName) "По имени" else "По пингу", color = Accent, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
+                                    if (subscriptionGroups.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            (listOf("Все серверы" to null) + subscriptionGroups.map { it.name to it.tag }).forEach { (label, tag) ->
+                                                val activeGroup = selectedGroupTag == tag
+                                                Surface(
+                                                    modifier = Modifier.clickable {
+                                                        homeSubscriptionGroupSelection = homeSubscriptionGroupSelection + (url to tag)
+                                                    },
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    color = if (activeGroup) Accent.copy(alpha = 0.20f) else Color(0xFF202D43),
+                                                    border = androidx.compose.foundation.BorderStroke(
+                                                        1.dp, if (activeGroup) Accent else Color(0xFF35445B)
+                                                    )
+                                                ) {
+                                                    Text(
+                                                        label,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                        color = if (activeGroup) Accent else Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                    items(filteredSourceProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
+                                    items(displayedSourceProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                                         val active = profile.identity == selectedKey
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
