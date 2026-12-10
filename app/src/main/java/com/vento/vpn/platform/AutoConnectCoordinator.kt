@@ -60,7 +60,7 @@ class AutoConnectCoordinator private constructor(
                     }
                     // First rank every imported profile with parallel TCP checks. Full TUN is
                     // exclusive on Android, so only a small best-latency shortlist is
-                    // tested sequentially; FASTEST speed-compares up to three live nodes.
+                    // tested sequentially; the single AUTO mode compares up to six live nodes.
                     val speedBatches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
                     for ((batchIndex, batch) in speedBatches.withIndex()) {
                         if (cancelled.get()) break
@@ -351,7 +351,7 @@ class AutoConnectCoordinator private constructor(
         private const val MAX_FAST_CANDIDATES = MAX_TCP_SCAN
         private const val MAX_FASTEST_CANDIDATES = 6
         private const val MAX_SPEED_COMPARISONS = 6
-        private const val MAX_FAST_SPEED_COMPARISONS = 3
+        private const val MAX_FAST_SPEED_COMPARISONS = 6
         private const val FAST_CONNECT_TIMEOUT_MS = 15_000L
         private const val FULL_CONNECT_TIMEOUT_MS = 30_000L
         private const val MAX_HTTPS_CANDIDATES = 3
