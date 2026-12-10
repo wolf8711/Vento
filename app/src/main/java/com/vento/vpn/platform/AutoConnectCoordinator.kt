@@ -40,6 +40,11 @@ class AutoConnectCoordinator private constructor(
                 log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
                 if (candidates.isEmpty()) {
                     val scannedTcpCandidates = refreshTcpShortlist()
+                    if (cancelled.get()) {
+                        original?.let { store.select(it) }
+                        finish(false, "Автоподключение отменено во время TCP-проверки; исходный сервер сохранён.")
+                        return@Thread
+                    }
                     val candidateLimit = if (mode == AutoConnectMode.FAST) MAX_FAST_CANDIDATES else MAX_FASTEST_CANDIDATES
                     val allTcpCandidates = scannedTcpCandidates.take(candidateLimit)
                     if (mode == AutoConnectMode.FAST) log("Быстрый режим: отобрано ${allTcpCandidates.size} TCP-кандидатов из ${scannedTcpCandidates.size}")
