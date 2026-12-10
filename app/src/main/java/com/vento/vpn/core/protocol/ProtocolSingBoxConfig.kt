@@ -74,13 +74,17 @@ object ProtocolSingBoxConfig {
         appRouting: AppRoutingSettings,
         runtimePolicy: String?
     ): String {
-        require(fullRoute) { "WireGuard требует полного VPN-маршрута" }
+        val tunAddresses = JSONArray().put("172.19.0.1/30").apply {
+            if (fullRoute) put("fdfe:dcba:9876::1/126")
+        }
+        val tunRoutes = if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0")
+            else JSONArray().put("1.1.1.1/32")
         val tun = JSONObject()
             .put("type", "tun").put("tag", "vento-tun")
             .put("interface_name", "vento0")
-            .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+            .put("address", tunAddresses)
             .put("mtu", 1500).put("auto_route", true).put("strict_route", true)
-            .put("route_address", JSONArray().put("0.0.0.0/0").put("::/0"))
+            .put("route_address", tunRoutes)
         when (appRouting.mode) {
             AppRoutingMode.ALL -> Unit
             AppRoutingMode.INCLUDE -> {
