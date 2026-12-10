@@ -16,6 +16,9 @@ object SequentialHttpsProbe {
     fun start(
         context: Context,
         candidates: List<VpnProfile>,
+        measureSpeed: Boolean = true,
+        stopAfterFirstSuccess: Boolean = true,
+        connectTimeoutMs: Long = 35_000L,
         onProgress: (String) -> Unit,
         onFinished: (List<Outcome>, Boolean) -> Unit
     ): AtomicBoolean {
@@ -54,7 +57,7 @@ object SequentialHttpsProbe {
                     publish("Сервер ${index + 1}/${candidates.size}: ${profile.name} — запуск VPN")
                     store.select(profile)
                     send(VentoVpnService.ACTION_START)
-                    val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), 35_000L)
+                    val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
                     val checkedAt = System.currentTimeMillis()
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
@@ -66,7 +69,7 @@ object SequentialHttpsProbe {
                         .putString("${profile.identity}:https_result", label)
                         .putLong("${profile.identity}:https_checked_at", checkedAt)
                         .apply()
-                    if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get()) {
+                    if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get() && measureSpeed) {
                         publish("Сервер ${index + 1}/${candidates.size}: HTTPS OK · измеряю скорость загрузки…")
                         val speed = measureDownloadMbps()
                         val speedAt = System.currentTimeMillis()
@@ -99,7 +102,7 @@ object SequentialHttpsProbe {
                     // Full-route CONNECTED is the acceptance criterion. Do not start
                     // another profile after finding a working one; the coordinator will
                     // reconnect only this winner after the temporary tunnel is closed.
-                    if (started == VentoVpnService.STATUS_CONNECTED) {
+                    if (started == VentoVpnService.STATUS_CONNECTED && stopAfterFirstSuccess) {
                         publish("Найден рабочий сервер ${profile.name}; дальнейший перебор остановлен")
                         break
                     }
