@@ -1188,7 +1188,7 @@ fun HomeDashboard(
                                     secondsToExpire <= 3L * 24L * 60L * 60L
                                 if (expiryNoticeActive) {
                                     val expired = secondsToExpire!! <= 0L
-                                    val days = kotlin.math.ceil(secondsToExpire.coerceAtLeast(0L) / 86400.0).toInt()
+                                    val days = kotlin.math.ceil(secondsToExpire!!.coerceAtLeast(0L) / 86400.0).toInt()
                                     Text(
                                         if (expired) "Подписка закончилась!" else "Подписка заканчивается через $days дн.",
                                         color = Color(0xFFFF9A9A),
