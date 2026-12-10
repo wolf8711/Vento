@@ -43,6 +43,8 @@ fun VentoApp() {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
+    val uiPrefs = remember { context.getSharedPreferences("vento_ui_experiments", Context.MODE_PRIVATE) }
+    var experimentalUi by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("six_screen_enabled", false)) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var vpnState by rememberSaveable {
         mutableStateOf(
@@ -189,7 +191,27 @@ fun VentoApp() {
     ) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {}
+            bottomBar = {
+                if (experimentalUi) {
+                    NavigationBar(containerColor = Color(0xFF101A2D), contentColor = Color(0xFFF4F2FF)) {
+                        val items = listOf(
+                            Triple(VentoTab.HOME, "Главная", androidx.compose.material.icons.filled.Home),
+                            Triple(VentoTab.SERVERS, "Серверы", androidx.compose.material.icons.filled.Dns),
+                            Triple(VentoTab.PING, "Пинг", androidx.compose.material.icons.filled.Speed),
+                            Triple(VentoTab.MORE, "Ещё", androidx.compose.material.icons.filled.Settings)
+                        )
+                        items.forEach { (destination, label, icon) ->
+                            NavigationBarItem(
+                                selected = tab == destination,
+                                onClick = { tab = destination },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label) },
+                                alwaysShowLabel = true
+                            )
+                        }
+                    }
+                }
+            }
         ) { padding ->
             when (tab) {
                 VentoTab.HOME -> HomeDashboard(
@@ -223,7 +245,12 @@ fun VentoApp() {
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
-                    onOpenUpdates = { tab = VentoTab.UPDATES }
+                    onOpenUpdates = { tab = VentoTab.UPDATES },
+                    experimentalUi = experimentalUi,
+                    onExperimentalUiChange = { enabled ->
+                        experimentalUi = enabled
+                        uiPrefs.edit().putBoolean("six_screen_enabled", enabled).apply()
+                    }
                 )
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
