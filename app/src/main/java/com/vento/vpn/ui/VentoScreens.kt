@@ -830,7 +830,7 @@ fun HomeDashboard(
                     val subscriptionKey = url.hashCode()
                     val subscriptionGroups = remember(url, profiles) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
-                            .filter { group -> group.memberTags.any { id -> sourceProfiles.any { it.identity == id } } }
+                            
                     }
                     val selectedGroupTag = homeSubscriptionGroupSelection[url]
 
@@ -872,10 +872,13 @@ fun HomeDashboard(
                     val groupedProfileIds = remember(subscriptionGroups) {
                         subscriptionGroups.flatMap { it.memberTags }.toSet()
                     }
-                    // Balancer members are rendered inside their own expandable profile card;
-                    // the flat server list below contains only independent subscription nodes.
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds) {
-                        filteredSourceProfiles.filterNot { it.identity in groupedProfileIds }
+                    // Keep every subscription server visible while its balancer card is collapsed.
+                    // Hide only the members of the currently expanded balancer to avoid duplicates.
+                    val expandedGroupMemberIds = remember(subscriptionGroups, selectedGroupTag) {
+                        subscriptionGroups.firstOrNull { it.tag == selectedGroupTag }?.memberTags.orEmpty().toSet()
+                    }
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, expandedGroupMemberIds) {
+                        filteredSourceProfiles.filterNot { it.identity in expandedGroupMemberIds }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
