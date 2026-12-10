@@ -191,12 +191,24 @@ object VlessSingBoxConfig {
                 .put("enabled", true)
                 .put("server_name", profile.serverName?.takeIf { it.isNotBlank() } ?: profile.server)
             if (profile.alpn.isNotEmpty()) tls.put("alpn", JSONArray(profile.alpn))
-            if (!profile.fingerprint.isNullOrBlank()) {
+            // Xray share links may contain fp=unsafe. It is not a
+            // sing-box uTLS fingerprint and causes the entire outbound to fail
+            // during config startup. Emit only fingerprints supported by the
+            // bundled sing-box core; otherwise use its native TLS default.
+            val supportedFingerprints = setOf(
+                "chrome", "firefox", "edge", "safari", "360", "qq",
+                "ios", "android", "random", "randomized"
+            )
+            val fingerprint = profile.fingerprint
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it in supportedFingerprints }
+            if (fingerprint != null) {
                 tls.put(
                     "utls",
                     JSONObject()
                         .put("enabled", true)
-                        .put("fingerprint", profile.fingerprint)
+                        .put("fingerprint", fingerprint)
                 )
             }
             if (profile.security == "reality") {
