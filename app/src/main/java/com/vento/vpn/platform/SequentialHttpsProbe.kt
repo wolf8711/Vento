@@ -49,8 +49,8 @@ object SequentialHttpsProbe {
                 require(state() == VentoVpnService.STATUS_DISCONNECTED || state() == VentoVpnService.STATUS_FAILED) {
                     "Сначала отключите действующий VPN; сканирование не прерывает активное соединение"
                 }
-                candidates.forEachIndexed { index, profile ->
-                    if (cancel.get()) return@forEachIndexed
+                for ((index, profile) in candidates.withIndex()) {
+                    if (cancel.get()) break
                     publish("Сервер ${index + 1}/${candidates.size}: ${profile.name} — запуск VPN")
                     store.select(profile)
                     send(VentoVpnService.ACTION_START)
@@ -95,6 +95,13 @@ object SequentialHttpsProbe {
                     val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 20_000L, ignoreCancel = true)
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
+                    }
+                    // Full-route CONNECTED is the acceptance criterion. Do not start
+                    // another profile after finding a working one; the coordinator will
+                    // reconnect only this winner after the temporary tunnel is closed.
+                    if (started == VentoVpnService.STATUS_CONNECTED) {
+                        publish("Найден рабочий сервер ${profile.name}; дальнейший перебор остановлен")
+                        break
                     }
                 }
             } catch (error: Exception) {
