@@ -1900,25 +1900,38 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
                                  val entries = parsedSubscription.entries
                                 val savedProfiles = store.saveAllAndGetProfiles(entries)
-                                val next = if (source.startsWith("https://", true)) (subscriptions + source).distinct().sorted() else subscriptions
-                                if (source.startsWith("https://", true)) {
+                                val isRemoteSubscription = source.startsWith("https://", true)
+                                val localProfileSource = "vento-file://${source.hashCode()}"
+                                val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
+                                val next = when {
+                                    isRemoteSubscription -> (subscriptions + source).distinct().sorted()
+                                    isGroupedLocalConfig -> (subscriptions + localProfileSource).distinct().sorted()
+                                    else -> subscriptions
+                                }
+                                if (isRemoteSubscription || isGroupedLocalConfig) {
+                                    val storedSource = if (isRemoteSubscription) source else localProfileSource
+                                    val storedKey = storedSource.hashCode()
                                     val ids = entries.map { it.second.identity }.toSet()
                                     val editor = subscriptionPrefs.edit()
-                                        .putStringSet("profiles_${source.hashCode()}", ids)
-                                         .putString("groups_${source.hashCode()}", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                                        .putStringSet("profiles_$storedKey", ids)
+                                        .putString("groups_$storedKey", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                         .putStringSet("urls", next.toSet())
-                                        .putLong("updated_${source.hashCode()}", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
-                                    fetched?.uploadBytes?.let { editor.putLong("upload_${source.hashCode()}", it) } ?: editor.remove("upload_${source.hashCode()}")
-                                    fetched?.downloadBytes?.let { editor.putLong("download_${source.hashCode()}", it) } ?: editor.remove("download_${source.hashCode()}")
-                                    fetched?.totalBytes?.let { editor.putLong("total_${source.hashCode()}", it) } ?: editor.remove("total_${source.hashCode()}")
-                                    fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_${source.hashCode()}", it) } ?: editor.remove("expire_${source.hashCode()}")
-                                    fetched?.title?.let { editor.putString("title_${source.hashCode()}", it) } ?: editor.remove("title_${source.hashCode()}")
-                                    fetched?.description?.let { editor.putString("description_${source.hashCode()}", it) } ?: editor.remove("description_${source.hashCode()}")
-                                    fetched?.supportUrl?.let { editor.putString("support_${source.hashCode()}", it) } ?: editor.remove("support_${source.hashCode()}")
-                                    fetched?.webPageUrl?.let { editor.putString("webpage_${source.hashCode()}", it) } ?: editor.remove("webpage_${source.hashCode()}")
-                                    fetched?.renewUrl?.let { editor.putString("renew_${source.hashCode()}", it) } ?: editor.remove("renew_${source.hashCode()}")
-                                    val subscriptionKey = source.hashCode()
-                                    editor.putBoolean("auto_refresh_${subscriptionKey}", true)
+                                        .putLong("updated_$storedKey", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
+                                    if (isGroupedLocalConfig) {
+                                        editor.putString("title_$storedKey", parsedSubscription.groups.first().name)
+                                        editor.putBoolean("auto_refresh_$storedKey", false)
+                                    }
+                                    fetched?.uploadBytes?.let { editor.putLong("upload_$storedKey", it) } ?: editor.remove("upload_$storedKey")
+                                    fetched?.downloadBytes?.let { editor.putLong("download_$storedKey", it) } ?: editor.remove("download_$storedKey")
+                                    fetched?.totalBytes?.let { editor.putLong("total_$storedKey", it) } ?: editor.remove("total_$storedKey")
+                                    fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$storedKey", it) } ?: editor.remove("expire_$storedKey")
+                                    fetched?.title?.let { editor.putString("title_$storedKey", it) } ?: if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
+                                    fetched?.description?.let { editor.putString("description_$storedKey", it) } ?: editor.remove("description_$storedKey")
+                                    fetched?.supportUrl?.let { editor.putString("support_$storedKey", it) } ?: editor.remove("support_$storedKey")
+                                    fetched?.webPageUrl?.let { editor.putString("webpage_$storedKey", it) } ?: editor.remove("webpage_$storedKey")
+                                    fetched?.renewUrl?.let { editor.putString("renew_$storedKey", it) } ?: editor.remove("renew_$storedKey")
+                                    val subscriptionKey = storedKey
+                                    if (isRemoteSubscription) editor.putBoolean("auto_refresh_$subscriptionKey", true)
                                     val providerInterval = fetched?.updateIntervalHours
                                     if (providerInterval != null) {
                                         editor.putLong("provider_interval_hours_${subscriptionKey}", providerInterval)
@@ -1929,7 +1942,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         editor.putLong("interval_hours_${subscriptionKey}", 6L)
                                     }
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
-                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
+                                    if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                 }
                                 ImportResult(next, entries.size, savedProfiles, store.selected()?.identity)
                             }
@@ -1945,6 +1958,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         expandedSubscription = source
                                         subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
                                         onDismiss()
+                                    } else if (profiles.isNotEmpty()) {
+                                        expandedSubscription = "vento-file://${source.hashCode()}"
                                     }
                                 }.onFailure { error -> message = error.message ?: "Не удалось импортировать профили" }
                             }
