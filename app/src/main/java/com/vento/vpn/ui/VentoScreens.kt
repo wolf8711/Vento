@@ -318,7 +318,7 @@ fun HomeDashboard(
     vpnState: String,
     vpnMessage: String,
     onToggleVpn: () -> Unit,
-    onAutoConnect: (AutoConnectMode) -> Unit,
+    onAutoConnect: (AutoConnectMode, Set<String>) -> Unit,
     autoConnectRunning: Boolean,
     onOpenServers: () -> Unit,
     onOpenProfiles: (String) -> Unit,
@@ -772,7 +772,13 @@ fun HomeDashboard(
                     onClick = onToggleVpn
                 )
                 Button(
-                    onClick = { onAutoConnect(AutoConnectMode.FAST) },
+                    onClick = {
+                        val openUrl = expandedHomeSubscription
+                        val allowed = if (openUrl != null) {
+                            subscriptionPrefs.getStringSet("profiles_${openUrl.hashCode()}", emptySet()).orEmpty()
+                        } else emptySet()
+                        onAutoConnect(AutoConnectMode.FAST, allowed)
+                    },
                     enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth()
                 ) {
