@@ -105,6 +105,7 @@ class SingBoxConfigImporterTest {
         val dns = policy.getJSONObject("dns")
         assertEquals("ipv4_only", dns.getString("strategy"))
         assertEquals(3, dns.getJSONArray("servers").length())
+        assertEquals("route", dns.getJSONArray("rules").getJSONObject(0).getString("action"))
         assertEquals("xray-dns-0", dns.getJSONArray("rules").getJSONObject(0).getString("server"))
         val rules = policy.getJSONArray("route_rules")
         assertEquals("proxy", rules.getJSONObject(0).getString("outbound"))
@@ -121,7 +122,7 @@ class SingBoxConfigImporterTest {
         assertEquals("proxy", merged.getJSONObject("route").getString("final"))
         assertEquals(2, merged.getJSONObject("route").getJSONArray("rules").length())
         assertEquals("xray-dns-0", merged.getJSONObject("dns").getString("final"))
-        assertEquals("ip_if_non_match", merged.getJSONObject("route").getString("domain_strategy"))
+        assertEquals("reject", merged.getJSONObject("route").getJSONArray("rules").getJSONObject(1).getString("action"))
     }
 
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
