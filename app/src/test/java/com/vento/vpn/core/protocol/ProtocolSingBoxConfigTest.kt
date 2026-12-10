@@ -201,20 +201,22 @@ class ProtocolSingBoxConfigTest {
         S2 = 42
         S3 = 40
         S4 = 12
-        Header_Protection_Key = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
-        Content_Padding_Addition = 10-100
-        Rekey_After_Time = 100-120
-        Rekey_Timeout = 3-7
-        Reject_After_Time = 150-180
-        Keepalive_Timeout = 5-15
-        Max_Handshake_Attempts = 15-20
-        Random_Trailers = true
-        Disable_Cookies = false""")
+        HeaderProtectionKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+        ContentPaddingAddition = 10-100
+        RekeyAfterTime = 100-120
+        RekeyTimeout = 3-7
+        RejectAfterTime = 150-180
+        KeepaliveTimeout = 5-15
+        MaxHandshakeAttempts = 15-20
+        RandomTrailers = on
+        DisableCookies = off""")
         val profile = VpnShareLinkParser.parse(awg3) as WireGuardProfile
         val endpoint = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
             .getJSONArray("endpoints").getJSONObject(0)
+        assertEquals(1280, endpoint.getInt("mtu"))
         assertEquals("10-100", endpoint.getString("content_padding_addition"))
         assertEquals("100-120", endpoint.getString("rekey_after_time"))
+        assertEquals(1234567890L, endpoint.getLong("h1"))
         assertTrue(endpoint.getBoolean("random_trailers"))
         assertFalse(endpoint.getBoolean("disable_cookies"))
     }
