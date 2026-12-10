@@ -109,7 +109,13 @@ object VlessSingBoxConfig {
         // bundled sing-box-lx core accepts only its snake_case option names.
         // Never forward the raw object: one unknown key rejects the whole
         // outbound during config decoding.
-        (value("xmux") as? JSONObject)?.let { source ->
+        val rawXmux = value("xmux")
+        val sourceXmux = when (rawXmux) {
+            is JSONObject -> rawXmux
+            is String -> runCatching { JSONObject(rawXmux) }.getOrNull()
+            else -> null
+        }
+        sourceXmux?.let { source ->
             val xmux = JSONObject()
             val rangeFields = listOf(
                 "max_concurrency" to arrayOf("max_concurrency", "maxConcurrency"),
