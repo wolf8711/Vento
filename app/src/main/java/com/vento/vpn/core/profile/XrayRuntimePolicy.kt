@@ -189,7 +189,7 @@ object XrayRuntimePolicy {
                     continue
                 }
             }
-            if (rule.length() > 2) routeRules.put(rule) else skipped += "routing.empty-rule"
+            if (rule.length() >= 2) routeRules.put(rule) else skipped += "routing.empty-rule"
         }
         return Converted(dnsOut, routeRules, skipped.toList(), ruleSets)
     }
