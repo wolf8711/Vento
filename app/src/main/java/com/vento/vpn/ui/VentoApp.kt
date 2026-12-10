@@ -143,10 +143,10 @@ fun VentoApp() {
         val permission = VpnService.prepare(context)
         if (permission == null) {
             autoConnectPending = false
-            launchAutoCoordinator()
+            launchAutoCoordinator(mode)
         } else permissionLauncher.launch(permission)
     }
-    val autoConnectAction = {
+    val autoConnectAction: (AutoConnectMode) -> Unit = { mode ->
         if (autoConnectRunning) {
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
@@ -157,7 +157,7 @@ fun VentoApp() {
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection() else beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection(pendingAutoMode) else beginVpnConnection()
     }
 
     val toggleVpn = {
