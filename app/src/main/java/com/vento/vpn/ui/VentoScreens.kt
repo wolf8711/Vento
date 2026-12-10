@@ -766,17 +766,14 @@ fun HomeDashboard(
                     connecting = isConnecting,
                     onClick = onToggleVpn
                 )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { onAutoConnect(AutoConnectMode.FAST) },
-                        enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
-                        modifier = Modifier.weight(1f)
-                    ) { Text(if (autoConnectRunning) "ОТМЕНИТЬ" else "БЫСТРО", fontSize = 12.sp) }
-                    OutlinedButton(
-                        onClick = { onAutoConnect(AutoConnectMode.FASTEST) },
-                        enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
-                        modifier = Modifier.weight(1f)
-                    ) { Text(if (autoConnectRunning) "ОТМЕНИТЬ" else "НАЙТИ БЫСТРЫЙ", fontSize = 12.sp) }
+                Button(
+                    onClick = { onAutoConnect(AutoConnectMode.FAST) },
+                    enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 12.sp)
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Подключено:") ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
