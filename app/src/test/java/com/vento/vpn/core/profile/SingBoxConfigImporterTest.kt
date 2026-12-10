@@ -128,6 +128,7 @@ class SingBoxConfigImporterTest {
         assertEquals("xray-dns-0", merged.getJSONObject("dns").getString("final"))
         assertEquals("reject", merged.getJSONObject("route").getJSONArray("rules").getJSONObject(2).getString("action"))
         assertTrue(merged.getJSONObject("dns").getBoolean("reverse_mapping"))
+        assertTrue(merged.getJSONObject("experimental").getJSONObject("cache_file").getBoolean("enabled"))
     }
 
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
