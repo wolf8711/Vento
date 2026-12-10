@@ -1931,7 +1931,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     fetched?.downloadBytes?.let { editor.putLong("download_$storedKey", it) } ?: editor.remove("download_$storedKey")
                                     fetched?.totalBytes?.let { editor.putLong("total_$storedKey", it) } ?: editor.remove("total_$storedKey")
                                     fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$storedKey", it) } ?: editor.remove("expire_$storedKey")
-                                    fetched?.title?.let { editor.putString("title_$storedKey", it) } ?: if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
+                                    if (fetched?.title != null) editor.putString("title_$storedKey", fetched.title) else if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
                                     fetched?.description?.let { editor.putString("description_$storedKey", it) } ?: editor.remove("description_$storedKey")
                                     fetched?.supportUrl?.let { editor.putString("support_$storedKey", it) } ?: editor.remove("support_$storedKey")
                                     fetched?.webPageUrl?.let { editor.putString("webpage_$storedKey", it) } ?: editor.remove("webpage_$storedKey")
