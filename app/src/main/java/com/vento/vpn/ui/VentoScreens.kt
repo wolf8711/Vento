@@ -87,6 +87,7 @@ import com.vento.vpn.core.profile.ShadowsocksProfile
 import com.vento.vpn.core.profile.HysteriaProfile
 import com.vento.vpn.core.profile.Hysteria2Profile
 import com.vento.vpn.core.profile.TuicProfile
+import com.vento.vpn.core.profile.WireGuardProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.VlessSubscriptionClient
@@ -2652,6 +2653,7 @@ private fun VpnProfile.transportLabel(): String = when (this) {
     is HysteriaProfile -> "UDP · QUIC"
     is Hysteria2Profile -> "UDP · QUIC"
     is TuicProfile -> "UDP · QUIC"
+    is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard · UDP" else "AmneziaWG · UDP"
 }
 
 private fun VpnProfile.serverDetails(): String = when (this) {
@@ -2691,6 +2693,13 @@ private fun VpnProfile.serverDetails(): String = when (this) {
         add("TUIC · UUID и пароль сохранены")
         add("Congestion: $congestionControl")
         serverName?.takeIf(String::isNotBlank)?.let { add("SNI: $it") }
+    }.joinToString(" · ")
+    is WireGuardProfile -> buildList {
+        add("PrivateKey: сохранён")
+        add("PublicKey: сохранён")
+        add("Адрес: ${addresses.joinToString()}")
+        add("AllowedIPs: ${allowedIps.joinToString()}")
+        if (amneziaOptions.isNotEmpty()) add("Параметры AmneziaWG: ${amneziaOptions.size}")
     }.joinToString(" · ")
 }
 
