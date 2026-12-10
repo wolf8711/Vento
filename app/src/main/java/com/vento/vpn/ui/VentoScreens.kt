@@ -18,10 +18,12 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 
 import android.content.Context
+import android.content.ContextWrapper
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -91,6 +93,34 @@ import org.json.JSONObject
 private val Panel = Color(0xFF121D31)
 private val Muted = Color(0xFF9EABC2)
 private val Accent = Color(0xFF9A8CFF)
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun launchVentoQrScan(context: Context, onValue: (String) -> Unit) {
+    val activity = context.findActivity()
+    if (activity == null) {
+        Toast.makeText(context, "Не удалось открыть сканер QR", Toast.LENGTH_LONG).show()
+        return
+    }
+    runCatching { GmsBarcodeScanning.getClient(activity).startScan() }
+        .onSuccess { task ->
+            task.addOnSuccessListener { barcode ->
+                val value = barcode.rawValue.orEmpty().trim()
+                if (value.isNotEmpty()) onValue(value)
+                else Toast.makeText(context, "В QR-коде нет текста или ссылки", Toast.LENGTH_LONG).show()
+            }.addOnFailureListener { error ->
+                val details = error.localizedMessage?.takeIf { it.isNotBlank() } ?: "проверьте Google Play Services"
+                Toast.makeText(context, "QR-сканер: $details", Toast.LENGTH_LONG).show()
+            }
+        }
+        .onFailure { error ->
+            Toast.makeText(context, "Не удалось запустить QR-сканер: ${error.localizedMessage ?: "ошибка"}", Toast.LENGTH_LONG).show()
+        }
+}
 
 @Composable
 private fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -1252,9 +1282,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
             "manual" -> input = ""
             "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
-            "qr" -> GmsBarcodeScanning.getClient(context).startScan()
-                .addOnSuccessListener { barcode -> input = barcode.rawValue.orEmpty() }
-                .addOnFailureListener { error -> Toast.makeText(context, "Ошибка QR: ${error.localizedMessage ?: "сканирование отменено"}", Toast.LENGTH_LONG).show() }
+            "qr" -> launchVentoQrScan(context) { input = it }
             "export" -> {
                 runCatching {
                     val outbounds = JSONArray()
@@ -1275,8 +1303,17 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
 
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Surface(modifier = Modifier.fillMaxWidth().heightIn(max = 720.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.background) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = true)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 430.dp).heightIn(max = 560.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF0D1627),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF344563)),
+            shadowElevation = 18.dp
+        ) {
     ScreenColumn(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1299,15 +1336,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     })
                     DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = {
                         addMenuExpanded = false
-                        GmsBarcodeScanning.getClient(context).startScan()
-                            .addOnSuccessListener { barcode ->
-                                val value = barcode.rawValue.orEmpty()
-                                if (value.isNotBlank()) input = value
-                                else Toast.makeText(context, "В QR-коде нет текста или ссылки", Toast.LENGTH_LONG).show()
-                            }
-                            .addOnFailureListener { error ->
-                                Toast.makeText(context, "Не удалось прочитать QR-код: ${error.localizedMessage ?: "ошибка сканирования"}", Toast.LENGTH_LONG).show()
-                            }
+                        launchVentoQrScan(context) { input = it }
                     })
                     DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = {
                         addMenuExpanded = false
