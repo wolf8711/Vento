@@ -361,7 +361,7 @@ class AutoConnectCoordinator private constructor(
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_TCP_SCAN = 50
-        private const val MAX_FAST_CANDIDATES = MAX_TCP_SCAN
+        private const val MAX_FAST_CANDIDATES = 6
         private const val MAX_FASTEST_CANDIDATES = 6
         private const val MAX_SPEED_COMPARISONS = 6
         private const val MAX_FAST_SPEED_COMPARISONS = 6
