@@ -84,14 +84,44 @@ object VpnShareLinkParser {
         val allowed = list(peer, "allowedips")
         if (allowed.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации отсутствует AllowedIPs")
         val mtu = iface["mtu"]?.toIntOrNull()?.takeIf { it in 576..9000 }
-        val keepalive = peer["persistentkeepalive"]?.toIntOrNull()?.takeIf { it in 0..65535 }
+        val keepalive = peer["persistentkeepalive"]?.takeIf(String::isNotBlank)?.also {
+            val parts = it.split('-', limit = 2)
+            val valid = parts.size in 1..2 && parts.all { part -> part.toIntOrNull()?.let { n -> n in 0..65535 } == true } &&
+                (parts.size == 1 || parts[0].toInt() <= parts[1].toInt())
+            if (!valid) throw VpnShareLinkParseException("Некорректный PersistentKeepalive в WireGuard")
+        }
+        val awgKeys = setOf(
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+            "i1", "i2", "i3", "i4", "i5", "header_protection_key",
+            "content_padding_addition", "rekey_after_time", "rekey_timeout",
+            "reject_after_time", "keepalive_timeout", "max_handshake_attempts",
+            "random_trailers", "disable_cookies"
+        )
+        val awgOptions = iface.filterKeys { it in awgKeys }
+        val numericAwg = setOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4")
+        numericAwg.forEach { key ->
+            if (key in awgOptions && awgOptions[key]?.toIntOrNull()?.let { it >= 0 } != true)
+                throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}")
+        }
+        listOf("h1", "h2", "h3", "h4").forEach { key ->
+            awgOptions[key]?.let { raw ->
+                val parts = raw.split('-', limit = 2)
+                val valid = parts.size in 1..2 && parts.all { it.toLongOrNull()?.let { n -> n in 1..4294967295L } == true } &&
+                    (parts.size == 1 || parts[0].toLong() <= parts[1].toLong())
+                if (!valid) throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}")
+            }
+        }
+        listOf("random_trailers", "disable_cookies").forEach { key ->
+            awgOptions[key]?.let { if (!it.equals("true", true) && !it.equals("false", true) && it !in setOf("0", "1"))
+                throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}") }
+        }
         val name = value.lineSequence().firstOrNull { it.trim().startsWith("#") }
             ?.trim()?.removePrefix("#")?.trim()?.takeIf(String::isNotBlank) ?: endpointHost
         return WireGuardProfile(
             privateKey = privateKey, addresses = addresses, dns = list(iface, "dns"), mtu = mtu,
             peerPublicKey = publicKey, presharedKey = peer["presharedkey"]?.takeIf(String::isNotBlank),
             server = endpointHost, port = endpointPort, name = name,
-            allowedIps = allowed, persistentKeepalive = keepalive
+            allowedIps = allowed, persistentKeepalive = keepalive, amneziaOptions = awgOptions
         )
     }
 
