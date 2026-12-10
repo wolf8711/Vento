@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * TCP-checks every imported profile, measures real download throughput
  * through a small latency-ranked set of full TUN probes, then connects the fastest.
+ * Each full-TUN attempt gets enough time for libbox startup and the HTTPS acceptance probe.
  */
 enum class AutoConnectMode { FAST, FASTEST }
 
@@ -294,8 +295,8 @@ class AutoConnectCoordinator private constructor(
         private const val MAX_FAST_CANDIDATES = 6
         private const val MAX_FASTEST_CANDIDATES = 12
         private const val MAX_SPEED_COMPARISONS = 3
-        private const val FAST_CONNECT_TIMEOUT_MS = 8_000L
-        private const val FULL_CONNECT_TIMEOUT_MS = 8_000L
+        private const val FAST_CONNECT_TIMEOUT_MS = 35_000L
+        private const val FULL_CONNECT_TIMEOUT_MS = 35_000L
         private const val MAX_HTTPS_CANDIDATES = 3
         private const val ATTEMPT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 5_000L
