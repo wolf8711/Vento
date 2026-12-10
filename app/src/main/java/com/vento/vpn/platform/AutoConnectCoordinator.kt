@@ -64,7 +64,15 @@ class AutoConnectCoordinator private constructor(
                         }
                         if (cancelled.get()) break
                         candidates = eligibleProfiles()
-                        log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}")
+                        val workingHttps = eligibleHttpsProfiles()
+                        log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}; подтверждённых HTTPS=${workingHttps.size}")
+                        if (workingHttps.isNotEmpty()) {
+                            // Candidates are already ordered by TCP latency. Once a server
+                            // passes full-TUN HTTPS, keep it as the winner instead of tearing
+                            // it down and needlessly cycling through more temporary tunnels.
+                            log("Найден рабочий сервер ${workingHttps.first().name}; прекращаю перебор")
+                            break
+                        }
                     }
                     candidates = eligibleProfiles()
                     log("После полного теста shortlist ($MAX_AUTO_CANDIDATES максимум): измеренных HTTPS+speed кандидатов=${candidates.size}")
