@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
@@ -12,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Runs one temporary VPN profile at a time. Never interrupts an already active VPN. */
 object SequentialHttpsProbe {
     data class Outcome(val identity: String, val label: String, val checkedAt: Long)
+    private data class SpeedMeasurement(val mbps: Float?, val httpStatus: Int?, val bytes: Long, val elapsedMs: Long, val error: String?)
 
     fun start(
         context: Context,
@@ -26,6 +28,8 @@ object SequentialHttpsProbe {
         val cancel = AtomicBoolean(false)
         Thread({
             val store = VpnProfileStore(app)
+            val diagnostics = DiagnosticsStore(app)
+            fun log(message: String) { diagnostics.add("HTTPS-PROBE: $message") }
             val statusPrefs = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
             val pingPrefs = app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
             val original = runCatching { store.selected() }.getOrNull()
@@ -47,6 +51,7 @@ object SequentialHttpsProbe {
                 return null
             }
             try {
+                log("Старт: кандидатов=${candidates.size}, measureSpeed=$measureSpeed, stopAfterFirstSuccess=$stopAfterFirstSuccess")
                 require(candidates.isNotEmpty()) { "Нет кандидатов для HTTPS-проверки" }
                 require(candidates.size <= 5) { "За один проход разрешено не более 5 серверов" }
                 require(state() == VentoVpnService.STATUS_DISCONNECTED || state() == VentoVpnService.STATUS_FAILED) {
@@ -55,10 +60,13 @@ object SequentialHttpsProbe {
                 for ((index, profile) in candidates.withIndex()) {
                     if (cancel.get()) break
                     publish("Сервер ${index + 1}/${candidates.size}: ${profile.name} — запуск VPN")
+                    log("Кандидат ${index + 1}/${candidates.size}: ${profile.name}, ${profile.server}:${profile.port}")
                     store.select(profile)
+                    val attemptStartedAt = System.currentTimeMillis()
                     send(VentoVpnService.ACTION_START)
                     val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
                     val checkedAt = System.currentTimeMillis()
+                    log("Результат старта ${profile.name}: state=${started ?: "timeout"}, elapsed=${checkedAt - attemptStartedAt}ms")
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
                         "HTTPS OK · полный TUN подтверждён сервисом"
@@ -71,8 +79,10 @@ object SequentialHttpsProbe {
                         .apply()
                     if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get() && measureSpeed) {
                         publish("Сервер ${index + 1}/${candidates.size}: HTTPS OK · измеряю скорость загрузки…")
-                        val speed = measureDownloadMbps()
+                        val measurement = measureDownloadMbps()
+                        val speed = measurement.mbps
                         val speedAt = System.currentTimeMillis()
+                        log("Замер ${profile.name}: HTTP=${measurement.httpStatus ?: "нет"}, bytes=${measurement.bytes}, elapsed=${measurement.elapsedMs}ms, speed=${speed?.let { "%.2f".format(java.util.Locale.US, it) } ?: "не измерена"} Mbps, error=${measurement.error ?: "нет"}")
                         pingPrefs.edit()
                             .putFloat("${profile.identity}:speed_mbps", speed ?: 0f)
                             .putLong("${profile.identity}:speed_checked_at", speedAt)
@@ -92,10 +102,12 @@ object SequentialHttpsProbe {
                             .putString("${profile.identity}:speed_result", "SPEED SKIP · HTTPS не пройден")
                             .apply()
                     }
+                    log("HTTPS ${profile.name}: $label")
                     outcomes += Outcome(profile.identity, label, checkedAt)
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
                     val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 5_000L, ignoreCancel = true)
+                    log("Остановка тестового туннеля ${profile.name}: ${stopped ?: "timeout"}")
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
                     }
@@ -115,6 +127,7 @@ object SequentialHttpsProbe {
                     runCatching { await(setOf(VentoVpnService.STATUS_DISCONNECTED), 5_000L, ignoreCancel = true) }
                 }
                 runCatching { if (original != null) store.select(original) }
+                log("Завершение: outcomes=${outcomes.size}, cancelled=${cancel.get()}")
                 onFinished(outcomes, cancel.get())
             }
         }, "Vento-sequential-https-probe").start()
@@ -125,8 +138,12 @@ object SequentialHttpsProbe {
      * Partial transfers are useful too: a slow but working server must not stall Auto
      * for ~40 seconds or be discarded just because the full payload did not finish.
      */
-    private fun measureDownloadMbps(): Float? {
+    private fun measureDownloadMbps(): SpeedMeasurement {
         val connection = (URL("https://speed.cloudflare.com/__down?bytes=1048576").openConnection() as HttpURLConnection)
+        val startedAt = System.nanoTime()
+        var total = 0L
+        var code: Int? = null
+        var failure: String? = null
         return try {
             connection.connectTimeout = 4_000
             connection.readTimeout = 2_500
@@ -134,23 +151,32 @@ object SequentialHttpsProbe {
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            val startedAt = System.nanoTime()
-            val deadline = startedAt + 8_000_000_000L
-            val code = connection.responseCode
-            if (code !in 200..299) return null
-            var total = 0L
-            val buffer = ByteArray(16 * 1024)
-            connection.inputStream.use { input ->
-                while (total < 524_288L && System.nanoTime() < deadline) {
-                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 524_288L - total).toInt())
-                    if (count < 0) break
-                    total += count
+            code = connection.responseCode
+            if (code !in 200..299) {
+                failure = "HTTP $code"
+            } else {
+                val deadline = startedAt + 8_000_000_000L
+                val buffer = ByteArray(16 * 1024)
+                connection.inputStream.use { input ->
+                    while (total < 524_288L && System.nanoTime() < deadline) {
+                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 524_288L - total).toInt())
+                        if (count < 0) break
+                        total += count
+                    }
                 }
             }
-            val elapsedSeconds = (System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000_000.0
-            if (total < 32L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
-        } catch (_: Exception) {
-            null
+            val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
+            val speed = if (code in 200..299 && total >= 32L * 1024L) {
+                ((total * 8.0 / (elapsedMs / 1000.0)) / 1_000_000.0).toFloat()
+            } else null
+            if (speed == null && failure == null) {
+                failure = if (total < 32L * 1024L) "меньше 32 KiB получено" else "скорость не рассчитана"
+            }
+            SpeedMeasurement(speed, code, total, elapsedMs, failure)
+        } catch (error: Exception) {
+            val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
+            failure = "${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}"
+            SpeedMeasurement(null, code, total, elapsedMs, failure)
         } finally {
             connection.disconnect()
         }
