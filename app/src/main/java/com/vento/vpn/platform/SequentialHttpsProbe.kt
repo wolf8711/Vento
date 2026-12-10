@@ -63,7 +63,7 @@ object SequentialHttpsProbe {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
                         "HTTPS OK · полный TUN подтверждён сервисом"
                     } else {
-                        "HTTPS FAIL · VPN не подключился${if (started == null) " за 35 с" else ""}"
+                        "HTTPS FAIL · VPN не подключился${if (started == null) " за ${connectTimeoutMs / 1000} с" else ""}"
                     }
                     pingPrefs.edit()
                         .putString("${profile.identity}:https_result", label)
@@ -95,7 +95,7 @@ object SequentialHttpsProbe {
                     outcomes += Outcome(profile.identity, label, checkedAt)
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
-                    val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 20_000L, ignoreCancel = true)
+                    val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 5_000L, ignoreCancel = true)
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
                     }
@@ -112,7 +112,7 @@ object SequentialHttpsProbe {
             } finally {
                 if (state() != VentoVpnService.STATUS_DISCONNECTED) {
                     runCatching { send(VentoVpnService.ACTION_STOP) }
-                    runCatching { await(setOf(VentoVpnService.STATUS_DISCONNECTED), 20_000L, ignoreCancel = true) }
+                    runCatching { await(setOf(VentoVpnService.STATUS_DISCONNECTED), 5_000L, ignoreCancel = true) }
                 }
                 runCatching { if (original != null) store.select(original) }
                 onFinished(outcomes, cancel.get())
@@ -129,26 +129,26 @@ object SequentialHttpsProbe {
         val connection = (URL("https://speed.cloudflare.com/__down?bytes=1048576").openConnection() as HttpURLConnection)
         return try {
             connection.connectTimeout = 4_000
-            connection.readTimeout = 2_500
+            connection.readTimeout = 1_200
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept-Encoding", "identity")
             val startedAt = System.nanoTime()
-            val deadline = startedAt + 12_000_000_000L
+            val deadline = startedAt + 4_000_000_000L
             val code = connection.responseCode
             if (code !in 200..299) return null
             var total = 0L
             val buffer = ByteArray(16 * 1024)
             connection.inputStream.use { input ->
-                while (total < 1_048_576L && System.nanoTime() < deadline) {
-                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 1_048_576L - total).toInt())
+                while (total < 262_144L && System.nanoTime() < deadline) {
+                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 262_144L - total).toInt())
                     if (count < 0) break
                     total += count
                 }
             }
             val elapsedSeconds = (System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000_000.0
-            if (total < 32L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
+            if (total < 16L * 1024L) null else ((total * 8.0 / elapsedSeconds) / 1_000_000.0).toFloat()
         } catch (_: Exception) {
             null
         } finally {
