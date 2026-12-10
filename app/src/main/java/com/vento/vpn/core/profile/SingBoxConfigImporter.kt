@@ -22,7 +22,8 @@ object SingBoxConfigImporter {
     data class Result(
         val entries: List<Pair<String, VpnProfile>>,
         val skippedTypes: List<String>,
-        val groups: List<Group> = emptyList()
+        val groups: List<Group> = emptyList(),
+        val runtimePolicy: String? = null
     )
 
     fun encodeGroups(groups: List<Group>): String {
@@ -184,7 +185,14 @@ object SingBoxConfigImporter {
                     ?.let(identityByTag::get)
             )
         }
-        return Result(entries.values.toList(), skipped.toList(), groups)
+        val policy = XrayRuntimePolicy.parse(root)
+        skipped += policy.skipped
+        val runtimePolicy = JSONObject()
+            .put("dns", policy.dns)
+            .put("route_rules", policy.routeRules)
+            .toString()
+            .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
+        return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
     }
 
     private fun xrayOutboundToShareLink(o: JSONObject, protocol: String, tag: String): String? {
