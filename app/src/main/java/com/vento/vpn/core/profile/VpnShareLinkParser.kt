@@ -182,9 +182,10 @@ object VpnShareLinkParser {
             "i1", "i2", "i3", "i4", "i5", "header_protection_key",
             "content_padding_addition", "rekey_after_time", "rekey_timeout",
             "reject_after_time", "keepalive_timeout", "max_handshake_attempts",
-            "random_trailers", "disable_cookies"
+            "random_trailers", "disable_cookies", "id", "ip", "ib"
         )
-        val awgOptions = iface.filterKeys { it in awgKeys }
+        val hasExplicitI1 = iface["i1"].isNullOrBlank().not()
+        val awgOptions = iface.filterKeys { it in awgKeys && !(hasExplicitI1 && it in setOf("id", "ip", "ib")) }
         val mtu = if (awgOptions.isNotEmpty()) minOf(rawMtu ?: 1280, 1280) else rawMtu
         val numericAwg = setOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4")
         numericAwg.forEach { key ->
@@ -211,6 +212,19 @@ object VpnShareLinkParser {
                 if (awgOptions[key]?.toIntOrNull()?.let { it >= 12 } != true)
                     throw VpnShareLinkParseException("Для HeaderProtectionKey параметр ${key.uppercase()} должен быть не меньше 12")
             }
+        }
+        awgOptions["ip"]?.let { if (it.lowercase() !in setOf("quic", "dns", "stun", "sip"))
+            throw VpnShareLinkParseException("Некорректный AmneziaWG параметр IP") }
+        awgOptions["ib"]?.let { browser ->
+            if (browser.lowercase() !in setOf("chrome", "firefox", "curl") || awgOptions["ip"] != "quic")
+                throw VpnShareLinkParseException("Параметр AmneziaWG IB поддерживается только с IP=quic")
+        }
+        awgOptions["id"]?.let { domain ->
+            val valid = domain.length <= 253 && domain.split('.').all { label ->
+                label.isNotEmpty() && label.length <= 63 && label.matches(Regex("[A-Za-z0-9_-]+")) &&
+                    !label.startsWith('-') && !label.endsWith('-')
+            }
+            if (!valid) throw VpnShareLinkParseException("Некорректный домен AmneziaWG ID")
         }
         listOf("content_padding_addition", "rekey_after_time", "rekey_timeout",
             "reject_after_time", "keepalive_timeout", "max_handshake_attempts").forEach { key ->
