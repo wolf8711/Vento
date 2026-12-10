@@ -2418,28 +2418,33 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                 }
                                                 if (groupExpanded) {
                                                     HorizontalDivider(color = Color(0xFF30415D), modifier = Modifier.padding(vertical = 6.dp))
-                                                    members.forEach { member ->
-                                                        val memberPing = pingResults[member.identity]
-                                                        Row(
-                                                            modifier = Modifier.fillMaxWidth().clickable {
-                                                                message = "Сохраняю выбранный сервер…"
-                                                                Thread({
-                                                                    val result = runCatching { store.select(member) }
-                                                                    Handler(Looper.getMainLooper()).post {
-                                                                        result.onSuccess {
-                                                                            selectedKey = member.identity
-                                                                            message = "Выбран сервер: \${member.name}"
-                                                                        }.onFailure { message = "Не удалось выбрать сервер: \${it.message}" }
-                                                                    }
-                                                                }, "Vento-balancer-member-select").start()
-                                                            }.padding(vertical = 7.dp),
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            Column(Modifier.weight(1f)) {
-                                                                Text(member.name, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                                                                Text("\${member.server}:\${member.port} · \${member.protocol}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                    LazyColumn(
+                                                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                                    ) {
+                                                        items(members, key = { it.identity }, contentType = { "server" }) { member ->
+                                                            val memberPing = pingResults[member.identity]
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth().clickable {
+                                                                    message = "Сохраняю выбранный сервер…"
+                                                                    Thread({
+                                                                        val result = runCatching { store.select(member) }
+                                                                        Handler(Looper.getMainLooper()).post {
+                                                                            result.onSuccess {
+                                                                                selectedKey = member.identity
+                                                                                message = "Выбран сервер: ${member.name}"
+                                                                            }.onFailure { message = "Не удалось выбрать сервер: ${it.message}" }
+                                                                        }
+                                                                    }, "Vento-balancer-member-select").start()
+                                                                }.padding(vertical = 7.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Column(Modifier.weight(1f)) {
+                                                                    Text(member.name, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                                                                    Text("${member.server}:${member.port} · ${member.protocol}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                                }
+                                                                Text(pingDisplayLabel(memberPing), color = if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
                                                             }
-                                                            Text(pingDisplayLabel(memberPing), color = if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
                                                         }
                                                     }
                                                 }
