@@ -89,6 +89,7 @@ fun PingHub(modifier: Modifier = Modifier) {
         }.toMap()
     }
     var directTesting by remember { mutableStateOf(false) }
+    var batchTesting by remember { mutableStateOf(false) }
     var scanningKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeScanKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var scanCompleted by remember { mutableStateOf(0) }
@@ -151,7 +152,6 @@ fun PingHub(modifier: Modifier = Modifier) {
         }
     }
     var tunnelTesting by remember { mutableStateOf(false) }
-    var batchTesting by remember { mutableStateOf(false) }
     var batchProgress by remember { mutableStateOf("") }
     var batchCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }
