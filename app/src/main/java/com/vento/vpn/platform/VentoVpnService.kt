@@ -30,6 +30,7 @@ class VentoVpnService : VpnService() {
     @Volatile private var starting = false
     @Volatile private var startGeneration = 0L
     @Volatile private var userRequestedStop = false
+    @Volatile private var stopping = false
     private var reconnectAttempts = 0
     private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
@@ -44,10 +45,22 @@ class VentoVpnService : VpnService() {
                 userRequestedStop = true
                 getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
                 cancelReconnect()
-                stopEngine()
-                publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
-                removeForegroundNotification()
-                stopSelf()
+                if (!stopping) {
+                    stopping = true
+                    publishStatus(STATUS_CONNECTING, "Отключение VPN…")
+                    // sing-box shutdown can block while native sockets and TUN are released.
+                    // Never do that work on Android's service main thread.
+                    Thread({
+                        try {
+                            stopEngine()
+                            publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
+                            removeForegroundNotification()
+                        } finally {
+                            stopping = false
+                            stopSelf(startId)
+                        }
+                    }, "Vento-vpn-stop").start()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_RECONNECT -> {
@@ -56,7 +69,7 @@ class VentoVpnService : VpnService() {
                     reconnectAttempts = 0
                     getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
                 }
-                if (userRequestedStop || starting || engine != null) return START_STICKY
+                if (userRequestedStop || stopping || starting || engine != null) return START_STICKY
                 cancelReconnect()
                 starting = true
                 val requestGeneration = ++startGeneration
