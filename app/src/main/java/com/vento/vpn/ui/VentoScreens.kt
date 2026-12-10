@@ -1526,6 +1526,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
+    var expandedBalancerGroups by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var intervalMenuFor by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     fun subscriptionProfileIds(url: String): Set<String> =
@@ -1994,6 +1995,14 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     val isExpanded = expandedSubscription == url
                     val linkedProfiles = subscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
+                    val linkedGroups = remember(url, profiles) {
+                        SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
+                    }
+                    val groupedMemberIds = remember(linkedGroups) { linkedGroups.flatMap { it.memberTags }.toSet() }
+                    val standaloneLinkedProfiles = remember(linkedProfiles, groupedMemberIds) {
+                        linkedProfiles.filterNot { it.identity in groupedMemberIds }
+                    }
+                    val expandedGroupTag = expandedBalancerGroups[url]
                     val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
                     val upload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
                     val download = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
@@ -2163,6 +2172,62 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             AnimatedVisibility(visible = isExpanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                     HorizontalDivider(color = Color(0xFF30415D))
+                                    linkedGroups.forEach { group ->
+                                        val groupExpanded = expandedGroupTag == group.tag
+                                        val members = linkedProfiles.filter { it.identity in group.memberTags }
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = CardDefaults.cardColors(containerColor = Color(0xFF111E32)),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, if (groupExpanded) Accent else Color(0xFF2A3953))
+                                        ) {
+                                            Column(Modifier.padding(10.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().clickable {
+                                                        expandedBalancerGroups = expandedBalancerGroups +
+                                                            (url to if (groupExpanded) "" else group.tag)
+                                                    },
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Default.AutoAwesome, null, tint = Accent, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(group.name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                                        Text("\${members.size} серверов · \${group.type.substringAfter(':')}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                    Text(if (groupExpanded) "Свернуть" else "Показать", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                                    Icon(if (groupExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Accent)
+                                                }
+                                                if (groupExpanded) {
+                                                    HorizontalDivider(color = Color(0xFF30415D), modifier = Modifier.padding(vertical = 6.dp))
+                                                    members.forEach { member ->
+                                                        val memberPing = pingResults[member.identity]
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth().clickable {
+                                                                message = "Сохраняю выбранный сервер…"
+                                                                Thread({
+                                                                    val result = runCatching { store.select(member) }
+                                                                    Handler(Looper.getMainLooper()).post {
+                                                                        result.onSuccess {
+                                                                            selectedKey = member.identity
+                                                                            message = "Выбран сервер: \${member.name}"
+                                                                        }.onFailure { message = "Не удалось выбрать сервер: \${it.message}" }
+                                                                    }
+                                                                }, "Vento-balancer-member-select").start()
+                                                            }.padding(vertical = 7.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(Modifier.weight(1f)) {
+                                                                Text(member.name, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                                                                Text("\${member.server}:\${member.port} · \${member.protocol}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                            }
+                                                            Text(pingDisplayLabel(memberPing), color = if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     if (linkedProfiles.isEmpty()) {
                                         Text("Серверы пока не загружены. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
                                     } else {
@@ -2170,7 +2235,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            items(linkedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
+                                            items(standaloneLinkedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                                             val ping = pingResults[profile.identity]
                                             Card(
                                                 onClick = {
