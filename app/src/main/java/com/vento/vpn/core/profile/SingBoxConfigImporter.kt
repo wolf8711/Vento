@@ -25,6 +25,38 @@ object SingBoxConfigImporter {
         val groups: List<Group> = emptyList()
     )
 
+    fun encodeGroups(groups: List<Group>): String {
+        val array = JSONArray()
+        groups.forEach { group ->
+            array.put(JSONObject()
+                .put("tag", group.tag)
+                .put("name", group.name)
+                .put("type", group.type)
+                .put("members", JSONArray(group.memberTags))
+                .put("default", group.defaultTag ?: JSONObject.NULL))
+        }
+        return array.toString()
+    }
+
+    fun decodeGroups(encoded: String?): List<Group> {
+        if (encoded.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(encoded)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val members = item.optJSONArray("members") ?: JSONArray()
+                val tags = (0 until members.length()).mapNotNull { members.optString(it).takeIf(String::isNotBlank) }
+                if (tags.isEmpty()) null else Group(
+                    tag = item.optString("tag"),
+                    name = item.optString("name"),
+                    type = item.optString("type"),
+                    memberTags = tags,
+                    defaultTag = item.optString("default").takeIf { it.isNotBlank() && it != "null" }
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
     fun parse(jsonText: String): Result {
         val root = try { JSONObject(jsonText) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный sing-box JSON")
