@@ -700,6 +700,8 @@ fun HomeDashboard(
                                                         fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
                                                         fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                                                         fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                     fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                                     fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
                                                         editor.putBoolean("auto_refresh_$key", true)
                                                         val providerInterval = fetched.updateIntervalHours
                                                         if (providerInterval != null) {
