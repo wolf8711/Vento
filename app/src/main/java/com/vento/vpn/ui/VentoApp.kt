@@ -160,7 +160,7 @@ fun VentoApp() {
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection(pendingAutoMode) else beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoProfileIdentities) else beginVpnConnection()
     }
 
     val toggleVpn = {
