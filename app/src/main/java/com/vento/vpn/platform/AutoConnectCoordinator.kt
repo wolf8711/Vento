@@ -46,9 +46,9 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Для скоростного теста отключите активный VPN. Текущее соединение не прерывал.")
                         return@Thread
                     }
-                    // TCP-ping at most 50 imported profiles, then benchmark only the six
-                    // lowest-latency candidates through full TUN. Three-server batches
-                    // compare measured throughput without cycling dozens of tunnels.
+                    // TCP-ping at most 50 imported profiles, then benchmark up to six
+                    // lowest-latency candidates through full TUN. Complete both small batches
+                    // before choosing by measured throughput; only one tunnel runs at a time.
                     val speedCandidates = allTcpCandidates.take(MAX_FULL_TUN_CANDIDATES)
                     log("Полный TUN/скорость: проверяю до ${speedCandidates.size} лучших из ${allTcpCandidates.size} TCP-кандидатов")
                     val speedBatches = speedCandidates.chunked(MAX_HTTPS_CANDIDATES)
@@ -69,11 +69,7 @@ class AutoConnectCoordinator private constructor(
                         val workingHttps = eligibleHttpsProfiles()
                         log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}; подтверждённых HTTPS=${workingHttps.size}")
                         if (workingHttps.isNotEmpty()) {
-                            // Candidates are already ordered by TCP latency. Once a server
-                            // passes full-TUN HTTPS, keep it as the winner instead of tearing
-                            // it down and needlessly cycling through more temporary tunnels.
-                            log("Найден рабочий сервер ${workingHttps.first().name}; прекращаю перебор")
-                            break
+                            log("Рабочие HTTPS-серверы подтверждены: ${workingHttps.size}; продолжаю сравнение оставшихся кандидатов по скорости")
                         }
                     }
                     candidates = eligibleProfiles()
