@@ -110,35 +110,66 @@ class AutoConnectCoordinator private constructor(
                     finish(false, "Ни один сервер не прошёл проверку полного TUN и HTTPS.")
                     return@Thread
                 }
-                val fastest = candidates.first()
-                val fastestMbps = pingPrefs.getFloat("${fastest.identity}:speed_mbps", 0f)
-                val speedLabel = if (fastestMbps > 0f) {
-                    " · ${"%.2f".format(java.util.Locale.US, fastestMbps)} Мбит/с"
-                } else {
-                    " · HTTPS работает, скорость не измерена"
-                }
-                onProgress("Auto: лучший проверенный сервер — ${fastest.name}$speedLabel")
-                log("Выбран сервер: ${fastest.name}, speed=$fastestMbps Mbps, checked=${candidates.size}")
-                // Reconnect only the winner after benchmarking; the temporary probe is stopped.
-                store.select(fastest)
-                statusPrefs.edit()
-                    .putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-                    .putString(VentoVpnService.KEY_MESSAGE, "Подключение к самому быстрому серверу")
-                    .apply()
-                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-                val result = awaitAttempt()
-                log("Финальное подключение ${fastest.name}: $result")
-                if (result == VentoVpnService.STATUS_CONNECTED) {
-                    finish(true, if (fastestMbps > 0f) {
-                        "Подключено к самому быстрому проверенному серверу: ${fastest.name} · ${"%.2f".format(java.util.Locale.US, fastestMbps)} Мбит/с."
+                // A temporary TUN success is not enough: reconnect the exact tested
+                // profile, and if it fails, stop it fully before trying the next verified
+                // candidate. This avoids returning failure after a single flaky restart.
+                val orderedCandidates = candidates.distinctBy { it.identity }
+                var connectedProfile: VpnProfile? = null
+                var lastFailure = "Проверка не пройдена"
+                for ((index, candidate) in orderedCandidates.withIndex()) {
+                    if (cancelled.get()) break
+                    val candidateMbps = pingPrefs.getFloat("${candidate.identity}:speed_mbps", 0f)
+                    val speedLabel = if (candidateMbps > 0f) {
+                        " · ${"%.2f".format(java.util.Locale.US, candidateMbps)} Мбит/с"
                     } else {
-                        "Подключено к рабочему серверу: ${fastest.name}. HTTPS подтверждён, скорость измерить не удалось."
+                        " · HTTPS подтверждён"
+                    }
+                    onProgress("Auto: подключаю проверенный сервер ${index + 1}/${orderedCandidates.size} — ${candidate.name}$speedLabel")
+                    log("Повторное подключение кандидата ${index + 1}/${orderedCandidates.size}: ${candidate.name}, identity=${candidate.identity}, speed=$candidateMbps Mbps")
+                    if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                        !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
+                        if (!stopAndWait()) {
+                            lastFailure = "Предыдущий туннель не остановился; следующий кандидат не запускаю"
+                            log(lastFailure)
+                            break
+                        }
+                    }
+                    store.select(candidate)
+                    statusPrefs.edit()
+                        .putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                        .putString(VentoVpnService.KEY_MESSAGE, "Подключение к проверенному серверу")
+                        .apply()
+                    context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+                    val result = awaitAttempt()
+                    log("Финальное подключение ${candidate.name}: $result")
+                    if (result == VentoVpnService.STATUS_CONNECTED) {
+                        connectedProfile = candidate
+                        break
+                    }
+                    lastFailure = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Повторное подключение не прошло")
+                        ?: "Повторное подключение не прошло"
+                    if (!stopAndWait()) {
+                        lastFailure = "$lastFailure; остановка туннеля не подтверждена"
+                        log(lastFailure)
+                        break
+                    }
+                }
+                if (connectedProfile != null) {
+                    val winner = connectedProfile!!
+                    val winnerMbps = pingPrefs.getFloat("${winner.identity}:speed_mbps", 0f)
+                    finish(true, if (winnerMbps > 0f) {
+                        "Подключено к проверенному серверу: ${winner.name} · ${"%.2f".format(java.util.Locale.US, winnerMbps)} Мбит/с."
+                    } else {
+                        "Подключено к рабочему серверу: ${winner.name}. HTTPS подтверждён, скорость измерить не удалось."
                     })
                 } else {
-                    val message = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Проверка не пройдена")
-                    stopAndWait()
-                    original?.let { store.select(it) }
-                    finish(false, "Самый быстрый сервер не подключился повторно: $message")
+                    if (cancelled.get()) {
+                        original?.let { store.select(it) }
+                        finish(false, "Автоподключение отменено.")
+                    } else {
+                        original?.let { store.select(it) }
+                        finish(false, "Не удалось повторно подключиться ни к одному из ${orderedCandidates.size} проверенных серверов. Последняя ошибка: $lastFailure")
+                    }
                 }
             } catch (error: Throwable) {
                 log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
