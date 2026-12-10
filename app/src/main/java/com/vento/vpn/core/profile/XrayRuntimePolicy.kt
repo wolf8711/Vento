@@ -54,7 +54,7 @@ object XrayRuntimePolicy {
             if (exact.length() > 0) domainRule.put("domain", exact)
             if (regexes.length() > 0) domainRule.put("domain_regex", regexes)
             if (domainRule.length() > 0) {
-                domainRule.put("server", tag)
+                domainRule.put("action", "route").put("server", tag)
                 dnsRules.put(domainRule)
             }
         }
@@ -72,11 +72,8 @@ object XrayRuntimePolicy {
 
         val routeRules = JSONArray()
         val routing = root.optJSONObject("routing")
-        val domainStrategy = when (routing?.optString("domainStrategy")?.lowercase()) {
-            "ipifnonmatch" -> "ip_if_non_match"
-            "ipondemand" -> "ip_on_demand"
-            "asis" -> "prefer_ipv4"
-            else -> null
+        routing?.optString("domainStrategy")?.takeIf(String::isNotBlank)?.let {
+            skipped += "routing.domainStrategy:$it (no direct sing-box 1.14 equivalent)"
         }
         val sourceRules = routing?.optJSONArray("rules") ?: JSONArray()
         for (i in 0 until sourceRules.length()) {
@@ -171,9 +168,6 @@ object XrayRuntimePolicy {
         for (i in 0 until importedRules.length()) merged.put(importedRules.get(i))
         for (i in 0 until currentRules.length()) merged.put(currentRules.get(i))
         if (merged.length() > 0) route.put("rules", merged)
-        policy.optString("domain_strategy").takeIf { it.isNotBlank() && it != "null" }?.let {
-            route.put("domain_strategy", it)
-        }
         route.put("final", "proxy")
         config.put("route", route)
         return config.toString()
