@@ -80,6 +80,52 @@ class SingBoxConfigImporterTest {
         assertEquals(2, parsed.groups.single().memberTags.size)
     }
 
+    @Test fun convertsXrayDnsAndRoutingRulesIntoSingBoxPolicy() {
+        val json = """{
+          "remarks":"🎮 Авто Игры",
+          "dns":{"queryStrategy":"UseIPv4","servers":[
+            {"address":"1.1.1.1","domains":["domain:xbox.com","domain:steamserver.net"]},
+            "94.140.14.14","94.140.15.15"
+          ]},
+          "outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"a.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example"}}},
+            {"protocol":"freedom","tag":"direct"},
+            {"protocol":"blackhole","tag":"block"}
+          ],
+          "routing":{"domainStrategy":"IPIfNonMatch","balancers":[{"tag":"bal","selector":["proxy"],"strategy":{"type":"leastPing"}}],
+            "rules":[
+              {"type":"field","domain":["domain:youtube.com","regexp:(^|\\\\.)example\\\\.com$"],"balancerTag":"bal","ruleTag":"youtube"},
+              {"type":"field","protocol":["bittorrent"],"outboundTag":"direct"},
+              {"type":"field","domain":["domain:ads.example"],"outboundTag":"block"},
+              {"type":"field","ip":["45.9.40.43","geoip:ru"],"outboundTag":"direct"}
+            ]}
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(json)
+        val policy = org.json.JSONObject(parsed.runtimePolicy!!)
+        val dns = policy.getJSONObject("dns")
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertEquals(3, dns.getJSONArray("servers").length())
+        assertEquals("xray-dns-0", dns.getJSONArray("rules").getJSONObject(0).getString("server"))
+        val rules = policy.getJSONArray("route_rules")
+        assertEquals("proxy", rules.getJSONObject(0).getString("outbound"))
+        assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
+        assertEquals("reject", rules.getJSONObject(2).getString("action"))
+        assertEquals("45.9.40.43/32", rules.getJSONObject(3).getJSONArray("ip_cidr").getString(0))
+        assertTrue(parsed.runtimePolicy!!.contains("route_rules"))
+    }
+
+    @Test fun appliesImportedPolicyWithoutChangingSelectedProxyOutbound() {
+        val base = """{"dns":{"servers":[{"type":"local","tag":"bootstrap-dns"}],"final":"remote-dns"},"outbounds":[{"type":"vless","tag":"proxy","server":"a.example","server_port":443,"uuid":"id"},{"type":"direct","tag":"direct"}],"route":{"final":"proxy","rules":[]}}"""
+        val policy = """{"dns":{"servers":[{"type":"udp","tag":"xray-dns-0","server":"1.1.1.1","server_port":53}],"final":"xray-dns-0"},"route_rules":[{"domain_suffix":["youtube.com"],"action":"route","outbound":"proxy"},{"domain_suffix":["ads.example"],"action":"reject"}]}"""
+        val merged = org.json.JSONObject(XrayRuntimePolicy.apply(base, policy))
+        assertEquals("proxy", merged.getJSONObject("route").getString("final"))
+        assertEquals(2, merged.getJSONObject("route").getJSONArray("rules").length())
+        assertEquals("xray-dns-0", merged.getJSONObject("dns").getString("final"))
+        assertTrue((0 until merged.getJSONArray("outbounds").length()).any {
+            merged.getJSONArray("outbounds").getJSONObject(it).optString("tag") == "block"
+        })
+    }
+
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
         val result = SingBoxConfigImporter.parse(
             """{"outbounds":[{"type":"ssh","tag":"not-supported","server":"x.example","server_port":22}]}"""
