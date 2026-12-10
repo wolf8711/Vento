@@ -25,8 +25,83 @@ object VpnShareLinkParser {
             "hysteria" -> parseHysteria(value)
             "hysteria2", "hy2" -> parseHysteria2(value)
             "tuic" -> parseTuic(value)
-            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC и WireGuard (.conf)")
+            "wireguard", "wg", "awg", "amneziawg" -> parseWireGuardUri(value)
+            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC и WireGuard/AmneziaWG")
         }
+    }
+
+    private fun parseWireGuardUri(value: String): WireGuardProfile {
+        val scheme = value.substringBefore("://").lowercase()
+        val payload = value.substringAfter("://")
+        val fragment = payload.substringAfter('#', "").let(::decode)
+        val authorityCandidate = payload.substringBefore('#').substringBefore('?')
+        // Amnezia panels may wrap a complete wg-quick file in base64 instead of a key@host URI.
+        if (!authorityCandidate.contains('@') && !authorityCandidate.contains(':') &&
+            !payload.substringBefore('#').contains('?') &&
+            authorityCandidate.matches(Regex("[A-Za-z0-9_+/=-]+"))) {
+            val normalized = authorityCandidate.replace('-', '+').replace('_', '/')
+            val decoded = runCatching {
+                val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+                String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
+            }.getOrNull()
+            if (decoded?.contains("[Interface]", ignoreCase = true) == true) {
+                val labeled = if (fragment.isBlank()) decoded else "# $fragment\\n$decoded"
+                return parseWireGuardConfig(labeled)
+            }
+        }
+
+        // A raw slash is legal inside a base64 private key but terminates URI user-info.
+        val schemeEnd = value.indexOf("://") + 3
+        val authorityEnd = value.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd).let { if (it < 0) value.length else it }
+        val authority = value.substring(schemeEnd, authorityEnd)
+        val userInfoEnd = authority.lastIndexOf('@')
+        val safeValue = if (userInfoEnd >= 0) {
+            val userInfo = authority.substring(0, userInfoEnd).replace("/", "%2F")
+            value.substring(0, schemeEnd) + userInfo + authority.substring(userInfoEnd) + value.substring(authorityEnd)
+        } else value
+        val uri = runCatching { URI(safeValue) }.getOrElse {
+            throw VpnShareLinkParseException("Некорректная WireGuard/AmneziaWG-ссылка")
+        }
+        val query = queryMap(uri.rawQuery).entries.associate { (key, v) ->
+            key.lowercase().replace("_", "").replace("-", "") to v
+        }
+        fun q(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
+            query[key.lowercase().replace("_", "").replace("-", "")]?.takeIf(String::isNotBlank)
+        }
+        val privateKey = uri.rawUserInfo?.let(::decode)?.takeIf(String::isNotBlank)
+            ?: q("privatekey", "private_key")
+            ?: throw VpnShareLinkParseException("В WireGuard-ссылке отсутствует PrivateKey")
+        val host = uri.host?.takeIf(String::isNotBlank)
+            ?: throw VpnShareLinkParseException("В WireGuard-ссылке отсутствует сервер")
+        val port = uri.port.takeIf { it in 1..65535 }
+            ?: throw VpnShareLinkParseException("В WireGuard-ссылке отсутствует корректный порт")
+        val publicKey = q("publickey", "public_key")
+            ?: throw VpnShareLinkParseException("В WireGuard-ссылке отсутствует PublicKey")
+        val addresses = q("address") ?: throw VpnShareLinkParseException("В WireGuard-ссылке отсутствует Address")
+        val allowed = q("allowedips", "allowed_ips") ?: "0.0.0.0/0,::/0"
+        val awgNames = setOf(
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+            "i1", "i2", "i3", "i4", "i5", "headerprotectionkey",
+            "contentpaddingaddition", "rekeyaftertime", "rekeytimeout",
+            "rejectaftertime", "keepalivetimeout", "maxhandshakeattempts",
+            "randomtrailers", "disablecookies"
+        )
+        val interfaceLines = buildList {
+            add("[Interface]")
+            add("PrivateKey = $privateKey")
+            add("Address = $addresses")
+            q("dns")?.let { add("DNS = $it") }
+            q("mtu")?.let { add("MTU = $it") }
+            awgNames.forEach { key -> q(key)?.let { add("$key = $it") } }
+            add("[Peer]")
+            add("PublicKey = $publicKey")
+            q("presharedkey", "preshared_key")?.let { add("PresharedKey = $it") }
+            add("Endpoint = ${if (host.contains(':')) "[$host]" else host}:$port")
+            add("AllowedIPs = $allowed")
+            q("keepalive")?.let { add("PersistentKeepalive = $it") }
+        }.joinToString("\\n")
+        val labeled = if (fragment.isBlank()) interfaceLines else "# $fragment\\n$interfaceLines"
+        return parseWireGuardConfig(labeled)
     }
 
     private fun parseWireGuardConfig(value: String): WireGuardProfile {
