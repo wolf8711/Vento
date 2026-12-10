@@ -287,23 +287,24 @@ private fun AddActionRow(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .background(Color(0xFF182541), RoundedCornerShape(16.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .background(Color(0xFF182541), RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         Box(
-            Modifier.size(42.dp).background(Color(0xFF292452), RoundedCornerShape(13.dp)),
+            Modifier.size(34.dp).background(Color(0xFF292452), RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = Muted, fontSize = 11.sp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(subtitle, color = Muted, fontSize = 10.sp, maxLines = 1)
         }
-        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Accent)
+        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -566,49 +567,41 @@ fun HomeDashboard(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Добавить", modifier = Modifier.size(27.dp))
                 }
-                if (addActionsExpanded) {
-                    androidx.compose.ui.window.Dialog(
-                        onDismissRequest = { addActionsExpanded = false },
-                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-                    ) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                            shape = RoundedCornerShape(24.dp),
-                            color = Color(0xFF101A2D),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF354563)),
-                            shadowElevation = 20.dp
-                        ) {
-                            Column(
-                                Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(9.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Добавить", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                                        Text("Выберите способ импорта", color = Muted, fontSize = 12.sp)
-                                    }
-                                    IconButton(onClick = { addActionsExpanded = false }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Muted)
-                                    }
-                                }
-                                AddActionRow(Icons.Default.Link, "По ссылке", "Добавить подписку по URL") {
-                                    addActionsExpanded = false
-                                    onOpenProfiles("subscription")
-                                }
-                                AddActionRow(Icons.Default.QrCodeScanner, "QR-код", "Сканировать ссылку или профиль") {
-                                    addActionsExpanded = false
-                                    onOpenProfiles("qr")
-                                }
-                                AddActionRow(Icons.Default.FolderOpen, "Из файла", "Импортировать TXT или JSON") {
-                                    addActionsExpanded = false
-                                    onOpenProfiles("file")
-                                }
-                                AddActionRow(Icons.Default.Edit, "Ручной ввод", "Вставить или ввести ссылку") {
-                                    addActionsExpanded = false
-                                    onOpenProfiles("manual")
-                                }
-                            }
-                        }
+                DropdownMenu(
+                    expanded = addActionsExpanded,
+                    onDismissRequest = { addActionsExpanded = false },
+                    modifier = Modifier.width(286.dp)
+                        .background(Color(0xFF101A2D), RoundedCornerShape(18.dp))
+                        .border(1.dp, Color(0xFF354563), RoundedCornerShape(18.dp))
+                ) {
+                    Text(
+                        "Добавить",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 2.dp)
+                    )
+                    Text(
+                        "Выберите способ импорта",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 14.dp, bottom = 8.dp)
+                    )
+                    AddActionRow(Icons.Default.Link, "По ссылке", "Добавить подписку по URL") {
+                        addActionsExpanded = false
+                        onOpenProfiles("subscription")
+                    }
+                    AddActionRow(Icons.Default.QrCodeScanner, "QR-код", "Сканировать ссылку или профиль") {
+                        addActionsExpanded = false
+                        onOpenProfiles("qr")
+                    }
+                    AddActionRow(Icons.Default.FolderOpen, "Из файла", "Импортировать TXT или JSON") {
+                        addActionsExpanded = false
+                        onOpenProfiles("file")
+                    }
+                    AddActionRow(Icons.Default.Edit, "Ручной ввод", "Вставить или ввести ссылку") {
+                        addActionsExpanded = false
+                        onOpenProfiles("manual")
                     }
                 }
             }
