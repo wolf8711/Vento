@@ -1802,8 +1802,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     fetched?.title?.let { editor.putString("title_${source.hashCode()}", it) } ?: editor.remove("title_${source.hashCode()}")
                                     fetched?.description?.let { editor.putString("description_${source.hashCode()}", it) } ?: editor.remove("description_${source.hashCode()}")
                                     fetched?.supportUrl?.let { editor.putString("support_${source.hashCode()}", it) } ?: editor.remove("support_${source.hashCode()}")
-                                    fetched??.webPageUrl?.let { editor.putString("webpage_${source.hashCode()}", it) } ?: editor.remove("webpage_${source.hashCode()}")
-                                    fetched??.renewUrl?.let { editor.putString("renew_${source.hashCode()}", it) } ?: editor.remove("renew_${source.hashCode()}")
+                                    fetched?.webPageUrl?.let { editor.putString("webpage_${source.hashCode()}", it) } ?: editor.remove("webpage_${source.hashCode()}")
+                                    fetched?.renewUrl?.let { editor.putString("renew_${source.hashCode()}", it) } ?: editor.remove("renew_${source.hashCode()}")
                                     val subscriptionKey = source.hashCode()
                                     editor.putBoolean("auto_refresh_${subscriptionKey}", true)
                                     val providerInterval = fetched?.updateIntervalHours
