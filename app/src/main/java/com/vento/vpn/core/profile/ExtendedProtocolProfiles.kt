@@ -5,6 +5,24 @@ import java.security.MessageDigest
 private fun secretDigest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
+data class WireGuardProfile(
+    val privateKey: String,
+    val addresses: List<String>,
+    val dns: List<String>,
+    val mtu: Int?,
+    val peerPublicKey: String,
+    val presharedKey: String?,
+    override val server: String,
+    override val port: Int,
+    override val name: String,
+    val allowedIps: List<String>,
+    val persistentKeepalive: Int?
+) : VpnProfile {
+    override val identity get() = "wireguard:$server:$port:$peerPublicKey:" + secretDigest(privateKey)
+    override val protocol get() = "WireGuard"
+    override fun toString() = "WireGuardProfile(server=$server, port=$port, name=$name)"
+}
+
 data class ShadowsocksProfile(
     val method: String,
     val password: String,
