@@ -89,7 +89,7 @@ class VlessSubscriptionClient {
                         totalBytes = info["total"],
                         expiresAtEpochSeconds = info["expire"],
                         title = firstHeader(connection, "profile-title", "subscription-name", "x-subscription-name")
-                            ?.let(::cleanMetadataValue) ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"],
+                            ?.let(::cleanMetadataValue) ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"] ?: contentDispositionName(firstHeader(connection, "content-disposition")),
                         description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description")
                             ?.let(::cleanMetadataValue) ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
                         supportUrl = safeWebUrl(firstHeader(connection, "support-url") ?: metadata["support-url"]),
@@ -173,6 +173,18 @@ class VlessSubscriptionClient {
     }
 
     private fun extractPayloadUpdateInterval(payload: String): String? = extractPayloadMetadata(payload)["profile-update-interval"]
+
+    private fun contentDispositionName(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val extended = Regex("""filename\\*\\s*=\\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.getOrNull(1)
+        val plain = extended ?: Regex("""filename\\s*=\\s*["']?([^;"']+)""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.getOrNull(1)
+        val decoded = plain?.let { runCatching { java.net.URLDecoder.decode(it.trim(), "UTF-8") }.getOrDefault(it.trim()) }
+            ?.substringAfterLast('/')?.substringBeforeLast('.')
+            ?.takeIf { it.isNotBlank() && it.length <= 80 && it.none(Char::isISOControl) }
+        return decoded
+    }
 
     private fun safeWebUrl(raw: String?): String? =
         raw?.trim()?.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
