@@ -170,6 +170,20 @@ class ProtocolSingBoxConfigTest {
         assertFalse(config.has("outbounds") && config.getJSONArray("outbounds").toString().contains("\"type\":\"wireguard\""))
     }
 
+    @Test fun wireGuardWithoutProfileDnsUsesReachableRemoteDnsFallback() {
+        val noDns = wireGuardConfig.replace("        DNS = 1.1.1.1, 9.9.9.9\\n", "")
+        val config = JSONObject(ProtocolSingBoxConfig.create(
+            VpnShareLinkParser.parse(noDns) as WireGuardProfile,
+            fullRoute = true
+        ))
+        val dns = config.getJSONObject("dns")
+        assertEquals("remote-dns", dns.getString("final"))
+        val servers = dns.getJSONArray("servers")
+        assertTrue((0 until servers.length()).any { index ->
+            servers.getJSONObject(index).optString("tag") == "remote-dns"
+        })
+    }
+
     @Test fun amneziaWireGuardOptionsAreMappedToEndpointRoot() {
         val awg = wireGuardConfig
             .replace("MTU = 1380", """MTU = 1280
