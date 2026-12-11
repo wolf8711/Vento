@@ -134,8 +134,17 @@ object ClashYamlImporter {
         strings(nameservers).forEachIndexed { index, addressValue ->
             val rawAddress = addressValue.trim()
             val uri = runCatching { URI(rawAddress) }.getOrNull()
-            val isHttps = uri?.scheme.equals("https", ignoreCase = true) && !uri?.host.isNullOrBlank()
-            val address = rawAddress.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val scheme = uri?.scheme?.lowercase()
+            if (scheme != null && scheme != "https") {
+                skipped += "clash-dns:$scheme"
+                return@forEachIndexed
+            }
+            val isHttps = scheme == "https" && !uri?.host.isNullOrBlank()
+            if (scheme == "https" && !isHttps) {
+                skipped += "clash-dns:invalid-https"
+                return@forEachIndexed
+            }
+            val address = rawAddress.removePrefix("https://").substringBefore('/')
             val host = if (isHttps) uri!!.host else address.substringBeforeLast(':').takeIf { address.count { ch -> ch == ':' } == 1 } ?: address
             val port = if (isHttps) (uri!!.port.takeIf { it in 1..65535 } ?: 443) else
                 address.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
