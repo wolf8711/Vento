@@ -72,9 +72,7 @@ internal object VentoProbeSession : CommandServerHandler {
         stopLocked()
         val app = context.applicationContext
         VentoLibboxRuntime.ensure(app)
-        val monitorListener = createInterfaceListener()
-        AndroidDefaultNetworkMonitor.start(app, monitorListener)
-        check(AndroidDefaultNetworkMonitor.awaitDefaultNetwork(8_000L) != null) {
+        check(AndroidDefaultNetworkMonitor.findPhysicalNetwork(app) != null) {
             "Не обнаружена физическая сеть Wi-Fi/мобильной связи для проверки"
         }
         var server: CommandServer? = null
@@ -148,21 +146,10 @@ internal object VentoProbeSession : CommandServerHandler {
     private fun isVpnRunning(context: Context): Boolean {
         val prefs = context.getSharedPreferences("vento_vpn_status", Context.MODE_PRIVATE)
         val status = prefs.getString("status", "") ?: ""
-        val desired = prefs.getBoolean("desired_connected", false)
+        val desired = prefs.getBoolean("desired_connection", false)
         return desired || status.contains("CONNECT", true) || status.contains("START", true) ||
             status.contains("STOP", true) || status.contains("CONNECTED", true)
     }
-
-    private fun createInterfaceListener(): InterfaceUpdateListener =
-        Proxy.newProxyInstance(InterfaceUpdateListener::class.java.classLoader,
-            arrayOf(InterfaceUpdateListener::class.java)) { _, method, _ ->
-            when (method.name) {
-                "toString" -> "VentoProbeInterfaceListener"
-                "hashCode" -> System.identityHashCode(this)
-                "equals" -> false
-                else -> null
-            }
-        } as InterfaceUpdateListener
 
     private fun createPlatform(context: Context): PlatformInterface =
         Proxy.newProxyInstance(PlatformInterface::class.java.classLoader,
