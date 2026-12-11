@@ -162,6 +162,7 @@ private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
 private fun EnergyPowerButton(
     connected: Boolean,
     connecting: Boolean,
+    stopping: Boolean,
     onClick: () -> Unit
 ) {
     val transition = rememberInfiniteTransition(label = "vento-energy-button")
@@ -248,19 +249,20 @@ private fun EnergyPowerButton(
                         ),
                         shape = CircleShape
                     )
-                    .clickable(enabled = !connecting, onClick = onClick),
+                    .clickable(enabled = !stopping, onClick = onClick),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Icon(
                         Icons.Default.PowerSettingsNew,
-                        contentDescription = if (connected) "Отключить VPN" else "Подключить VPN",
+                        contentDescription = if (connected || connecting) "Отключить VPN" else "Подключить VPN",
                         tint = Color(0xFF101609),
                         modifier = Modifier.size(43.dp)
                     )
                     Text(
                         when {
-                            connecting -> "Connecting"
+                            stopping -> "Stopping"
+                            connecting -> "Cancel"
                             connected -> "Disconnect"
                             else -> "Connect"
                         },
@@ -273,8 +275,9 @@ private fun EnergyPowerButton(
         }
         Text(
             when {
-                connecting -> "Устанавливаем защищённое соединение"
-                connected -> "VPN подключён"
+                stopping -> "Отключаем VPN…"
+                connecting -> "Нажмите, чтобы отменить подключение"
+                connected -> "VPN подключён · нажмите для отключения"
                 else -> "Нажмите для подключения"
             },
             color = Color(0xFFC5C9E6),
@@ -436,7 +439,8 @@ fun HomeDashboard(
     }
     val isConnected = vpnState == "connected"
     val isConnecting = vpnState == "connecting"
-    val vpnRunning = isConnected || isConnecting
+    val isStopping = vpnState == "stopping"
+    val vpnRunning = isConnected || isConnecting || isStopping
     var connectionStartedAt by remember { mutableStateOf<Long?>(null) }
     var connectionElapsedSeconds by remember { mutableStateOf(0L) }
     LaunchedEffect(isConnected) {
@@ -784,7 +788,12 @@ fun HomeDashboard(
                         Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            if (isConnecting) "ПОДКЛЮЧЕНИЕ" else if (isConnected) "ЗАЩИЩЕНО" else "НЕ ПОДКЛЮЧЕНО",
+                            when {
+                                isStopping -> "ОТКЛЮЧЕНИЕ"
+                                isConnecting -> "ПОДКЛЮЧЕНИЕ"
+                                isConnected -> "ЗАЩИЩЕНО"
+                                else -> "НЕ ПОДКЛЮЧЕНО"
+                            },
                             color = if (isConnected) Color(0xFF62E0CF) else Color(0xFFC7BEFF),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
@@ -794,6 +803,7 @@ fun HomeDashboard(
                 EnergyPowerButton(
                     connected = isConnected,
                     connecting = isConnecting,
+                    stopping = isStopping,
                     onClick = onToggleVpn
                 )
                 Button(
