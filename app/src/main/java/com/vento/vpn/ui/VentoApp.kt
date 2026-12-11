@@ -241,6 +241,8 @@ fun VentoApp() {
                 VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
+                    onOpenProfiles = { profileImportAction = "subscription"; showProfilesOverlay = true },
+                    onOpenPing = { tab = VentoTab.PING },
                     onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
                     onOpenUpdates = { tab = VentoTab.UPDATES }
