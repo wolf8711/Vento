@@ -230,6 +230,25 @@ class SingBoxConfigImporterTest {
         assertTrue(ClashYamlImporter.parse(yaml).skippedTypes.contains("clash-dns:tls"))
     }
 
+    @Test fun skipsUnsupportedMihomoLoadBalanceGroupExplicitly() {
+        val yaml = """
+            proxies:
+              - name: node
+                type: ss
+                server: ss.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret
+            proxy-groups:
+              - name: BALANCE
+                type: load-balance
+                proxies:
+                  - node
+        """.trimIndent()
+        val parsed = ClashYamlImporter.parse(yaml)
+        assertTrue(parsed.skippedTypes.contains("proxy-group:load-balance"))
+    }
+
     @Test fun malformedMihomoYamlFailsWithImportError() {
         val error = runCatching {
             VpnSubscriptionParser.parseEntries("""proxies:
