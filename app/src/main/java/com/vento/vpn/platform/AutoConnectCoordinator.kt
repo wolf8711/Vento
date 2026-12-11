@@ -123,6 +123,11 @@ class AutoConnectCoordinator private constructor(
                     }
                 }
 
+                if (cancelled.get() && winner != null) {
+                    log("Отмена получена сразу после успешного статуса; закрываю туннель")
+                    stopAndWait()
+                    winner = null
+                }
                 if (winner != null) {
                     finish(true, "Авто подключил сервер: ${winner!!.name}.")
                 } else {
