@@ -137,9 +137,9 @@ fun PingHub(modifier: Modifier = Modifier) {
             val tcpOk = tcpChecked >= freshnessLimit && tcpLatency != null &&
                 (tcpResult.endsWith("TCP") || tcpResult.endsWith("1/2 TCP"))
             // Fresh proxy URLTest is stronger evidence than a raw TCP port handshake.
-            if (tcpOk && httpsOk && !outboundFailed) {
+            if (!outboundFailed && (outboundOk || (tcpOk && httpsOk))) {
                 val proxyLatency = if (outboundOk) outboundResult.substringBefore(" ").toLongOrNull() else null
-                profile to (proxyLatency ?: tcpLatency!!)
+                profile to (proxyLatency ?: tcpLatency ?: Long.MAX_VALUE)
             } else null
         }.minByOrNull { it.second }?.first
     }
@@ -161,8 +161,8 @@ fun PingHub(modifier: Modifier = Modifier) {
                     val outboundFresh = outboundAt >= freshnessLimit
                     val outboundOk = outboundFresh && outboundHistory[id].orEmpty().contains("URLTest OK")
                     when {
-                        outboundFresh && !outboundOk -> 4
-                        tcpOk && httpsOk && outboundOk -> 0
+                        outboundFresh && !outboundOk -> 6
+                        outboundOk -> 0
                         tcpOk && httpsOk -> 1
                         tcpOk -> 2
                         tcpFresh -> 3
