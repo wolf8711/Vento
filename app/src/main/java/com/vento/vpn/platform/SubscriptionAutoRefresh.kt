@@ -69,13 +69,16 @@ class SubscriptionRefreshWorker(
             ?: return Result.failure()
         return runCatching {
             val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
-            val entries = VpnSubscriptionParser.parseEntries(fetched.payload)
+            val parsed = VpnSubscriptionParser.parseDetailed(fetched.payload)
+            val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
             VpnProfileStore(applicationContext).saveAllAndGetProfiles(entries)
             val key = url.hashCode()
             val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
             val editor = prefs.edit()
                 .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                .putString("groups_$key", com.vento.vpn.core.profile.SingBoxConfigImporter.encodeGroups(parsed.groups))
+                .putString("runtime_policy_$key", parsed.runtimePolicy ?: "")
                 .putLong("updated_$key", fetched.fetchedAtEpochMillis)
             fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
             fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
@@ -84,6 +87,15 @@ class SubscriptionRefreshWorker(
             fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
             fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
             fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+            fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+            fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
+            fetched.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
+            fetched.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
+            fetched.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
+            fetched.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
+            fetched.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
+            fetched.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
+            fetched.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
             if (fetched.updateIntervalHours != null) {
                 val providerInterval = fetched.updateIntervalHours
                 editor.putLong("provider_interval_hours_$key", providerInterval)
