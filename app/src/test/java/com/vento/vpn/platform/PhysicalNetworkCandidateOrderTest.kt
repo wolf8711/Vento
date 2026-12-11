@@ -18,13 +18,26 @@ class PhysicalNetworkCandidateOrderTest {
     }
 
     @Test
-    fun keepsCurrentUpstreamWhenVpnHidesPhysicalActiveNetwork() {
+    fun bestMatchingPhysicalCallbackSwitchesAwayFromStaleCurrentWhenVpnIsActive() {
+        assertEquals(
+            listOf("cellular", "wifi"),
+            PhysicalNetworkCandidateOrder.ordered(
+                active = "vpn",
+                current = "wifi",
+                preferred = "cellular",
+                available = listOf("wifi", "cellular")
+            )
+        )
+    }
+
+    @Test
+    fun keepsCurrentUpstreamWhenCallbackHasNoNewPhysicalCandidate() {
         assertEquals(
             listOf("wifi", "cellular"),
             PhysicalNetworkCandidateOrder.ordered(
                 active = "vpn",
                 current = "wifi",
-                preferred = "cellular",
+                preferred = null,
                 available = listOf("wifi", "cellular")
             )
         )
