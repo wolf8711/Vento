@@ -120,27 +120,33 @@ fun PingHub(modifier: Modifier = Modifier) {
     var sortByLatency by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var selectingFastest by remember { mutableStateOf(false) }
-    val fastestProfile = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt) {
-        val now = System.currentTimeMillis()
-        val freshnessLimit = now - 15L * 60L * 1000L
+    val fastestProfile = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, outboundHistory, outboundCheckedAt) {
+        val freshnessLimit = System.currentTimeMillis() - 15L * 60L * 1000L
         profiles.mapNotNull { profile ->
-            val tcpChecked = checkedAt[profile.identity] ?: 0L
-            val tcpResult = directResults[profile.identity].orEmpty()
-            val latency = tcpResult.substringBefore(" ").toLongOrNull()
-            val httpsChecked = httpsCheckedAt[profile.identity] ?: 0L
-            val httpsResult = httpsHistory[profile.identity].orEmpty()
-            val tcpFreshAndStable = tcpChecked >= freshnessLimit && latency != null && tcpResult.endsWith("TCP")
-            val httpsFreshAndSuccessful = httpsChecked >= freshnessLimit && httpsResult.startsWith("HTTPS OK")
-            // A server is eligible only when both the direct TCP sample and an HTTPS test through that profile are fresh.
-            if (tcpFreshAndStable && httpsFreshAndSuccessful) profile to latency!! else null
+            val id = profile.identity
+            val tcpChecked = checkedAt[id] ?: 0L
+            val tcpResult = directResults[id].orEmpty()
+            val tcpLatency = tcpResult.substringBefore(" ").toLongOrNull()
+            val httpsChecked = httpsCheckedAt[id] ?: 0L
+            val httpsOk = httpsChecked >= freshnessLimit && httpsHistory[id].orEmpty().startsWith("HTTPS OK")
+            val outboundChecked = outboundCheckedAt[id] ?: 0L
+            val outboundResult = outboundHistory[id].orEmpty()
+            val outboundFresh = outboundChecked >= freshnessLimit
+            val outboundOk = outboundFresh && outboundResult.contains("URLTest OK")
+            val outboundFailed = outboundFresh && !outboundOk
+            val tcpOk = tcpChecked >= freshnessLimit && tcpLatency != null &&
+                (tcpResult.endsWith("TCP") || tcpResult.endsWith("1/2 TCP"))
+            // Fresh proxy URLTest is stronger evidence than a raw TCP port handshake.
+            if (tcpOk && httpsOk && !outboundFailed) {
+                val proxyLatency = if (outboundOk) outboundResult.substringBefore(" ").toLongOrNull() else null
+                profile to (proxyLatency ?: tcpLatency!!)
+            } else null
         }.minByOrNull { it.second }?.first
     }
-    val displayedProfiles = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, sortByLatency, directTesting, batchTesting) {
-        // Keep the subscription's original order stable while direct or HTTPS batch results arrive.
-        // Apply latency sorting only after the active scan has finished.
-        if (!sortByLatency || directTesting || batchTesting) profiles else {
-            val now = System.currentTimeMillis()
-            val freshnessLimit = now - 15L * 60L * 1000L
+    val displayedProfiles = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, outboundHistory, outboundCheckedAt, sortByLatency, directTesting, batchTesting, outboundTesting) {
+        // Keep the subscription's original order stable while any scan is active.
+        if (!sortByLatency || directTesting || batchTesting || outboundTesting) profiles else {
+            val freshnessLimit = System.currentTimeMillis() - 15L * 60L * 1000L
             profiles.sortedWith(
                 compareBy<com.vento.vpn.core.profile.VpnProfile> { profile ->
                     val id = profile.identity
@@ -151,15 +157,23 @@ fun PingHub(modifier: Modifier = Modifier) {
                         (tcp.endsWith("TCP") || tcp.endsWith("1/2 TCP"))
                     val httpsAt = httpsCheckedAt[id] ?: 0L
                     val httpsOk = httpsAt >= freshnessLimit && httpsHistory[id].orEmpty().startsWith("HTTPS OK")
+                    val outboundAt = outboundCheckedAt[id] ?: 0L
+                    val outboundFresh = outboundAt >= freshnessLimit
+                    val outboundOk = outboundFresh && outboundHistory[id].orEmpty().contains("URLTest OK")
                     when {
-                        tcpOk && httpsOk -> 0
-                        tcpOk -> 1
-                        tcpFresh -> 2
-                        else -> 3
+                        outboundFresh && !outboundOk -> 4
+                        tcpOk && httpsOk && outboundOk -> 0
+                        tcpOk && httpsOk -> 1
+                        tcpOk -> 2
+                        tcpFresh -> 3
+                        else -> 5
                     }
                 }.thenBy { profile ->
                     val id = profile.identity
-                    if ((checkedAt[id] ?: 0L) >= freshnessLimit)
+                    val outboundAt = outboundCheckedAt[id] ?: 0L
+                    val outboundLatency = outboundHistory[id].orEmpty().substringBefore(" ").toLongOrNull()
+                    if (outboundAt >= freshnessLimit && outboundLatency != null) outboundLatency
+                    else if ((checkedAt[id] ?: 0L) >= freshnessLimit)
                         directResults[id]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
                     else Long.MAX_VALUE
                 }.thenBy { it.name.lowercase() }
