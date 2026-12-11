@@ -15,8 +15,10 @@ object ClashYamlImporter {
         val text = value.removePrefix("\uFEFF").trimStart()
         val first = text.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && it != "---" }.orEmpty()
+        val hasRootProxySection = Regex("(?m)^(?:proxies|proxy-groups):\\s*(?:#.*)?$").containsMatchIn(text)
         return first.startsWith("proxies:") || first.startsWith("proxy-groups:") ||
-            first.startsWith("mixed-port:") || (first.startsWith("port:") && text.contains("\nproxies:"))
+            first.startsWith("mixed-port:") || (first.startsWith("port:") && text.contains("\nproxies:")) ||
+            hasRootProxySection
     }
 
     fun parse(source: String): SingBoxConfigImporter.Result {
