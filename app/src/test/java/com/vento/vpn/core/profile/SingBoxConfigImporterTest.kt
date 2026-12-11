@@ -227,7 +227,7 @@ class SingBoxConfigImporterTest {
         val servers = policy.getJSONObject("dns").getJSONArray("servers")
         assertEquals(1, servers.length())
         assertEquals("1.1.1.1", servers.getJSONObject(0).getString("server"))
-        assertTrue(parsed.skippedTypes.contains("clash-dns:tls"))
+        assertTrue(ClashYamlImporter.parse(yaml).skippedTypes.contains("clash-dns:tls"))
     }
 
     @Test fun malformedMihomoYamlFailsWithImportError() {
