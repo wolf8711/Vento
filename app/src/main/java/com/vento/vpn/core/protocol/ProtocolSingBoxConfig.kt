@@ -207,7 +207,9 @@ object ProtocolSingBoxConfig {
                 .put("insecure", p.insecure))
         p.upMbps?.let { out.put("up_mbps", it) }
         p.downMbps?.let { out.put("down_mbps", it) }
-        if (!p.obfs.isNullOrBlank()) out.put("obfs", JSONObject().put("type", p.obfs).put("password", p.obfsPassword.orEmpty()))
+        // Hysteria v1 expects the obfuscation password as a plain string.
+        // The {type, password} object belongs to Hysteria2.
+        p.obfsPassword?.takeIf(String::isNotBlank)?.let { out.put("obfs", it) }
         return out
     }
 
