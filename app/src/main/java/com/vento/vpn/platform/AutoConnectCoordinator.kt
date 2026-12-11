@@ -123,7 +123,7 @@ class AutoConnectCoordinator private constructor(
                     scanned += batch.size
                     if (cancelled.get()) break
 
-                    val ranked = reachable.sortedWith(
+                    val tcpRanked = reachable.sortedWith(
                         compareByDescending<Pair<VpnProfile, Long>> { pair ->
                             val id = pair.first.identity
                             val httpsAt = pingPrefs.getLong("${id}:https_checked_at", 0L)
@@ -138,7 +138,14 @@ class AutoConnectCoordinator private constructor(
                         }.thenBy { it.second }
                     ).take(MAX_AUTO_ATTEMPTS)
 
-                    log("Batch ${batchIndex + 1}: reachable=${reachable.size}/${batch.size}, attempts=${ranked.size}")
+                    // A TCP handshake only proves that a port accepts connections.
+                    // Before spending time on a real TUN attempt, ask sing-box to
+                    // perform an outbound URL test for each short-listed profile.
+                    // Keep the TCP order as a safe fallback if the headless probe
+                    // cannot start on this device/network.
+                    val ranked = rankWithOutboundProbe(tcpRanked.map { it.first to it.second }, batchIndex + 1)
+
+                    log("Batch ${batchIndex + 1}: reachable=${reachable.size}/${batch.size}, tcpShortlist=${tcpRanked.size}, outboundReady=${ranked.size}")
                     if (ranked.isEmpty()) {
                         lastFailure = "в группе ${batchIndex + 1} нет доступных TCP endpoint"
                         continue
@@ -147,7 +154,7 @@ class AutoConnectCoordinator private constructor(
                     for ((attemptIndex, candidate) in ranked.withIndex()) {
                         if (cancelled.get()) break
                         val profile = candidate.first
-                        val ping = "${candidate.second} ms TCP"
+                        val ping = "${candidate.second} ms probe/TCP"
                         onProgress("Auto: подключаю ${profile.name} · ${scanned}/${all.size}")
                         log("Попытка ${attemptIndex + 1}/${ranked.size} группы ${batchIndex + 1}: ${profile.name}, $ping")
                         store.select(profile)
@@ -203,6 +210,45 @@ class AutoConnectCoordinator private constructor(
         }, "Vento-auto-connect").start()
     }
 
+    private fun rankWithOutboundProbe(
+        candidates: List<Pair<VpnProfile, Long>>,
+        batchNumber: Int
+    ): List<Pair<VpnProfile, Long>> {
+        if (candidates.isEmpty() || cancelled.get()) return candidates
+        val tested = mutableListOf<Pair<VpnProfile, Long>>()
+        for ((index, candidate) in candidates.withIndex()) {
+            if (cancelled.get()) break
+            val profile = candidate.first
+            onProgress("Auto: проверка прокси ${index + 1}/${candidates.size} · ${profile.name}")
+            var runId: Long? = null
+            val startedAt = SystemClock.elapsedRealtime()
+            val result = try {
+                runId = VentoProbeSession.start(context, profile)
+                VentoProbeSession.test(
+                    runId = runId!!,
+                    url = OUTBOUND_TEST_URL,
+                    timeoutMillis = OUTBOUND_TEST_TIMEOUT_MS
+                )
+            } catch (error: Throwable) {
+                VentoProbeSession.Result(0L, error.message ?: error.javaClass.simpleName)
+            } finally {
+                runId?.let { VentoProbeSession.stop(it) }
+            }
+            val checkedAt = System.currentTimeMillis()
+            val success = result.error.isBlank() && result.delayMillis > 0L
+            val display = if (success) "${result.delayMillis} ms URLTest" else "FAIL URLTest: ${result.error.take(120)}"
+            pingPrefs.edit()
+                .putString("${profile.identity}:outbound_probe_result", display)
+                .putLong("${profile.identity}:outbound_probe_checked_at", checkedAt)
+                .apply()
+            log("URLTest batch=$batchNumber ${profile.name}: $display (elapsed=${SystemClock.elapsedRealtime() - startedAt}ms)")
+            if (success) tested += profile to result.delayMillis
+        }
+        // If URLTest is supported and at least one outbound passed, do not waste
+        // actual TUN attempts on profiles whose proxy outbound failed the test.
+        return if (tested.isNotEmpty()) tested.sortedBy { it.second } else candidates
+    }
+
     private fun awaitAttempt(): String {
         val deadline = SystemClock.elapsedRealtime() + ATTEMPT_TIMEOUT_MS
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -237,6 +283,8 @@ class AutoConnectCoordinator private constructor(
         private const val TCP_CONNECT_TIMEOUT_MS = 1_800
         private const val TCP_SCAN_DEADLINE_MS = 12_000L
         private const val MAX_AUTO_ATTEMPTS = 5
+        private const val OUTBOUND_TEST_URL = "https://www.gstatic.com/generate_204"
+        private const val OUTBOUND_TEST_TIMEOUT_MS = 5_000
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
         private const val ATTEMPT_TIMEOUT_MS = 40_000L
         private const val STOP_TIMEOUT_MS = 4_000L
