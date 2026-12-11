@@ -109,8 +109,8 @@ class ProtocolSingBoxConfigTest {
         assertEquals("hysteria", outbound.getString("type"))
         assertEquals("auth-token", outbound.getString("auth_str"))
         assertEquals("front.example", outbound.getJSONObject("tls").getString("server_name"))
-        assertEquals("salamander", outbound.getJSONObject("obfs").getString("type"))
-        assertEquals("obfs-secret", outbound.getJSONObject("obfs").getString("password"))
+        assertEquals("obfs-secret", outbound.getString("obfs"))
+        assertFalse(outbound.get("obfs") is JSONObject)
         assertFalse(profile.toString().contains("auth-token"))
         assertFalse(profile.toString().contains("obfs-secret"))
     }
@@ -143,6 +143,18 @@ class ProtocolSingBoxConfigTest {
         assertEquals("native", outbound.getString("udp_relay_mode"))
         assertEquals("tuic-front.example", outbound.getJSONObject("tls").getString("server_name"))
         assertFalse(profile.toString().contains("tuic-secret"))
+    }
+
+    @Test fun tuicRejectsInvalidUuidAndUnsupportedQuicModes() {
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("tuic://not-a-uuid:secret@tuic.example:443")
+        }
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("tuic://123e4567-e89b-12d3-a456-426614174000:secret@tuic.example:443?congestion_control=reno")
+        }
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("tuic://123e4567-e89b-12d3-a456-426614174000:secret@tuic.example:443?udp_relay_mode=udp")
+        }
     }
 
     @Test fun extendedProtocolTlsVerificationIsNotDisabledByDefault() {
