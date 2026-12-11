@@ -30,4 +30,26 @@ class VlessSingBoxConfigFingerprintTest {
 
         assertTrue(config.contains("\"fingerprint\":\"chrome\""))
     }
+    @Test
+    fun xrayXmuxCamelCaseIsNormalizedWhenExtraContainsJsonObject() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=xhttp&security=tls&sni=cdn.example.com"
+        ).copy(xhttpExtra = """{"xmux":{"maxConcurrency":"1-4","hMaxRequestTimes":"10-20"}}""")
+        val config = VlessSingBoxConfig.create(profile)
+        assertTrue(config.contains("\"max_concurrency\":\"1-4\""))
+        assertTrue(config.contains("\"h_max_request_times\":\"10-20\""))
+        assertFalse(config.contains("maxConcurrency"))
+        assertFalse(config.contains("hMaxRequestTimes"))
+    }
+
+    @Test
+    fun xrayXmuxJsonStringIsParsedAndNormalized() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=xhttp&security=tls&sni=cdn.example.com"
+        ).copy(xhttpExtra = """{"xmux":"{\"maxConcurrency\":\"1-4\"}"}""")
+        val config = VlessSingBoxConfig.create(profile)
+        assertTrue(config.contains("\"max_concurrency\":\"1-4\""))
+        assertFalse(config.contains("maxConcurrency"))
+    }
+
 }

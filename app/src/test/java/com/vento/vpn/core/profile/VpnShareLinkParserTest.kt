@@ -68,4 +68,39 @@ class VpnShareLinkParserTest {
         )
         assertFalse(parsed.toString().contains("secret-password"))
     }
+
+    @Test fun parsesHysteriaPlusXplusAndLegacyPeerSni() {
+        val profile = VpnShareLinkParser.parse(
+            "hysteria://auth-token@hy.example:443?obfs=xplus&obfsParam=obfs-secret&peer=front.example&upmbps=50&downmbps=100#Hysteria%2B"
+        ) as HysteriaProfile
+        assertEquals("Hysteria+", profile.protocol)
+        assertEquals("xplus", profile.obfs)
+        assertEquals("obfs-secret", profile.obfsPassword)
+        assertEquals("front.example", profile.serverName)
+        assertEquals(50, profile.upMbps)
+        assertEquals(100, profile.downMbps)
+        assertFalse(profile.toString().contains("auth-token"))
+        assertFalse(profile.toString().contains("obfs-secret"))
+    }
+
+    @Test fun hysteriaVariantsWithDifferentObfuscationDoNotCollapseToOneProfile() {
+        val plain = VpnShareLinkParser.parse("hysteria://same-auth@hy.example:443#Hysteria")
+        val plus = VpnShareLinkParser.parse(
+            "hysteria://same-auth@hy.example:443?obfs=xplus&obfsParam=plus-secret#Hysteria%2B"
+        )
+        assertNotEquals(plain.identity, plus.identity)
+        assertEquals("Hysteria", plain.protocol)
+        assertEquals("Hysteria+", plus.protocol)
+    }
+
+    @Test fun hysteria2IdentityIncludesObfuscationSettings() {
+        val first = VpnShareLinkParser.parse(
+            "hysteria2://same-password@hy2.example:443?obfs=salamander&obfs-password=first"
+        )
+        val second = VpnShareLinkParser.parse(
+            "hysteria2://same-password@hy2.example:443?obfs=salamander&obfs-password=second"
+        )
+        assertNotEquals(first.identity, second.identity)
+        assertEquals("Hysteria2", first.protocol)
+    }
 }

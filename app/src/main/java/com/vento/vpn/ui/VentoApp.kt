@@ -55,6 +55,7 @@ fun VentoApp() {
     }
     var autoConnectPending by remember { mutableStateOf(false) }
     var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
+    var pendingAutoProfileIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
     var autoConnectRunning by remember { mutableStateOf(false) }
     var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
@@ -64,7 +65,8 @@ fun VentoApp() {
         )
     }
     val connected = vpnState == VentoVpnService.STATUS_CONNECTED ||
-        vpnState == VentoVpnService.STATUS_CONNECTING
+        vpnState == VentoVpnService.STATUS_CONNECTING ||
+        vpnState == VentoVpnService.STATUS_STOPPING
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -83,13 +85,14 @@ fun VentoApp() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    val launchAutoCoordinator: (AutoConnectMode) -> Unit = { mode ->
+    val launchAutoCoordinator: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
         autoConnectRunning = true
         vpnState = VentoVpnService.STATUS_CONNECTING
         vpnMessage = "Auto: подготовка кандидатов…"
         autoConnectCancel = AutoConnectCoordinator.start(
             context,
             mode = mode,
+            allowedProfileIdentities = profileIdentities,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
@@ -111,7 +114,7 @@ fun VentoApp() {
     ) { result ->
         if (autoConnectPending) {
             autoConnectPending = false
-            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode)
+            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode, pendingAutoProfileIdentities)
             else {
                 autoConnectRunning = false
                 vpnState = VentoVpnService.STATUS_FAILED
@@ -136,34 +139,45 @@ fun VentoApp() {
         } else permissionLauncher.launch(permission)
     }
 
-    val beginAutoConnection: (AutoConnectMode) -> Unit = { mode ->
+    val beginAutoConnection: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
         pendingAutoMode = mode
+        pendingAutoProfileIdentities = profileIdentities
         autoConnectPending = true
         autoConnectRunning = true
         val permission = VpnService.prepare(context)
         if (permission == null) {
             autoConnectPending = false
-            launchAutoCoordinator(mode)
+            launchAutoCoordinator(mode, profileIdentities)
         } else permissionLauncher.launch(permission)
     }
-    val autoConnectAction: (AutoConnectMode) -> Unit = { mode ->
+    val autoConnectAction: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
         if (autoConnectRunning) {
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-        } else beginAutoConnection(mode)
+        } else beginAutoConnection(mode, profileIdentities)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection(pendingAutoMode) else beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoProfileIdentities) else beginVpnConnection()
     }
 
     val toggleVpn = {
-        if (connected) {
+        if (autoConnectRunning) {
+            // The central power button is also the visible Cancel control while AUTO is running.
+            // Signal the coordinator instead of stopping only the current tunnel and allowing
+            // the candidate loop to continue with the next server.
+            autoConnectCancel?.set(true)
+            vpnMessage = "Auto: запрошена отмена…"
+            DiagnosticsStore(context).add("AUTO: отмена запрошена центральной кнопкой")
+        } else if (connected) {
+            // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
+            vpnState = VentoVpnService.STATUS_STOPPING
+            vpnMessage = "Отключение VPN…"
             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-            vpnMessage = "Остановка VPN…"
+            DiagnosticsStore(context).add("VPN: запрошена остановка")
         } else {
             val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -173,8 +187,8 @@ fun VentoApp() {
             } else {
                 beginVpnConnection()
             }
+            DiagnosticsStore(context).add("VPN: запрошено подключение")
         }
-        DiagnosticsStore(context).add(if (connected) "VPN: запрошена остановка" else "VPN: запрошено подключение")
     }
 
     BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) {
@@ -210,12 +224,12 @@ fun VentoApp() {
                     onOpenSettings = { tab = VentoTab.MORE },
                     onSelectServer = {
                         if (connected) {
+                            // Queue STOP then START immediately. VentoVpnService serializes
+                            // the handoff with restartAfterStop, so a fixed UI delay is unnecessary.
                             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-                            Handler(Looper.getMainLooper()).postDelayed({
-                                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-                                vpnState = VentoVpnService.STATUS_CONNECTING
-                                vpnMessage = "Переключение сервера…"
-                            }, 700L)
+                            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+                            vpnState = VentoVpnService.STATUS_CONNECTING
+                            vpnMessage = "Переключение сервера…"
                         } else {
                             beginVpnConnection()
                         }

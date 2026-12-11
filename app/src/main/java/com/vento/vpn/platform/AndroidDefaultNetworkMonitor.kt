@@ -211,8 +211,9 @@ internal object AndroidDefaultNetworkMonitor {
             physicalNetworks.addAll(availablePhysical)
             if (activePhysical != null) physicalNetworks.add(activePhysical)
 
-            // NOT_VPN is essential: this request must never feed our own TUN
-            // back to libbox as an upstream network.
+            // Match LxBox's upstream tracking. A plain default-network callback
+            // follows the app's per-app default, which becomes Vento's VPN after
+            // startup and can miss the underlying Wi-Fi/LTE network switch.
             val request = NetworkRequest.Builder().apply {
                 addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
@@ -283,11 +284,16 @@ internal object AndroidDefaultNetworkMonitor {
 
     private fun chooseAndPublish(cm: ConnectivityManager, preferred: Network? = null) {
         val active = runCatching { cm.activeNetwork }.getOrNull()
-        val candidates = buildList {
-            preferred?.takeIf { physicalNetworks.contains(it) }?.let(::add)
-            active?.takeIf { physicalNetworks.contains(it) && it !in this }?.let(::add)
-            physicalNetworks.filterNot { it in this }.forEach(::add)
-        }
+        // While the VPN is active, ConnectivityManager.activeNetwork commonly
+        // points to the VPN itself. Keep the last known physical upstream stable
+        // instead of switching to a secondary network merely because its
+        // onAvailable/onLinkPropertiesChanged callback arrived later.
+        val candidates = PhysicalNetworkCandidateOrder.ordered(
+            active = active,
+            current = defaultNetwork,
+            preferred = preferred,
+            available = physicalNetworks.toList()
+        )
         val published = candidates.firstOrNull { publish(cm, it) }
         defaultNetwork = published
         if (published == null) publishUnavailable()

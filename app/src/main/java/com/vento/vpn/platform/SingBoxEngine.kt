@@ -61,13 +61,14 @@ internal class SingBoxEngine(
         profile: VlessProfile,
         fullRoute: Boolean = false,
         appRouting: AppRoutingSettings = AppRoutingSettings(),
-        wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE
+        wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE,
+        runtimePolicy: String? = null
     ) {
         check(!started) { "sing-box уже запущен" }
         stopping = false
         upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode)
+        val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy)
         if (profile.network == "xhttp") {
             DiagnosticsStore(vpnService).add(describeXhttpConfig(config))
         }
@@ -102,12 +103,13 @@ internal class SingBoxEngine(
     fun startProfile(
         profile: VpnProfile,
         fullRoute: Boolean = false,
-        appRouting: AppRoutingSettings = AppRoutingSettings()
+        appRouting: AppRoutingSettings = AppRoutingSettings(),
+        runtimePolicy: String? = null
     ) {
         check(!started) { "sing-box уже запущен" }
         stopping = false
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = ProtocolSingBoxConfig.create(profile, fullRoute, appRouting)
+        val config = ProtocolSingBoxConfig.create(profile, fullRoute, appRouting, runtimePolicy)
         setupLibbox()
         val platform = VentoPlatformInterface()
         val handler = VentoCommandServerHandler()

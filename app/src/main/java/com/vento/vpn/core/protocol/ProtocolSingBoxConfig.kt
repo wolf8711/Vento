@@ -13,11 +13,13 @@ object ProtocolSingBoxConfig {
     fun create(
         profile: VpnProfile,
         fullRoute: Boolean = false,
-        appRouting: AppRoutingSettings = AppRoutingSettings()
+        appRouting: AppRoutingSettings = AppRoutingSettings(),
+        runtimePolicy: String? = null
     ): String {
         if (profile is VlessVpnProfile) {
-            return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting)
+            return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
         }
+        if (profile is WireGuardProfile) return wireGuard(profile, fullRoute, appRouting, runtimePolicy)
         val outbound = when (profile) {
             is VmessProfile -> vmess(profile)
             is TrojanProfile -> trojan(profile)
@@ -53,7 +55,7 @@ object ProtocolSingBoxConfig {
             .put("detour", "proxy")
         val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
         CidrRouting.appendRules(route, appRouting)
-        return JSONObject()
+        val config = JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject().put("servers", JSONArray().put(bootstrap).put(remoteDns))
                 .put("final", "remote-dns").put("strategy", "prefer_ipv4"))
@@ -63,6 +65,92 @@ object ProtocolSingBoxConfig {
             .put("outbounds", JSONArray().put(outbound).put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", route)
             .toString()
+        return XrayRuntimePolicy.apply(config, runtimePolicy)
+    }
+
+    private fun wireGuard(
+        p: WireGuardProfile,
+        fullRoute: Boolean,
+        appRouting: AppRoutingSettings,
+        runtimePolicy: String?
+    ): String {
+        val tunAddresses = JSONArray().put("172.19.0.1/30").apply {
+            if (fullRoute) put("fdfe:dcba:9876::1/126")
+        }
+        val tunRoutes = if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0")
+            else JSONArray().put("1.1.1.1/32")
+        val tun = JSONObject()
+            .put("type", "tun").put("tag", "vento-tun")
+            .put("interface_name", "vento0")
+            .put("address", tunAddresses)
+            .put("mtu", 1500).put("auto_route", true).put("strict_route", true)
+            .put("route_address", tunRoutes)
+        when (appRouting.mode) {
+            AppRoutingMode.ALL -> Unit
+            AppRoutingMode.INCLUDE -> {
+                require(appRouting.packages.isNotEmpty()) { "Не выбраны приложения для маршрутизации" }
+                tun.put("include_package", JSONArray(appRouting.packages.sorted()))
+            }
+            AppRoutingMode.EXCLUDE -> if (appRouting.packages.isNotEmpty()) {
+                tun.put("exclude_package", JSONArray(appRouting.packages.sorted()))
+            }
+        }
+        val peer = JSONObject()
+            .put("address", p.server).put("port", p.port)
+            .put("public_key", p.peerPublicKey)
+            .put("allowed_ips", JSONArray(p.allowedIps))
+        p.presharedKey?.let { peer.put("pre_shared_key", it) }
+        p.persistentKeepalive?.let { value ->
+            peer.put("persistent_keepalive_interval", value.toIntOrNull() ?: value)
+        }
+        val endpoint = JSONObject()
+            .put("type", "wireguard").put("tag", "proxy")
+            .put("system", false).put("mtu", p.mtu ?: 1408)
+            .put("address", JSONArray(p.addresses))
+            .put("private_key", p.privateKey)
+            // Resolve a hostname-based peer through the device's physical DNS,
+            // never through the tunnel that is waiting for this peer to connect.
+            .put("domain_resolver", "bootstrap-dns")
+            .put("peers", JSONArray().put(peer))
+        p.amneziaOptions.forEach { (key, value) ->
+            val jsonValue: Any = when (key) {
+                "jc", "jmin", "jmax", "s1", "s2", "s3", "s4" ->
+                    value.toIntOrNull() ?: error("Некорректный AmneziaWG параметр $key")
+                "h1", "h2", "h3", "h4" -> value.toLongOrNull()?.let { it } ?: value
+                "random_trailers", "disable_cookies" -> value.equals("true", true) || value.equals("on", true) || value == "1"
+                else -> value
+            }
+            endpoint.put(key, jsonValue)
+        }
+        val dnsServers = JSONArray().put(
+            JSONObject().put("type", "local").put("tag", "bootstrap-dns")
+        )
+        p.dns.forEachIndexed { index, server ->
+            val host = server.substringBefore('/')
+            val type = if (host.contains(':')) "udp" else "udp"
+            dnsServers.put(JSONObject().put("type", type).put("tag", "wg-dns-$index")
+                .put("server", host).put("detour", "proxy"))
+        }
+        if (p.dns.isEmpty()) {
+            dnsServers.put(JSONObject().put("type", "https").put("tag", "remote-dns")
+                .put("server", "1.1.1.1").put("server_port", 443).put("path", "/dns-query")
+                .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+                .put("detour", "proxy"))
+        }
+        val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
+        CidrRouting.appendRules(route, appRouting)
+        val config = JSONObject()
+            .put("log", JSONObject().put("level", "debug").put("timestamp", true))
+            .put("dns", JSONObject().put("servers", dnsServers)
+                .put("final", if (p.dns.isNotEmpty()) "wg-dns-0" else "remote-dns")
+                .put("strategy", "prefer_ipv4"))
+            .put("inbounds", JSONArray().put(tun).put(JSONObject()
+                .put("type", "mixed").put("tag", "vento-self-test")
+                .put("listen", "127.0.0.1").put("listen_port", 20808)))
+            .put("endpoints", JSONArray().put(endpoint))
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "direct").put("tag", "direct")))
+            .put("route", route).toString()
+        return XrayRuntimePolicy.apply(config, runtimePolicy)
     }
 
     private fun vmess(p: VmessProfile): JSONObject {
@@ -119,7 +207,9 @@ object ProtocolSingBoxConfig {
                 .put("insecure", p.insecure))
         p.upMbps?.let { out.put("up_mbps", it) }
         p.downMbps?.let { out.put("down_mbps", it) }
-        if (!p.obfs.isNullOrBlank()) out.put("obfs", JSONObject().put("type", p.obfs).put("password", p.obfsPassword.orEmpty()))
+        // Hysteria v1 expects the obfuscation password as a plain string.
+        // The {type, password} object belongs to Hysteria2.
+        p.obfsPassword?.takeIf(String::isNotBlank)?.let { out.put("obfs", it) }
         return out
     }
 

@@ -21,7 +21,7 @@ internal object VlessConnectivityCheck {
     private const val TARGET_HOST = "www.cloudflare.com"
     private const val TARGET_PORT = 443
     private const val TARGET_PATH = "/cdn-cgi/trace"
-    private const val TIMEOUT_MS = 3_000
+    private const val TIMEOUT_MS = 5_000
 
     data class Result(
         val dnsPassed: Boolean,
@@ -70,28 +70,13 @@ internal object VlessConnectivityCheck {
                     "LOCAL_PROXY_NOT_READY", "Прокси SOCKS 127.0.0.1:20808 не готов")
             }
 
-            // Do not fail a valid tunnel because one public test IP is filtered.
-            // These are independent HTTPS anycast/public endpoints.
-            stage = "VLESS_TCP_NUMERIC_IP"
-            val tcpTargets = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
-            val tcpFailures = mutableListOf<String>()
-            for (address in tcpTargets) {
-                try {
-                    socksConnect(address, TARGET_PORT).use { tcpPassed = true }
-                    break
-                } catch (error: Exception) {
-                    lastError = error
-                    tcpFailures += "$address: ${error.message ?: error.javaClass.simpleName}"
-                    Log.w(TAG, "VLESS TCP probe failed for $address", error)
-                }
-            }
-            if (!tcpPassed) {
-                throw IllegalStateException(
-                    "SOCKS5 CONNECT не установил TCP ни к одному контрольному адресу " +
-                        "на порту $TARGET_PORT (${tcpFailures.joinToString("; ")})",
-                    lastError
-                )
-            }
+            // Do not make raw-IP SOCKS CONNECT a prerequisite for a working VLESS
+            // tunnel. Some proxy servers allow domain destinations but reject IP
+            // literals (or filter individual anycast addresses). Real application
+            // traffic is domain-based, so validate DNS/TCP/TLS/HTTPS against several
+            // independent hostnames below. This avoids rejecting usable servers
+            // before the hostname-based checks even run.
+            stage = "PROXY_DNS_AND_TCP"
 
             // A single DNS/HTTPS probe is not authoritative: networks and servers
             // may block a particular test domain. Accept the first valid HTTPS
@@ -106,6 +91,7 @@ internal object VlessConnectivityCheck {
                 try {
                     val socket = socksConnect(host, TARGET_PORT)
                     dnsPassed = true
+                    tcpPassed = true
                     socket.use { plain ->
                         lastStage = "TLS_HANDSHAKE:$host"
                         val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
@@ -147,8 +133,15 @@ internal object VlessConnectivityCheck {
                     return Result(dnsPassed, tcpPassed, tlsPassed, status, responseBytes)
                 } catch (error: Exception) {
                     lastError = error
+                    if (TlsTrustFailure.isTrustChainFailure(error)) {
+                        lastStage = "TLS_CERTIFICATE_TRUST:$host"
+                    }
                     stage = lastStage
                     Log.w(TAG, "VLESS HTTPS probe failed for $host at $lastStage", error)
+                    // A broken/untrusted CA chain is local to the Android trust path,
+                    // not evidence that the next public HTTPS hostname will work.
+                    // Keep strict TLS validation and fail this probe without host retries.
+                    if (TlsTrustFailure.isTrustChainFailure(error)) break
                 }
             }
             throw lastError ?: IllegalStateException("Не удалось проверить HTTPS через VLESS")

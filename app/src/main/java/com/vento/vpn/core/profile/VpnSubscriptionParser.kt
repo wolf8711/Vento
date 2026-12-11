@@ -1,17 +1,45 @@
 package com.vento.vpn.core.profile
 
-/** Plain-text, Base64 and sing-box JSON subscription parser. */
+/** Plain-text, Base64, sing-box and legacy Xray JSON subscription parser. */
 object VpnSubscriptionParser {
-    fun parseEntries(payload: String): List<Pair<String, VpnProfile>> {
-        val raw = payload.trim()
+    data class ParsedSubscription(
+        val entries: List<Pair<String, VpnProfile>>,
+        val groups: List<SingBoxConfigImporter.Group>,
+        val runtimePolicy: String? = null
+    )
+
+    fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
+
+    fun parseDetailed(payload: String): ParsedSubscription {
+        val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
-        // sing-box exports are JSON documents, not newline-delimited share links.
+        // A wg-quick .conf is a single profile, not a URI subscription.
+        val firstConfigLine = raw.lineSequence().map(String::trim)
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
+        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) {
+            val profile = VpnShareLinkParser.parse(raw)
+            return ParsedSubscription(listOf(raw to profile), emptyList())
+        }
+
+        // Clash/Mihomo YAML is parsed separately from sing-box JSON and share-link lists.
+        if (ClashYamlImporter.looksLikeConfig(raw)) {
+            val imported = ClashYamlImporter.parse(raw)
+            if (imported.entries.isNotEmpty()) {
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
+            }
+            throw VpnShareLinkParseException(
+                if (imported.skippedTypes.isEmpty()) "В Clash/Mihomo YAML не найдены поддерживаемые прокси"
+                else "Не удалось импортировать типы Clash/Mihomo: ${imported.skippedTypes.joinToString()}"
+            )
+        }
+
+        // sing-box/Xray exports are JSON documents, not newline-delimited share links.
         if (raw.startsWith("{")) {
             val imported = SingBoxConfigImporter.parse(raw)
-            if (imported.entries.isNotEmpty()) return imported.entries
+            if (imported.entries.isNotEmpty()) return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
             throw VpnShareLinkParseException(
-                if (imported.skippedTypes.isEmpty()) "В sing-box JSON не найдены поддерживаемые outbound-профили"
+                if (imported.skippedTypes.isEmpty()) "В JSON не найдены поддерживаемые outbound-профили"
                 else "Не удалось импортировать outbound-типы: ${imported.skippedTypes.joinToString()}"
             )
         }
@@ -31,10 +59,11 @@ object VpnSubscriptionParser {
                     }
                 }
         }
-        return accepted.values.toList().takeIf { it.isNotEmpty() }
+        val entries = accepted.values.toList().takeIf { it.isNotEmpty() }
             ?: throw VpnShareLinkParseException(
-                lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2 или TUIC"
+                lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
+        return ParsedSubscription(entries, emptyList())
     }
 
     private fun decodeBase64(value: String): String? {

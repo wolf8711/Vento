@@ -44,12 +44,16 @@ class VentoVpnService : VpnService() {
         when (requestedAction) {
             ACTION_STOP -> {
                 userRequestedStop = true
+                // Invalidate any in-flight connect attempt immediately, before native shutdown starts.
+                // This prevents a late startup exception from overwriting the user's OFF request.
+                startGeneration++
+                starting = false
                 getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
                 cancelReconnect()
                 if (!stopping) {
                     stopping = true
                     restartAfterStop = false
-                    publishStatus(STATUS_CONNECTING, "Отключение VPN…")
+                    publishStatus(STATUS_STOPPING, "Отключение VPN…")
                     // sing-box shutdown can block while native sockets and TUN are released.
                     // Never do that work on Android's service main thread.
                     Thread({
@@ -95,6 +99,16 @@ class VentoVpnService : VpnService() {
                         if (!isCurrentStart(requestGeneration)) return@Thread
                         val selectedProfile = VpnProfileStore(this).selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
+                        val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile)
+                        if (!runtimePolicy.isNullOrBlank()) {
+                            val warnings = runCatching {
+                                val array = org.json.JSONObject(runtimePolicy).optJSONArray("warnings")
+                                (0 until (array?.length() ?: 0)).map { array!!.optString(it) }.filter(String::isNotBlank)
+                            }.getOrDefault(emptyList())
+                            if (warnings.isNotEmpty()) {
+                                DiagnosticsStore(this).add("Xray policy: часть параметров требует отдельной реализации: ${warnings.joinToString("; ")}")
+                            }
+                        }
 
                         // Do not create the libbox command server or start a VLESS
                         // probe until Android exposes a real physical upstream.
@@ -108,43 +122,22 @@ class VentoVpnService : VpnService() {
 
                         val diagnostics = DiagnosticsStore(this)
                         if (selectedProfile !is VlessVpnProfile) {
+                            // Start the final TUN directly. The old flow launched a DNS-only
+                            // probe engine, ran DNS/TCP/TLS/HTTPS, stopped it, and then launched
+                            // a second full-route engine. FullRouteConnectivityCheck below is
+                            // the authoritative end-to-end verification, so the extra engine
+                            // lifecycle only added latency without increasing final confidence.
                             val appRouting = AppRoutingStore(this).load()
                             diagnostics.add(
-                                "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; проверяю через sing-box"
+                                "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; запускаю полный TUN без промежуточного probe"
                             )
-                            val probeEngine = SingBoxEngine(this) {
-                                runOnUiThread { handleUnexpectedEngineStop() }
-                            }
-                            synchronized(lifecycleLock) {
-                                if (!isCurrentStart(requestGeneration)) return@Thread
-                                engine = probeEngine
-                                probeEngine.startProfile(selectedProfile, fullRoute = false, appRouting = appRouting)
-                            }
-                            try {
-                                if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
-                                    throw IllegalStateException("sing-box не подтвердил физический интерфейс")
-                                }
-                                val probe = VlessConnectivityCheck.run()
-                                probeEngine.assertUpstreamSocketsProtected()
-                                diagnostics.add(
-                                    "${selectedProfile.protocol} проверка: DNS=${probe.dnsPassed}, TCP=${probe.tcpPassed}, TLS=${probe.tlsPassed}, HTTPS=${probe.httpStatus ?: "нет ответа"}"
-                                )
-                                check(probe.dnsPassed && probe.tcpPassed && probe.tlsPassed &&
-                                    probe.httpStatus in 200..399 && probe.responseBytes > 0) {
-                                    "${selectedProfile.protocol} не прошёл проверку TCP/DNS/TLS/HTTPS: ${probe.error ?: probe.failedStage}"
-                                }
-                            } finally {
-                                probeEngine.stop()
-                                synchronized(lifecycleLock) { if (engine === probeEngine) engine = null }
-                            }
-                            if (!isCurrentStart(requestGeneration)) return@Thread
                             val fullEngine = SingBoxEngine(this) {
                                 runOnUiThread { handleUnexpectedEngineStop() }
                             }
                             synchronized(lifecycleLock) {
                                 if (!isCurrentStart(requestGeneration)) return@Thread
                                 engine = fullEngine
-                                fullEngine.startProfile(selectedProfile, fullRoute = true, appRouting = appRouting)
+                                fullEngine.startProfile(selectedProfile, fullRoute = true, appRouting = appRouting, runtimePolicy = runtimePolicy)
                             }
                             if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
                                 throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
@@ -177,17 +170,17 @@ class VentoVpnService : VpnService() {
                                 "path=${if (profile.path.isNullOrBlank()) "нет" else "есть"}, " +
                                 "alpn=${profile.alpn.joinToString(",").ifBlank { "default" }}, fp=${profile.fingerprint ?: "default"}"
                         )
-                        DiagnosticsStore(this).add(
-                            "sing-box: запуск VLESS ${profile.network}/${profile.security}, flow=${profile.flow ?: "none"}"
-                        )
+                        // One full-route libbox lifecycle replaces the old DNS-only probe
+                        // lifecycle followed by a second full-route start. The full-route
+                        // HTTPS acceptance check remains mandatory before CONNECTED is shown.
                         val wsHostModes = if (profile.network == "ws" && profile.hostHeader.isNullOrBlank()) {
                             listOf(VlessWsHostMode.OMIT, VlessWsHostMode.SNI_FALLBACK)
                         } else {
                             listOf(VlessWsHostMode.PROFILE)
                         }
                         var selectedWsHostMode = VlessWsHostMode.PROFILE
-                        var probe: VlessConnectivityCheck.Result? = null
-                        var successfulProbe: VlessConnectivityCheck.Result? = null
+                        var acceptedEngine: SingBoxEngine? = null
+                        var acceptedProbe: FullRouteConnectivityCheck.Result? = null
                         for (mode in wsHostModes) {
                             if (!isCurrentStart(requestGeneration)) return@Thread
                             val modeLabel = when (mode) {
@@ -195,129 +188,89 @@ class VentoVpnService : VpnService() {
                                 VlessWsHostMode.SNI_FALLBACK -> "B: Host из TLS SNI"
                                 VlessWsHostMode.PROFILE -> "профильный Host"
                             }
-                            diagnostics.add("WS Host A/B: запуск варианта $modeLabel")
                             val candidateEngine = SingBoxEngine(this) {
                                 runOnUiThread { handleUnexpectedEngineStop() }
                             }
-                            synchronized(lifecycleLock) {
-                                if (!isCurrentStart(requestGeneration)) return@Thread
-                                engine = candidateEngine
-                                candidateEngine.start(
-                                    profile,
-                                    fullRoute = false,
-                                    appRouting = appRouting,
-                                    wsHostMode = mode
-                                )
-                            }
-                            if (!isCurrentStart(requestGeneration)) {
-                                candidateEngine.stop()
-                                return@Thread
-                            }
                             try {
-                                if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
-                                    throw IllegalStateException(
-                                        "sing-box не подтвердил физический интерфейс; вариант $modeLabel отменён"
+                                diagnostics.add("VLESS: запуск полного TUN, режим $modeLabel")
+                                synchronized(lifecycleLock) {
+                                    if (!isCurrentStart(requestGeneration)) return@Thread
+                                    engine = candidateEngine
+                                    candidateEngine.start(
+                                        profile,
+                                        fullRoute = true,
+                                        appRouting = appRouting,
+                                        wsHostMode = mode,
+                                        runtimePolicy = runtimePolicy
                                     )
                                 }
-                                diagnostics.add("WS Host A/B: проверка DNS, TCP, TLS и HTTPS — $modeLabel")
-                                val currentProbe = VlessConnectivityCheck.run()
+                                if (!isCurrentStart(requestGeneration)) {
+                                    candidateEngine.stop()
+                                    return@Thread
+                                }
+                                if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
+                                    throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
+                                }
+                                val fullProbe = FullRouteConnectivityCheck.run()
                                 candidateEngine.assertUpstreamSocketsProtected()
-                                probe = currentProbe
+                                if (!isCurrentStart(requestGeneration)) {
+                                    candidateEngine.stop()
+                                    return@Thread
+                                }
                                 diagnostics.add(
-                                    "WS Host A/B результат ($modeLabel): DNS=${currentProbe.dnsPassed}, " +
-                                        "TCP=${currentProbe.tcpPassed}, TLS=${currentProbe.tlsPassed}, " +
-                                        "HTTPS=${currentProbe.httpStatus ?: "нет ответа"}"
+                                    "VLESS полный TUN ($modeLabel): DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, " +
+                                        "TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}, bytes=${fullProbe.responseBytes}"
                                 )
-                                if (currentProbe.dnsPassed && currentProbe.tcpPassed &&
-                                    currentProbe.tlsPassed && currentProbe.httpStatus in 200..399 &&
-                                    currentProbe.responseBytes > 0) {
-                                    if (successfulProbe == null) {
-                                        selectedWsHostMode = mode
-                                        successfulProbe = currentProbe
-                                    }
-                                    diagnostics.add("WS Host A/B: вариант $modeLabel прошёл проверку; лишний запуск второго варианта пропускаю")
+                                if (fullProbe.passed) {
+                                    selectedWsHostMode = mode
+                                    acceptedEngine = candidateEngine
+                                    acceptedProbe = fullProbe
+                                    diagnostics.add("VLESS: полный маршрут и реальный HTTPS подтверждены; повторный запуск ядра не нужен")
                                     break
                                 }
-                            } finally {
-                                candidateEngine.stop()
+                                if (fullProbe.error != null) {
+                                    diagnostics.add("VLESS проверка: этап ${fullProbe.failedStage ?: "неизвестен"}; ${fullProbe.error}")
+                                }
+                            } catch (error: Exception) {
+                                diagnostics.add("VLESS режим $modeLabel не прошёл: ${error.javaClass.simpleName}: ${error.message ?: "без описания"}")
+                            }
+                            if (acceptedEngine !== candidateEngine) {
+                                runCatching { candidateEngine.stop() }
                                 synchronized(lifecycleLock) {
                                     if (engine === candidateEngine) engine = null
                                 }
                             }
                         }
-                        val finalProbe = successfulProbe ?: probe
-                            ?: throw IllegalStateException("Не удалось выполнить ни один вариант проверки VLESS")
-                        diagnostics.add("WS Host A/B: выбран режим $selectedWsHostMode")
-                        if (!isCurrentStart(requestGeneration)) return@Thread
-                        val probeResult = finalProbe
-                        if (probeResult.dnsPassed && probeResult.tcpPassed && probeResult.tlsPassed &&
-                            probeResult.httpStatus in 200..399 && probeResult.responseBytes > 0) {
-                            diagnostics.add("VLESS/Reality подтверждён; переключаюсь на полный маршрут IPv4/IPv6")
-                            if (!isCurrentStart(requestGeneration)) return@Thread
-
-                            val fullEngine = SingBoxEngine(this) {
-                                runOnUiThread { handleUnexpectedEngineStop() }
-                            }
-                            synchronized(lifecycleLock) {
-                                if (!isCurrentStart(requestGeneration)) return@Thread
-                                engine = fullEngine
-                                fullEngine.start(profile, fullRoute = true, appRouting = appRouting, wsHostMode = selectedWsHostMode)
-                            }
-                            if (!isCurrentStart(requestGeneration)) {
-                                fullEngine.stop()
-                                return@Thread
-                            }
-                            diagnostics.add("VPN: полный маршрут включён; проверяю системный DNS и реальный трафик приложения через TUN")
-                            val fullProbe = FullRouteConnectivityCheck.run()
-                            fullEngine.assertUpstreamSocketsProtected()
-                            if (!isCurrentStart(requestGeneration)) {
-                                fullEngine.stop()
-                                return@Thread
-                            }
-                            diagnostics.add(
-                                "Проверка полного TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}, bytes=${fullProbe.responseBytes}"
-                            )
-                            if (fullProbe.passed) {
-                                diagnostics.add("VPN: полный маршрут подтверждён реальным HTTPS-трафиком через TUN")
-                                val tunCounters = TunTrafficStats.read()
-                                if (tunCounters != null) {
-                                    diagnostics.add(
-                                        "Счётчики доступны (${tunCounters.sourceDescription}): ${tunCounters.interfaceName}, " +
-                                            "RX=${tunCounters.receivedBytes}, TX=${tunCounters.transmittedBytes}"
-                                    )
-                                } else {
-                                    diagnostics.add(
-                                        "HTTPS через полный TUN подтверждён; счётчики Android для UID приложения недоступны"
-                                    )
-                                }
-                                // Report exactly what was verified. TUN counter visibility is
-                                // displayed separately and must not be implied by the HTTPS test.
-                                publishStatus(
-                                    STATUS_CONNECTED,
-                                    if (tunCounters != null) "VPN подключён · HTTPS проверен"
-                                    else "VPN подключён · HTTPS проверен; счётчики TUN недоступны"
-                                )
-                                updateNotification("VPN подключён")
-                            } else {
-                                diagnostics.add("VPN: полный маршрут не прошёл проверку; отключаю туннель")
-                                if (fullProbe.error != null) diagnostics.add(
-                                    "Проверка TUN: этап ${fullProbe.failedStage ?: "неизвестен"}; ${fullProbe.error}"
-                                )
-                                stopEngine()
-                                publishStatus(STATUS_FAILED, "Ошибка: полный маршрут не передаёт трафик")
-                                removeForegroundNotification()
-                                stopSelf(startId)
-                            }
-                        } else {
-                            diagnostics.add("VPN: полный маршрут НЕ включён — проверка VLESS не пройдена; тестовый TUN закрывается")
-                            if (probeResult.error != null) diagnostics.add("VLESS: этап ${probeResult.failedStage ?: "неизвестен"}; ${probeResult.error}")
-                            stopEngine()
-                            publishStatus(STATUS_FAILED, "Не удалось подключиться: VLESS/Reality не прошёл проверку")
-                            removeForegroundNotification()
-                            stopSelf(startId)
+                        val activeEngine = acceptedEngine
+                            ?: throw IllegalStateException("VLESS не прошёл проверку полного TUN и HTTPS")
+                        val verifiedProbe = acceptedProbe
+                            ?: throw IllegalStateException("Нет результата проверки полного TUN")
+                        if (!isCurrentStart(requestGeneration)) {
+                            activeEngine.stop()
+                            return@Thread
                         }
+                        diagnostics.add("VLESS: выбран режим $selectedWsHostMode; полный маршрут подтверждён")
+                        val tunCounters = TunTrafficStats.read()
+                        if (tunCounters != null) {
+                            diagnostics.add(
+                                "Счётчики доступны (${tunCounters.sourceDescription}): ${tunCounters.interfaceName}, " +
+                                    "RX=${tunCounters.receivedBytes}, TX=${tunCounters.transmittedBytes}"
+                            )
+                        } else {
+                            diagnostics.add("HTTPS через полный TUN подтверждён; счётчики Android для UID приложения недоступны")
+                        }
+                        publishStatus(
+                            STATUS_CONNECTED,
+                            if (tunCounters != null) "VPN подключён · HTTPS проверен"
+                            else "VPN подключён · HTTPS проверен; счётчики TUN недоступны"
+                        )
+                        updateNotification("VPN подключён")
                         if (isCurrentStart(requestGeneration)) starting = false
                     } catch (error: Exception) {
+                        if (!isCurrentStart(requestGeneration)) {
+                            DiagnosticsStore(this).add("VPN: подключение отменено пользователем; поздняя ошибка запуска проигнорирована")
+                            return@Thread
+                        }
                         Log.e(TAG, "sing-box startup failed", error)
                         DiagnosticsStore(this).add(
                             "sing-box: ошибка запуска ${error.javaClass.simpleName}: ${error.message ?: "без описания"}"
@@ -476,6 +429,7 @@ class VentoVpnService : VpnService() {
         const val EXTRA_STATE = "state"
         const val EXTRA_MESSAGE = "message"
         const val STATUS_CONNECTING = "connecting"
+        const val STATUS_STOPPING = "stopping"
         const val STATUS_CONNECTED = "connected"
         const val STATUS_FAILED = "failed"
         const val STATUS_DISCONNECTED = "disconnected"

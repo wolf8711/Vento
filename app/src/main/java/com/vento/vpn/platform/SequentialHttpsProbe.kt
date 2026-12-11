@@ -106,7 +106,7 @@ object SequentialHttpsProbe {
                     outcomes += Outcome(profile.identity, label, checkedAt)
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
-                    val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 5_000L, ignoreCancel = true)
+                    val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 3_500L, ignoreCancel = true)
                     log("Остановка тестового туннеля ${profile.name}: ${stopped ?: "timeout"}")
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
@@ -134,19 +134,19 @@ object SequentialHttpsProbe {
         return cancel
     }
 
-    /** Downloads up to 1 MiB through the active VPN, with a hard time budget.
+    /** Downloads up to 512 KiB through the active VPN, with a short hard time budget.
      * Partial transfers are useful too: a slow but working server must not stall Auto
      * for ~40 seconds or be discarded just because the full payload did not finish.
      */
     private fun measureDownloadMbps(): SpeedMeasurement {
-        val connection = (URL("https://speed.cloudflare.com/__down?bytes=1048576").openConnection() as HttpURLConnection)
+        val connection = (URL("https://speed.cloudflare.com/__down?bytes=524288").openConnection() as HttpURLConnection)
         val startedAt = System.nanoTime()
         var total = 0L
         var code: Int? = null
         var failure: String? = null
         return try {
-            connection.connectTimeout = 4_000
-            connection.readTimeout = 2_500
+            connection.connectTimeout = 1_800
+            connection.readTimeout = 1_200
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
@@ -156,7 +156,7 @@ object SequentialHttpsProbe {
             if (responseCode !in 200..299) {
                 failure = "HTTP $responseCode"
             } else {
-                val deadline = startedAt + 8_000_000_000L
+                val deadline = startedAt + 2_500_000_000L
                 val buffer = ByteArray(16 * 1024)
                 connection.inputStream.use { input ->
                     while (total < 524_288L && System.nanoTime() < deadline) {
@@ -167,11 +167,11 @@ object SequentialHttpsProbe {
                 }
             }
             val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
-            val speed = if (code != null && code in 200..299 && total >= 32L * 1024L) {
+            val speed = if (code != null && code in 200..299 && total >= 64L * 1024L) {
                 ((total * 8.0 / (elapsedMs / 1000.0)) / 1_000_000.0).toFloat()
             } else null
             if (speed == null && failure == null) {
-                failure = if (total < 32L * 1024L) "меньше 32 KiB получено" else "скорость не рассчитана"
+                failure = if (total < 64L * 1024L) "меньше 64 KiB получено" else "скорость не рассчитана"
             }
             SpeedMeasurement(speed, code, total, elapsedMs, failure)
         } catch (error: Exception) {

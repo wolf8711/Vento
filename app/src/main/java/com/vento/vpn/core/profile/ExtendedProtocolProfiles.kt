@@ -5,6 +5,31 @@ import java.security.MessageDigest
 private fun secretDigest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
+data class WireGuardProfile(
+    val privateKey: String,
+    val addresses: List<String>,
+    val dns: List<String>,
+    val mtu: Int?,
+    val peerPublicKey: String,
+    val presharedKey: String?,
+    override val server: String,
+    override val port: Int,
+    override val name: String,
+    val allowedIps: List<String>,
+    val persistentKeepalive: String?,
+    /** AmneziaWG parameters promoted onto the sing-box WireGuard endpoint. */
+    val amneziaOptions: Map<String, String> = emptyMap()
+) : VpnProfile {
+    override val identity get() = "wireguard:$server:$port:" + secretDigest(
+        listOf(privateKey, peerPublicKey, presharedKey.orEmpty(),
+            addresses.joinToString(","), allowedIps.joinToString(","),
+            dns.joinToString(","), mtu?.toString().orEmpty(),
+            persistentKeepalive.orEmpty(), amneziaOptions.toSortedMap().toString()).joinToString("|")
+    )
+    override val protocol get() = "WireGuard"
+    override fun toString() = "WireGuardProfile(server=$server, port=$port, name=$name)"
+}
+
 data class ShadowsocksProfile(
     val method: String,
     val password: String,
@@ -31,8 +56,11 @@ data class HysteriaProfile(
     val insecure: Boolean,
     val alpn: List<String>
 ) : VpnProfile {
-    override val identity get() = "hysteria:$server:$port:" + secretDigest(auth)
-    override val protocol get() = "Hysteria"
+    override val identity get() = "hysteria:$server:$port:" + secretDigest(
+        if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
+        else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
+    )
+    override val protocol get() = if (obfs.equals("xplus", ignoreCase = true)) "Hysteria+" else "Hysteria"
     override fun toString() = "HysteriaProfile(server=$server, port=$port)"
 }
 
@@ -48,7 +76,10 @@ data class Hysteria2Profile(
     val insecure: Boolean,
     val alpn: List<String>
 ) : VpnProfile {
-    override val identity get() = "hysteria2:$server:$port:" + secretDigest(password)
+    override val identity get() = "hysteria2:$server:$port:" + secretDigest(
+        if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
+        else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
+    )
     override val protocol get() = "Hysteria2"
     override fun toString() = "Hysteria2Profile(server=$server, port=$port)"
 }

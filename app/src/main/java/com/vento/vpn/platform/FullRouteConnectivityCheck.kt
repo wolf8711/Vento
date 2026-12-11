@@ -102,7 +102,13 @@ internal object FullRouteConnectivityCheck {
                 if (status != null) return Result(dns, tcp, tls, status, bytes)
             } catch (error: Exception) {
                 lastError = error
-                // Try another independent host; retain the final stage/error if all fail.
+                if (TlsTrustFailure.isTrustChainFailure(error)) {
+                    stage = "VPN_TLS_CERTIFICATE_TRUST:$host"
+                    // Do not retry other hosts after Android rejects the CA chain.
+                    // Certificate and hostname verification remain fully enabled.
+                    break
+                }
+                // For DNS, TCP, timeout, and HTTP failures, try another independent host.
             }
         }
         return Result(

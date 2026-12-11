@@ -41,6 +41,96 @@ class SingBoxConfigImporterTest {
         assertTrue(parsed.any { it.second is TuicProfile })
     }
 
+    @Test fun importsXrayRemarksAndExpandsBalancerPrefixMembers() {
+        val json = """{
+          "remarks":"🎮 Авто Игры",
+          "outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"one.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"one.example","fingerprint":"firefox","publicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","shortId":"1234"}}},
+            {"protocol":"vless","tag":"proxy-2","settings":{"vnext":[{"address":"two.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"two.example"}}},
+            {"protocol":"hysteria","tag":"proxy-hy-1","settings":{"address":"hy.example","port":8459,"version":2},"streamSettings":{"network":"hysteria","hysteriaSettings":{"version":2,"auth":"hy-secret"},"tlsSettings":{"serverName":"hy.example"}}},
+            {"protocol":"freedom","tag":"direct"},
+            {"protocol":"blackhole","tag":"block"}
+          ],
+          "routing":{"balancers":[{"tag":"bal","selector":["proxy"],"fallbackTag":"proxy","strategy":{"type":"leastPing"}}]}
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(3, result.entries.size)
+        assertEquals(1, result.groups.size)
+        assertEquals("🎮 Авто Игры", result.groups.single().name)
+        assertEquals("xray-balancer:leastPing", result.groups.single().type)
+        assertEquals(3, result.groups.single().memberTags.size)
+        assertTrue(result.entries.any { it.second is VlessVpnProfile && it.second.server == "one.example" })
+        assertTrue(result.entries.any { it.second is Hysteria2Profile && it.second.server == "hy.example" })
+        assertFalse(result.entries.any { it.second.server == "direct" || it.second.server == "block" })
+    }
+
+    @Test fun subscriptionParserKeepsXrayBalancerProfileNameAndMembers() {
+        val json = """{
+          "remarks":"⚡ Авто",
+          "outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"a.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example"}}},
+            {"protocol":"vless","tag":"proxy-2","settings":{"vnext":[{"address":"b.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"b.example"}}},
+            {"protocol":"freedom","tag":"direct"}
+          ],
+          "routing":{"balancers":[{"tag":"bal","selector":["proxy"],"strategy":{"type":"leastPing"}}]}
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(json)
+        assertEquals(2, parsed.entries.size)
+        assertEquals("⚡ Авто", parsed.groups.single().name)
+        assertEquals(2, parsed.groups.single().memberTags.size)
+    }
+
+    @Test fun convertsXrayDnsAndRoutingRulesIntoSingBoxPolicy() {
+        val json = """{
+          "remarks":"🎮 Авто Игры",
+          "dns":{"queryStrategy":"UseIPv4","servers":[
+            {"address":"1.1.1.1","domains":["domain:xbox.com","domain:steamserver.net"]},
+            "94.140.14.14","94.140.15.15"
+          ]},
+          "outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"a.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example"}}},
+            {"protocol":"freedom","tag":"direct"},
+            {"protocol":"blackhole","tag":"block"}
+          ],
+          "routing":{"domainStrategy":"IPIfNonMatch","balancers":[{"tag":"bal","selector":["proxy"],"strategy":{"type":"leastPing"}}],
+            "rules":[
+              {"type":"field","domain":["domain:youtube.com","regexp:(^|\\\\.)example\\\\.com$"],"balancerTag":"bal","ruleTag":"youtube"},
+              {"type":"field","protocol":["bittorrent"],"outboundTag":"direct"},
+              {"type":"field","domain":["domain:ads.example"],"outboundTag":"block"},
+              {"type":"field","domain":["geosite:category-ru"],"ip":["45.9.40.43","geoip:ru"],"outboundTag":"direct"}
+            ]}
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(json)
+        val policy = org.json.JSONObject(parsed.runtimePolicy!!)
+        val dns = policy.getJSONObject("dns")
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertEquals(3, dns.getJSONArray("servers").length())
+        assertEquals("route", dns.getJSONArray("rules").getJSONObject(0).getString("action"))
+        assertEquals("xray-dns-0", dns.getJSONArray("rules").getJSONObject(0).getString("server"))
+        val rules = policy.getJSONArray("route_rules")
+        assertEquals("proxy", rules.getJSONObject(0).getString("outbound"))
+        assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
+        assertEquals("reject", rules.getJSONObject(2).getString("action"))
+        assertEquals("45.9.40.43/32", rules.getJSONObject(3).getJSONArray("ip_cidr").getString(0))
+        assertEquals("xray-geosite-category-ru", rules.getJSONObject(3).getJSONArray("rule_set").getString(0))
+        assertEquals("xray-geoip-ru", rules.getJSONObject(3).getJSONArray("rule_set").getString(1))
+        assertEquals(2, policy.getJSONArray("route_rule_sets").length())
+        assertTrue(parsed.runtimePolicy!!.contains("route_rules"))
+    }
+
+    @Test fun appliesImportedPolicyWithoutChangingSelectedProxyOutbound() {
+        val base = """{"dns":{"servers":[{"type":"local","tag":"bootstrap-dns"}],"final":"remote-dns"},"outbounds":[{"type":"vless","tag":"proxy","server":"a.example","server_port":443,"uuid":"id"},{"type":"direct","tag":"direct"}],"route":{"final":"proxy","rules":[]}}"""
+        val policy = """{"dns":{"servers":[{"type":"udp","tag":"xray-dns-0","server":"1.1.1.1","server_port":53}],"final":"xray-dns-0"},"route_rules":[{"domain_suffix":["youtube.com"],"action":"route","outbound":"proxy"},{"domain_suffix":["ads.example"],"action":"reject"}],"route_rule_sets":[{"type":"remote","tag":"test-rules","format":"binary","url":"https://example.com/test.srs","download_detour":"proxy"}]}"""
+        val merged = org.json.JSONObject(XrayRuntimePolicy.apply(base, policy))
+        assertEquals("proxy", merged.getJSONObject("route").getString("final"))
+        assertEquals(3, merged.getJSONObject("route").getJSONArray("rules").length())
+        assertEquals("sniff", merged.getJSONObject("route").getJSONArray("rules").getJSONObject(0).getString("action"))
+        assertEquals("xray-dns-0", merged.getJSONObject("dns").getString("final"))
+        assertEquals("reject", merged.getJSONObject("route").getJSONArray("rules").getJSONObject(2).getString("action"))
+        assertTrue(merged.getJSONObject("dns").getBoolean("reverse_mapping"))
+        assertTrue(merged.getJSONObject("experimental").getJSONObject("cache_file").getBoolean("enabled"))
+    }
+
     @Test fun unsupportedOutboundIsReportedInsteadOfSilentlyImported() {
         val result = SingBoxConfigImporter.parse(
             """{"outbounds":[{"type":"ssh","tag":"not-supported","server":"x.example","server_port":22}]}"""
@@ -48,4 +138,123 @@ class SingBoxConfigImporterTest {
         assertTrue(result.entries.isEmpty())
         assertEquals(listOf("ssh"), result.skippedTypes)
     }
+    @Test fun importsMihomoYamlNodesAndProxyGroups() {
+        val yaml = """
+            mixed-port: 7890
+            dns:
+              enable: true
+              ipv6: false
+              nameserver:
+                - 1.1.1.1
+                - 8.8.8.8
+                - https://dns.google/dns-query
+            rules:
+              - DOMAIN-SUFFIX,example.org,DIRECT
+              - DOMAIN-KEYWORD,ads,REJECT
+              - IP-CIDR,192.0.2.0/24,PROXY
+            proxies:
+              - name: "Reality WS"
+                type: vless
+                server: reality.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                flow: xtls-rprx-vision
+                tls: true
+                servername: front.example
+                client-fingerprint: chrome
+                reality-opts:
+                  public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                  short-id: 1234
+                network: ws
+                ws-opts:
+                  path: /api/connect
+                  headers:
+                    Host: cdn.example
+              - name: "SS node"
+                type: ss
+                server: ss.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret
+            proxy-groups:
+              - name: "AUTO"
+                type: url-test
+                proxies:
+                  - "Reality WS"
+                  - "SS node"
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(yaml)
+        assertEquals(2, parsed.entries.size)
+        val vless = parsed.entries.single { it.second is VlessVpnProfile }.first
+        assertTrue(vless.contains("security=reality"))
+        assertTrue(vless.contains("pbk="))
+        assertTrue(vless.contains("sid=1234"))
+        assertTrue(vless.contains("path=%2Fapi%2Fconnect"))
+        assertTrue(vless.contains("host=cdn.example"))
+        assertEquals(1, parsed.groups.size)
+        assertEquals("AUTO", parsed.groups.single().name)
+        assertEquals("urltest", parsed.groups.single().type)
+        assertEquals(2, parsed.groups.single().memberTags.size)
+        val policy = org.json.JSONObject(parsed.runtimePolicy!!)
+        val dns = policy.getJSONObject("dns")
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertEquals(3, dns.getJSONArray("servers").length())
+        assertEquals("https", dns.getJSONArray("servers").getJSONObject(2).getString("type"))
+        assertEquals("/dns-query", dns.getJSONArray("servers").getJSONObject(2).getString("path"))
+        val rules = policy.getJSONArray("route_rules")
+        assertEquals(3, rules.length())
+        assertEquals("direct", rules.getJSONObject(0).getString("outbound"))
+        assertEquals("reject", rules.getJSONObject(1).getString("action"))
+        assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
+    }
+
+    @Test fun skipsUnsupportedMihomoDnsTransportInsteadOfEmittingInvalidServer() {
+        val yaml = """
+            dns:
+              nameserver:
+                - tls://9.9.9.9
+                - 1.1.1.1
+            proxies:
+              - name: node
+                type: vless
+                server: node.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                tls: true
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(yaml)
+        val policy = org.json.JSONObject(parsed.runtimePolicy!!)
+        val servers = policy.getJSONObject("dns").getJSONArray("servers")
+        assertEquals(1, servers.length())
+        assertEquals("1.1.1.1", servers.getJSONObject(0).getString("server"))
+        assertTrue(ClashYamlImporter.parse(yaml).skippedTypes.contains("clash-dns:tls"))
+    }
+
+    @Test fun skipsUnsupportedMihomoLoadBalanceGroupExplicitly() {
+        val yaml = """
+            proxies:
+              - name: node
+                type: ss
+                server: ss.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret
+            proxy-groups:
+              - name: BALANCE
+                type: load-balance
+                proxies:
+                  - node
+        """.trimIndent()
+        val parsed = ClashYamlImporter.parse(yaml)
+        assertTrue(parsed.skippedTypes.contains("proxy-group:load-balance"))
+    }
+
+    @Test fun malformedMihomoYamlFailsWithImportError() {
+        val error = runCatching {
+            VpnSubscriptionParser.parseEntries("""proxies:
+  - [broken""")
+        }.exceptionOrNull()
+        assertTrue(error is VpnShareLinkParseException)
+    }
+
 }

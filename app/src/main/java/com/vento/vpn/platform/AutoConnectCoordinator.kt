@@ -6,14 +6,11 @@ import android.os.SystemClock
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * TCP-checks every imported profile, measures real download throughput
- * through a small latency-ranked set of full TUN probes, then connects the fastest.
- * Each full-TUN attempt gets enough time for libbox startup and the HTTPS acceptance probe.
+ * Reuses saved Ping-screen latency and directly tries up to three real VPN connections.
+ * The service's normal full-route connectivity check remains the connection acceptance test.
  */
 enum class AutoConnectMode { FAST, FASTEST }
 
@@ -21,6 +18,7 @@ class AutoConnectCoordinator private constructor(
     private val context: Context,
     private val cancelled: AtomicBoolean,
     private val mode: AutoConnectMode,
+    private val allowedProfileIdentities: Set<String>,
     private val onProgress: (String) -> Unit,
     private val onFinished: (Boolean, String) -> Unit
 ) {
@@ -28,284 +26,139 @@ class AutoConnectCoordinator private constructor(
     private val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
     private val pingPrefs = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
     private val diagnostics = DiagnosticsStore(context)
+    private val scopedProfiles: List<VpnProfile> by lazy {
+        val allowed = allowedProfileIdentities
+        store.profiles().filter { it.identity in allowed }
+    }
     private fun log(message: String) { diagnostics.add("AUTO: $message") }
 
     fun run() {
-        log("Запуск координатора mode=$mode")
+        log("Запуск упрощённого AUTO mode=$mode")
         Thread({
             val original = runCatching { store.selected() }.getOrNull()
             try {
-                log("Профилей загружено: ${store.profiles().size}")
-                var candidates = eligibleProfiles()
-                log("Готовых TCP+HTTPS+speed кандидатов: ${candidates.size}")
-                if (candidates.isEmpty()) {
-                    val scannedTcpCandidates = refreshTcpShortlist()
-                    if (cancelled.get()) {
-                        original?.let { store.select(it) }
-                        finish(false, "Автоподключение отменено во время TCP-проверки; исходный сервер сохранён.")
-                        return@Thread
-                    }
-                    val candidateLimit = if (mode == AutoConnectMode.FAST) MAX_FAST_CANDIDATES else MAX_FASTEST_CANDIDATES
-                    val allTcpCandidates = scannedTcpCandidates.take(candidateLimit)
-                    if (mode == AutoConnectMode.FAST) log("Быстрый режим: отобрано ${allTcpCandidates.size} TCP-кандидатов из ${scannedTcpCandidates.size}")
-                    log("Короткий список для полного теста: ${allTcpCandidates.size} из ${scannedTcpCandidates.size} TCP-кандидатов; лимит режима=$candidateLimit")
-                    if (allTcpCandidates.isEmpty()) {
-                        finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
-                        return@Thread
-                    }
-                    if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-                        !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
-                        finish(false, "Для скоростного теста отключите активный VPN. Текущее соединение не прерывал.")
-                        return@Thread
-                    }
-                    // First rank every imported profile with parallel TCP checks. Full TUN is
-                    // exclusive on Android, so only a small best-latency shortlist is
-                    // tested sequentially; FASTEST speed-compares up to three live nodes.
-                    val speedBatches = allTcpCandidates.chunked(MAX_HTTPS_CANDIDATES)
-                    for ((batchIndex, batch) in speedBatches.withIndex()) {
-                        if (cancelled.get()) break
-                        onProgress("Auto: проверяю группу ${batchIndex + 1}/${speedBatches.size} · ${batch.size} серверов")
-                        log("Full-route speed batch ${batchIndex + 1}/${speedBatches.size}: ${batch.size} candidates")
-                        val completed = CountDownLatch(1)
-                        val probeCancel = SequentialHttpsProbe.start(
-                            context, batch, measureSpeed = mode == AutoConnectMode.FASTEST,
-                            stopAfterFirstSuccess = mode == AutoConnectMode.FAST,
-                            connectTimeoutMs = if (mode == AutoConnectMode.FAST) FAST_CONNECT_TIMEOUT_MS else FULL_CONNECT_TIMEOUT_MS,
-                            onProgress = onProgress,
-                            onFinished = { _, _ -> completed.countDown() }
-                        )
-                        while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
-                            if (cancelled.get()) probeCancel.set(true)
-                        }
-                        if (cancelled.get()) break
-                        candidates = eligibleProfiles()
-                        val workingHttps = eligibleHttpsProfiles()
-                        log("После группы ${batchIndex + 1}: измеренных HTTPS+speed кандидатов=${candidates.size}; подтверждённых HTTPS=${workingHttps.size}")
-                        if (workingHttps.isNotEmpty()) {
-                            if (mode == AutoConnectMode.FAST) {
-                                log("Быстрый режим: рабочий сервер найден, перебор остановлен")
-                                break
-                            }
-                            if (candidates.size >= MAX_SPEED_COMPARISONS || workingHttps.size >= MAX_SPEED_COMPARISONS) {
-                                log("Достаточно рабочих серверов для сравнения скорости (${maxOf(candidates.size, workingHttps.size)}); дальнейшие TUN-проверки остановлены")
-                                break
-                            }
-                            log("Рабочих HTTPS-серверов пока ${workingHttps.size}; проверяю следующую короткую группу")
-                        }
-                    }
-                    candidates = eligibleProfiles()
-                    log("После проверки всех TCP-кандидатов: измеренных HTTPS+speed кандидатов=${candidates.size}")
-                    if (cancelled.get()) {
-                        val stopped = stopAndWait()
-                        original?.let { store.select(it) }
-                        finish(false, if (stopped) "Автоподключение отменено; исходный сервер восстановлен."
-                            else "Отмена: не удалось подтвердить остановку туннеля. Перебор прекращён.")
-                        return@Thread
-                    }
-                    log("Полная проверка завершена. Измерено скоростей: ${candidates.size}; TCP-кандидатов было: ${allTcpCandidates.size}")
-                }
-                if (candidates.isEmpty()) {
-                    // A server that passed the real full-TUN HTTPS check is still usable
-                    // when the throughput endpoint is slow or unavailable. Prefer a
-                    // measured-speed winner; use fresh HTTPS+TCP candidates as fallback.
-                    candidates = eligibleHttpsProfiles()
-                    log("Серверов с подтверждённым HTTPS, но без измеренной скорости: ${candidates.size}")
-                }
-                if (candidates.isEmpty()) {
-                    finish(false, "Ни один сервер не прошёл проверку полного TUN и HTTPS.")
+                if (allowedProfileIdentities.isEmpty()) {
+                    finish(false, "Откройте нужную подписку: AUTO работает только с её серверами.")
                     return@Thread
                 }
-                // A temporary TUN success is not enough: reconnect the exact tested
-                // profile, and if it fails, stop it fully before trying the next verified
-                // candidate. This avoids returning failure after a single flaky restart.
-                val orderedCandidates = candidates.distinctBy { it.identity }
-                var connectedProfile: VpnProfile? = null
-                var lastFailure = "Проверка не пройдена"
-                for ((index, candidate) in orderedCandidates.withIndex()) {
-                    if (cancelled.get()) break
-                    val candidateMbps = pingPrefs.getFloat("${candidate.identity}:speed_mbps", 0f)
-                    val speedLabel = if (candidateMbps > 0f) {
-                        " · ${"%.2f".format(java.util.Locale.US, candidateMbps)} Мбит/с"
-                    } else {
-                        " · HTTPS подтверждён"
-                    }
-                    onProgress("Auto: подключаю проверенный сервер ${index + 1}/${orderedCandidates.size} — ${candidate.name}$speedLabel")
-                    log("Повторное подключение кандидата ${index + 1}/${orderedCandidates.size}: ${candidate.name}, identity=${candidate.identity}, speed=$candidateMbps Mbps")
-                    if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-                        !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
-                        if (!stopAndWait()) {
-                            lastFailure = "Предыдущий туннель не остановился; следующий кандидат не запускаю"
-                            log(lastFailure)
-                            break
+                val all = scopedProfiles
+                if (all.isEmpty()) {
+                    finish(false, "В выбранной подписке нет сохранённых серверов.")
+                    return@Thread
+                }
+
+                // Reuse ping results already collected by the Ping screen.
+                // No TCP sweep, temporary tunnels, download speed tests or 50-node scan.
+                val pingFreshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
+                val freshPingCount = all.count { profile ->
+                    val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                    val latency = pingPrefs.getString(profile.identity, "").orEmpty()
+                        .substringBefore(" ").toLongOrNull()
+                    checkedAt >= pingFreshnessCutoff && latency != null
+                }
+                val freshHttpsCount = all.count { profile ->
+                    val identity = profile.identity
+                    val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
+                    val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
+                        .startsWith("HTTPS OK")
+                    httpsAt >= pingFreshnessCutoff && httpsOk
+                }
+                val freshSpeedCount = all.count { profile ->
+                    val identity = profile.identity
+                    val speedAt = pingPrefs.getLong("${identity}:speed_checked_at", 0L)
+                    val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
+                    val speed = pingPrefs.getFloat("${identity}:speed_mbps", 0f)
+                    val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
+                        .startsWith("HTTPS OK")
+                    speedAt >= pingFreshnessCutoff && httpsAt >= pingFreshnessCutoff && httpsOk && speed > 0f
+                }
+                val ranked = all.withIndex().sortedWith(
+                    compareByDescending<IndexedValue<VpnProfile>> {
+                        val identity = it.value.identity
+                        val speedAt = pingPrefs.getLong("${identity}:speed_checked_at", 0L)
+                        val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
+                        val speed = pingPrefs.getFloat("${identity}:speed_mbps", 0f)
+                        val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
+                            .startsWith("HTTPS OK")
+                        if (speedAt >= pingFreshnessCutoff && httpsAt >= pingFreshnessCutoff && httpsOk && speed > 0f) {
+                            speed
+                        } else {
+                            -1f
                         }
-                    }
-                    store.select(candidate)
-                    statusPrefs.edit()
-                        .putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-                        .putString(VentoVpnService.KEY_MESSAGE, "Подключение к проверенному серверу")
-                        .apply()
+                    }.thenByDescending {
+                        val identity = it.value.identity
+                        val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
+                        val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
+                            .startsWith("HTTPS OK")
+                        if (httpsAt >= pingFreshnessCutoff && httpsOk) 1 else 0
+                    }.thenBy {
+                        val identity = it.value.identity
+                        val value = pingPrefs.getString(identity, "").orEmpty()
+                        val checkedAt = pingPrefs.getLong("${identity}:checked_at", 0L)
+                        val latency = value.substringBefore(" ").toLongOrNull()
+                        if (checkedAt >= pingFreshnessCutoff && latency != null) latency else Long.MAX_VALUE
+                    }.thenBy { it.index }
+                ).map { it.value }.take(MAX_AUTO_ATTEMPTS)
+
+                log("Выбраны ${ranked.size} серверов; свежий ping=${freshPingCount}/${all.size}, HTTPS OK=${freshHttpsCount}, скорость=${freshSpeedCount}; новые тесты не запускаются")
+                if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                    !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
+                    finish(false, "Сначала отключите текущий VPN. AUTO не прерывает активное соединение.")
+                    return@Thread
+                }
+
+                var winner: VpnProfile? = null
+                var lastFailure = "Подключение не удалось"
+                for ((index, profile) in ranked.withIndex()) {
+                    if (cancelled.get()) break
+                    val ping = pingPrefs.getString(profile.identity, "").orEmpty()
+                    onProgress("Auto: подключаю сервер ${index + 1}/${ranked.size} — ${profile.name}" +
+                        if (ping.isNotBlank()) " · $ping" else "")
+                    log("Попытка ${index + 1}/${ranked.size}: ${profile.name}, savedPing=$ping")
+                    store.select(profile)
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
                     val result = awaitAttempt()
-                    log("Финальное подключение ${candidate.name}: $result")
-                    if (result == VentoVpnService.STATUS_CONNECTED) {
-                        connectedProfile = candidate
+                    log("Результат ${profile.name}: $result")
+                    if (cancelled.get()) {
+                        log("Отмена получена во время попытки ${profile.name}; останавливаю туннель")
+                        if (!stopAndWait()) lastFailure = "Отмена запрошена, но остановка туннеля не подтверждена"
                         break
                     }
-                    lastFailure = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Повторное подключение не прошло")
-                        ?: "Повторное подключение не прошло"
+                    if (result == VentoVpnService.STATUS_CONNECTED) {
+                        winner = profile
+                        break
+                    }
+                    lastFailure = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Сервер не подключился")
+                        ?: "Сервер не подключился"
                     if (!stopAndWait()) {
-                        lastFailure = "$lastFailure; остановка туннеля не подтверждена"
-                        log(lastFailure)
+                        lastFailure = "$lastFailure; остановка предыдущей попытки не подтверждена"
                         break
                     }
                 }
-                if (connectedProfile != null) {
-                    val winner = connectedProfile!!
-                    val winnerMbps = pingPrefs.getFloat("${winner.identity}:speed_mbps", 0f)
-                    finish(true, if (winnerMbps > 0f) {
-                        "Подключено к проверенному серверу: ${winner.name} · ${"%.2f".format(java.util.Locale.US, winnerMbps)} Мбит/с."
-                    } else {
-                        "Подключено к рабочему серверу: ${winner.name}. HTTPS подтверждён, скорость измерить не удалось."
-                    })
+
+                if (cancelled.get() && winner != null) {
+                    log("Отмена получена сразу после успешного статуса; закрываю туннель")
+                    stopAndWait()
+                    winner = null
+                }
+                if (winner != null) {
+                    finish(true, "Авто подключил сервер: ${winner!!.name}.")
                 } else {
-                    if (cancelled.get()) {
-                        original?.let { store.select(it) }
-                        finish(false, "Автоподключение отменено.")
-                    } else {
-                        original?.let { store.select(it) }
-                        finish(false, "Не удалось повторно подключиться ни к одному из ${orderedCandidates.size} проверенных серверов. Последняя ошибка: $lastFailure")
+                    if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                        !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
+                        stopAndWait()
                     }
+                    original?.let { store.select(it) }
+                    finish(false, if (cancelled.get()) "Автоподключение отменено."
+                        else "Не удалось подключиться к трём лучшим серверам по сохранённому пингу. Последняя ошибка: $lastFailure")
                 }
             } catch (error: Throwable) {
                 log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
-                val stopped = runCatching { stopAndWait() }.getOrDefault(false)
+                runCatching { stopAndWait() }
                 original?.let { runCatching { store.select(it) } }
-                finish(false, if (stopped) "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}"
-                    else "Ошибка Auto; остановка туннеля не подтверждена: ${error.message ?: error.javaClass.simpleName}")
+                finish(false, "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}")
             }
         }, "Vento-auto-connect").start()
-    }
-
-    /**
-     * Auto mode performs its own bounded preflight instead of requiring the user
-     * to open Ping and scan the whole subscription first. The full Ping screen
-     * remains responsible for checking every imported profile.
-     */
-    private fun refreshTcpShortlist(): List<VpnProfile> {
-        val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-            ?: run {
-                log("Физическая Wi-Fi/мобильная сеть не найдена для TCP-предпроверки")
-                return tcpEligibleProfiles()
-            }
-        val allProfiles = store.profiles()
-        if (allProfiles.isEmpty()) return emptyList()
-        // Ping tab checks the full subscription; Auto checks a bounded sample.
-        val snapshot = allProfiles.withIndex()
-            .sortedWith(compareBy<IndexedValue<VpnProfile>> {
-                val checkedAt = pingPrefs.getLong("${it.value.identity}:checked_at", 0L)
-                val result = pingPrefs.getString(it.value.identity, "").orEmpty()
-                val latency = result.substringBefore(" ").toLongOrNull()
-                if (checkedAt > 0L) latency ?: Long.MAX_VALUE else Long.MAX_VALUE
-            }.thenBy { it.index })
-            .take(MAX_TCP_SCAN)
-            .map { it.value }
-        onProgress("Auto: быстрый пинг до ${snapshot.size} из ${allProfiles.size} серверов…")
-        log("Ограниченный TCP-скан: ${snapshot.size}/${allProfiles.size}; полный пинг всех серверов остаётся во вкладке Ping")
-        val executor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
-        val dnsExecutor = java.util.concurrent.Executors.newFixedThreadPool(MAX_TCP_PARALLEL)
-        val completed = CountDownLatch(snapshot.size)
-        val freshAt = System.currentTimeMillis()
-        try {
-            snapshot.forEach { profile ->
-                executor.execute {
-                    try {
-                        val dns = dnsExecutor.submit<java.net.InetAddress?> {
-                            network.getAllByName(profile.server).firstOrNull()
-                        }
-                        val address = try {
-                            dns.get(1_500L, TimeUnit.MILLISECONDS)
-                        } catch (_: Exception) {
-                            dns.cancel(true)
-                            null
-                        }
-                        val value = if (address == null) {
-                            "Нет ответа · DNS"
-                        } else {
-                            val started = System.nanoTime()
-                            val socket = network.socketFactory.createSocket()
-                            try {
-                                socket.connect(java.net.InetSocketAddress(address, profile.port), 1_500)
-                                val ms = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
-                                "${ms} мс · TCP"
-                            } finally {
-                                runCatching { socket.close() }
-                            }
-                        }
-                        pingPrefs.edit()
-                            .putString(profile.identity, value)
-                            .putLong("${profile.identity}:checked_at", freshAt)
-                            .apply()
-                    } catch (error: Exception) {
-                        pingPrefs.edit()
-                            .putString(profile.identity, "Нет ответа · TCP")
-                            .putLong("${profile.identity}:checked_at", freshAt)
-                            .apply()
-                    } finally {
-                        completed.countDown()
-                    }
-                }
-            }
-            while (!completed.await(POLL_MS, TimeUnit.MILLISECONDS)) {
-                if (cancelled.get()) break
-                val done = snapshot.size - completed.count
-                onProgress("Auto: TCP-пинг $done/${snapshot.size}")
-            }
-        } finally {
-            executor.shutdownNow()
-            dnsExecutor.shutdownNow()
-        }
-        val ranked = snapshot.mapNotNull { profile ->
-            val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
-            val result = pingPrefs.getString(profile.identity, "").orEmpty()
-            val latency = result.substringBefore(" ").toLongOrNull()
-            if (checkedAt == freshAt && latency != null && result.endsWith("TCP")) profile to latency else null
-        }.sortedBy { it.second }.map { it.first }
-        log("TCP shortlist завершён: ${ranked.size}/${snapshot.size} успешных")
-        return ranked
-    }
-
-    private fun tcpEligibleProfiles(): List<VpnProfile> {
-        val freshAfter = System.currentTimeMillis() - FRESH_MS
-        return store.profiles().mapNotNull { profile ->
-            val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
-            val result = pingPrefs.getString(profile.identity, "").orEmpty()
-            val latency = result.substringBefore(" ").toLongOrNull()
-            val pingHubSuccesses = Regex("""·\s*(\d+)\s*/\s*(\d+)""").find(result)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val autoTcpSuccess = result.endsWith("· TCP")
-            if (checkedAt >= freshAfter && latency != null && (pingHubSuccesses > 0 || autoTcpSuccess)) profile to latency else null
-        }.sortedBy { it.second }.map { it.first }
-    }
-
-    private fun eligibleProfiles(): List<VpnProfile> {
-        val freshAfter = System.currentTimeMillis() - FRESH_MS
-        return tcpEligibleProfiles().mapNotNull { profile ->
-            val httpsAt = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
-            val https = pingPrefs.getString("${profile.identity}:https_result", "").orEmpty()
-            val speedAt = pingPrefs.getLong("${profile.identity}:speed_checked_at", 0L)
-            val speed = pingPrefs.getFloat("${profile.identity}:speed_mbps", 0f)
-            if (httpsAt >= freshAfter && https.startsWith("HTTPS OK") &&
-                speedAt >= freshAfter && speed > 0f) profile to speed else null
-        }.sortedByDescending { it.second }.map { it.first }
-    }
-
-    /** Fresh TCP + real full-TUN HTTPS candidates, even when the speed endpoint fails. */
-    private fun eligibleHttpsProfiles(): List<VpnProfile> {
-        val freshAfter = System.currentTimeMillis() - FRESH_MS
-        return tcpEligibleProfiles().mapNotNull { profile ->
-            val httpsAt = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
-            val https = pingPrefs.getString("${profile.identity}:https_result", "").orEmpty()
-            if (httpsAt >= freshAfter && https.startsWith("HTTPS OK")) profile else null
-        }
     }
 
     private fun awaitAttempt(): String {
@@ -337,27 +190,21 @@ class AutoConnectCoordinator private constructor(
     }
 
     companion object {
-        private const val FRESH_MS = 15L * 60L * 1000L
-        private const val MAX_TCP_PARALLEL = 24
-        private const val MAX_TCP_SCAN = 50
-        private const val MAX_FAST_CANDIDATES = 3
-        private const val MAX_FASTEST_CANDIDATES = 12
-        private const val MAX_SPEED_COMPARISONS = 3
-        private const val FAST_CONNECT_TIMEOUT_MS = 45_000L
-        private const val FULL_CONNECT_TIMEOUT_MS = 45_000L
-        private const val MAX_HTTPS_CANDIDATES = 3
-        private const val ATTEMPT_TIMEOUT_MS = 60_000L
-        private const val STOP_TIMEOUT_MS = 5_000L
+        private const val MAX_AUTO_ATTEMPTS = 3
+        private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
+        private const val ATTEMPT_TIMEOUT_MS = 40_000L
+        private const val STOP_TIMEOUT_MS = 4_000L
         private const val POLL_MS = 300L
 
         fun start(
             context: Context,
             cancelled: AtomicBoolean = AtomicBoolean(false),
             mode: AutoConnectMode = AutoConnectMode.FAST,
+            allowedProfileIdentities: Set<String>,
             onProgress: (String) -> Unit,
             onFinished: (Boolean, String) -> Unit
         ): AtomicBoolean {
-            AutoConnectCoordinator(context.applicationContext, cancelled, mode, onProgress, onFinished).run()
+            AutoConnectCoordinator(context.applicationContext, cancelled, mode, allowedProfileIdentities.toSet(), onProgress, onFinished).run()
             return cancelled
         }
     }

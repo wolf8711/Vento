@@ -58,6 +58,271 @@ class ProtocolSingBoxConfigTest {
         assertEquals("proxy", vmessRules.getJSONObject(1).getString("outbound"))
     }
 
+
+    @Test fun importedRuntimePolicyIsAppliedToAddedProtocolConfigs() {
+        val profile = VpnShareLinkParser.parse(vmess(
+            """{"ps":"VMess","add":"vmess.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"scy":"auto","net":"tcp","tls":"tls"}"""
+        ))
+        val runtimePolicy = """{
+            "dns":{
+                "servers":[{"type":"https","tag":"clash-dns-0","server":"1.1.1.1","server_port":443,"path":"/dns-query","tls":{"enabled":true,"server_name":"cloudflare-dns.com"},"detour":"proxy"}],
+                "final":"clash-dns-0",
+                "strategy":"ipv4_only"
+            },
+            "route_rules":[
+                {"domain_suffix":["direct.example"],"action":"route","outbound":"direct"},
+                {"domain_suffix":["blocked.example"],"action":"reject"}
+            ]
+        }"""
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true, runtimePolicy = runtimePolicy))
+        val dns = config.getJSONObject("dns")
+        assertEquals("clash-dns-0", dns.getString("final"))
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertTrue((0 until dns.getJSONArray("servers").length()).any {
+            dns.getJSONArray("servers").getJSONObject(it).optString("tag") == "clash-dns-0"
+        })
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
+        assertEquals("reject", rules.getJSONObject(2).getString("action"))
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+    }
+
+    @Test fun shadowsocksOutboundUsesMethodAndPassword() {
+        val profile = VpnShareLinkParser.parse(
+            "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@ss.example:8388#SS"
+        )
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("shadowsocks", outbound.getString("type"))
+        assertEquals("aes-256-gcm", outbound.getString("method"))
+        assertEquals("password", outbound.getString("password"))
+        assertFalse(profile.toString().contains("password"))
+    }
+
+    @Test fun hysteriaOutboundPreservesAuthTlsAndObfuscation() {
+        val profile = VpnShareLinkParser.parse(
+            "hysteria://auth-token@hy.example:443?obfs=xplus&obfsParam=obfs-secret&peer=front.example&alpn=h3"
+        )
+        assertEquals("Hysteria+", profile.protocol)
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("hysteria", outbound.getString("type"))
+        assertEquals("auth-token", outbound.getString("auth_str"))
+        assertEquals("front.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertEquals("obfs-secret", outbound.getString("obfs"))
+        assertFalse(outbound.get("obfs") is JSONObject)
+        assertFalse(profile.toString().contains("auth-token"))
+        assertFalse(profile.toString().contains("obfs-secret"))
+    }
+
+    @Test fun hysteria2OutboundPreservesPasswordTlsAndObfuscation() {
+        val profile = VpnShareLinkParser.parse(
+            "hysteria2://hy2-secret@hy2.example:443?obfs=salamander&obfs-password=obfs-secret&sni=hy2-front.example"
+        )
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("hysteria2", outbound.getString("type"))
+        assertEquals("hy2-secret", outbound.getString("password"))
+        assertEquals("hy2-front.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertEquals("salamander", outbound.getJSONObject("obfs").getString("type"))
+        assertEquals("obfs-secret", outbound.getJSONObject("obfs").getString("password"))
+        assertFalse(profile.toString().contains("hy2-secret"))
+        assertFalse(profile.toString().contains("obfs-secret"))
+    }
+
+    @Test fun tuicOutboundPreservesCredentialsAndTransportSettings() {
+        val profile = VpnShareLinkParser.parse(
+            "tuic://123e4567-e89b-12d3-a456-426614174000:tuic-secret@tuic.example:443?congestion_control=bbr&udp_relay_mode=native&sni=tuic-front.example"
+        )
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("tuic", outbound.getString("type"))
+        assertEquals("123e4567-e89b-12d3-a456-426614174000", outbound.getString("uuid"))
+        assertEquals("tuic-secret", outbound.getString("password"))
+        assertEquals("bbr", outbound.getString("congestion_control"))
+        assertEquals("native", outbound.getString("udp_relay_mode"))
+        assertEquals("tuic-front.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertFalse(profile.toString().contains("tuic-secret"))
+    }
+
+    @Test fun tuicRejectsInvalidUuidAndUnsupportedQuicModes() {
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("tuic://not-a-uuid:secret@tuic.example:443")
+        }
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("tuic://123e4567-e89b-12d3-a456-426614174000:secret@tuic.example:443?congestion_control=reno")
+        }
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("tuic://123e4567-e89b-12d3-a456-426614174000:secret@tuic.example:443?udp_relay_mode=udp")
+        }
+    }
+
+    @Test fun extendedProtocolTlsVerificationIsNotDisabledByDefault() {
+        val links = listOf(
+            "trojan://secret@trojan.example:443",
+            "hysteria://auth@hy.example:443",
+            "hysteria2://secret@hy2.example:443",
+            "tuic://123e4567-e89b-12d3-a456-426614174000:secret@tuic.example:443"
+        )
+        links.forEach { link ->
+            val outbound = JSONObject(ProtocolSingBoxConfig.create(VpnShareLinkParser.parse(link)))
+                .getJSONArray("outbounds").getJSONObject(0)
+            assertFalse("TLS insecure must remain false for $link",
+                outbound.getJSONObject("tls").optBoolean("insecure", false))
+        }
+    }
+
+    private val wireGuardConfig = """
+        # Vento test profile
+        [Interface]
+        PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        Address = 10.66.0.2/32, fd00::2/128
+        DNS = 1.1.1.1, 9.9.9.9
+        MTU = 1380
+
+        [Peer]
+        PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        PresharedKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+        Endpoint = [2001:db8::1]:51820
+        AllowedIPs = 0.0.0.0/0, ::/0
+        PersistentKeepalive = 25
+    """.trimIndent()
+
+    @Test fun wireGuardConfigImportsAndBuildsModernEndpoint() {
+        val profile = VpnShareLinkParser.parse(wireGuardConfig) as WireGuardProfile
+        assertEquals("2001:db8::1", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals(listOf("10.66.0.2/32", "fd00::2/128"), profile.addresses)
+        assertEquals(listOf("1.1.1.1", "9.9.9.9"), profile.dns)
+        assertFalse(profile.toString().contains("AAAAAAAA"))
+
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+        val endpoint = config.getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("wireguard", endpoint.getString("type"))
+        assertEquals("proxy", endpoint.getString("tag"))
+        assertEquals("bootstrap-dns", endpoint.getString("domain_resolver"))
+        assertEquals(profile.privateKey, endpoint.getString("private_key"))
+        assertEquals("local", config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("type"))
+        val peer = endpoint.getJSONArray("peers").getJSONObject(0)
+        assertEquals("2001:db8::1", peer.getString("address"))
+        assertEquals(51820, peer.getInt("port"))
+        assertEquals(25, peer.getInt("persistent_keepalive_interval"))
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+        assertFalse(config.has("outbounds") && config.getJSONArray("outbounds").toString().contains("\"type\":\"wireguard\""))
+    }
+
+    @Test fun wireGuardWithoutProfileDnsUsesReachableRemoteDnsFallback() {
+        val noDns = wireGuardConfig.replace("DNS = 1.1.1.1, 9.9.9.9\n", "")
+        val config = JSONObject(ProtocolSingBoxConfig.create(
+            VpnShareLinkParser.parse(noDns) as WireGuardProfile,
+            fullRoute = true
+        ))
+        val dns = config.getJSONObject("dns")
+        assertEquals("remote-dns", dns.getString("final"))
+        val servers = dns.getJSONArray("servers")
+        assertTrue((0 until servers.length()).any { index ->
+            servers.getJSONObject(index).optString("tag") == "remote-dns"
+        })
+    }
+
+    @Test fun amneziaWireGuardOptionsAreMappedToEndpointRoot() {
+        val awg = wireGuardConfig
+            .replace("MTU = 1380", """MTU = 1280
+        Jc = 4
+        Jmin = 10
+        Jmax = 50
+        S1 = 55
+        S2 = 42
+        H1 = 1234567890
+        H2 = 1234567891
+        H3 = 1234567892
+        H4 = 1234567893
+        I1 = <b 0x000100002112a442><r 12>""")
+        val profile = VpnShareLinkParser.parse(awg) as WireGuardProfile
+        assertEquals("4", profile.amneziaOptions["jc"])
+        assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
+        val endpoint = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+            .getJSONArray("endpoints").getJSONObject(0)
+        assertEquals(4, endpoint.getInt("jc"))
+        assertEquals(10, endpoint.getInt("jmin"))
+        assertEquals(1234567890L, endpoint.getLong("h1"))
+        assertEquals("<b 0x000100002112a442><r 12>", endpoint.getString("i1"))
+        assertFalse(profile.toString().contains(profile.privateKey))
+    }
+
+    @Test fun amneziaWireGuardSupportsHeaderProtectionFields() {
+        val awg3 = wireGuardConfig.replace("MTU = 1380", """MTU = 1280
+        S1 = 55
+        S2 = 42
+        S3 = 40
+        S4 = 12
+        H1 = 1234567890
+        H2 = 1234567891
+        H3 = 1234567892
+        H4 = 1234567893
+        HeaderProtectionKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+        ContentPaddingAddition = 10-100
+        RekeyAfterTime = 100-120
+        RekeyTimeout = 3-7
+        RejectAfterTime = 150-180
+        KeepaliveTimeout = 5-15
+        MaxHandshakeAttempts = 15-20
+        RandomTrailers = on
+        DisableCookies = off""")
+        val profile = VpnShareLinkParser.parse(awg3) as WireGuardProfile
+        val endpoint = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+            .getJSONArray("endpoints").getJSONObject(0)
+        assertEquals(1280, endpoint.getInt("mtu"))
+        assertEquals("10-100", endpoint.getString("content_padding_addition"))
+        assertEquals("100-120", endpoint.getString("rekey_after_time"))
+        assertEquals(1234567890L, endpoint.getLong("h1"))
+        assertTrue(endpoint.getBoolean("random_trailers"))
+        assertFalse(endpoint.getBoolean("disable_cookies"))
+    }
+
+    @Test fun wireGuardUriParsesRawBase64PrivateKeyAndEndpoint() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { -1 })
+        val publicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val profile = VpnShareLinkParser.parse(
+            "wireguard://$privateKey@wg.example:51820?publickey=$publicKey&address=10.8.0.2/32&allowedips=0.0.0.0/0,::/0&keepalive=25#WG"
+        ) as WireGuardProfile
+        assertEquals(privateKey, profile.privateKey)
+        assertEquals("wg.example", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals("WG", profile.name)
+        assertEquals("25", profile.persistentKeepalive)
+    }
+
+    @Test fun amneziaBase64ConfigUriImportsFullWgQuickProfile() {
+        val encoded = Base64.getEncoder().withoutPadding().encodeToString(wireGuardConfig.toByteArray(Charsets.UTF_8))
+        val profile = VpnShareLinkParser.parse("awg://$encoded#AWG-Panel") as WireGuardProfile
+        assertEquals("AWG-Panel", profile.name)
+        assertEquals("2001:db8::1", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals(25, profile.persistentKeepalive?.toInt())
+    }
+
+    @Test fun wireGuardSubscriptionImportAcceptsWgQuickConfig() {
+        val parsed = VpnSubscriptionParser.parseDetailed(wireGuardConfig)
+        assertEquals(1, parsed.entries.size)
+        assertTrue(parsed.entries.single().second is WireGuardProfile)
+    }
+
+    @Test fun wireGuardRejectsInvalidKeyAndMultiplePeers() {
+        val invalidKey = wireGuardConfig.replace(
+            "PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "PrivateKey = not-a-wireguard-key"
+        )
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse(invalidKey)
+        }
+        val twoPeers = wireGuardConfig + "\n\n[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nEndpoint = wg2.example:51820\nAllowedIPs = 10.0.0.0/8"
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse(twoPeers)
+        }
+    }
+
     @Test fun vlessConfigStillDelegatesToOriginalBuilder() {
         val profile = VpnShareLinkParser.parse(
             "vless://123e4567-e89b-12d3-a456-426614174000@example.org:443?security=tls"
