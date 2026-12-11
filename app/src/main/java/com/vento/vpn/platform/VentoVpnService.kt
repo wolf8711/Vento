@@ -44,12 +44,16 @@ class VentoVpnService : VpnService() {
         when (requestedAction) {
             ACTION_STOP -> {
                 userRequestedStop = true
+                // Invalidate any in-flight connect attempt immediately, before native shutdown starts.
+                // This prevents a late startup exception from overwriting the user's OFF request.
+                startGeneration++
+                starting = false
                 getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
                 cancelReconnect()
                 if (!stopping) {
                     stopping = true
                     restartAfterStop = false
-                    publishStatus(STATUS_CONNECTING, "Отключение VPN…")
+                    publishStatus(STATUS_STOPPING, "Отключение VPN…")
                     // sing-box shutdown can block while native sockets and TUN are released.
                     // Never do that work on Android's service main thread.
                     Thread({
@@ -263,6 +267,10 @@ class VentoVpnService : VpnService() {
                         updateNotification("VPN подключён")
                         if (isCurrentStart(requestGeneration)) starting = false
                     } catch (error: Exception) {
+                        if (!isCurrentStart(requestGeneration)) {
+                            DiagnosticsStore(this).add("VPN: подключение отменено пользователем; поздняя ошибка запуска проигнорирована")
+                            return@Thread
+                        }
                         Log.e(TAG, "sing-box startup failed", error)
                         DiagnosticsStore(this).add(
                             "sing-box: ошибка запуска ${error.javaClass.simpleName}: ${error.message ?: "без описания"}"
@@ -421,6 +429,7 @@ class VentoVpnService : VpnService() {
         const val EXTRA_STATE = "state"
         const val EXTRA_MESSAGE = "message"
         const val STATUS_CONNECTING = "connecting"
+        const val STATUS_STOPPING = "stopping"
         const val STATUS_CONNECTED = "connected"
         const val STATUS_FAILED = "failed"
         const val STATUS_DISCONNECTED = "disconnected"
