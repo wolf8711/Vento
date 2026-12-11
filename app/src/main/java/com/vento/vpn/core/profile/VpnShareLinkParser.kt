@@ -376,9 +376,9 @@ object VpnShareLinkParser {
         val auth = decode(uri.rawUserInfo.orEmpty()).ifBlank { query["auth"] ?: query["auth_str"].orEmpty() }
         if (auth.isBlank()) throw VpnShareLinkParseException("В Hysteria не указан auth")
         return HysteriaProfile(auth, host, port, decode(uri.rawFragment.orEmpty()).ifBlank { host },
-            query["obfs"], query["obfsParam"] ?: query["obfs-password"],
+            query["obfs"], query["obfsParam"] ?: query["obfs-param"] ?: query["obfs-password"],
             query["upmbps"]?.toIntOrNull(), query["downmbps"]?.toIntOrNull(),
-            query["sni"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
+            query["sni"] ?: query["peer"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
             query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty())
     }
 
