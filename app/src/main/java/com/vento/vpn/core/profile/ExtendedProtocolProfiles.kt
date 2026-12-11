@@ -57,9 +57,8 @@ data class HysteriaProfile(
     val alpn: List<String>
 ) : VpnProfile {
     override val identity get() = "hysteria:$server:$port:" + secretDigest(
-        listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
-            downMbps?.toString().orEmpty(), serverName.orEmpty(), fingerprint.orEmpty(),
-            insecure.toString(), alpn.joinToString(",")).joinToString("|")
+        if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
+        else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
     )
     override val protocol get() = if (obfs.equals("xplus", ignoreCase = true)) "Hysteria+" else "Hysteria"
     override fun toString() = "HysteriaProfile(server=$server, port=$port)"
@@ -78,8 +77,8 @@ data class Hysteria2Profile(
     val alpn: List<String>
 ) : VpnProfile {
     override val identity get() = "hysteria2:$server:$port:" + secretDigest(
-        listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
-            fingerprint.orEmpty(), insecure.toString(), alpn.joinToString(",")).joinToString("|")
+        if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
+        else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
     )
     override val protocol get() = "Hysteria2"
     override fun toString() = "Hysteria2Profile(server=$server, port=$port)"
