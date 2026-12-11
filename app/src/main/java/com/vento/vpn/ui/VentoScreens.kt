@@ -2892,7 +2892,7 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit) {
+fun SettingsHub(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenPing: () -> Unit, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit) {
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
@@ -2910,6 +2910,31 @@ fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics
             SettingRow("Режим TUN", "Системный TUN активен. Переключение на другие ядра пока не подключено.")
             SettingRow("DNS", "Используются DNS и правила из конфигурации sing-box")
             SettingRow("Протоколы", "Фактическая поддержка определяется импортированным профилем")
+        }
+        PanelCard {
+            Text("Управление серверами", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Card(onClick = onOpenProfiles, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Folder, null, tint = Accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Профили и подписки", fontWeight = FontWeight.SemiBold)
+                        Text("Импорт, обновление и выбор серверов", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                }
+            }
+            Card(onClick = onOpenPing, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Speed, null, tint = Accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Проверка Ping", fontWeight = FontWeight.SemiBold)
+                        Text("Задержка, HTTPS и проверка прокси sing-box", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                }
+            }
         }
         PanelCard {
             Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
