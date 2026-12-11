@@ -404,8 +404,21 @@ object VpnShareLinkParser {
         val uuid = decode(userInfo.firstOrNull().orEmpty())
         val password = decode(userInfo.getOrElse(1) { "" })
         if (uuid.isBlank() || password.isBlank()) throw VpnShareLinkParseException("В TUIC нужны UUID и пароль")
+        try {
+            UUID.fromString(uuid)
+        } catch (_: Exception) {
+            throw VpnShareLinkParseException("Некорректный UUID TUIC")
+        }
+        val congestionControl = (query["congestion_control"] ?: "bbr").lowercase()
+        if (congestionControl !in setOf("cubic", "new_reno", "bbr")) {
+            throw VpnShareLinkParseException("Неподдерживаемый TUIC congestion_control: $congestionControl")
+        }
+        val udpRelayMode = (query["udp_relay_mode"] ?: "native").lowercase()
+        if (udpRelayMode !in setOf("native", "quic")) {
+            throw VpnShareLinkParseException("Неподдерживаемый TUIC udp_relay_mode: $udpRelayMode")
+        }
         return TuicProfile(uuid, password, host, port, decode(uri.rawFragment.orEmpty()).ifBlank { host },
-            query["congestion_control"] ?: "bbr", query["udp_relay_mode"] ?: "native",
+            congestionControl, udpRelayMode,
             query["sni"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
             query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty())
     }
