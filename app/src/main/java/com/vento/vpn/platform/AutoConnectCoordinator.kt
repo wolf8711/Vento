@@ -52,13 +52,13 @@ class AutoConnectCoordinator private constructor(
                 val ranked = all.withIndex().sortedWith(
                     compareBy<IndexedValue<VpnProfile>> {
                         val value = pingPrefs.getString(it.value.identity, "").orEmpty()
-                        val checkedAt = pingPrefs.getLong("\${it.value.identity}:checked_at", 0L)
+                        val checkedAt = pingPrefs.getLong("${it.value.identity}:checked_at", 0L)
                         val latency = value.substringBefore(" ").toLongOrNull()
                         if (checkedAt > 0L && latency != null) latency else Long.MAX_VALUE
                     }.thenBy { it.index }
                 ).map { it.value }.take(MAX_AUTO_ATTEMPTS)
 
-                log("Выбраны \${ranked.size} серверов по сохранённому пингу; всего в подписке=\${all.size}")
+                log("Выбраны ${ranked.size} серверов по сохранённому пингу; всего в подписке=${all.size}")
                 if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                     !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
                     finish(false, "Сначала отключите текущий VPN. AUTO не прерывает активное соединение.")
@@ -70,13 +70,13 @@ class AutoConnectCoordinator private constructor(
                 for ((index, profile) in ranked.withIndex()) {
                     if (cancelled.get()) break
                     val ping = pingPrefs.getString(profile.identity, "").orEmpty()
-                    onProgress("Auto: подключаю сервер \${index + 1}/\${ranked.size} — \${profile.name}" +
+                    onProgress("Auto: подключаю сервер ${index + 1}/${ranked.size} — ${profile.name}" +
                         if (ping.isNotBlank()) " · $ping" else "")
-                    log("Попытка \${index + 1}/\${ranked.size}: \${profile.name}, savedPing=$ping")
+                    log("Попытка ${index + 1}/${ranked.size}: ${profile.name}, savedPing=$ping")
                     store.select(profile)
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
                     val result = awaitAttempt()
-                    log("Результат \${profile.name}: $result")
+                    log("Результат ${profile.name}: $result")
                     if (result == VentoVpnService.STATUS_CONNECTED) {
                         winner = profile
                         break
@@ -90,7 +90,7 @@ class AutoConnectCoordinator private constructor(
                 }
 
                 if (winner != null) {
-                    finish(true, "Авто подключил сервер: \${winner!!.name}.")
+                    finish(true, "Авто подключил сервер: ${winner!!.name}.")
                 } else {
                     if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                         !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
@@ -101,10 +101,10 @@ class AutoConnectCoordinator private constructor(
                         else "Не удалось подключиться к трём лучшим серверам по сохранённому пингу. Последняя ошибка: $lastFailure")
                 }
             } catch (error: Throwable) {
-                log("Исключение: \${error.javaClass.simpleName}: \${error.message ?: "без сообщения"}")
+                log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
                 runCatching { stopAndWait() }
                 original?.let { runCatching { store.select(it) } }
-                finish(false, "Ошибка Auto: \${error.message ?: error.javaClass.simpleName}")
+                finish(false, "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}")
             }
         }, "Vento-auto-connect").start()
     }
