@@ -160,7 +160,7 @@ object SequentialHttpsProbe {
                 val buffer = ByteArray(16 * 1024)
                 connection.inputStream.use { input ->
                     while (total < 524_288L && System.nanoTime() < deadline) {
-                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 1_048_576L - total).toInt())
+                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 524_288L - total).toInt())
                         if (count < 0) break
                         total += count
                     }
