@@ -58,10 +58,14 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Автоподключение отменено во время TCP-проверки; исходный сервер сохранён.")
                         return@Thread
                     }
-                    val candidateLimit = if (mode == AutoConnectMode.FAST) MAX_FAST_CANDIDATES else MAX_FASTEST_CANDIDATES
+                    // TCP preflight already bounds the scan to 50 profiles. Do not
+                    // truncate that shortlist to 2–4: if the first few nodes have a
+                    // reachable port but broken VLESS/HTTPS, Auto must continue to
+                    // later nodes. Full TUN tests remain sequential in groups of 3
+                    // and stop after six verified working servers have been compared.
+                    val candidateLimit = MAX_TCP_SCAN
                     val allTcpCandidates = scannedTcpCandidates.take(candidateLimit)
-                    if (mode == AutoConnectMode.FAST) log("Быстрый режим: отобрано ${allTcpCandidates.size} TCP-кандидатов из ${scannedTcpCandidates.size}")
-                    log("Короткий список для полного теста: ${allTcpCandidates.size} из ${scannedTcpCandidates.size} TCP-кандидатов; лимит режима=$candidateLimit")
+                    log("Короткий список для полного теста: ${allTcpCandidates.size} из ${scannedTcpCandidates.size} TCP-кандидатов; лимит=$candidateLimit; TUN-группы по $MAX_HTTPS_CANDIDATES")
                     if (allTcpCandidates.isEmpty()) {
                         finish(false, "Нет серверов с успешным свежим TCP-пингом. Сначала обновите проверку серверов.")
                         return@Thread
@@ -361,8 +365,6 @@ class AutoConnectCoordinator private constructor(
         private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_TCP_PARALLEL = 24
         private const val MAX_TCP_SCAN = 50
-        private const val MAX_FAST_CANDIDATES = 2
-        private const val MAX_FASTEST_CANDIDATES = 4
         private const val MAX_SPEED_COMPARISONS = 6
         private const val MAX_FAST_SPEED_COMPARISONS = 6
         private const val FAST_CONNECT_TIMEOUT_MS = 12_000L
