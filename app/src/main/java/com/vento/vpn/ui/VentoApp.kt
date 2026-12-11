@@ -165,8 +165,10 @@ fun VentoApp() {
 
     val toggleVpn = {
         if (connected) {
-            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+            // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
+            vpnState = VentoVpnService.STATUS_CONNECTING
             vpnMessage = "Остановка VPN…"
+            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
         } else {
             val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
