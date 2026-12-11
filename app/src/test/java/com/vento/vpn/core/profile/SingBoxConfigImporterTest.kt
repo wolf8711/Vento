@@ -208,6 +208,28 @@ class SingBoxConfigImporterTest {
         assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
     }
 
+    @Test fun skipsUnsupportedMihomoDnsTransportInsteadOfEmittingInvalidServer() {
+        val yaml = """
+            dns:
+              nameserver:
+                - tls://9.9.9.9
+                - 1.1.1.1
+            proxies:
+              - name: node
+                type: vless
+                server: node.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                tls: true
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(yaml)
+        val policy = org.json.JSONObject(parsed.runtimePolicy!!)
+        val servers = policy.getJSONObject("dns").getJSONArray("servers")
+        assertEquals(1, servers.length())
+        assertEquals("1.1.1.1", servers.getJSONObject(0).getString("server"))
+        assertTrue(parsed.skippedTypes.contains("clash-dns:tls"))
+    }
+
     @Test fun malformedMihomoYamlFailsWithImportError() {
         val error = runCatching {
             VpnSubscriptionParser.parseEntries("""proxies:
