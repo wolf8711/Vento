@@ -102,7 +102,7 @@ class ProtocolSingBoxConfigTest {
 
     @Test fun hysteriaOutboundPreservesAuthTlsAndObfuscation() {
         val profile = VpnShareLinkParser.parse(
-            "hysteria://auth-token@hy.example:443?obfs=salamander&obfsParam=obfs-secret&sni=front.example&alpn=h3"
+            "hysteria://auth-token@hy.example:443?obfs=xplus&obfsParam=obfs-secret&peer=front.example&alpn=h3"
         )
         val config = JSONObject(ProtocolSingBoxConfig.create(profile))
         val outbound = config.getJSONArray("outbounds").getJSONObject(0)
