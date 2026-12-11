@@ -165,11 +165,19 @@ fun VentoApp() {
     }
 
     val toggleVpn = {
-        if (connected) {
+        if (autoConnectRunning) {
+            // The central power button is also the visible Cancel control while AUTO is running.
+            // Signal the coordinator instead of stopping only the current tunnel and allowing
+            // the candidate loop to continue with the next server.
+            autoConnectCancel?.set(true)
+            vpnMessage = "Auto: запрошена отмена…"
+            DiagnosticsStore(context).add("AUTO: отмена запрошена центральной кнопкой")
+        } else if (connected) {
             // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
             vpnState = VentoVpnService.STATUS_STOPPING
             vpnMessage = "Отключение VPN…"
             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+            DiagnosticsStore(context).add("VPN: запрошена остановка")
         } else {
             val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -179,8 +187,8 @@ fun VentoApp() {
             } else {
                 beginVpnConnection()
             }
+            DiagnosticsStore(context).add("VPN: запрошено подключение")
         }
-        DiagnosticsStore(context).add(if (connected) "VPN: запрошена остановка" else "VPN: запрошено подключение")
     }
 
     BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) {
