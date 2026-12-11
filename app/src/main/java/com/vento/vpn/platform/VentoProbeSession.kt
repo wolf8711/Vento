@@ -145,10 +145,13 @@ internal object VentoProbeSession : CommandServerHandler {
 
     private fun isVpnRunning(context: Context): Boolean {
         val prefs = context.getSharedPreferences("vento_vpn_status", Context.MODE_PRIVATE)
-        val status = prefs.getString("status", "") ?: ""
+        // Read the same state key written by VentoVpnService.publishStatus().
+        // The old "status" lookup always returned an empty string and could
+        // incorrectly allow a probe to take ownership while VPN was starting.
+        val status = prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) ?: ""
         val desired = prefs.getBoolean("desired_connection", false)
-        return desired || status.contains("CONNECT", true) || status.contains("START", true) ||
-            status.contains("STOP", true) || status.contains("CONNECTED", true)
+        return desired || status == VentoVpnService.STATUS_CONNECTING ||
+            status == VentoVpnService.STATUS_CONNECTED || status == VentoVpnService.STATUS_STOPPING
     }
 
     private fun createPlatform(context: Context): PlatformInterface =
