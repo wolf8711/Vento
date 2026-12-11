@@ -104,6 +104,7 @@ class ProtocolSingBoxConfigTest {
         val profile = VpnShareLinkParser.parse(
             "hysteria://auth-token@hy.example:443?obfs=xplus&obfsParam=obfs-secret&peer=front.example&alpn=h3"
         )
+        assertEquals("Hysteria+", profile.protocol)
         val config = JSONObject(ProtocolSingBoxConfig.create(profile))
         val outbound = config.getJSONArray("outbounds").getJSONObject(0)
         assertEquals("hysteria", outbound.getString("type"))
