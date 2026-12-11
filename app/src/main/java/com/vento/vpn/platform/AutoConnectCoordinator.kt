@@ -9,9 +9,8 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * TCP-checks every imported profile, measures real download throughput
- * through a small latency-ranked set of full TUN probes, then connects the fastest.
- * Each full-TUN attempt gets enough time for libbox startup and the HTTPS acceptance probe.
+ * Reuses saved Ping-screen latency and directly tries up to three real VPN connections.
+ * The service's normal full-route connectivity check remains the connection acceptance test.
  */
 enum class AutoConnectMode { FAST, FASTEST }
 
@@ -139,7 +138,6 @@ class AutoConnectCoordinator private constructor(
     }
 
     companion object {
-        private const val FRESH_MS = 15L * 60L * 1000L
         private const val MAX_AUTO_ATTEMPTS = 3
         private const val ATTEMPT_TIMEOUT_MS = 40_000L
         private const val STOP_TIMEOUT_MS = 4_000L
