@@ -262,7 +262,7 @@ private fun EnergyPowerButton(
                     Text(
                         when {
                             stopping -> "Stopping"
-                            connecting -> "Cancel"
+                            connecting -> "ОТМЕНА"
                             connected -> "Disconnect"
                             else -> "Connect"
                         },
