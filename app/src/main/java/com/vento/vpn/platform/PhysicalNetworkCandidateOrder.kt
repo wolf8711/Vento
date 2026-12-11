@@ -1,9 +1,11 @@
 package com.vento.vpn.platform
 
 /**
- * Keeps the currently selected physical upstream stable while Android reports
- * newly available networks. A known physical active network wins; otherwise
- * keep the previous upstream until it is lost, then use the callback candidate.
+ * Selects the current physical upstream.
+ *
+ * Android's activeNetwork can be Vento's own VPN while the tunnel is running.
+ * In that case the best-matching NOT_VPN callback is the authoritative signal
+ * for an upstream switch and must win over the previously selected network.
  */
 internal object PhysicalNetworkCandidateOrder {
     fun <T> ordered(
@@ -14,8 +16,8 @@ internal object PhysicalNetworkCandidateOrder {
     ): List<T> {
         val candidates = LinkedHashSet<T>()
         active?.takeIf { it in available }?.let(candidates::add)
-        current?.takeIf { it in available }?.let(candidates::add)
         preferred?.takeIf { it in available }?.let(candidates::add)
+        current?.takeIf { it in available }?.let(candidates::add)
         available.forEach(candidates::add)
         return candidates.toList()
     }
