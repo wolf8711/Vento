@@ -24,4 +24,15 @@ class VpnSubscriptionParserTest {
         val payload = Base64.getEncoder().encodeToString(text.toByteArray())
         assertEquals("Trojan", VpnSubscriptionParser.parseEntries(payload).single().second.protocol)
     }
+
+    @Test fun importsHysteriaHysteria2AndHysteriaPlusTogether() {
+        val payload = """
+            hysteria://auth@hy.example:443#Hysteria
+            hysteria://auth@hy.example:443?obfs=xplus&obfsParam=plus-secret&peer=front.example#Hysteria%2B
+            hysteria2://hy2-secret@hy2.example:443?obfs=salamander&obfs-password=obfs-secret#Hysteria2
+        """.trimIndent()
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(3, entries.size)
+        assertEquals(setOf("Hysteria", "Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
+    }
 }
