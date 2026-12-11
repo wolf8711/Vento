@@ -92,7 +92,8 @@ class AutoConnectCoordinator private constructor(
                 for ((batchIndex, batch) in scanPool.chunked(AUTO_SCAN_LIMIT).withIndex()) {
                     if (cancelled.get()) break
                     onProgress("Auto: проверка серверов ${scanPool.size} из ${all.size}")
-                    log("TCP preflight sample=${scanPool.size}/${all.size}, concurrency=${TCP_SCAN_CONCURRENCY}")                    val executor = Executors.newFixedThreadPool(TCP_SCAN_CONCURRENCY)
+                    log("TCP preflight sample=${scanPool.size}/${all.size}, concurrency=${TCP_SCAN_CONCURRENCY}")
+                    val executor = Executors.newFixedThreadPool(TCP_SCAN_CONCURRENCY)
                     val reachable = try {
                         val tasks = batch.mapIndexed { index, profile ->
                             Callable {
