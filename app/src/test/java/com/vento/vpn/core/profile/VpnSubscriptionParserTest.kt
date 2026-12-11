@@ -60,4 +60,21 @@ class VpnSubscriptionParserTest {
         assertEquals(2, entries.size)
         assertEquals(setOf("Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
     }
+    @Test fun stripsBomAndDeduplicatesSameEndpointWithDifferentNames() {
+        val id = "123e4567-e89b-12d3-a456-426614174000"
+        val payload = "\uFEFFvless://$id@same.example:443?security=tls#First\n" +
+            "vless://$id@same.example:443?security=tls#Renamed"
+        val entries = VpnSubscriptionParser.parseDetailed(payload).entries
+        assertEquals(1, entries.size)
+        assertEquals("Renamed", entries.single().second.name)
+    }
+
+    @Test fun importsUrlSafeUnpaddedBase64Subscription() {
+        val text = "trojan://pw@trojan.example:443#node"
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(1, entries.size)
+        assertEquals("Trojan", entries.single().second.protocol)
+    }
+
 }
