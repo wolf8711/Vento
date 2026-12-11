@@ -35,4 +35,29 @@ class VpnSubscriptionParserTest {
         assertEquals(3, entries.size)
         assertEquals(setOf("Hysteria", "Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
     }
+
+    @Test fun importsHysteriaVariantsFromClashYaml() {
+        val payload = """
+            proxies:
+              - name: Hysteria+
+                type: hysteria
+                server: hy.example
+                port: 443
+                auth-str: auth-token
+                obfs:
+                  type: xplus
+                  password: plus-secret
+              - name: Hysteria2
+                type: hysteria2
+                server: hy2.example
+                port: 443
+                password: hy2-secret
+                obfs:
+                  type: salamander
+                  password: hy2-obfs
+        """.trimIndent()
+        val entries = VpnSubscriptionParser.parseDetailed(payload).entries
+        assertEquals(2, entries.size)
+        assertEquals(setOf("Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
+    }
 }
