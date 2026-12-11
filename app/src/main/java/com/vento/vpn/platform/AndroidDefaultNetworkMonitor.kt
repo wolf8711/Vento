@@ -158,7 +158,7 @@ internal object AndroidDefaultNetworkMonitor {
     private var onNetworkSwitch: (() -> Unit)? = null
 
     @Synchronized
-    fun start(service: VpnService, updateListener: InterfaceUpdateListener?, onSwitch: (() -> Unit)? = null) {
+    fun start(service: Context, updateListener: InterfaceUpdateListener?, onSwitch: (() -> Unit)? = null) {
         if (updateListener == null) return
         stop(service)
         listener = updateListener
@@ -253,7 +253,7 @@ internal object AndroidDefaultNetworkMonitor {
     }
 
     @Synchronized
-    fun stop(service: VpnService) {
+    fun stop(service: Context) {
         val cm = manager ?: service.getSystemService(ConnectivityManager::class.java)
         callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         callback = null
