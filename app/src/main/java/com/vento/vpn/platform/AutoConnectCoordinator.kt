@@ -49,16 +49,24 @@ class AutoConnectCoordinator private constructor(
 
                 // Reuse ping results already collected by the Ping screen.
                 // No TCP sweep, temporary tunnels, download speed tests or 50-node scan.
+                val pingFreshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
+                val freshPingCount = all.count { profile ->
+                    val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
+                    val latency = pingPrefs.getString(profile.identity, "").orEmpty()
+                        .substringBefore(" ").toLongOrNull()
+                    checkedAt >= pingFreshnessCutoff && latency != null
+                }
                 val ranked = all.withIndex().sortedWith(
                     compareBy<IndexedValue<VpnProfile>> {
-                        val value = pingPrefs.getString(it.value.identity, "").orEmpty()
-                        val checkedAt = pingPrefs.getLong("${it.value.identity}:checked_at", 0L)
+                        val identity = it.value.identity
+                        val value = pingPrefs.getString(identity, "").orEmpty()
+                        val checkedAt = pingPrefs.getLong("${identity}:checked_at", 0L)
                         val latency = value.substringBefore(" ").toLongOrNull()
-                        if (checkedAt > 0L && latency != null) latency else Long.MAX_VALUE
+                        if (checkedAt >= pingFreshnessCutoff && latency != null) latency else Long.MAX_VALUE
                     }.thenBy { it.index }
                 ).map { it.value }.take(MAX_AUTO_ATTEMPTS)
 
-                log("Выбраны ${ranked.size} серверов по сохранённому пингу; всего в подписке=${all.size}")
+                log("Выбраны ${ranked.size} серверов; свежий пинг=${freshPingCount}/${all.size}; старые результаты не влияют на порядок")
                 if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                     !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
                     finish(false, "Сначала отключите текущий VPN. AUTO не прерывает активное соединение.")
@@ -77,6 +85,11 @@ class AutoConnectCoordinator private constructor(
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
                     val result = awaitAttempt()
                     log("Результат ${profile.name}: $result")
+                    if (cancelled.get()) {
+                        log("Отмена получена во время попытки ${profile.name}; останавливаю туннель")
+                        if (!stopAndWait()) lastFailure = "Отмена запрошена, но остановка туннеля не подтверждена"
+                        break
+                    }
                     if (result == VentoVpnService.STATUS_CONNECTED) {
                         winner = profile
                         break
@@ -139,6 +152,7 @@ class AutoConnectCoordinator private constructor(
 
     companion object {
         private const val MAX_AUTO_ATTEMPTS = 3
+        private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
         private const val ATTEMPT_TIMEOUT_MS = 40_000L
         private const val STOP_TIMEOUT_MS = 4_000L
         private const val POLL_MS = 300L
