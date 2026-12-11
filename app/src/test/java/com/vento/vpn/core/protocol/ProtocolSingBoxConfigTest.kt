@@ -59,6 +59,35 @@ class ProtocolSingBoxConfigTest {
     }
 
 
+    @Test fun importedRuntimePolicyIsAppliedToAddedProtocolConfigs() {
+        val profile = VpnShareLinkParser.parse(vmess(
+            """{"ps":"VMess","add":"vmess.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"scy":"auto","net":"tcp","tls":"tls"}"""
+        ))
+        val runtimePolicy = """{
+            "dns":{
+                "servers":[{"type":"https","tag":"clash-dns-0","server":"1.1.1.1","server_port":443,"path":"/dns-query","tls":{"enabled":true,"server_name":"cloudflare-dns.com"},"detour":"proxy"}],
+                "final":"clash-dns-0",
+                "strategy":"ipv4_only"
+            },
+            "route_rules":[
+                {"domain_suffix":["direct.example"],"action":"route","outbound":"direct"},
+                {"domain_suffix":["blocked.example"],"action":"reject"}
+            ]
+        }"""
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true, runtimePolicy = runtimePolicy))
+        val dns = config.getJSONObject("dns")
+        assertEquals("clash-dns-0", dns.getString("final"))
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertTrue((0 until dns.getJSONArray("servers").length()).any {
+            dns.getJSONArray("servers").getJSONObject(it).optString("tag") == "clash-dns-0"
+        })
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
+        assertEquals("reject", rules.getJSONObject(2).getString("action"))
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+    }
+
     @Test fun shadowsocksOutboundUsesMethodAndPassword() {
         val profile = VpnShareLinkParser.parse(
             "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@ss.example:8388#SS"
