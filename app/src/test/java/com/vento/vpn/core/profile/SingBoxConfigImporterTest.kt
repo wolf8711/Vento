@@ -78,17 +78,6 @@ class SingBoxConfigImporterTest {
         assertEquals(2, parsed.entries.size)
         assertEquals("⚡ Авто", parsed.groups.single().name)
         assertEquals(2, parsed.groups.single().memberTags.size)
-        val policy = org.json.JSONObject(parsed.runtimePolicy!!)
-        val dns = policy.getJSONObject("dns")
-        assertEquals("ipv4_only", dns.getString("strategy"))
-        assertEquals(3, dns.getJSONArray("servers").length())
-        assertEquals("https", dns.getJSONArray("servers").getJSONObject(2).getString("type"))
-        assertEquals("/dns-query", dns.getJSONArray("servers").getJSONObject(2).getString("path"))
-        val rules = policy.getJSONArray("route_rules")
-        assertEquals(3, rules.length())
-        assertEquals("direct", rules.getJSONObject(0).getString("outbound"))
-        assertEquals("reject", rules.getJSONObject(1).getString("action"))
-        assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
     }
 
     @Test fun convertsXrayDnsAndRoutingRulesIntoSingBoxPolicy() {
@@ -206,6 +195,17 @@ class SingBoxConfigImporterTest {
         assertEquals("AUTO", parsed.groups.single().name)
         assertEquals("urltest", parsed.groups.single().type)
         assertEquals(2, parsed.groups.single().memberTags.size)
+        val policy = org.json.JSONObject(parsed.runtimePolicy!!)
+        val dns = policy.getJSONObject("dns")
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertEquals(3, dns.getJSONArray("servers").length())
+        assertEquals("https", dns.getJSONArray("servers").getJSONObject(2).getString("type"))
+        assertEquals("/dns-query", dns.getJSONArray("servers").getJSONObject(2).getString("path"))
+        val rules = policy.getJSONArray("route_rules")
+        assertEquals(3, rules.length())
+        assertEquals("direct", rules.getJSONObject(0).getString("outbound"))
+        assertEquals("reject", rules.getJSONObject(1).getString("action"))
+        assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
     }
 
     @Test fun malformedMihomoYamlFailsWithImportError() {
