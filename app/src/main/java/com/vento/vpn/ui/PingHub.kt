@@ -395,6 +395,12 @@ fun PingHub(modifier: Modifier = Modifier) {
                     Button(
                         onClick = {
                             if (!outboundTesting && profiles.isNotEmpty()) {
+                                val vpnPrefs = context.getSharedPreferences("vento_vpn_status", android.content.Context.MODE_PRIVATE)
+                                val vpnState = vpnPrefs.getString("state", "disconnected")
+                                val vpnDesired = vpnPrefs.getBoolean("desired_connection", false)
+                                if (vpnDesired || vpnState == "connecting" || vpnState == "connected" || vpnState == "stopping") {
+                                    outboundProgress = "Отключите VPN перед полным прокси-пингом. Активный туннель не будет остановлен."
+                                } else {
                                 val snapshot = profiles.toList()
                                 val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
                                 outboundCancel = cancel
@@ -436,6 +442,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                             else "Готово · успешно $passed · ошибок $failed из ${snapshot.size}"
                                     }
                                 }, "Vento-full-outbound-ping").apply { isDaemon = true }.start()
+                                }
                             }
                         },
                         enabled = !outboundTesting && !directTesting && !batchTesting && !tunnelTesting && profiles.isNotEmpty()
