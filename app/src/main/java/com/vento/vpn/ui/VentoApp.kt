@@ -213,12 +213,12 @@ fun VentoApp() {
                     onOpenSettings = { tab = VentoTab.MORE },
                     onSelectServer = {
                         if (connected) {
+                            // Queue STOP then START immediately. VentoVpnService serializes
+                            // the handoff with restartAfterStop, so a fixed UI delay is unnecessary.
                             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-                            Handler(Looper.getMainLooper()).postDelayed({
-                                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-                                vpnState = VentoVpnService.STATUS_CONNECTING
-                                vpnMessage = "Переключение сервера…"
-                            }, 700L)
+                            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+                            vpnState = VentoVpnService.STATUS_CONNECTING
+                            vpnMessage = "Переключение сервера…"
                         } else {
                             beginVpnConnection()
                         }
