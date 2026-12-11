@@ -56,6 +56,13 @@ class AutoConnectCoordinator private constructor(
                         .substringBefore(" ").toLongOrNull()
                     checkedAt >= pingFreshnessCutoff && latency != null
                 }
+                val freshHttpsCount = all.count { profile ->
+                    val identity = profile.identity
+                    val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
+                    val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
+                        .startsWith("HTTPS OK")
+                    httpsAt >= pingFreshnessCutoff && httpsOk
+                }
                 val freshSpeedCount = all.count { profile ->
                     val identity = profile.identity
                     val speedAt = pingPrefs.getLong("${identity}:speed_checked_at", 0L)
@@ -78,6 +85,12 @@ class AutoConnectCoordinator private constructor(
                         } else {
                             -1f
                         }
+                    }.thenByDescending {
+                        val identity = it.value.identity
+                        val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
+                        val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
+                            .startsWith("HTTPS OK")
+                        if (httpsAt >= pingFreshnessCutoff && httpsOk) 1 else 0
                     }.thenBy {
                         val identity = it.value.identity
                         val value = pingPrefs.getString(identity, "").orEmpty()
@@ -87,7 +100,7 @@ class AutoConnectCoordinator private constructor(
                     }.thenBy { it.index }
                 ).map { it.value }.take(MAX_AUTO_ATTEMPTS)
 
-                log("Выбраны ${ranked.size} серверов; свежий ping=${freshPingCount}/${all.size}, подтверждённая скорость=${freshSpeedCount}; новые тесты не запускаются")
+                log("Выбраны ${ranked.size} серверов; свежий ping=${freshPingCount}/${all.size}, HTTPS OK=${freshHttpsCount}, скорость=${freshSpeedCount}; новые тесты не запускаются")
                 if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                     !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
                     finish(false, "Сначала отключите текущий VPN. AUTO не прерывает активное соединение.")
