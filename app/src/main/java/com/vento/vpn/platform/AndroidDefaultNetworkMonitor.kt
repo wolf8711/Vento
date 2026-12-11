@@ -211,8 +211,9 @@ internal object AndroidDefaultNetworkMonitor {
             physicalNetworks.addAll(availablePhysical)
             if (activePhysical != null) physicalNetworks.add(activePhysical)
 
-            // NOT_VPN is essential: this request must never feed our own TUN
-            // back to libbox as an upstream network.
+            // Match LxBox's upstream tracking. A plain default-network callback
+            // follows the app's per-app default, which becomes Vento's VPN after
+            // startup and can miss the underlying Wi-Fi/LTE network switch.
             val request = NetworkRequest.Builder().apply {
                 addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
