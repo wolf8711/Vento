@@ -301,10 +301,10 @@ fun PingHub(modifier: Modifier = Modifier) {
                             }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
-                            val dnsExecutor = Executors.newFixedThreadPool(24) { task ->
+                            val dnsExecutor = Executors.newFixedThreadPool(8) { task ->
                                 Thread(task, "Vento-ping-dns").apply { isDaemon = true }
                             }
-                            val executor = Executors.newFixedThreadPool(24) { task ->
+                            val executor = Executors.newFixedThreadPool(8) { task ->
                                 Thread(task, "Vento-ping-tcp").apply { isDaemon = true }
                             }
                             snapshot.forEach { profile ->
@@ -312,7 +312,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     val key = profile.identity
                                     Handler(Looper.getMainLooper()).post { activeScanKeys = activeScanKeys + key }
                                     val attempt = runCatching {
-                                        // One shared 4-second budget per server: DNS + TCP handshake.
+                                        // Bounded per-server budget; the scan uses a modest pool to avoid exhausting Android sockets.
                                         val probeDeadline = android.os.SystemClock.elapsedRealtime() + 4_000L
                                         val dnsFuture = dnsExecutor.submit<java.net.InetAddress?> {
                                             physicalNetwork.getAllByName(profile.server).firstOrNull()
