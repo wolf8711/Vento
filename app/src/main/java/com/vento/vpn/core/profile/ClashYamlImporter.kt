@@ -117,7 +117,7 @@ object ClashYamlImporter {
 
         (root["proxy-groups"] as? List<*>).orEmpty().forEachIndexed { index,item ->
             val g=item as? Map<*,*> ?: return@forEachIndexed
-            val type=when(g.str("type").lowercase()){"select"->"selector";"url-test"->"urltest";"fallback"->"fallback";"load-balance"->"load-balance";else->{skipped+="proxy-group:${g.str("type")}";return@forEachIndexed}}
+            val type=when(g.str("type").lowercase()){"select"->"selector";"url-test"->"urltest";"fallback"->"fallback";else->{skipped+="proxy-group:${g.str("type")}";return@forEachIndexed}}
             val members=(g["proxies"] as? List<*>).orEmpty().mapNotNull { it?.toString()?.let(names::get) }.distinct()
             if(members.isNotEmpty())outbounds.put(JSONObject().put("type",type).put("tag",g.str("name").ifBlank{"group-${index+1}"}).put("outbounds",JSONArray(members)))
         }
