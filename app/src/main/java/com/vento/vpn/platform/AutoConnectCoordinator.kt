@@ -78,15 +78,21 @@ class AutoConnectCoordinator private constructor(
                     }.thenBy { it.index }
                 ).map { it.value }
 
+                // AUTO deliberately samples at most 50 profiles. A very large imported
+                // subscription may contain many stale/dead endpoints; sweeping all of
+                // them makes AUTO slow and does not improve the quality of its decision.
+                // Manual full Ping remains available when the user explicitly requests it.
+                val scanPool = preRanked.take(AUTO_SCAN_LIMIT)
+                val skipped = (all.size - scanPool.size).coerceAtLeast(0)
                 var scanned = 0
                 var winner: VpnProfile? = null
                 var lastFailure = "Нет доступных серверов"
-                val totalBatches = (preRanked.size + AUTO_SCAN_LIMIT - 1) / AUTO_SCAN_LIMIT
-                for ((batchIndex, batch) in preRanked.chunked(AUTO_SCAN_LIMIT).withIndex()) {
+                val totalBatches = (scanPool.size + AUTO_SCAN_LIMIT - 1) / AUTO_SCAN_LIMIT
+                log("AUTO sample=${scanPool.size}/${all.size}; ignored=$skipped")
+                for ((batchIndex, batch) in scanPool.chunked(AUTO_SCAN_LIMIT).withIndex()) {
                     if (cancelled.get()) break
-                    onProgress("Auto: проверка группы ${batchIndex + 1}/$totalBatches · серверов ${batch.size}")
-                    log("TCP preflight batch=${batchIndex + 1}/$totalBatches, size=${batch.size}, concurrency=$TCP_SCAN_CONCURRENCY")
-                    val executor = Executors.newFixedThreadPool(TCP_SCAN_CONCURRENCY)
+                    onProgress("Auto: проверка серверов ${scanPool.size} из ${all.size}")
+                    log("TCP preflight sample=${scanPool.size}/${all.size}, concurrency=${TCP_SCAN_CONCURRENCY}")                    val executor = Executors.newFixedThreadPool(TCP_SCAN_CONCURRENCY)
                     val reachable = try {
                         val tasks = batch.mapIndexed { index, profile ->
                             Callable {
@@ -199,7 +205,7 @@ class AutoConnectCoordinator private constructor(
                     }
                     original?.let { store.select(it) }
                     finish(false, if (cancelled.get()) "Автоподключение отменено."
-                        else "Проверено ${scanned}/${all.size} серверов. Подключение не удалось. Последняя ошибка: $lastFailure")
+                        else "Проверено ${scanned} из ${all.size} серверов (лимит AUTO — $AUTO_SCAN_LIMIT). Подключение не удалось. Последняя ошибка: $lastFailure")
                 }
             } catch (error: Throwable) {
                 log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
