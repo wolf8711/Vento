@@ -20,9 +20,11 @@ class VpnProfileStore(context: Context) {
             runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
         }
         if (selected != null) return selected
-        return rawLinks().firstNotNullOfOrNull { raw ->
-            runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
-        }
+        val fallback = rawLinks().firstNotNullOfOrNull { raw ->
+            runCatching { raw to VpnShareLinkParser.parse(raw) }.getOrNull()
+        } ?: return null
+        prefs.edit().putString("selected", fallback.first).apply()
+        return fallback.second
     }
 
     @Synchronized fun save(link: String): VpnProfile {
