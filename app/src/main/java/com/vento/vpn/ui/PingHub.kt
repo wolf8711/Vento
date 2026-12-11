@@ -112,6 +112,7 @@ fun PingHub(modifier: Modifier = Modifier) {
     var outboundTesting by remember { mutableStateOf(false) }
     var outboundProgress by remember { mutableStateOf("") }
     var outboundCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
+    val outboundActiveRunId = remember { java.util.concurrent.atomic.AtomicLong(-1L) }
     var scanningKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeScanKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var scanCompleted by remember { mutableStateOf(0) }
@@ -404,6 +405,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 val snapshot = profiles.toList()
                                 val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
                                 outboundCancel = cancel
+                                outboundActiveRunId.set(-1L)
                                 outboundTesting = true
                                 outboundProgress = "Подготовка: ${snapshot.size} серверов"
                                 Thread({
@@ -417,11 +419,20 @@ fun PingHub(modifier: Modifier = Modifier) {
                                         var runId: Long? = null
                                         val result = try {
                                             runId = VentoProbeSession.start(context, profile)
-                                            VentoProbeSession.test(runId = runId!!, url = "https://www.gstatic.com/generate_204", timeoutMillis = 3_000)
+                                            outboundActiveRunId.set(runId!!)
+                                            if (cancel.get()) {
+                                                VentoProbeSession.cancel(runId!!)
+                                                VentoProbeSession.Result(0L, "cancelled")
+                                            } else {
+                                                VentoProbeSession.test(runId = runId!!, url = "https://www.gstatic.com/generate_204", timeoutMillis = 3_000)
+                                            }
                                         } catch (error: Throwable) {
                                             VentoProbeSession.Result(0L, error.message ?: error.javaClass.simpleName)
                                         } finally {
-                                            runId?.let { VentoProbeSession.stop(it) }
+                                            runId?.let {
+                                                outboundActiveRunId.compareAndSet(it, -1L)
+                                                VentoProbeSession.stop(it)
+                                            }
                                         }
                                         if (cancel.get()) return@forEachIndexed
                                         val success = result.error.isBlank() && result.delayMillis > 0L
@@ -447,7 +458,11 @@ fun PingHub(modifier: Modifier = Modifier) {
                         },
                         enabled = !outboundTesting && !directTesting && !batchTesting && !tunnelTesting && profiles.isNotEmpty()
                     ) { Text(if (outboundTesting) "Проверка…" else "Проверить все серверы") }
-                    if (outboundTesting) OutlinedButton(onClick = { outboundCancel?.set(true) }) { Text("Отмена") }
+                    if (outboundTesting) OutlinedButton(onClick = {
+                        outboundCancel?.set(true)
+                        val activeRun = outboundActiveRunId.getAndSet(-1L)
+                        if (activeRun >= 0L) VentoProbeSession.cancel(activeRun)
+                    }) { Text("Отмена") }
                 }
                 Text("HTTPS-проверка кандидатов", fontWeight = FontWeight.SemiBold)
                 Text("До 5 лучших серверов по одному. Текущий VPN должен быть отключён. Каждый результат проверяется через SOCKS5 тестового туннеля; после теста туннель останавливается.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
