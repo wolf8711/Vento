@@ -65,7 +65,8 @@ fun VentoApp() {
         )
     }
     val connected = vpnState == VentoVpnService.STATUS_CONNECTED ||
-        vpnState == VentoVpnService.STATUS_CONNECTING
+        vpnState == VentoVpnService.STATUS_CONNECTING ||
+        vpnState == VentoVpnService.STATUS_STOPPING
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -166,8 +167,8 @@ fun VentoApp() {
     val toggleVpn = {
         if (connected) {
             // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
-            vpnState = VentoVpnService.STATUS_CONNECTING
-            vpnMessage = "Остановка VPN…"
+            vpnState = VentoVpnService.STATUS_STOPPING
+            vpnMessage = "Отключение VPN…"
             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
         } else {
             val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
