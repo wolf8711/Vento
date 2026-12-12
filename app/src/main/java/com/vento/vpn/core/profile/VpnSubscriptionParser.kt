@@ -78,13 +78,7 @@ object VpnSubscriptionParser {
         }
 
         if (raw.startsWith("{") || raw.startsWith("[")) {
-            val jsonText = if (raw.startsWith("[")) {
-                val outbounds = runCatching { JSONArray(raw) }.getOrElse {
-                    throw VpnShareLinkParseException("Некорректный JSON-массив подписки")
-                }
-                JSONObject().put("outbounds", outbounds).toString()
-            } else raw
-            val imported = SingBoxConfigImporter.parse(jsonText)
+            val imported = parseJsonSubscription(raw)
             if (imported.entries.isNotEmpty()) {
                 return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
             }
@@ -94,6 +88,51 @@ object VpnSubscriptionParser {
             )
         }
         return null
+    }
+
+    /**
+     * LxBox accepts JSON as a full config, a single outbound, an array of
+     * outbounds, or an array of independent config documents. Normalize each
+     * recognized element to the importer shape and merge without dropping
+     * valid siblings when one element is unsupported.
+     */
+    private fun parseJsonSubscription(raw: String): SingBoxConfigImporter.Result {
+        val root: Any = try {
+            if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw)
+        } catch (_: Exception) {
+            throw VpnShareLinkParseException("Некорректный JSON подписки")
+        }
+
+        val documents = mutableListOf<JSONObject>()
+        fun collect(value: Any?) {
+            when (value) {
+                is JSONArray -> for (i in 0 until value.length()) collect(value.opt(i))
+                is JSONObject -> when {
+                    value.has("outbounds") -> documents += value
+                    value.has("type") || value.has("protocol") ->
+                        documents += JSONObject().put("outbounds", JSONArray().put(value))
+                    else -> Unit
+                }
+            }
+        }
+        collect(root)
+
+        if (documents.isEmpty()) {
+            throw VpnShareLinkParseException("В JSON не найдены конфигурации или outbound-узлы")
+        }
+
+        val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
+        val skipped = linkedSetOf<String>()
+        val groups = mutableListOf<SingBoxConfigImporter.Group>()
+        var runtimePolicy: String? = null
+        documents.forEach { document ->
+            val imported = SingBoxConfigImporter.parse(document.toString())
+            imported.entries.forEach { entries[it.second.identity] = it }
+            skipped += imported.skippedTypes
+            groups += imported.groups
+            if (runtimePolicy == null) runtimePolicy = imported.runtimePolicy
+        }
+        return SingBoxConfigImporter.Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
     }
 
     private fun decodeBase64(value: String): String? {
