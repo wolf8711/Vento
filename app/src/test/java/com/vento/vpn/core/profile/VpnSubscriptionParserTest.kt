@@ -183,4 +183,15 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("Premium profile", "Premium profile wireguard"), entries.map { it.second.name }.toSet())
     }
 
+
+    @Test fun keepsProviderPlaceholderVlessEndpointAsImportedProfile() {
+        val payload = "vless://123e4567-e89b-12d3-a456-426614174000@0.0.0.0:1?security=tls#Provider%20notice"
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        val profile = parsed.entries.single().second as VlessVpnProfile
+        assertEquals("0.0.0.0", profile.config.server)
+        assertEquals(1, profile.config.port)
+        assertEquals("Provider notice", profile.name)
+    }
+
 }
