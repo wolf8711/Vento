@@ -68,7 +68,7 @@ class SubscriptionRefreshWorker(
         val url = inputData.getString(KEY_URL)?.takeIf { it.startsWith("https://", true) }
             ?: return Result.failure()
         return runCatching {
-            val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+            val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(applicationContext))
             val parsed = VpnSubscriptionParser.parseDetailed(fetched.payload)
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
