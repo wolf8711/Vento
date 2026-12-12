@@ -58,7 +58,17 @@ internal object AndroidDefaultNetworkMonitor {
             runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
                 .filterNot { it in this }.forEach(::add)
         }
-        return candidates.firstOrNull { network ->
+        // Prefer a network Android has actually validated for internet access.
+        // If Wi-Fi is connected to a hotspot with working LTE upstream, Android
+        // validates that Wi-Fi network and it remains the correct path. If Wi-Fi
+        // has no internet but cellular is validated, AUTO falls back to cellular.
+        val ordered = candidates.distinct().sortedByDescending { network ->
+            runCatching {
+                cm.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            }.getOrDefault(false)
+        }
+        return ordered.firstOrNull { network ->
             runCatching {
                 val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
                 !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
@@ -82,7 +92,15 @@ internal object AndroidDefaultNetworkMonitor {
                 active?.let { add(it) }
                 all.filterNot { it == active }.forEach(::add)
             }
-            candidates.firstNotNullOfOrNull { resolvePhysicalInterface(cm, it) }?.let { found ->
+            // Prefer validated connectivity, retaining Android's active-network
+            // order for ties (Wi-Fi hotspot with working LTE upstream stays Wi-Fi).
+            val ordered = candidates.distinct().sortedByDescending { network ->
+                runCatching {
+                    cm.getNetworkCapabilities(network)
+                        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                }.getOrDefault(false)
+            }
+            ordered.firstNotNullOfOrNull { resolvePhysicalInterface(cm, it) }?.let { found ->
                 Log.i(TAG, "Preflight physical interface ready: ${found.diagnostic()}")
                 return found
             }
@@ -293,7 +311,12 @@ internal object AndroidDefaultNetworkMonitor {
             current = defaultNetwork,
             preferred = preferred,
             available = physicalNetworks.toList()
-        )
+        ).sortedByDescending { network ->
+            runCatching {
+                cm.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            }.getOrDefault(false)
+        }
         val published = candidates.firstOrNull { publish(cm, it) }
         defaultNetwork = published
         if (published == null) publishUnavailable()
