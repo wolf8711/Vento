@@ -119,23 +119,32 @@ class AutoConnectCoordinator private constructor(
                     return@Thread
                 }
 
-                val ranked = tested.sortedWith(
-                    compareByDescending<Pair<VpnProfile, Long>> { (profile, _) ->
-                        val id = profile.identity
+                // URLTest is only a ranking hint, never a hard gate: some working profiles
+                // can fail the headless probe while the normal VPN service can still connect.
+                // Always make up to three real connection attempts from the scanned candidates.
+                val currentProbeDelays = tested.associate { it.first.identity to it.second }
+                val ranked = candidates.withIndex().sortedWith(
+                    compareByDescending<IndexedValue<VpnProfile>> {
+                        currentProbeDelays.containsKey(it.value.identity)
+                    }.thenBy {
+                        currentProbeDelays[it.value.identity] ?: Long.MAX_VALUE
+                    }.thenByDescending {
+                        val id = it.value.identity
                         val speedAt = pingPrefs.getLong("${id}:speed_checked_at", 0L)
                         val httpsAt = pingPrefs.getLong("${id}:https_checked_at", 0L)
                         val speed = pingPrefs.getFloat("${id}:speed_mbps", 0f)
                         val httpsOk = pingPrefs.getString("${id}:https_result", "").orEmpty()
                             .startsWith("HTTPS OK")
                         if (speedAt >= freshnessCutoff && httpsAt >= freshnessCutoff && httpsOk && speed > 0f) speed else -1f
-                    }.thenBy { it.second }
-                ).take(MAX_AUTO_ATTEMPTS).map { it.first }
+                    }.thenBy {
+                        val id = it.value.identity
+                        val pingAt = pingPrefs.getLong("${id}:checked_at", 0L)
+                        val latency = pingPrefs.getString(id, "").orEmpty().substringBefore(" ").toLongOrNull()
+                        if (pingAt >= freshnessCutoff && latency != null) latency else Long.MAX_VALUE
+                    }.thenBy { it.index }
+                ).take(MAX_AUTO_ATTEMPTS).map { it.value }
 
                 log("Проверено URLTest: ${candidates.size}; доступно: ${tested.size}; ошибок: $failedProbes; к реальному подключению: ${ranked.size}")
-                if (ranked.isEmpty()) {
-                    finish(false, "Не найдено доступных серверов среди проверенных ${candidates.size}. Откройте Ping для полной проверки списка.")
-                    return@Thread
-                }
 
                 var winner: VpnProfile? = null
                 var lastFailure = "Подключение не удалось"
