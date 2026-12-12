@@ -81,7 +81,7 @@ class VpnSubscriptionParserTest {
     @Test fun importsAmneziaVpnLinkWithPlainBase64Json() {
         val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
         val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 2 })
-        val ini = "[Interface]\\nPrivateKey = $privateKey\\nAddress = 10.0.0.2/32\\n[Peer]\\nPublicKey = $publicKey\\nEndpoint = 198.51.100.10:51820\\nAllowedIPs = 0.0.0.0/0"
+        val ini = "[Interface]\nPrivateKey = $privateKey\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = $publicKey\nEndpoint = 198.51.100.10:51820\nAllowedIPs = 0.0.0.0/0"
         val json = """{"description":"Paid Amnezia","defaultContainer":"awg","containers":[{"container":"awg","awg":{"last_config":{"config":${org.json.JSONObject.quote(ini)}}}}]}"""
         val link = "vpn://" + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
         val entries = VpnSubscriptionParser.parseEntries(link)
@@ -93,7 +93,7 @@ class VpnSubscriptionParserTest {
     @Test fun importsEveryAmneziaContainerFromQCompressVpnLink() {
         val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { 3 })
         val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 4 })
-        fun config(endpoint: String) = "[Interface]\\nPrivateKey = $privateKey\\nAddress = 10.0.0.2/32\\n[Peer]\\nPublicKey = $publicKey\\nEndpoint = $endpoint\\nAllowedIPs = 0.0.0.0/0"
+        fun config(endpoint: String) = "[Interface]\nPrivateKey = $privateKey\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = $publicKey\nEndpoint = $endpoint\nAllowedIPs = 0.0.0.0/0"
         val first = org.json.JSONObject().put("container", "awg").put("awg",
             org.json.JSONObject().put("last_config", org.json.JSONObject().put("config", config("198.51.100.11:51820"))))
         val second = org.json.JSONObject().put("container", "wireguard").put("wireguard",
