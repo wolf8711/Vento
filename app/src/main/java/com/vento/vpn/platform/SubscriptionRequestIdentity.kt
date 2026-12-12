@@ -25,12 +25,15 @@ object SubscriptionRequestIdentity {
             ?: UUID.randomUUID().toString().lowercase().also {
                 prefs.edit().putString(KEY_HWID, it).apply()
             }
-        return mapOf(
-            "User-Agent" to userAgent(),
-            "x-hwid" to hwid,
-            "x-device-os" to "android",
-            "x-ver-os" to Build.VERSION.RELEASE.orEmpty().take(100),
-            "x-device-model" to Build.MODEL.orEmpty().take(100)
-        )
+        val result = linkedMapOf("User-Agent" to userAgent())
+        // Match LxBox default: HWID/device metadata are opt-in, not sent to
+        // every provider unless the user enables device identification.
+        if (prefs.getBoolean("send_hwid", false)) {
+            result["x-hwid"] = hwid
+            result["x-device-os"] = "android"
+            result["x-ver-os"] = Build.VERSION.RELEASE.orEmpty().take(100)
+            result["x-device-model"] = Build.MODEL.orEmpty().take(100)
+        }
+        return result
     }
 }
