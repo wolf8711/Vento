@@ -9,7 +9,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Reuses saved Ping-screen latency and directly tries up to three real VPN connections.
+ * Probes up to 50 profiles with headless sing-box URLTest, then tries the best three real VPN connections.
  * The service's normal full-route connectivity check remains the connection acceptance test.
  */
 enum class AutoConnectMode { FAST, FASTEST }
@@ -111,7 +111,7 @@ class AutoConnectCoordinator private constructor(
                         .putString("${profile.identity}:outbound_probe_result", label)
                         .putLong("${profile.identity}:outbound_probe_checked_at", checkedAt)
                         .apply()
-                    if (success) tested += profile to probe.delayMillis else failedProbes++
+                    if (success) tested.add(profile to probe.delayMillis) else failedProbes++
                 }
 
                 if (cancelled.get()) {
