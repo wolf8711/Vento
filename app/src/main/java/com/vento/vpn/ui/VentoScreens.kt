@@ -692,7 +692,7 @@ fun HomeDashboard(
                                                         require(source.startsWith("https://", true)) { "Укажите HTTPS-ссылку подписки" }
                                                         val fetchStartedAt = SystemClock.elapsedRealtime()
                                                         val fetched = VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
-                                                        importDiagnostics.add("SUB_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${fetched.payload.length}")
+                                                        importDiagnostics.add("SUB_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
                                                         val parseStartedAt = SystemClock.elapsedRealtime()
                                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                         val entries = parsedSubscription.entries
@@ -753,7 +753,8 @@ fun HomeDashboard(
                                                             subscriptionImportMessage = null
                                                             showSubscriptionLinkDialog = false
                                                         }.onFailure { error ->
-                                                            importDiagnostics.add("SUB_IMPORT failed type=${error.javaClass.simpleName} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
+                                                            val deviceLimit = error.message?.let { it.contains("лимит устройств", true) || (it.contains("максимальн", true) && it.contains("устройств", true)) } == true
+                                                            importDiagnostics.add("SUB_IMPORT failed type=${error.javaClass.simpleName} reason=${if (deviceLimit) "device_limit" else "other"} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                             subscriptionImportMessage = error.message ?: "Не удалось добавить подписку"
                                                         }
                                                     }
@@ -1923,7 +1924,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val fetchStartedAt = SystemClock.elapsedRealtime()
                                 val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context)) else null
                                 val payload = fetched?.payload ?: source
-                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${payload.length}")
+                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
                                 val parseStartedAt = SystemClock.elapsedRealtime()
                                 val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
                                 val entries = parsedSubscription.entries
@@ -1999,7 +2000,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         onDismiss()
                                     }
                                 }.onFailure { error ->
-                                    importDiagnostics.add("PROFILE_IMPORT failed type=${error.javaClass.simpleName} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
+                                    val deviceLimit = error.message?.let { it.contains("лимит устройств", true) || (it.contains("максимальн", true) && it.contains("устройств", true)) } == true
+                                    importDiagnostics.add("PROFILE_IMPORT failed type=${error.javaClass.simpleName} reason=${if (deviceLimit) "device_limit" else "other"} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                     message = error.message ?: "Не удалось импортировать профили"
                                 }
                             }
