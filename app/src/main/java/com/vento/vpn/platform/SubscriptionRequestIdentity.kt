@@ -16,7 +16,7 @@ object SubscriptionRequestIdentity {
     private const val PREFS = "vento_subscription_identity"
     private const val KEY_HWID = "hwid"
 
-    fun userAgent(): String = "LxBox-android/${BuildConfig.VERSION_NAME}"
+    fun userAgent(): String = "Vento-android/${BuildConfig.VERSION_NAME}"
 
     fun headers(context: Context): Map<String, String> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
