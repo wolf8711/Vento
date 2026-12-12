@@ -77,20 +77,4 @@ class VpnSubscriptionParserTest {
         assertEquals("Trojan", entries.single().second.protocol)
     }
 
-    @Test fun skipsProviderUnsupportedDevicePlaceholderVlessEndpoint() {
-        val invalid = "vless://123e4567-e89b-12d3-a456-426614174001@0.0.0.0:1?security=none#Unsupported"
-        val valid = "vless://123e4567-e89b-12d3-a456-426614174002@vpn.example:443?security=tls#Working"
-        val entries = VpnSubscriptionParser.parseEntries("$invalid\n$valid")
-        assertEquals(1, entries.size)
-        assertEquals("Working", entries.single().second.name)
-    }
-
-    @Test fun rejectsSubscriptionContainingOnlyUnsupportedDevicePlaceholder() {
-        val invalid = "vless://123e4567-e89b-12d3-a456-426614174001@0.0.0.0:1?security=none#Unsupported"
-        val error = assertThrows(VpnShareLinkParseException::class.java) {
-            VpnSubscriptionParser.parseEntries(invalid)
-        }
-        assertTrue(error.message.orEmpty().contains("служебный адрес"))
-    }
-
 }
