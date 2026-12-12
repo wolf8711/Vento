@@ -820,7 +820,10 @@ fun HomeDashboard(
                             selectedBalancer?.memberTags?.toSet()
                                 ?: subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
                         } else emptySet()
-                        onAutoConnect(AutoConnectMode.FAST, allowed)
+                        // If no subscription/group is expanded, AUTO should still work
+                        // with the profiles already imported into Vento.
+                        val effectiveAllowed = allowed.ifEmpty { profiles.map { it.identity }.toSet() }
+                        onAutoConnect(AutoConnectMode.FAST, effectiveAllowed)
                     },
                     enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth()
@@ -829,7 +832,7 @@ fun HomeDashboard(
                     Spacer(Modifier.width(8.dp))
                     Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 12.sp)
                 }
-                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Подключено:") ||
+                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || vpnMessage.startsWith("Подключено:") ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
                     Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
