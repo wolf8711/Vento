@@ -42,7 +42,21 @@ private enum class VentoTab(val label: String) {
 @Composable
 fun VentoApp() {
     val context = LocalContext.current
-    var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
+    val navigationPrefs = remember(context) {
+        context.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE)
+    }
+    var tab by rememberSaveable {
+        mutableStateOf(
+            runCatching {
+                VentoTab.valueOf(
+                    navigationPrefs.getString("last_tab", VentoTab.HOME.name) ?: VentoTab.HOME.name
+                )
+            }.getOrDefault(VentoTab.HOME)
+        )
+    }
+    LaunchedEffect(tab) {
+        navigationPrefs.edit().putString("last_tab", tab.name).apply()
+    }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
