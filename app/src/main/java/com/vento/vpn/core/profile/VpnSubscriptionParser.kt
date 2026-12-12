@@ -56,7 +56,12 @@ object VpnSubscriptionParser {
      * and arrays of sing-box/Xray outbounds all enter the same import path.
      */
     private fun parseStructuredDocument(candidate: String): ParsedSubscription? {
-        val raw = candidate.trim().removePrefix("\uFEFF").trimStart()
+        val original = candidate.trim().removePrefix("\uFEFF").trimStart()
+        if (original.isEmpty()) return null
+        val raw = if (original.startsWith("{") || original.startsWith("[") ||
+            original.startsWith("//") || original.startsWith("/*") || original.startsWith("#")) {
+            stripJsonComments(original).trimStart()
+        } else original
         if (raw.isEmpty()) return null
 
         val firstConfigLine = raw.lineSequence().map(String::trim)
@@ -133,6 +138,54 @@ object VpnSubscriptionParser {
             if (runtimePolicy == null) runtimePolicy = imported.runtimePolicy
         }
         return SingBoxConfigImporter.Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
+    }
+
+    /**
+     * Remove JSONC comments without touching comment markers inside quoted
+     * strings (URLs, fragments, passwords, and Xray remarks are common).
+     */
+    private fun stripJsonComments(source: String): String {
+        val out = StringBuilder(source.length)
+        var inString = false
+        var escaped = false
+        var i = 0
+        while (i < source.length) {
+            val ch = source[i]
+            if (inString) {
+                out.append(ch)
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') inString = false
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inString = true
+                out.append(ch)
+                i++
+                continue
+            }
+            if (ch == '#') {
+                while (i < source.length && source[i] != '\n') i++
+                continue
+            }
+            if (ch == '/' && source.getOrNull(i + 1) == '/') {
+                while (i < source.length && source[i] != '\n') i++
+                continue
+            }
+            if (ch == '/' && source.getOrNull(i + 1) == '*') {
+                i += 2
+                while (i < source.length && !(source[i] == '*' && source.getOrNull(i + 1) == '/')) {
+                    if (source[i] == '\n' || source[i] == '\r') out.append(source[i])
+                    i++
+                }
+                if (i < source.length) i = (i + 2).coerceAtMost(source.length)
+                continue
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
     }
 
     private fun decodeBase64(value: String): String? {
