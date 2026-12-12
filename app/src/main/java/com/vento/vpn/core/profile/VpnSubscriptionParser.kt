@@ -52,8 +52,14 @@ object VpnSubscriptionParser {
                 .filter { it.contains("://") }
                 .forEach { link ->
                     try {
-                        val profile = VpnShareLinkParser.parse(link)
-                        accepted[profile.identity] = link to profile
+                        if (link.startsWith("vpn://", ignoreCase = true)) {
+                            AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
+                                accepted[entry.second.identity] = entry
+                            }
+                        } else {
+                            val profile = VpnShareLinkParser.parse(link)
+                            accepted[profile.identity] = link to profile
+                        }
                     } catch (error: Exception) {
                         lastError = error
                     }
