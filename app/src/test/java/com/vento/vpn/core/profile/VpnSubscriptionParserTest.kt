@@ -189,8 +189,8 @@ class VpnSubscriptionParserTest {
         val parsed = VpnSubscriptionParser.parseDetailed(payload)
         assertEquals(1, parsed.entries.size)
         val profile = parsed.entries.single().second as VlessVpnProfile
-        assertEquals("0.0.0.0", profile.value.server)
-        assertEquals(1, profile.value.port)
+        assertEquals("0.0.0.0", profile.server)
+        assertEquals(1, profile.port)
         assertEquals("Provider notice", profile.name)
     }
 
