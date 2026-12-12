@@ -66,6 +66,12 @@ object VlessUriParser {
 
         val server = uri.host?.takeIf { it.isNotBlank() }
             ?: throw VlessParseException("В ссылке не указан адрес сервера")
+        // Providers sometimes return a placeholder VLESS URI when the current
+        // device is not entitled/supported (for example 0.0.0.0:1). It is not
+        // a dialable endpoint and must never enter the profile list, Ping or AUTO.
+        if (server == "0.0.0.0" || server == "::" || server.equals("localhost", true)) {
+            throw VlessParseException("Провайдер вернул служебный адрес вместо VPN-сервера")
+        }
         val port = uri.port
         if (port !in 1..65535) throw VlessParseException("Некорректный порт сервера")
 
