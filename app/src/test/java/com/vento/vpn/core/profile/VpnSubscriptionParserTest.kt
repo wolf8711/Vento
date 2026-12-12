@@ -94,6 +94,32 @@ class VpnSubscriptionParserTest {
         assertEquals("Wrapped JSON", parsed.entries.single().second.name)
     }
 
+    @Test fun importsXrayOutboundJsonArray() {
+        val payload = """[
+          {"protocol":"vless","tag":"Xray Array","settings":{"vnext":[{"address":"xray.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"xray.example"}}}
+        ]"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("Xray Array", parsed.entries.single().second.name)
+        assertEquals("VLESS", parsed.entries.single().second.protocol)
+    }
+
+    @Test fun importsArrayOfIndependentSingBoxAndXrayDocuments() {
+        val payload = """[
+          {"outbounds":[
+            {"type":"vless","tag":"Sing-box document","server":"sb-doc.example","server_port":443,
+             "uuid":"123e4567-e89b-12d3-a456-426614174001",
+             "tls":{"enabled":true,"server_name":"sb-doc.example"}}
+          ]},
+          {"outbounds":[
+            {"protocol":"vless","tag":"Xray document","settings":{"vnext":[{"address":"xr-doc.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174002","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"xr-doc.example"}}}
+          ]}
+        ]"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(2, parsed.entries.size)
+        assertEquals(setOf("Sing-box document", "Xray document"), parsed.entries.map { it.second.name }.toSet())
+    }
+
     @Test fun importsUrlSafeUnpaddedBase64Subscription() {
         val text = "trojan://pw@trojan.example:443#node"
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
