@@ -120,6 +120,26 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("Sing-box document", "Xray document"), parsed.entries.map { it.second.name }.toSet())
     }
 
+    @Test fun importsJsoncAndKeepsCommentMarkersInsideStrings() {
+        val payload = """{
+          // provider note
+          "outbounds": [
+            {
+              "type": "vless",
+              "tag": "JSONC https://node.example/#fragment",
+              "server": "jsonc.example",
+              "server_port": 443,
+              "uuid": "123e4567-e89b-12d3-a456-426614174000",
+              "tls": { "enabled": true, "server_name": "jsonc.example" } /* inline note */
+            }
+          ]
+          # trailing JSONC comment
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("JSONC https://node.example/#fragment", parsed.entries.single().second.name)
+    }
+
     @Test fun importsUrlSafeUnpaddedBase64Subscription() {
         val text = "trojan://pw@trojan.example:443#node"
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
