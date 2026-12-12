@@ -26,9 +26,10 @@ object SubscriptionRequestIdentity {
                 prefs.edit().putString(KEY_HWID, it).apply()
             }
         val result = linkedMapOf("User-Agent" to userAgent())
-        // Match LxBox default: HWID/device metadata are opt-in, not sent to
-        // every provider unless the user enables device identification.
-        if (prefs.getBoolean("send_hwid", false)) {
+        // Match current LxBox behavior: an unset preference enables the
+        // stable install UUID and Android device metadata. An explicit false
+        // remains an opt-out for providers that do not require device identity.
+        if (prefs.getBoolean("send_hwid", true)) {
             result["x-hwid"] = hwid
             result["x-device-os"] = "android"
             result["x-ver-os"] = Build.VERSION.RELEASE.orEmpty().take(100)
