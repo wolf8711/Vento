@@ -31,7 +31,7 @@ data class SubscriptionFetchResult(
 class VlessSubscriptionClient {
     fun download(address: String): String = downloadWithMetadata(address).payload
 
-    fun downloadWithMetadata(address: String): SubscriptionFetchResult {
+    fun downloadWithMetadata(address: String, requestHeaders: Map<String, String> = emptyMap()): SubscriptionFetchResult {
         require(address.startsWith("https://", true)) { "Подписка должна использовать HTTPS" }
         var current = URL(address)
         repeat(4) {
@@ -42,6 +42,11 @@ class VlessSubscriptionClient {
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "VentoVPN/0.2")
                 setRequestProperty("Accept", "text/plain, application/json, */*")
+                requestHeaders.forEach { (name, value) ->
+                    if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) && value.isNotBlank() && value.length <= 512) {
+                        setRequestProperty(name, value)
+                    }
+                }
             }
             try {
                 val code = connection.responseCode
