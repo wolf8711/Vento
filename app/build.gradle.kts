@@ -47,7 +47,12 @@ android {
 
     buildTypes {
         debug {
-            // Keep debug builds easy to inspect and profile.
+            // CI debug APKs use the same persistent certificate as releases,
+            // so Android can install every update over the previous build.
+            val keystorePath = System.getenv("VENTO_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
             signingConfig = signingConfigs.getByName("release")
