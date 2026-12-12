@@ -77,7 +77,7 @@ class AutoConnectCoordinator private constructor(
                         val latency = pingPrefs.getString(id, "").orEmpty().substringBefore(" ").toLongOrNull()
                         if (pingAt >= freshnessCutoff && latency != null) latency else Long.MAX_VALUE
                     }.thenBy { it.index }
-                ).take(MAX_AUTO_SCAN).map { it.value }
+                ).take(if (mode == AutoConnectMode.FAST) FAST_AUTO_SCAN else MAX_AUTO_SCAN).map { it.value }
 
                 val tested = ArrayList<Pair<VpnProfile, Long>>(candidates.size)
                 var failedProbes = 0
@@ -229,6 +229,7 @@ class AutoConnectCoordinator private constructor(
     }
 
     companion object {
+        private const val FAST_AUTO_SCAN = 10
         private const val MAX_AUTO_SCAN = 50
         private const val MAX_AUTO_ATTEMPTS = 3
         private const val AUTO_PROBE_TIMEOUT_MS = 2_000
