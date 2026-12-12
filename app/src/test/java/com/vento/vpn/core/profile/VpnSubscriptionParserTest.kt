@@ -69,6 +69,31 @@ class VpnSubscriptionParserTest {
         assertEquals("Renamed", entries.single().second.name)
     }
 
+    @Test fun importsSingBoxOutboundJsonArray() {
+        val payload = """[
+          {"type":"vless","tag":"Array VLESS","server":"array.example","server_port":443,
+           "uuid":"123e4567-e89b-12d3-a456-426614174000",
+           "tls":{"enabled":true,"server_name":"array.example"}},
+          {"type":"trojan","tag":"Array Trojan","server":"trojan-array.example","server_port":443,
+           "password":"secret","tls":{"enabled":true,"server_name":"trojan-array.example"}}
+        ]"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(2, parsed.entries.size)
+        assertEquals(setOf("Array VLESS", "Array Trojan"), parsed.entries.map { it.second.name }.toSet())
+    }
+
+    @Test fun importsBase64WrappedSingBoxJsonDocument() {
+        val json = """{"outbounds":[
+          {"type":"vless","tag":"Wrapped JSON","server":"wrapped.example","server_port":443,
+           "uuid":"123e4567-e89b-12d3-a456-426614174000",
+           "tls":{"enabled":true,"server_name":"wrapped.example"}}
+        ]}"""
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("Wrapped JSON", parsed.entries.single().second.name)
+    }
+
     @Test fun importsUrlSafeUnpaddedBase64Subscription() {
         val text = "trojan://pw@trojan.example:443#node"
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
