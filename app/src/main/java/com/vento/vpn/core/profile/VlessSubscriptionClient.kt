@@ -46,7 +46,7 @@ class VlessSubscriptionClient {
                 connectTimeout = 15000
                 readTimeout = 20000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "LxBox-android/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("User-Agent", "Vento-android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept", "text/plain, application/json, */*")
                 requestHeaders.forEach { (name, value) ->
                     if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) && value.isNotBlank() && value.length <= 512) {
