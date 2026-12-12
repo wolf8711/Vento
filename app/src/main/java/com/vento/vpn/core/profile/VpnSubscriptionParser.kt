@@ -14,7 +14,7 @@ object VpnSubscriptionParser {
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
 
     fun parseDetailed(payload: String): ParsedSubscription {
-        val raw = payload.trim().removePrefix("\\uFEFF").trimStart()
+        val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
         parseStructuredDocument(raw)?.let { return it }
@@ -56,7 +56,7 @@ object VpnSubscriptionParser {
      * and arrays of sing-box/Xray outbounds all enter the same import path.
      */
     private fun parseStructuredDocument(candidate: String): ParsedSubscription? {
-        val raw = candidate.trim().removePrefix("\\uFEFF").trimStart()
+        val raw = candidate.trim().removePrefix("\uFEFF").trimStart()
         if (raw.isEmpty()) return null
 
         val firstConfigLine = raw.lineSequence().map(String::trim)
