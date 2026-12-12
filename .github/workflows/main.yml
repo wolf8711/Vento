@@ -44,13 +44,21 @@ jobs:
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.VENTO_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.VENTO_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.VENTO_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.VENTO_KEY_PASSWORD }}
         run: |
           test -n "$KEYSTORE_BASE64" || { echo "Missing VENTO_KEYSTORE_BASE64 secret; refusing to publish an APK with a temporary debug signature"; exit 1; }
-          test -n "${{ secrets.VENTO_KEYSTORE_PASSWORD }}" || { echo "Missing VENTO_KEYSTORE_PASSWORD secret"; exit 1; }
-          test -n "${{ secrets.VENTO_KEY_ALIAS }}" || { echo "Missing VENTO_KEY_ALIAS secret"; exit 1; }
-          test -n "${{ secrets.VENTO_KEY_PASSWORD }}" || { echo "Missing VENTO_KEY_PASSWORD secret"; exit 1; }
+          test -n "$STORE_PASSWORD" || { echo "Missing VENTO_KEYSTORE_PASSWORD secret"; exit 1; }
+          test -n "$KEY_ALIAS" || { echo "Missing VENTO_KEY_ALIAS secret"; exit 1; }
+          test -n "$KEY_PASSWORD" || { echo "Missing VENTO_KEY_PASSWORD secret"; exit 1; }
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/vento-release.jks"
-          echo "VENTO_KEYSTORE_PATH=$RUNNER_TEMP/vento-release.jks" >> "$GITHUB_ENV"
+          {
+            echo "VENTO_KEYSTORE_PATH=$RUNNER_TEMP/vento-release.jks"
+            echo "VENTO_KEYSTORE_PASSWORD=$STORE_PASSWORD"
+            echo "VENTO_KEY_ALIAS=$KEY_ALIAS"
+            echo "VENTO_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Download sing-box-lx Android core (XHTTP enabled)
         shell: bash
