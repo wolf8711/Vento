@@ -26,6 +26,7 @@ object SubscriptionRequestIdentity {
                 prefs.edit().putString(KEY_HWID, it).apply()
             }
         return mapOf(
+            "User-Agent" to userAgent(),
             "x-hwid" to hwid,
             "x-device-os" to "android",
             "x-ver-os" to Build.VERSION.RELEASE.orEmpty().take(100),
