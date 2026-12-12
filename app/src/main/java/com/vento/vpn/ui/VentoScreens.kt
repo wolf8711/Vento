@@ -91,6 +91,7 @@ import com.vento.vpn.core.profile.WireGuardProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.VlessSubscriptionClient
+import com.vento.vpn.platform.SubscriptionRequestIdentity
 import com.vento.vpn.core.profile.VlessSubscriptionParser
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -690,8 +691,8 @@ fun HomeDashboard(
                                                     val result = runCatching {
                                                         require(source.startsWith("https://", true)) { "Укажите HTTPS-ссылку подписки" }
                                                         val fetchStartedAt = SystemClock.elapsedRealtime()
-                                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(source)
-                                                        importDiagnostics.add("SUB_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${fetched.payload.length}")
+                                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
+                                                        importDiagnostics.add("SUB_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
                                                         val parseStartedAt = SystemClock.elapsedRealtime()
                                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                         val entries = parsedSubscription.entries
@@ -752,7 +753,8 @@ fun HomeDashboard(
                                                             subscriptionImportMessage = null
                                                             showSubscriptionLinkDialog = false
                                                         }.onFailure { error ->
-                                                            importDiagnostics.add("SUB_IMPORT failed type=${error.javaClass.simpleName} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
+                                                            val deviceLimit = error.message?.let { it.contains("лимит устройств", true) || (it.contains("максимальн", true) && it.contains("устройств", true)) } == true
+                                                            importDiagnostics.add("SUB_IMPORT failed type=${error.javaClass.simpleName} reason=${if (deviceLimit) "device_limit" else "other"} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                             subscriptionImportMessage = error.message ?: "Не удалось добавить подписку"
                                                         }
                                                     }
@@ -818,7 +820,10 @@ fun HomeDashboard(
                             selectedBalancer?.memberTags?.toSet()
                                 ?: subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
                         } else emptySet()
-                        onAutoConnect(AutoConnectMode.FAST, allowed)
+                        // If no subscription/group is expanded, AUTO should still work
+                        // with the profiles already imported into Vento.
+                        val effectiveAllowed = allowed.ifEmpty { profiles.map { it.identity }.toSet() }
+                        onAutoConnect(AutoConnectMode.FAST, effectiveAllowed)
                     },
                     enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth()
@@ -827,7 +832,7 @@ fun HomeDashboard(
                     Spacer(Modifier.width(8.dp))
                     Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 12.sp)
                 }
-                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Подключено:") ||
+                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || vpnMessage.startsWith("Подключено:") ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
                     Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
@@ -966,7 +971,7 @@ fun HomeDashboard(
                                             pingStatus = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
-                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                     val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
                                                     require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
@@ -1920,9 +1925,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                         Thread({
                             val result = runCatching {
                                 val fetchStartedAt = SystemClock.elapsedRealtime()
-                                val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source) else null
+                                val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context)) else null
                                 val payload = fetched?.payload ?: source
-                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${payload.length}")
+                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
                                 val parseStartedAt = SystemClock.elapsedRealtime()
                                 val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
                                 val entries = parsedSubscription.entries
@@ -1998,7 +2003,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         onDismiss()
                                     }
                                 }.onFailure { error ->
-                                    importDiagnostics.add("PROFILE_IMPORT failed type=${error.javaClass.simpleName} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
+                                    val deviceLimit = error.message?.let { it.contains("лимит устройств", true) || (it.contains("максимальн", true) && it.contains("устройств", true)) } == true
+                                    importDiagnostics.add("PROFILE_IMPORT failed type=${error.javaClass.simpleName} reason=${if (deviceLimit) "device_limit" else "other"} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                     message = error.message ?: "Не удалось импортировать профили"
                                 }
                             }
@@ -2102,7 +2108,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 var latestProfiles = store.profiles()
                                 for ((index, sourceUrl) in sources.withIndex()) {
                                     val outcome = runCatching {
-                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl)
+                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl, SubscriptionRequestIdentity.headers(context))
                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
@@ -2335,7 +2341,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             message = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
-                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                     val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
@@ -2892,7 +2898,7 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit) {
+fun SettingsHub(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenPing: () -> Unit, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit) {
     ScreenColumn(modifier) {
         Header("Настройки", "Центр управления Vento")
         PanelCard {
@@ -2910,6 +2916,31 @@ fun SettingsHub(modifier: Modifier, onOpenRouting: () -> Unit, onOpenDiagnostics
             SettingRow("Режим TUN", "Системный TUN активен. Переключение на другие ядра пока не подключено.")
             SettingRow("DNS", "Используются DNS и правила из конфигурации sing-box")
             SettingRow("Протоколы", "Фактическая поддержка определяется импортированным профилем")
+        }
+        PanelCard {
+            Text("Управление серверами", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Card(onClick = onOpenProfiles, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Folder, null, tint = Accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Профили и подписки", fontWeight = FontWeight.SemiBold)
+                        Text("Импорт, обновление и выбор серверов", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                }
+            }
+            Card(onClick = onOpenPing, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Speed, null, tint = Accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Проверка Ping", fontWeight = FontWeight.SemiBold)
+                        Text("Задержка, HTTPS и проверка прокси sing-box", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                }
+            }
         }
         PanelCard {
             Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)

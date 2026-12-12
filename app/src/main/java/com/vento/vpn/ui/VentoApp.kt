@@ -42,7 +42,21 @@ private enum class VentoTab(val label: String) {
 @Composable
 fun VentoApp() {
     val context = LocalContext.current
-    var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
+    val navigationPrefs = remember(context) {
+        context.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE)
+    }
+    var tab by rememberSaveable {
+        mutableStateOf(
+            runCatching {
+                VentoTab.valueOf(
+                    navigationPrefs.getString("last_tab", VentoTab.HOME.name) ?: VentoTab.HOME.name
+                )
+            }.getOrDefault(VentoTab.HOME)
+        )
+    }
+    LaunchedEffect(tab) {
+        navigationPrefs.edit().putString("last_tab", tab.name).apply()
+    }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
@@ -241,6 +255,8 @@ fun VentoApp() {
                 VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
+                    onOpenProfiles = { profileImportAction = "subscription"; showProfilesOverlay = true },
+                    onOpenPing = { tab = VentoTab.PING },
                     onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
                     onOpenUpdates = { tab = VentoTab.UPDATES }

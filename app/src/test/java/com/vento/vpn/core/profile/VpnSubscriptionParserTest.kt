@@ -60,4 +60,138 @@ class VpnSubscriptionParserTest {
         assertEquals(2, entries.size)
         assertEquals(setOf("Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
     }
+    @Test fun stripsBomAndDeduplicatesSameEndpointWithDifferentNames() {
+        val id = "123e4567-e89b-12d3-a456-426614174000"
+        val payload = "\uFEFFvless://$id@same.example:443?security=tls#First\n" +
+            "vless://$id@same.example:443?security=tls#Renamed"
+        val entries = VpnSubscriptionParser.parseDetailed(payload).entries
+        assertEquals(1, entries.size)
+        assertEquals("Renamed", entries.single().second.name)
+    }
+
+    @Test fun importsSingBoxOutboundJsonArray() {
+        val payload = """[
+          {"type":"vless","tag":"Array VLESS","server":"array.example","server_port":443,
+           "uuid":"123e4567-e89b-12d3-a456-426614174000",
+           "tls":{"enabled":true,"server_name":"array.example"}},
+          {"type":"trojan","tag":"Array Trojan","server":"trojan-array.example","server_port":443,
+           "password":"secret","tls":{"enabled":true,"server_name":"trojan-array.example"}}
+        ]"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(2, parsed.entries.size)
+        assertEquals(setOf("Array VLESS", "Array Trojan"), parsed.entries.map { it.second.name }.toSet())
+    }
+
+    @Test fun importsBase64WrappedSingBoxJsonDocument() {
+        val json = """{"outbounds":[
+          {"type":"vless","tag":"Wrapped JSON","server":"wrapped.example","server_port":443,
+           "uuid":"123e4567-e89b-12d3-a456-426614174000",
+           "tls":{"enabled":true,"server_name":"wrapped.example"}}
+        ]}"""
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("Wrapped JSON", parsed.entries.single().second.name)
+    }
+
+    @Test fun importsXrayOutboundJsonArray() {
+        val payload = """[
+          {"protocol":"vless","tag":"Xray Array","settings":{"vnext":[{"address":"xray.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"xray.example"}}}
+        ]"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("Xray Array", parsed.entries.single().second.name)
+        assertEquals("VLESS", parsed.entries.single().second.protocol)
+    }
+
+    @Test fun importsArrayOfIndependentSingBoxAndXrayDocuments() {
+        val payload = """[
+          {"outbounds":[
+            {"type":"vless","tag":"Sing-box document","server":"sb-doc.example","server_port":443,
+             "uuid":"123e4567-e89b-12d3-a456-426614174001",
+             "tls":{"enabled":true,"server_name":"sb-doc.example"}}
+          ]},
+          {"outbounds":[
+            {"protocol":"vless","tag":"Xray document","settings":{"vnext":[{"address":"xr-doc.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174002","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"xr-doc.example"}}}
+          ]}
+        ]"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(2, parsed.entries.size)
+        assertEquals(setOf("Sing-box document", "Xray document"), parsed.entries.map { it.second.name }.toSet())
+    }
+
+    @Test fun importsJsoncAndKeepsCommentMarkersInsideStrings() {
+        val payload = """{
+          // provider note
+          "outbounds": [
+            {
+              "type": "vless",
+              "tag": "JSONC https://node.example/#fragment",
+              "server": "jsonc.example",
+              "server_port": 443,
+              "uuid": "123e4567-e89b-12d3-a456-426614174000",
+              "tls": { "enabled": true, "server_name": "jsonc.example" } /* inline note */
+            }
+          ]
+          # trailing JSONC comment
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("JSONC https://node.example/#fragment", parsed.entries.single().second.name)
+    }
+
+    @Test fun importsUrlSafeUnpaddedBase64Subscription() {
+        val text = "trojan://pw@trojan.example:443#node"
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(1, entries.size)
+        assertEquals("Trojan", entries.single().second.protocol)
+    }
+
+
+    @Test fun importsAmneziaVpnLinkWithPlainBase64Json() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 2 })
+        val ini = "[Interface]\nPrivateKey = $privateKey\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = $publicKey\nEndpoint = 198.51.100.10:51820\nAllowedIPs = 0.0.0.0/0"
+        val json = """{"description":"Paid Amnezia","defaultContainer":"awg","containers":[{"container":"awg","awg":{"last_config":{"config":${org.json.JSONObject.quote(ini)}}}}]}"""
+        val link = "vpn://" + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+        val entries = VpnSubscriptionParser.parseEntries(link)
+        assertEquals(1, entries.size)
+        assertEquals("WireGuard", entries.single().second.protocol)
+        assertEquals("Paid Amnezia", entries.single().second.name)
+    }
+
+    @Test fun importsEveryAmneziaContainerFromQCompressVpnLink() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { 3 })
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 4 })
+        fun config(endpoint: String) = "[Interface]\nPrivateKey = $privateKey\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = $publicKey\nEndpoint = $endpoint\nAllowedIPs = 0.0.0.0/0"
+        val first = org.json.JSONObject().put("container", "awg").put("awg",
+            org.json.JSONObject().put("last_config", org.json.JSONObject().put("config", config("198.51.100.11:51820"))))
+        val second = org.json.JSONObject().put("container", "wireguard").put("wireguard",
+            org.json.JSONObject().put("last_config", org.json.JSONObject().put("config", config("198.51.100.12:51820"))))
+        val json = org.json.JSONObject().put("description", "Premium profile")
+            .put("defaultContainer", "awg")
+            .put("containers", org.json.JSONArray().put(first).put(second)).toString().toByteArray()
+        val compressed = java.io.ByteArrayOutputStream().use { output ->
+            output.write(java.nio.ByteBuffer.allocate(4).putInt(json.size).array())
+            java.util.zip.DeflaterOutputStream(output).use { it.write(json) }
+            output.toByteArray()
+        }
+        val link = "vpn://" + Base64.getUrlEncoder().withoutPadding().encodeToString(compressed)
+        val entries = VpnSubscriptionParser.parseEntries(link)
+        assertEquals(2, entries.size)
+        assertEquals(setOf("Premium profile", "Premium profile wireguard"), entries.map { it.second.name }.toSet())
+    }
+
+
+    @Test fun keepsProviderPlaceholderVlessEndpointAsImportedProfile() {
+        val payload = "vless://123e4567-e89b-12d3-a456-426614174000@0.0.0.0:1?security=tls#Provider%20notice"
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        val profile = parsed.entries.single().second as VlessVpnProfile
+        assertEquals("0.0.0.0", profile.server)
+        assertEquals(1, profile.port)
+        assertEquals("Provider notice", profile.name)
+    }
+
 }

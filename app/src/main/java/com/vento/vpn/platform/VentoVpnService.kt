@@ -97,6 +97,8 @@ class VentoVpnService : VpnService() {
                 Thread({
                     try {
                         if (!isCurrentStart(requestGeneration)) return@Thread
+                        // Release the headless probe's process-global command.sock before production VPN startup.
+                        VentoProbeSession.stop()
                         val selectedProfile = VpnProfileStore(this).selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
                         val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile)
