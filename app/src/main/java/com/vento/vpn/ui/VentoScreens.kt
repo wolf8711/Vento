@@ -91,6 +91,7 @@ import com.vento.vpn.core.profile.WireGuardProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.VlessSubscriptionClient
+import com.vento.vpn.platform.SubscriptionRequestIdentity
 import com.vento.vpn.core.profile.VlessSubscriptionParser
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -690,7 +691,7 @@ fun HomeDashboard(
                                                     val result = runCatching {
                                                         require(source.startsWith("https://", true)) { "Укажите HTTPS-ссылку подписки" }
                                                         val fetchStartedAt = SystemClock.elapsedRealtime()
-                                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(source)
+                                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
                                                         importDiagnostics.add("SUB_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${fetched.payload.length}")
                                                         val parseStartedAt = SystemClock.elapsedRealtime()
                                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
@@ -966,7 +967,7 @@ fun HomeDashboard(
                                             pingStatus = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
-                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                     val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
                                                     require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
@@ -1920,7 +1921,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                         Thread({
                             val result = runCatching {
                                 val fetchStartedAt = SystemClock.elapsedRealtime()
-                                val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source) else null
+                                val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context)) else null
                                 val payload = fetched?.payload ?: source
                                 if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} payload_chars=${payload.length}")
                                 val parseStartedAt = SystemClock.elapsedRealtime()
@@ -2102,7 +2103,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 var latestProfiles = store.profiles()
                                 for ((index, sourceUrl) in sources.withIndex()) {
                                     val outcome = runCatching {
-                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl)
+                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl, SubscriptionRequestIdentity.headers(context))
                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
@@ -2335,7 +2336,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             message = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
-                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url)
+                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                     val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
