@@ -23,6 +23,11 @@ data class SubscriptionFetchResult(
     val subInfoButtonText: String? = null,
     val subInfoButtonLink: String? = null,
     val deviceLimitMessage: String? = null,
+    val httpStatusCode: Int = 200,
+    val contentType: String? = null,
+    val responseBytes: Int = payload.toByteArray(Charsets.UTF_8).size,
+    val responseFormat: String = "unknown",
+    val detectedUriCount: Int = 0,
     val fetchedAtEpochMillis: Long = System.currentTimeMillis()
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
@@ -68,7 +73,14 @@ class VlessSubscriptionClient {
                             it.isNotBlank() && it.length <= 500 && !it.startsWith("<!doctype", true) && !it.startsWith("<html", true)
                         }
                         val notice = providerNotice ?: bodyNotice ?: plainError
-                        error(if (!notice.isNullOrBlank()) notice else "Сервер подписки ответил HTTP $code")
+                        val deviceLimit = notice?.let(::isDeviceLimitNotice) == true || isDeviceLimitNotice(errorBody)
+                        error(
+                            when {
+                                deviceLimit -> "Достигнут максимальный лимит устройств у провайдера. Удалите лишнее устройство в личном кабинете и повторите импорт."
+                                !notice.isNullOrBlank() -> notice
+                                else -> "Сервер подписки ответил HTTP $code"
+                            }
+                        )
                     }
                     val headerUserInfo = connection.getHeaderField("subscription-userinfo")
                         ?: connection.getHeaderField("Subscription-Userinfo")
@@ -108,13 +120,50 @@ class VlessSubscriptionClient {
                         subInfoColor = (firstHeader(connection, "sub-info-color") ?: metadata["sub-info-color"])?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
                         subInfoButtonText = (firstHeader(connection, "sub-info-button-text") ?: metadata["sub-info-button-text"])?.take(25),
                         subInfoButtonLink = safeWebUrl(firstHeader(connection, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
-                        deviceLimitMessage = firstHeader(connection, "device-limit-message", "device-limit", "hwid-message") ?: metadata["device-limit-message"] ?: metadata["device-limit"]
+                        deviceLimitMessage = firstHeader(connection, "device-limit-message", "device-limit", "hwid-message") ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+                        httpStatusCode = code,
+                        contentType = connection.contentType?.substringBefore(';')?.take(100),
+                        responseBytes = bytes.size,
+                        responseFormat = classifyResponseFormat(payload),
+                        detectedUriCount = countShareUris(payload)
                     )
                 }
             } finally { connection.disconnect() }
         }
         error("Слишком много переадресаций подписки")
     }
+
+
+    private fun isDeviceLimitNotice(value: String): Boolean {
+        val normalized = value.lowercase().replace('ё', 'е')
+        return listOf(
+            "максимальн" to "устройств",
+            "лимит" to "устройств",
+            "maximum" to "device",
+            "max devices" to "",
+            "device limit" to "",
+            "too many devices" to ""
+        ).any { (first, second) ->
+            normalized.contains(first) && (second.isEmpty() || normalized.contains(second))
+        }
+    }
+
+    private fun classifyResponseFormat(payload: String): String {
+        val value = payload.trim().removePrefix("\uFEFF").trimStart()
+        return when {
+            value.isEmpty() -> "empty"
+            value.startsWith("{") || value.startsWith("[") -> "json"
+            value.startsWith("[Interface]", true) -> "wireguard_ini"
+            value.startsWith("proxies:") || value.startsWith("proxy-providers:") -> "clash_yaml"
+            value.contains("://") -> "uri_list"
+            value.matches(Regex("[A-Za-z0-9+/=_\\-\\s]+")) -> "base64_or_encoded"
+            else -> "text_or_unknown"
+        }
+    }
+
+    private fun countShareUris(payload: String): Int =
+        Regex("(?i)(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|tuic|wireguard|vpn)://")
+            .findAll(payload).count().coerceAtMost(10000)
 
     private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
         names.asSequence()
