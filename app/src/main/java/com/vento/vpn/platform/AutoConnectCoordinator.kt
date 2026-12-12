@@ -47,76 +47,93 @@ class AutoConnectCoordinator private constructor(
                     return@Thread
                 }
 
-                // Reuse ping results already collected by the Ping screen.
-                // No TCP sweep, temporary tunnels, download speed tests or 50-node scan.
-                val pingFreshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
-                val freshPingCount = all.count { profile ->
-                    val checkedAt = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
-                    val latency = pingPrefs.getString(profile.identity, "").orEmpty()
-                        .substringBefore(" ").toLongOrNull()
-                    checkedAt >= pingFreshnessCutoff && latency != null
-                }
-                val freshHttpsCount = all.count { profile ->
-                    val identity = profile.identity
-                    val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
-                    val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
-                        .startsWith("HTTPS OK")
-                    httpsAt >= pingFreshnessCutoff && httpsOk
-                }
-                val freshSpeedCount = all.count { profile ->
-                    val identity = profile.identity
-                    val speedAt = pingPrefs.getLong("${identity}:speed_checked_at", 0L)
-                    val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
-                    val speed = pingPrefs.getFloat("${identity}:speed_mbps", 0f)
-                    val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
-                        .startsWith("HTTPS OK")
-                    speedAt >= pingFreshnessCutoff && httpsAt >= pingFreshnessCutoff && httpsOk && speed > 0f
-                }
-                val ranked = all.withIndex().sortedWith(
-                    compareByDescending<IndexedValue<VpnProfile>> {
-                        val identity = it.value.identity
-                        val outboundAt = pingPrefs.getLong("${identity}:outbound_probe_checked_at", 0L)
-                        val outboundOk = pingPrefs.getString("${identity}:outbound_probe_result", "").orEmpty()
-                            .contains("URLTest OK")
-                        if (outboundAt >= pingFreshnessCutoff && outboundOk) 1 else 0
-                    }.thenByDescending {
-                        val identity = it.value.identity
-                        val speedAt = pingPrefs.getLong("${identity}:speed_checked_at", 0L)
-                        val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
-                        val speed = pingPrefs.getFloat("${identity}:speed_mbps", 0f)
-                        val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
-                            .startsWith("HTTPS OK")
-                        if (speedAt >= pingFreshnessCutoff && httpsAt >= pingFreshnessCutoff && httpsOk && speed > 0f) speed else -1f
-                    }.thenByDescending {
-                        val identity = it.value.identity
-                        val httpsAt = pingPrefs.getLong("${identity}:https_checked_at", 0L)
-                        val httpsOk = pingPrefs.getString("${identity}:https_result", "").orEmpty()
-                            .startsWith("HTTPS OK")
-                        if (httpsAt >= pingFreshnessCutoff && httpsOk) 1 else 0
-                    }.thenBy {
-                        val identity = it.value.identity
-                        val outboundAt = pingPrefs.getLong("${identity}:outbound_probe_checked_at", 0L)
-                        val outbound = pingPrefs.getString("${identity}:outbound_probe_result", "").orEmpty()
-                            .substringBefore(" ").toLongOrNull()
-                        if (outboundAt >= pingFreshnessCutoff && outbound != null) outbound else Long.MAX_VALUE
-                    }.thenBy {
-                        val identity = it.value.identity
-                        val value = pingPrefs.getString(identity, "").orEmpty()
-                        val checkedAt = pingPrefs.getLong("${identity}:checked_at", 0L)
-                        val latency = value.substringBefore(" ").toLongOrNull()
-                        if (checkedAt >= pingFreshnessCutoff && latency != null) latency else Long.MAX_VALUE
-                    }.thenBy { it.index }
-                ).map { it.value }.take(MAX_AUTO_ATTEMPTS)
-
-                val freshOutboundCount = all.count { profile ->
-                    val id = profile.identity
-                    pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L) >= pingFreshnessCutoff &&
-                        pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
-                }
-                log("Выбраны ${ranked.size} серверов; свежий ping=${freshPingCount}/${all.size}, HTTPS OK=${freshHttpsCount}, скорость=${freshSpeedCount}, proxy OK=${freshOutboundCount}; новые тесты не запускаются")
                 if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                     !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
                     finish(false, "Сначала отключите текущий VPN. AUTO не прерывает активное соединение.")
+                    return@Thread
+                }
+
+                // Check at most 50 profiles with headless sing-box URLTest.
+                // This does not create Android VPN tunnels or perform raw TCP sweeps.
+                val freshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
+                val candidates = all.withIndex().sortedWith(
+                    compareByDescending<IndexedValue<VpnProfile>> {
+                        val id = it.value.identity
+                        val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                        val ok = pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty()
+                            .contains("URLTest OK")
+                        if (checked >= freshnessCutoff && ok) 1 else 0
+                    }.thenByDescending {
+                        val id = it.value.identity
+                        val speedAt = pingPrefs.getLong("${id}:speed_checked_at", 0L)
+                        val httpsAt = pingPrefs.getLong("${id}:https_checked_at", 0L)
+                        val speed = pingPrefs.getFloat("${id}:speed_mbps", 0f)
+                        val httpsOk = pingPrefs.getString("${id}:https_result", "").orEmpty()
+                            .startsWith("HTTPS OK")
+                        if (speedAt >= freshnessCutoff && httpsAt >= freshnessCutoff && httpsOk && speed > 0f) speed else -1f
+                    }.thenBy {
+                        val id = it.value.identity
+                        val pingAt = pingPrefs.getLong("${id}:checked_at", 0L)
+                        val latency = pingPrefs.getString(id, "").orEmpty().substringBefore(" ").toLongOrNull()
+                        if (pingAt >= freshnessCutoff && latency != null) latency else Long.MAX_VALUE
+                    }.thenBy { it.index }
+                ).take(MAX_AUTO_SCAN).map { it.value }
+
+                val tested = ArrayList<Pair<VpnProfile, Long>>(candidates.size)
+                var failedProbes = 0
+                for ((index, profile) in candidates.withIndex()) {
+                    if (cancelled.get()) break
+                    onProgress("Auto: проверяю сервер ${index + 1}/${candidates.size} — ${profile.name}")
+                    var probeId: Long? = null
+                    val probe = try {
+                        probeId = VentoProbeSession.start(context, profile)
+                        if (cancelled.get()) {
+                            VentoProbeSession.cancel(probeId!!)
+                            VentoProbeSession.Result(0L, "cancelled")
+                        } else {
+                            VentoProbeSession.test(
+                                runId = probeId!!,
+                                url = "https://www.gstatic.com/generate_204",
+                                timeoutMillis = AUTO_PROBE_TIMEOUT_MS
+                            )
+                        }
+                    } catch (error: Throwable) {
+                        VentoProbeSession.Result(0L, error.message ?: error.javaClass.simpleName)
+                    } finally {
+                        probeId?.let { VentoProbeSession.stop(it) }
+                    }
+                    if (cancelled.get()) break
+                    val checkedAt = System.currentTimeMillis()
+                    val success = probe.error.isBlank() && probe.delayMillis > 0L
+                    val label = if (success) "${probe.delayMillis} мс · URLTest OK"
+                        else "Нет ответа · ${probe.error.take(100)}"
+                    pingPrefs.edit()
+                        .putString("${profile.identity}:outbound_probe_result", label)
+                        .putLong("${profile.identity}:outbound_probe_checked_at", checkedAt)
+                        .apply()
+                    if (success) tested += profile to probe.delayMillis else failedProbes++
+                }
+
+                if (cancelled.get()) {
+                    finish(false, "Автоподключение отменено.")
+                    return@Thread
+                }
+
+                val ranked = tested.sortedWith(
+                    compareByDescending<Pair<VpnProfile, Long>> { (profile, _) ->
+                        val id = profile.identity
+                        val speedAt = pingPrefs.getLong("${id}:speed_checked_at", 0L)
+                        val httpsAt = pingPrefs.getLong("${id}:https_checked_at", 0L)
+                        val speed = pingPrefs.getFloat("${id}:speed_mbps", 0f)
+                        val httpsOk = pingPrefs.getString("${id}:https_result", "").orEmpty()
+                            .startsWith("HTTPS OK")
+                        if (speedAt >= freshnessCutoff && httpsAt >= freshnessCutoff && httpsOk && speed > 0f) speed else -1f
+                    }.thenBy { it.second }
+                ).take(MAX_AUTO_ATTEMPTS).map { it.first }
+
+                log("Проверено URLTest: ${candidates.size}; доступно: ${tested.size}; ошибок: $failedProbes; к реальному подключению: ${ranked.size}")
+                if (ranked.isEmpty()) {
+                    finish(false, "Не найдено доступных серверов среди проверенных ${candidates.size}. Откройте Ping для полной проверки списка.")
                     return@Thread
                 }
 
@@ -203,7 +220,9 @@ class AutoConnectCoordinator private constructor(
     }
 
     companion object {
+        private const val MAX_AUTO_SCAN = 50
         private const val MAX_AUTO_ATTEMPTS = 3
+        private const val AUTO_PROBE_TIMEOUT_MS = 2_000
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
         private const val ATTEMPT_TIMEOUT_MS = 40_000L
         private const val STOP_TIMEOUT_MS = 4_000L
