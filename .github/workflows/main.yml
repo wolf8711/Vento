@@ -40,6 +40,18 @@ jobs:
         with:
           gradle-version: "8.13"
 
+      - name: Restore persistent signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.VENTO_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "Missing VENTO_KEYSTORE_BASE64 secret; refusing to publish an APK with a temporary debug signature"; exit 1; }
+          test -n "${{ secrets.VENTO_KEYSTORE_PASSWORD }}" || { echo "Missing VENTO_KEYSTORE_PASSWORD secret"; exit 1; }
+          test -n "${{ secrets.VENTO_KEY_ALIAS }}" || { echo "Missing VENTO_KEY_ALIAS secret"; exit 1; }
+          test -n "${{ secrets.VENTO_KEY_PASSWORD }}" || { echo "Missing VENTO_KEY_PASSWORD secret"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/vento-release.jks"
+          echo "VENTO_KEYSTORE_PATH=$RUNNER_TEMP/vento-release.jks" >> "$GITHUB_ENV"
+
       - name: Download sing-box-lx Android core (XHTTP enabled)
         shell: bash
         run: |
