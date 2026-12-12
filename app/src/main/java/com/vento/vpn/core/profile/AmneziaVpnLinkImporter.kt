@@ -61,9 +61,10 @@ object AmneziaVpnLinkImporter {
             }
             val normalizedIni = substituteDns(ini, root)
             val source = if (label.isNullOrBlank()) normalizedIni else "# $label\n$normalizedIni"
-            val profile = runCatching { VpnShareLinkParser.parse(source) }.getOrElse {
-                throw VpnShareLinkParseException("Не удалось импортировать Amnezia WireGuard-контейнер: ${it.message}")
-            }
+            // Match LxBox: a broken/unsupported container must not discard
+            // other valid WireGuard/AmneziaWG containers in the same profile.
+            val profile = runCatching { VpnShareLinkParser.parse(source) }.getOrNull()
+                ?: continue
             result[profile.identity] = source to profile
         }
 
