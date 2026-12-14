@@ -60,18 +60,51 @@ object AmneziaVpnLinkImporter {
                 else -> containerName
             }
             val normalizedIni = substituteDns(ini, root)
-            val source = if (label.isNullOrBlank()) normalizedIni else "# $label\n$normalizedIni"
-            // Match LxBox: a broken/unsupported container must not discard
-            // other valid WireGuard/AmneziaWG containers in the same profile.
-            val profile = runCatching { VpnShareLinkParser.parse(source) }.getOrNull()
-                ?: continue
-            result[profile.identity] = source to profile
+            val peerConfigs = splitPeers(normalizedIni)
+            peerConfigs.forEachIndexed { peerIndex, peerConfig ->
+                val peerLabel = when {
+                    label.isNullOrBlank() -> null
+                    peerConfigs.size == 1 -> label
+                    else -> "$label · ${peerIndex + 1}"
+                }
+                val source = if (peerLabel.isNullOrBlank()) peerConfig else "# $peerLabel\n$peerConfig"
+                // A broken peer must not discard other peers or containers.
+                val profile = runCatching { VpnShareLinkParser.parse(source) }.getOrNull()
+                    ?: return@forEachIndexed
+                result[profile.identity] = source to profile
+            }
         }
 
         if (result.isEmpty()) {
             throw VpnShareLinkParseException("В профиле Amnezia нет поддерживаемых WireGuard/AmneziaWG контейнеров")
         }
         return result.values.toList()
+    }
+
+    /** Split Amnezia wg-quick configs into one validated profile per [Peer]. */
+    private fun splitPeers(source: String): List<String> {
+        val interfaceLines = mutableListOf<String>()
+        val peerBlocks = mutableListOf<MutableList<String>>()
+        var currentPeer: MutableList<String>? = null
+        var section = ""
+        source.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+                if (section == "peer") {
+                    currentPeer = mutableListOf("[Peer]")
+                    peerBlocks += currentPeer!!
+                } else currentPeer = null
+                if (section != "peer") interfaceLines += line
+            } else if (section == "peer") {
+                currentPeer?.add(line)
+            } else {
+                interfaceLines += line
+            }
+        }
+        if (peerBlocks.isEmpty()) return listOf(source)
+        val base = interfaceLines.joinToString("\n").trim()
+        return peerBlocks.map { (base + "\n" + it.joinToString("\n")).trim() }
     }
 
     private fun extractIni(protocolValue: Any?): String? {
