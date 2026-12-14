@@ -113,7 +113,7 @@ object VpnSubscriptionParser {
             when (value) {
                 is JSONArray -> for (i in 0 until value.length()) collect(value.opt(i))
                 is JSONObject -> when {
-                    value.has("outbounds") -> documents += value
+                    value.has("outbounds") || value.has("endpoints") -> documents += value
                     value.has("type") || value.has("protocol") ->
                         documents += JSONObject().put("outbounds", JSONArray().put(value))
                     else -> Unit
