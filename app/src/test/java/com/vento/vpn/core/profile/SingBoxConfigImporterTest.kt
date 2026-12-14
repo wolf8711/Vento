@@ -304,6 +304,7 @@ class SingBoxConfigImporterTest {
     @Test fun importsAllPeersFromSingBoxWireGuardEndpoint() {
         val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         val json = """{
+          "outbounds": [{"type":"selector","tag":"auto","outbounds":["WG multi"],"default":"WG multi"}],
           "endpoints": [{
             "type": "wireguard", "tag": "WG multi",
             "private_key": "$key", "address": ["10.0.0.2/32"],
@@ -328,6 +329,9 @@ class SingBoxConfigImporterTest {
             assertEquals("1234567890", profile.amneziaOptions["h1"])
             assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
         }
+        assertEquals(2, result.groups.single().memberTags.size)
+        assertTrue(result.groups.single().memberTags.all { id -> profiles.any { it.identity == id } })
+        assertEquals(result.groups.single().memberTags.first(), result.groups.single().defaultTag)
         assertTrue(result.skippedTypes.isEmpty())
     }
 
