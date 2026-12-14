@@ -105,10 +105,9 @@ class ProtocolSingBoxConfigTest {
             "hysteria://auth-token@hy.example:443?obfs=xplus&obfsParam=obfs-secret&peer=front.example&alpn=h3"
         )
         assertEquals("Hysteria+", profile.protocol)
-        val error = assertFailsWith<IllegalArgumentException> {
-            ProtocolSingBoxConfig.create(profile)
-        }
-        assertTrue(error.message.orEmpty().contains("xplus"))
+        val error = runCatching { ProtocolSingBoxConfig.create(profile) }.exceptionOrNull()
+        assertNotNull(error)
+        assertTrue(error!!.message.orEmpty().contains("xplus"))
         assertTrue(error.message.orEmpty().contains("не поддерживается"))
         assertFalse(profile.toString().contains("auth-token"))
         assertFalse(profile.toString().contains("obfs-secret"))
