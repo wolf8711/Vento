@@ -72,7 +72,7 @@ object SingBoxConfigImporter {
         }
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val skipped = linkedSetOf<String>()
-        val profileIdentityByTag = LinkedHashMap<String, String>()
+        val profileIdentitiesByTag = LinkedHashMap<String, List<String>>()
         val groups = mutableListOf<Group>()
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
@@ -115,7 +115,7 @@ object SingBoxConfigImporter {
             }
             runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
                 entries[profile.identity] = link to profile
-                outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentityByTag[it] = profile.identity }
+                outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentitiesByTag[it] = listOf(profile.identity) }
             }.onFailure { skipped += type }
         }
         // sing-box 1.12+ represents WireGuard as an endpoint, not an outbound.
@@ -126,24 +126,32 @@ object SingBoxConfigImporter {
                 skipped += "endpoint:" + endpoint.optString("type").ifBlank { "unknown" }
                 continue
             }
+            val peers = endpoint.optJSONArray("peers")
+            if (peers != null && (0 until peers.length()).any { index ->
+                    peers.optJSONObject(index)?.optJSONArray("reserved")?.length()?.let { it > 0 } == true
+                }) {
+                skipped += "wireguard:reserved"
+            }
             val configs = runCatching { wireGuardEndpointToConfigs(endpoint) }.getOrNull()
             if (configs.isNullOrEmpty()) { skipped += "wireguard"; continue }
-            var importedAny = false
+            val importedIdentities = mutableListOf<String>()
             configs.forEach { config ->
                 runCatching { VpnShareLinkParser.parse(config) }
                     .onSuccess { profile ->
                         entries[profile.identity] = config to profile
-                        endpoint.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentityByTag[it] = profile.identity }
-                        importedAny = true
+                        importedIdentities += profile.identity
                     }
             }
-            if (!importedAny) skipped += "wireguard"
+            endpoint.optString("tag").takeIf(String::isNotBlank)?.let { tag ->
+                if (importedIdentities.isNotEmpty()) profileIdentitiesByTag[tag] = importedIdentities.distinct()
+            }
+            if (importedIdentities.isEmpty()) skipped += "wireguard"
         }
         val resolvedGroups = groups.mapNotNull { group ->
-            val members = group.memberTags.mapNotNull(profileIdentityByTag::get).distinct()
+            val members = group.memberTags.flatMap { profileIdentitiesByTag[it].orEmpty() }.distinct()
             if (members.isEmpty()) null else group.copy(
                 memberTags = members,
-                defaultTag = group.defaultTag?.let(profileIdentityByTag::get)
+                defaultTag = group.defaultTag?.let { profileIdentitiesByTag[it]?.firstOrNull() }
             )
         }
         return Result(entries.values.toList(), skipped.toList(), resolvedGroups)
