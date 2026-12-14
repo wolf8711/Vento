@@ -360,7 +360,7 @@ object SingBoxConfigImporter {
             val publicKey = peer.optString("public_key").takeIf(String::isNotBlank) ?: return@mapNotNull null
             val allowedIps = peer.optJSONArray("allowed_ips")?.strings().orEmpty()
             if (allowedIps.isEmpty()) return@mapNotNull null
-            val name = if (peers.length() == 1) baseName else "$"+"baseName · ${peerIndex + 1}"
+            val name = if (peers.length() == 1) baseName else baseName + " · " + (peerIndex + 1)
             buildList {
                 add("# " + name)
                 add("[Interface]")
@@ -370,7 +370,7 @@ object SingBoxConfigImporter {
                 add("[Peer]")
                 add("PublicKey = " + publicKey)
                 peer.optString("pre_shared_key").takeIf(String::isNotBlank)?.let { add("PresharedKey = " + it) }
-                add("Endpoint = " + (if (host.contains(":")) "[$"+"host]" else host) + ":" + port)
+                add("Endpoint = " + (if (host.contains(":")) "[" + host + "]" else host) + ":" + port)
                 add("AllowedIPs = " + allowedIps.joinToString(", "))
                 peer.opt("persistent_keepalive_interval")?.takeIf { it != JSONObject.NULL }
                     ?.let { add("PersistentKeepalive = " + it) }
