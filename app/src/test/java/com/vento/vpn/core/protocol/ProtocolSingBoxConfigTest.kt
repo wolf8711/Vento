@@ -100,18 +100,16 @@ class ProtocolSingBoxConfigTest {
         assertFalse(profile.toString().contains("password"))
     }
 
-    @Test fun hysteriaOutboundPreservesAuthTlsAndObfuscation() {
+    @Test fun xrayHysteriaPlusIsImportedButRejectedByUnsupportedRuntime() {
         val profile = VpnShareLinkParser.parse(
             "hysteria://auth-token@hy.example:443?obfs=xplus&obfsParam=obfs-secret&peer=front.example&alpn=h3"
         )
         assertEquals("Hysteria+", profile.protocol)
-        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
-        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
-        assertEquals("hysteria", outbound.getString("type"))
-        assertEquals("auth-token", outbound.getString("auth_str"))
-        assertEquals("front.example", outbound.getJSONObject("tls").getString("server_name"))
-        assertEquals("obfs-secret", outbound.getString("obfs"))
-        assertFalse(outbound.get("obfs") is JSONObject)
+        val error = assertFailsWith<IllegalArgumentException> {
+            ProtocolSingBoxConfig.create(profile)
+        }
+        assertTrue(error.message.orEmpty().contains("xplus"))
+        assertTrue(error.message.orEmpty().contains("не поддерживается"))
         assertFalse(profile.toString().contains("auth-token"))
         assertFalse(profile.toString().contains("obfs-secret"))
     }
