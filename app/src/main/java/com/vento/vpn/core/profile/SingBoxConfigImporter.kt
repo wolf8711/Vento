@@ -367,6 +367,9 @@ object SingBoxConfigImporter {
                 add("PrivateKey = " + privateKey)
                 add("Address = " + addresses.joinToString(", "))
                 endpoint.optInt("mtu").takeIf { it in 576..9000 }?.let { add("MTU = " + it) }
+                awgKeys.forEach { key ->
+                    endpoint.opt(key)?.takeIf { it != JSONObject.NULL }?.let { add(key + " = " + it) }
+                }
                 add("[Peer]")
                 add("PublicKey = " + publicKey)
                 peer.optString("pre_shared_key").takeIf(String::isNotBlank)?.let { add("PresharedKey = " + it) }
@@ -374,9 +377,6 @@ object SingBoxConfigImporter {
                 add("AllowedIPs = " + allowedIps.joinToString(", "))
                 peer.opt("persistent_keepalive_interval")?.takeIf { it != JSONObject.NULL }
                     ?.let { add("PersistentKeepalive = " + it) }
-                awgKeys.forEach { key ->
-                    endpoint.opt(key)?.takeIf { it != JSONObject.NULL }?.let { add(key + " = " + it) }
-                }
             }.joinToString("\n")
         }
     }
