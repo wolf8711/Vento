@@ -26,6 +26,18 @@ class VpnSubscriptionParserTest {
             PrivateKey = $key
             Address = 10.0.0.2/32
             DNS = 1.1.1.1
+            Jc = 4
+            Jmin = 10
+            Jmax = 50
+            S1 = 55
+            S2 = 42
+            S3 = 40
+            S4 = 12
+            H1 = 1234567890
+            H2 = 1234567891
+            H3 = 1234567892
+            H4 = 1234567893
+            I1 = <b 0x000100002112a442><r 12>
 
             [Peer]
             PublicKey = $key
@@ -44,6 +56,11 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("one.example", "two.example"), profiles.map { it.server }.toSet())
         assertEquals("25", profiles.single { it.server == "one.example" }.persistentKeepalive)
         assertEquals(listOf("10.0.0.0/8"), profiles.single { it.server == "two.example" }.allowedIps)
+        profiles.forEach { profile ->
+            assertEquals("4", profile.amneziaOptions["jc"])
+            assertEquals("1234567890", profile.amneziaOptions["h1"])
+            assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
+        }
     }
 
     @Test fun importsBase64Subscription() {
