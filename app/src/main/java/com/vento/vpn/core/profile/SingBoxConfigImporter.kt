@@ -126,14 +126,18 @@ object SingBoxConfigImporter {
                 skipped += "endpoint:" + endpoint.optString("type").ifBlank { "unknown" }
                 continue
             }
-            val config = runCatching { wireGuardEndpointToConfig(endpoint) }.getOrNull()
-            if (config == null) { skipped += "wireguard"; continue }
-            runCatching { VpnShareLinkParser.parse(config) }
-                .onSuccess { profile ->
-                    entries[profile.identity] = config to profile
-                    endpoint.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentityByTag[it] = profile.identity }
-                }
-                .onFailure { skipped += "wireguard" }
+            val configs = runCatching { wireGuardEndpointToConfigs(endpoint) }.getOrNull()
+            if (configs.isNullOrEmpty()) { skipped += "wireguard"; continue }
+            var importedAny = false
+            configs.forEach { config ->
+                runCatching { VpnShareLinkParser.parse(config) }
+                    .onSuccess { profile ->
+                        entries[profile.identity] = config to profile
+                        endpoint.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentityByTag[it] = profile.identity }
+                        importedAny = true
+                    }
+            }
+            if (!importedAny) skipped += "wireguard"
         }
         val resolvedGroups = groups.mapNotNull { group ->
             val members = group.memberTags.mapNotNull(profileIdentityByTag::get).distinct()
@@ -336,41 +340,45 @@ object SingBoxConfigImporter {
         }
     }
 
-    /** Converts a sing-box WireGuard endpoint into a validated wg-quick config. */
-    private fun wireGuardEndpointToConfig(endpoint: JSONObject): String? {
-        val privateKey = endpoint.optString("private_key").takeIf(String::isNotBlank) ?: return null
+    /** Converts each sing-box WireGuard peer into an independent validated profile. */
+    private fun wireGuardEndpointToConfigs(endpoint: JSONObject): List<String> {
+        val privateKey = endpoint.optString("private_key").takeIf(String::isNotBlank) ?: return emptyList()
         val addresses = endpoint.optJSONArray("address")?.strings().orEmpty()
-        if (addresses.isEmpty()) return null
-        val peers = endpoint.optJSONArray("peers") ?: return null
-        if (peers.length() != 1) return null
-        val peer = peers.optJSONObject(0) ?: return null
-        if (peer.optJSONArray("reserved")?.length()?.let { it > 0 } == true) return null
-        val host = peer.optString("address").takeIf(String::isNotBlank) ?: return null
-        val port = peer.optInt("port").takeIf { it in 1..65535 } ?: return null
-        val publicKey = peer.optString("public_key").takeIf(String::isNotBlank) ?: return null
-        val allowedIps = peer.optJSONArray("allowed_ips")?.strings().orEmpty()
-        if (allowedIps.isEmpty()) return null
-        val name = endpoint.optString("tag").ifBlank { "WireGuard - " + host }
-        return buildList {
-            add("# " + name)
-            add("[Interface]")
-            add("PrivateKey = " + privateKey)
-            add("Address = " + addresses.joinToString(", "))
-            endpoint.optInt("mtu").takeIf { it in 576..9000 }?.let { add("MTU = " + it) }
-            add("[Peer]")
-            add("PublicKey = " + publicKey)
-            peer.optString("pre_shared_key").takeIf(String::isNotBlank)?.let { add("PresharedKey = " + it) }
-            add("Endpoint = " + (if (host.contains(":")) "[" + host + "]" else host) + ":" + port)
-            add("AllowedIPs = " + allowedIps.joinToString(", "))
-            peer.opt("persistent_keepalive_interval")?.takeIf { it != JSONObject.NULL }?.let { add("PersistentKeepalive = " + it) }
-            listOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
-                "i1", "i2", "i3", "i4", "i5", "header_protection_key",
-                "content_padding_addition", "rekey_after_time", "rekey_timeout",
-                "reject_after_time", "keepalive_timeout", "max_handshake_attempts",
-                "random_trailers", "disable_cookies", "id", "ip", "ib").forEach { key ->
-                endpoint.opt(key)?.takeIf { it != JSONObject.NULL }?.let { add(key + " = " + it) }
-            }
-        }.joinToString("\n")
+        if (addresses.isEmpty()) return emptyList()
+        val peers = endpoint.optJSONArray("peers") ?: return emptyList()
+        val baseName = endpoint.optString("tag").ifBlank { "WireGuard" }
+        val awgKeys = listOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+            "i1", "i2", "i3", "i4", "i5", "header_protection_key",
+            "content_padding_addition", "rekey_after_time", "rekey_timeout",
+            "reject_after_time", "keepalive_timeout", "max_handshake_attempts",
+            "random_trailers", "disable_cookies", "id", "ip", "ib")
+        return (0 until peers.length()).mapNotNull { peerIndex ->
+            val peer = peers.optJSONObject(peerIndex) ?: return@mapNotNull null
+            if (peer.optJSONArray("reserved")?.length()?.let { it > 0 } == true) return@mapNotNull null
+            val host = peer.optString("address").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val port = peer.optInt("port").takeIf { it in 1..65535 } ?: return@mapNotNull null
+            val publicKey = peer.optString("public_key").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val allowedIps = peer.optJSONArray("allowed_ips")?.strings().orEmpty()
+            if (allowedIps.isEmpty()) return@mapNotNull null
+            val name = if (peers.length() == 1) baseName else "$"+"baseName · ${peerIndex + 1}"
+            buildList {
+                add("# " + name)
+                add("[Interface]")
+                add("PrivateKey = " + privateKey)
+                add("Address = " + addresses.joinToString(", "))
+                endpoint.optInt("mtu").takeIf { it in 576..9000 }?.let { add("MTU = " + it) }
+                add("[Peer]")
+                add("PublicKey = " + publicKey)
+                peer.optString("pre_shared_key").takeIf(String::isNotBlank)?.let { add("PresharedKey = " + it) }
+                add("Endpoint = " + (if (host.contains(":")) "[$"+"host]" else host) + ":" + port)
+                add("AllowedIPs = " + allowedIps.joinToString(", "))
+                peer.opt("persistent_keepalive_interval")?.takeIf { it != JSONObject.NULL }
+                    ?.let { add("PersistentKeepalive = " + it) }
+                awgKeys.forEach { key ->
+                    endpoint.opt(key)?.takeIf { it != JSONObject.NULL }?.let { add(key + " = " + it) }
+                }
+            }.joinToString("\n")
+        }
     }
 
     private fun toShareLink(o: JSONObject, type: String): String? {
