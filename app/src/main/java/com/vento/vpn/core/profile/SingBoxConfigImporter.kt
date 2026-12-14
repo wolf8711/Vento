@@ -299,7 +299,7 @@ object SingBoxConfigImporter {
                 // Xray forks may encode Hysteria+ as a v1 finalmask UDP xplus layer.
                 val udpObfs = stream.optJSONObject("finalmask")?.optJSONArray("udp")?.optJSONObject(0)
                 if (udpObfs?.optString("type").equals("xplus", ignoreCase = true)) {
-                    val obfsPassword = udpObfs.optJSONObject("settings")?.optString("password")
+                    val obfsPassword = udpObfs?.optJSONObject("settings")?.optString("password")
                         ?.takeIf(String::isNotBlank)
                     if (obfsPassword != null) {
                         params["obfs"] = "xplus"
