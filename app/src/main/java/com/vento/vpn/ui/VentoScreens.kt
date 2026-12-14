@@ -348,6 +348,8 @@ fun HomeDashboard(
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
+    // Keep AUTO selection independent from the currently expanded card.
+    var autoTargetSubscription by remember { mutableStateOf<String?>(null) }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -371,6 +373,7 @@ fun HomeDashboard(
             selectedKey = refreshed.second
             subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
             expandedHomeSubscription = subscriptionUrls.lastOrNull()
+            autoTargetSubscription = subscriptionUrls.lastOrNull()
         }
     }
     var showServers by remember { mutableStateOf(true) }
@@ -748,6 +751,7 @@ fun HomeDashboard(
                                                             profiles = imported.second
                                                             selectedKey = imported.third
                                                             expandedHomeSubscription = source
+                                                            autoTargetSubscription = source
                                                             subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
                                                             subscriptionLinkInput = ""
                                                             subscriptionImportMessage = null
@@ -810,7 +814,8 @@ fun HomeDashboard(
                 )
                 Button(
                     onClick = {
-                        val openUrl = expandedHomeSubscription
+                        val openUrl = autoTargetSubscription?.takeIf { it in subscriptionUrls }
+                            ?: expandedHomeSubscription?.takeIf { it in subscriptionUrls }
                         val allowed = if (openUrl != null) {
                             val key = openUrl.hashCode()
                             val selectedTag = homeSubscriptionGroupSelection[openUrl]
@@ -938,7 +943,8 @@ fun HomeDashboard(
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable {
-                                    expandedHomeSubscription = if (expanded) null else url
+                                    autoTargetSubscription = url
+                                     expandedHomeSubscription = if (expanded) null else url
                                 },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1343,7 +1349,7 @@ fun HomeDashboard(
                                                                 enabled = !vpnRunning && !autoConnectRunning && members.isNotEmpty(),
                                                                 onClick = {
                                                                     homeSubscriptionGroupSelection = homeSubscriptionGroupSelection + (url to group.tag)
-                                                                    onAutoConnect(AutoConnectMode.FAST, group.memberTags.toSet())
+                                                                    onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
                                                                 },
                                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                                             ) {
