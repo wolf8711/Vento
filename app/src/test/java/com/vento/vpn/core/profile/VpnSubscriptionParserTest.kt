@@ -228,6 +228,37 @@ class VpnSubscriptionParserTest {
     }
 
 
+    @Test fun importsAllPeersFromAmneziaVpnLinkContainer() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { 5 })
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 6 })
+        val ini = """
+            [Interface]
+            PrivateKey = $privateKey
+            Address = 10.0.0.2/32
+            Jc = 4
+            H1 = 1234567890
+            [Peer]
+            PublicKey = $publicKey
+            Endpoint = 198.51.100.21:51820
+            AllowedIPs = 0.0.0.0/0
+            [Peer]
+            PublicKey = $publicKey
+            Endpoint = 198.51.100.22:51821
+            AllowedIPs = 10.0.0.0/8
+        """.trimIndent()
+        val json = """{"description":"Multi-peer AWG","containers":[{"container":"awg","awg":{"last_config":{"config":${org.json.JSONObject.quote(ini)}}}}]}"""
+        val link = "vpn://" + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+        val entries = VpnSubscriptionParser.parseEntries(link)
+        assertEquals(2, entries.size)
+        val profiles = entries.map { it.second as WireGuardProfile }
+        assertEquals(setOf("198.51.100.21", "198.51.100.22"), profiles.map { it.server }.toSet())
+        assertEquals(setOf("Multi-peer AWG · 1", "Multi-peer AWG · 2"), profiles.map { it.name }.toSet())
+        profiles.forEach { profile ->
+            assertEquals("4", profile.amneziaOptions["jc"])
+            assertEquals("1234567890", profile.amneziaOptions["h1"])
+        }
+    }
+
     @Test fun keepsProviderPlaceholderVlessEndpointAsImportedProfile() {
         val payload = "vless://123e4567-e89b-12d3-a456-426614174000@0.0.0.0:1?security=tls#Provider%20notice"
         val parsed = VpnSubscriptionParser.parseDetailed(payload)
