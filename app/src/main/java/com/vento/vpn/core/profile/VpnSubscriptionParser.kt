@@ -67,8 +67,12 @@ object VpnSubscriptionParser {
         val firstConfigLine = raw.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
         if (firstConfigLine.equals("[Interface]", ignoreCase = true)) {
-            val profile = VpnShareLinkParser.parse(raw)
-            return ParsedSubscription(listOf(raw to profile), emptyList())
+            val peerConfigs = splitWireGuardPeers(raw)
+            val entries = peerConfigs.mapNotNull { config ->
+                runCatching { VpnShareLinkParser.parse(config) }.getOrNull()?.let { it.identity to (config to it) }
+            }.distinctBy { it.first }.map { it.second }
+            if (entries.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации не найдено ни одного корректного [Peer]")
+            return ParsedSubscription(entries, emptyList())
         }
 
         if (ClashYamlImporter.looksLikeConfig(raw)) {
@@ -93,6 +97,32 @@ object VpnSubscriptionParser {
             )
         }
         return null
+    }
+
+    /** Keep the shared [Interface] section and validate each [Peer] independently. */
+    private fun splitWireGuardPeers(source: String): List<String> {
+        val interfaceLines = mutableListOf<String>()
+        val peerBlocks = mutableListOf<MutableList<String>>()
+        var currentPeer: MutableList<String>? = null
+        var section = ""
+        source.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+                if (section == "peer") {
+                    currentPeer = mutableListOf("[Peer]")
+                    peerBlocks += currentPeer!!
+                } else currentPeer = null
+                if (section != "peer") interfaceLines += line
+            } else if (section == "peer") {
+                currentPeer?.add(line)
+            } else {
+                interfaceLines += line
+            }
+        }
+        if (peerBlocks.isEmpty()) return listOf(source)
+        val base = interfaceLines.joinToString("\n").trim()
+        return peerBlocks.map { block -> (base + "\n" + block.joinToString("\n")).trim() }
     }
 
     /**
