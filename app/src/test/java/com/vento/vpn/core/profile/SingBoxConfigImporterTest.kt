@@ -257,4 +257,17 @@ class SingBoxConfigImporterTest {
         assertTrue(error is VpnShareLinkParseException)
     }
 
+    @Test fun importsXrayTrojanAndShadowsocksOutbounds() {
+        val json = """{
+          "outbounds": [
+            {"protocol":"trojan","tag":"Trojan TLS","settings":{"servers":[{"address":"tr.example","port":443,"password":"tr-secret"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"front.example","alpn":["h2","http/1.1"]}}},
+            {"protocol":"shadowsocks","tag":"SS node","settings":{"servers":[{"address":"ss.example","port":8388,"method":"chacha20-ietf-poly1305","password":"ss-secret"}]}}
+          ]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(2, result.entries.size)
+        assertTrue(result.entries.any { it.second is TrojanProfile && it.second.server == "tr.example" })
+        assertTrue(result.entries.any { it.second is ShadowsocksProfile && it.second.server == "ss.example" })
+        assertTrue(result.skippedTypes.isEmpty())
+    }
 }
