@@ -301,21 +301,26 @@ class SingBoxConfigImporterTest {
         assertTrue(result.skippedTypes.isEmpty())
     }
 
-    @Test fun reportsUnsupportedMultiPeerSingBoxWireGuardEndpoint() {
+    @Test fun importsAllPeersFromSingBoxWireGuardEndpoint() {
         val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         val json = """{
           "endpoints": [{
             "type": "wireguard", "tag": "WG multi",
             "private_key": "$key", "address": ["10.0.0.2/32"],
             "peers": [
-              {"address":"one.example","port":51820,"public_key":"$key","allowed_ips":["0.0.0.0/0"]},
-              {"address":"two.example","port":51820,"public_key":"$key","allowed_ips":["10.0.0.0/8"]}
+              {"address":"one.example","port":51820,"public_key":"$key","allowed_ips":["0.0.0.0/0"],"persistent_keepalive_interval":20},
+              {"address":"two.example","port":51821,"public_key":"$key","allowed_ips":["10.0.0.0/8"]}
             ]
           }]
         }"""
         val result = SingBoxConfigImporter.parse(json)
-        assertTrue(result.entries.isEmpty())
-        assertEquals(listOf("wireguard"), result.skippedTypes)
+        assertEquals(2, result.entries.size)
+        val profiles = result.entries.map { it.second as WireGuardProfile }
+        assertEquals(setOf("one.example", "two.example"), profiles.map { it.server }.toSet())
+        assertEquals(setOf(51820, 51821), profiles.map { it.port }.toSet())
+        assertEquals(listOf("10.0.0.0/8"), profiles.single { it.server == "two.example" }.allowedIps)
+        assertEquals("20", profiles.single { it.server == "one.example" }.persistentKeepalive)
+        assertTrue(result.skippedTypes.isEmpty())
     }
 
     @Test fun subscriptionParserRecognizesEndpointOnlySingBoxJson() {
