@@ -270,4 +270,52 @@ class SingBoxConfigImporterTest {
         assertTrue(result.entries.any { it.second is ShadowsocksProfile && it.second.server == "ss.example" })
         assertTrue(result.skippedTypes.isEmpty())
     }
+
+    @Test fun importsModernSingBoxWireGuardEndpoint() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val json = """{
+          "endpoints": [{
+            "type": "wireguard",
+            "tag": "WG home",
+            "private_key": "$key",
+            "address": ["10.0.0.2/32", "fd00::2/128"],
+            "mtu": 1280,
+            "peers": [{
+              "address": "wg.example",
+              "port": 51820,
+              "public_key": "$key",
+              "pre_shared_key": "$key",
+              "allowed_ips": ["0.0.0.0/0", "::/0"],
+              "persistent_keepalive_interval": 25
+            }]
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as WireGuardProfile
+        assertEquals("wg.example", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals(listOf("10.0.0.2/32", "fd00::2/128"), profile.addresses)
+        assertEquals(listOf("0.0.0.0/0", "::/0"), profile.allowedIps)
+        assertEquals("25", profile.persistentKeepalive)
+        assertTrue(result.skippedTypes.isEmpty())
+    }
+
+    @Test fun reportsUnsupportedMultiPeerSingBoxWireGuardEndpoint() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val json = """{
+          "endpoints": [{
+            "type": "wireguard", "tag": "WG multi",
+            "private_key": "$key", "address": ["10.0.0.2/32"],
+            "peers": [
+              {"address":"one.example","port":51820,"public_key":"$key","allowed_ips":["0.0.0.0/0"]},
+              {"address":"two.example","port":51820,"public_key":"$key","allowed_ips":["10.0.0.0/8"]}
+            ]
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertTrue(result.entries.isEmpty())
+        assertEquals(listOf("wireguard"), result.skippedTypes)
+    }
+
 }
