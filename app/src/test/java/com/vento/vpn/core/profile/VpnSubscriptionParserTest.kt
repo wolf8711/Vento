@@ -19,6 +19,33 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("VLESS", "VMess", "Trojan"), entries.map { it.second.protocol }.toSet())
     }
 
+    @Test fun importsAllPeersFromWireGuardQuickSubscription() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val payload = """
+            [Interface]
+            PrivateKey = $key
+            Address = 10.0.0.2/32
+            DNS = 1.1.1.1
+
+            [Peer]
+            PublicKey = $key
+            Endpoint = one.example:51820
+            AllowedIPs = 0.0.0.0/0
+            PersistentKeepalive = 25
+
+            [Peer]
+            PublicKey = $key
+            Endpoint = two.example:51821
+            AllowedIPs = 10.0.0.0/8
+        """.trimIndent()
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(2, entries.size)
+        val profiles = entries.map { it.second as WireGuardProfile }
+        assertEquals(setOf("one.example", "two.example"), profiles.map { it.server }.toSet())
+        assertEquals("25", profiles.single { it.server == "one.example" }.persistentKeepalive)
+        assertEquals(listOf("10.0.0.0/8"), profiles.single { it.server == "two.example" }.allowedIps)
+    }
+
     @Test fun importsBase64Subscription() {
         val text = "trojan://pw@trojan.example:443#node"
         val payload = Base64.getEncoder().encodeToString(text.toByteArray())
