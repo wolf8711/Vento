@@ -332,4 +332,27 @@ class SingBoxConfigImporterTest {
         assertTrue(parsed.entries.single().second is WireGuardProfile)
     }
 
+    @Test fun importsLegacyXrayHysteriaV1AndKeepsHysteriaPlusObfuscation() {
+        val json = """{
+          "outbounds": [{
+            "protocol": "hysteria", "tag": "Hysteria+ node",
+            "settings": {"address":"hy.example","port":443,"version":1},
+            "streamSettings": {
+              "network":"hysteria",
+              "hysteriaSettings":{"version":1,"auth":"hy-auth"},
+              "tlsSettings":{"serverName":"front.example"},
+              "finalmask":{"udp":[{"type":"xplus","settings":{"password":"plus-secret"}}]}
+            }
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as HysteriaProfile
+        assertEquals("Hysteria+", profile.protocol)
+        assertEquals("xplus", profile.obfs)
+        assertEquals("plus-secret", profile.obfsPassword)
+        assertEquals("front.example", profile.serverName)
+        assertTrue(result.skippedTypes.isEmpty())
+    }
+
 }
