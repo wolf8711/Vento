@@ -307,6 +307,9 @@ class SingBoxConfigImporterTest {
           "endpoints": [{
             "type": "wireguard", "tag": "WG multi",
             "private_key": "$key", "address": ["10.0.0.2/32"],
+            "jc": 4, "jmin": 10, "jmax": 50, "s1": 55, "s2": 42,
+            "h1": 1234567890, "h2": 1234567891, "h3": 1234567892, "h4": 1234567893,
+            "i1": "<b 0x000100002112a442><r 12>",
             "peers": [
               {"address":"one.example","port":51820,"public_key":"$key","allowed_ips":["0.0.0.0/0"],"persistent_keepalive_interval":20},
               {"address":"two.example","port":51821,"public_key":"$key","allowed_ips":["10.0.0.0/8"]}
@@ -320,6 +323,11 @@ class SingBoxConfigImporterTest {
         assertEquals(setOf(51820, 51821), profiles.map { it.port }.toSet())
         assertEquals(listOf("10.0.0.0/8"), profiles.single { it.server == "two.example" }.allowedIps)
         assertEquals("20", profiles.single { it.server == "one.example" }.persistentKeepalive)
+        profiles.forEach { profile ->
+            assertEquals("4", profile.amneziaOptions["jc"])
+            assertEquals("1234567890", profile.amneziaOptions["h1"])
+            assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
+        }
         assertTrue(result.skippedTypes.isEmpty())
     }
 
