@@ -318,4 +318,18 @@ class SingBoxConfigImporterTest {
         assertEquals(listOf("wireguard"), result.skippedTypes)
     }
 
+    @Test fun subscriptionParserRecognizesEndpointOnlySingBoxJson() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val json = """{
+          "endpoints": [{
+            "type": "wireguard", "tag": "WG subscription",
+            "private_key": "$key", "address": ["10.0.0.2/32"],
+            "peers": [{"address":"wg.example","port":51820,"public_key":"$key","allowed_ips":["0.0.0.0/0"]}]
+          }]
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(json)
+        assertEquals(1, parsed.entries.size)
+        assertTrue(parsed.entries.single().second is WireGuardProfile)
+    }
+
 }
