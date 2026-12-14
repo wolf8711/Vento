@@ -279,7 +279,29 @@ object SingBoxConfigImporter {
                 stream.optJSONObject("tlsSettings")?.optString("serverName")?.takeIf(String::isNotBlank)?.let { params["sni"] = it }
                 return "hysteria://${enc(auth)}@${server}:${port}?${query(params)}#${enc(tag)}"
             }
-            "trojan", "shadowsocks" -> return null // Explicitly unsupported Xray settings shape for now.
+            "trojan" -> {
+                val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
+                server = serverEntry.optString("address").takeIf(String::isNotBlank) ?: return null
+                port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
+                val password = serverEntry.optString("password").takeIf(String::isNotBlank) ?: return null
+                if (security == "tls") {
+                    tls.optString("serverName").takeIf(String::isNotBlank)?.let { params["sni"] = it }
+                    tls.optString("fingerprint").takeIf(String::isNotBlank)?.let { params["fp"] = it }
+                    tls.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { params["alpn"] = it.joinToString(",") }
+                    if (tls.optBoolean("allowInsecure", false)) params["insecure"] = "1"
+                } else if (security != "" && security != "none") return null
+                return "trojan://${enc(password)}@$server:$port?${query(params)}#${enc(tag)}"
+            }
+            "shadowsocks" -> {
+                val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
+                server = serverEntry.optString("address").takeIf(String::isNotBlank) ?: return null
+                port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
+                val method = serverEntry.optString("method").takeIf(String::isNotBlank) ?: return null
+                val password = serverEntry.optString("password").takeIf(String::isNotBlank) ?: return null
+                val user = Base64.getEncoder().withoutPadding()
+                    .encodeToString("$method:$password".toByteArray(StandardCharsets.UTF_8))
+                return "ss://$user@$server:$port#${enc(tag)}"
+            }
             else -> return null
         }
     }
