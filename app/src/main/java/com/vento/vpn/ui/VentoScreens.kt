@@ -941,7 +941,7 @@ fun HomeDashboard(
                         filteredSourceProfiles.filterNot { it.identity in expandedGroupMemberIds }
                     }
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().animateContentSize(animationSpec = tween(durationMillis = 220)),
                         shape = RoundedCornerShape(13.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A3953))
@@ -949,8 +949,9 @@ fun HomeDashboard(
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable {
-                                    autoTargetSubscription = url
-                                    expandedHomeSubscription = url
+                                    val shouldExpand = expandedHomeSubscription != url
+                                    expandedHomeSubscription = if (shouldExpand) url else null
+                                    if (shouldExpand) autoTargetSubscription = url
                                 },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1168,7 +1169,13 @@ fun HomeDashboard(
                                 }
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
                             }
-                            AnimatedVisibility(visible = expanded) {
+                            AnimatedVisibility(
+                                visible = expanded,
+                                enter = androidx.compose.animation.fadeIn(animationSpec = tween(180)) +
+                                    androidx.compose.animation.expandVertically(animationSpec = tween(240)),
+                                exit = androidx.compose.animation.fadeOut(animationSpec = tween(120)) +
+                                    androidx.compose.animation.shrinkVertically(animationSpec = tween(200))
+                            ) {
                                 Column(
                                     Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 1.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1273,7 +1280,13 @@ fun HomeDashboard(
                                     }
                                 }
                             }
-                            AnimatedVisibility(visible = expanded) {
+                            AnimatedVisibility(
+                                visible = expanded,
+                                enter = androidx.compose.animation.fadeIn(animationSpec = tween(180)) +
+                                    androidx.compose.animation.expandVertically(animationSpec = tween(240)),
+                                exit = androidx.compose.animation.fadeOut(animationSpec = tween(120)) +
+                                    androidx.compose.animation.shrinkVertically(animationSpec = tween(200))
+                            ) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
