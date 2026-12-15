@@ -116,7 +116,9 @@ object ClashYamlImporter {
             outbounds.put(out); names.putIfAbsent(name,tag)
         }
 
-        // Resolve nested proxy-groups to supported leaf proxies. Vento stores
+        // Resolve nested proxy-groups to supported leaf proxies. Provider-backed `use` entries
+        // are not expanded here and are reported below instead of silently disappearing.
+        // Vento stores
         // group membership as profile identities, so nested groups must be flattened.
         val groupDefinitions = (root["proxy-groups"] as? List<*>).orEmpty()
             .mapNotNull { it as? Map<*, *> }
