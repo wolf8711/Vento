@@ -172,16 +172,20 @@ private fun EnergyPowerButton(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(durationMillis = if (connecting) 1700 else 5200),
+            animation = tween(durationMillis = if (connecting) 2600 else 9000),
             repeatMode = RepeatMode.Restart
         ),
         label = "vento-energy-ring-rotation"
     )
     val pulse by transition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = if (connected || connecting) 1.08f else 0.94f,
+        initialValue = if (connecting) 0.985f else 0.99f,
+        targetValue = when {
+            connecting -> 1.025f
+            connected -> 1.015f
+            else -> 1.01f
+        },
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(if (connecting) 520 else 1100),
+            animation = tween(if (connecting) 950 else 2400),
             repeatMode = RepeatMode.Reverse
         ),
         label = "vento-energy-pulse"
@@ -206,8 +210,8 @@ private fun EnergyPowerButton(
                 val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
                 val radius = size.minDimension * 0.43f
                 drawCircle(
-                    color = glowColor.copy(alpha = if (connected) 0.20f else if (connecting) 0.16f else 0.07f),
-                    radius = radius * 1.18f * pulse,
+                    color = glowColor.copy(alpha = if (connected) 0.13f else if (connecting) 0.11f else 0.045f),
+                    radius = radius * 1.10f * pulse,
                     center = c
                 )
                 drawArc(
@@ -233,7 +237,7 @@ private fun EnergyPowerButton(
                     val particleRadius = radius * (0.94f + (i % 3) * 0.045f)
                     val x = c.x + kotlin.math.cos(angle).toFloat() * particleRadius
                     val y = c.y + kotlin.math.sin(angle).toFloat() * particleRadius
-                    val alpha = if (connected || connecting) 0.35f + (i % 4) * 0.15f else 0.16f
+                    val alpha = if (connected || connecting) 0.22f + (i % 4) * 0.08f else 0.10f
                     drawCircle(
                         color = (if (i % 4 == 0) Color.White else glowColor).copy(alpha = alpha),
                         radius = if (i % 5 == 0) 2.1.dp.toPx() else 1.1.dp.toPx(),
