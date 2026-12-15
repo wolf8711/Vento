@@ -1039,6 +1039,19 @@ fun HomeDashboard(
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку", tint = Muted, modifier = Modifier.size(17.dp))
                                 }
+                                IconButton(
+                                    onClick = {
+                                        if (sourceProfiles.isNotEmpty() && pingingKey == null) {
+                                            pingTargetIdentities = sourceProfiles.mapTo(mutableSetOf()) { it.identity }
+                                            pingStatus = "TCP-проверка подписки: ${sourceProfiles.size} серверов…"
+                                            manualPingRequest++
+                                        }
+                                    },
+                                    enabled = sourceProfiles.isNotEmpty() && pingingKey == null,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Muted, modifier = Modifier.size(17.dp))
+                                }
                                 Box {
                                     IconButton(
                                         onClick = { subscriptionMenuFor = url },
@@ -1195,9 +1208,15 @@ fun HomeDashboard(
                                     java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT)
                                         .format(java.util.Date(subscriptionExpiresAt * 1000L))
                                 } else "срок не указан"
+                                val autoRefreshHours = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
+                                val autoRefreshEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
                                 Text(
-                                    "Обновлено: $updatedLabel  ·  Трафик: $trafficLabel",
+                                    "Обновлено: $updatedLabel  ·  Авто: ${if (autoRefreshEnabled) "каждые $autoRefreshHours ч" else "выкл"}",
                                     color = Color(0xFFD8E0F5), style = MaterialTheme.typography.labelSmall, maxLines = 1
+                                )
+                                Text(
+                                    "Трафик: $trafficLabel",
+                                    color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1
                                 )
                                 Text(
                                     "Окончание: $expiryLabel",
@@ -3167,7 +3186,8 @@ fun SettingsHub(
     onOpenPing: () -> Unit,
     onOpenRouting: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenUpdates: () -> Unit
+    onOpenUpdates: () -> Unit,
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val pingPrefs = remember(context) {
@@ -3182,7 +3202,15 @@ fun SettingsHub(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Header("Настройки", "Центр управления Vento")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = Color(0xFFE7E4F5))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Настройки", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Центр управления Vento", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
         item {
             PanelCard {
