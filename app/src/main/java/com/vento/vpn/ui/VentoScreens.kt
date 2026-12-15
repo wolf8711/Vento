@@ -868,31 +868,6 @@ fun HomeDashboard(
                         Text("Управление")
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    subscriptionUrls.forEach { tabUrl ->
-                        val tabKey = tabUrl.hashCode()
-                        val tabTitle = subscriptionPrefs.getString("custom_title_$tabKey", null)?.takeIf { it.isNotBlank() }
-                            ?: subscriptionPrefs.getString("title_$tabKey", null)?.takeIf { it.isNotBlank() && !it.startsWith("base64:", true) && !it.startsWith("http", true) }
-                            ?: tabUrl.substringAfter("://").substringBefore('/').take(22)
-                        val tabSelected = expandedHomeSubscription == tabUrl
-                        Surface(
-                            onClick = { expandedHomeSubscription = tabUrl },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (tabSelected) Color(0xFF2A3154) else Color(0xFF121D31),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (tabSelected) Accent.copy(alpha = 0.9f) else Color(0xFF2A3953))
-                        ) {
-                            Row(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.RssFeed, null, tint = if (tabSelected) Accent else Muted, modifier = Modifier.size(14.dp))
-                                Text(tabTitle, color = if (tabSelected) Color.White else Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                Text("${homeSubscriptionProfiles[tabUrl].orEmpty().size}", color = if (tabSelected) Color(0xFFBDB4FF) else Muted, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(pingStatus, modifier = Modifier.weight(1f), color = if (pingingKey != null) Accent else Muted, style = MaterialTheme.typography.labelSmall)
                     if (pingActiveIdentities.isNotEmpty()) {
@@ -900,7 +875,7 @@ fun HomeDashboard(
                         Text("${pingActiveIdentities.size}", color = Accent, style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                subscriptionUrls.filter { it == expandedHomeSubscription }.forEach { url ->
+                subscriptionUrls.forEach { url ->
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
