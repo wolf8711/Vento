@@ -1401,17 +1401,9 @@ fun HomeDashboard(
                                                                         }.padding(vertical = 6.dp),
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
-                                                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                                            Text(member.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 2, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
-                                                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                                                                Text("${member.server}:${member.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                                                                ProtocolBadge(member.protocolDisplayName())
-                                                                            }
-                                                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                                                member.transportLabel().split(" · ").filter { it.isNotBlank() }.forEach { label ->
-                                                                                    TransportBadge(label)
-                                                                                }
-                                                                            }
+                                                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                            Text(member.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Medium)
+                                                                            Text(member.compactServerMeta(), color = Color(0xFF91A8C8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                                                         }
                                                                         val memberPing = pingResults[member.identity]
                                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1455,17 +1447,9 @@ fun HomeDashboard(
                                                 .padding(start = 24.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 2, style = MaterialTheme.typography.titleSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                                    Text("${profile.server}:${profile.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                                    ProtocolBadge(profile.protocolDisplayName())
-                                                }
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                    profile.transportLabel().split(" · ").filter { it.isNotBlank() }.forEach { label ->
-                                                        TransportBadge(label)
-                                                    }
-                                                }
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                                                Text(profile.compactServerMeta(), color = Color(0xFF91A8C8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                             }
                                             val ping = pingResults[profile.identity]
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1719,51 +1703,17 @@ fun ServersHub(modifier: Modifier) {
                                     profile.displayServerTitle(),
                                     modifier = Modifier.fillMaxWidth(),
                                     color = Color(0xFFF4F7FF),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
                                 )
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    ProtocolBadge(profile.protocolDisplayName())
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Dns,
-                                            contentDescription = null,
-                                            tint = Muted,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            "${profile.server}:${profile.port}",
-                                            color = Color(0xFFD5DEEF),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 2
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    transport.split(" · ").filter { it.isNotBlank() }.forEach { label ->
-                                        TransportBadge(label)
-                                    }
-                                }
-                                if (details.isNotBlank()) {
-                                    Text(
-                                        details,
-                                        color = Muted,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 2
-                                    )
-                                }
+                                Text(
+                                    profile.compactServerMeta(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color(0xFF91A8C8),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
@@ -2882,6 +2832,12 @@ private fun TransportBadge(label: String) {
             maxLines = 1
         )
     }
+}
+
+private fun VpnProfile.compactServerMeta(): String {
+    val transportParts = transportLabel().split(" · ").map { it.trim() }.filter { it.isNotBlank() }
+    val parts = listOf(protocolDisplayName()) + transportParts
+    return parts.distinctBy { it.lowercase() }.joinToString(" · ")
 }
 
 private fun VpnProfile.displayServerTitle(): String {
