@@ -468,4 +468,4 @@ class SingBoxConfigImporterTest {
         assertEquals(listOf("h2"), profile.alpn)
         assertTrue(profile.allowInsecure)
     }
-\n}\n
+\}
