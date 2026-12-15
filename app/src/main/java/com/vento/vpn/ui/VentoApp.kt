@@ -59,6 +59,8 @@ fun VentoApp() {
     LaunchedEffect(tab) {
         navigationPrefs.edit().putString("last_tab", tab.name).apply()
     }
+    val uiPreferences = remember(context) { context.getSharedPreferences("vento_ui_preferences", Context.MODE_PRIVATE) }
+    var pinConnectButton by rememberSaveable { mutableStateOf(uiPreferences.getBoolean("pin_connect_button", true)) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
@@ -253,7 +255,10 @@ fun VentoApp() {
                     }
                 )
                 VentoTab.SERVERS -> ServersHub(
-                    modifier = androidx.compose.ui.Modifier.padding(padding)
+                    modifier = androidx.compose.ui.Modifier.padding(padding),
+                    vpnState = vpnState,
+                    pinConnectButton = pinConnectButton,
+                    onToggleVpn = toggleVpn
                 )
                 VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
@@ -262,7 +267,12 @@ fun VentoApp() {
                     onOpenPing = { tab = VentoTab.PING },
                     onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
-                    onOpenUpdates = { tab = VentoTab.UPDATES }
+                    onOpenUpdates = { tab = VentoTab.UPDATES },
+                    pinConnectButton = pinConnectButton,
+                    onPinConnectButtonChange = { enabled ->
+                        pinConnectButton = enabled
+                        uiPreferences.edit().putBoolean("pin_connect_button", enabled).apply()
+                    }
                 )
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
