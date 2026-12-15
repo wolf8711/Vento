@@ -1542,8 +1542,11 @@ fun ServersHub(modifier: Modifier) {
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedProtocolFilter by remember { mutableStateOf("Все") }
-    val availableProtocolFilters = remember(profiles) {
-        listOf("Все") + profiles.map { it.protocolDisplayName() }.distinct().sorted()
+    val protocolCounts = remember(profiles) {
+        profiles.groupingBy { it.protocolDisplayName() }.eachCount()
+    }
+    val availableProtocolFilters = remember(protocolCounts) {
+        listOf("Все") + protocolCounts.keys.sorted()
     }
     val filteredProfiles = remember(profiles, searchQuery, selectedProtocolFilter) {
         val query = searchQuery.trim()
@@ -1620,7 +1623,7 @@ fun ServersHub(modifier: Modifier) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             availableProtocolFilters.forEach { protocol ->
-                val count = if (protocol == "Все") profiles.size else profiles.count { it.protocolDisplayName() == protocol }
+                val count = if (protocol == "Все") profiles.size else protocolCounts[protocol] ?: 0
                 FilterChip(
                     selected = selectedProtocolFilter == protocol,
                     onClick = { selectedProtocolFilter = protocol },
