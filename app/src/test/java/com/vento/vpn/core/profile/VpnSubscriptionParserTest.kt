@@ -80,6 +80,27 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("Hysteria", "Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
     }
 
+    @Test fun importsClashTrojanH2AsSingBoxHttpTransport() {
+        val payload = """
+            proxies:
+              - name: Trojan H2
+                type: trojan
+                server: trojan-h2.example
+                port: 443
+                password: secret
+                tls: true
+                network: h2
+                h2-opts:
+                  path: /gateway
+                  headers:
+                    Host: front.example
+        """.trimIndent()
+        val profile = VpnSubscriptionParser.parseDetailed(payload).entries.single().second as TrojanProfile
+        assertEquals("http", profile.network)
+        assertEquals("/gateway", profile.path)
+        assertEquals("front.example", profile.host)
+    }
+
     @Test fun importsHysteriaVariantsFromClashYaml() {
         val payload = """
             proxies:
