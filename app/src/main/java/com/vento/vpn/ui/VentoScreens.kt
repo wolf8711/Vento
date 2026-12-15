@@ -847,7 +847,8 @@ fun HomeDashboard(
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
                     Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
-                }                selectedProfile?.let { profile ->
+                }
+                selectedProfile?.let { profile ->
                     Text(
                         if (isConnected) "Время подключения: $connectionTimeLabel" else "Время подключения: —",
                         color = Color(0xFFC5C9E6),
