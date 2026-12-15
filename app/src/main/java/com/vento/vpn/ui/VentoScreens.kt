@@ -1542,7 +1542,12 @@ private fun HomePingLiveBars() {
 }
 
 @Composable
-fun ServersHub(modifier: Modifier) {
+fun ServersHub(
+    modifier: Modifier,
+    vpnState: String,
+    pinConnectButton: Boolean,
+    onToggleVpn: () -> Unit
+) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
@@ -1600,7 +1605,8 @@ fun ServersHub(modifier: Modifier) {
         }
     }
 
-    ScreenColumn(modifier) {
+    Column(modifier.fillMaxSize()) {
+      ScreenColumn(Modifier.weight(1f)) {
         Header("Серверы", "Выбор узла подключения")
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1773,6 +1779,37 @@ fun ServersHub(modifier: Modifier) {
                 }
             }
         }
+      }
+      if (pinConnectButton) {
+          val connected = vpnState == VentoVpnService.STATUS_CONNECTED
+          val connecting = vpnState == VentoVpnService.STATUS_CONNECTING
+          val stopping = vpnState == VentoVpnService.STATUS_STOPPING
+          val buttonLabel = when {
+              stopping -> "Отключение…"
+              connecting -> "Отменить подключение"
+              connected -> "Отключить VPN"
+              else -> "Подключить VPN"
+          }
+          Card(
+              onClick = onToggleVpn,
+              enabled = !stopping,
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+              shape = RoundedCornerShape(18.dp),
+              colors = CardDefaults.cardColors(
+                  containerColor = if (connected) Color(0xFF244D3D) else Color(0xFF203B2D)
+              )
+          ) {
+              Row(
+                  Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 18.dp, vertical = 12.dp),
+                  horizontalArrangement = Arrangement.Center,
+                  verticalAlignment = Alignment.CenterVertically
+              ) {
+                  Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = Color(0xFF8CFFA9))
+                  Spacer(Modifier.width(10.dp))
+                  Text(buttonLabel, color = Color(0xFFB8FFCA), fontWeight = FontWeight.Bold)
+              }
+          }
+      }
     }
 }
 
@@ -3158,7 +3195,9 @@ fun SettingsHub(
     onOpenPing: () -> Unit,
     onOpenRouting: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenUpdates: () -> Unit
+    onOpenUpdates: () -> Unit,
+    pinConnectButton: Boolean,
+    onPinConnectButtonChange: (Boolean) -> Unit
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -3205,6 +3244,30 @@ fun SettingsHub(
                     detail = "Задержка, HTTPS и доступность прокси",
                     onClick = onOpenPing
                 )
+            }
+        }
+        item {
+            SettingsGroup(title = "ЭКРАН СЕРВЕРОВ") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        Modifier.size(40.dp).background(Accent.copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = Accent, modifier = Modifier.size(21.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Закрепить кнопку подключения", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Включено — список серверов прокручивается отдельно. Выключите, чтобы прокручивать весь экран.",
+                            color = Muted, style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(checked = pinConnectButton, onCheckedChange = onPinConnectButtonChange)
+                }
             }
         }
         item {
