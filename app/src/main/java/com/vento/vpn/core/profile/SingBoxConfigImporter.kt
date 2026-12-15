@@ -279,12 +279,30 @@ object SingBoxConfigImporter {
                     }
                     return "vless://${enc(id)}@${server}:${port}?${query(params)}#${enc(tag)}"
                 }
+                val network = stream.optString("network").ifBlank { "tcp" }.lowercase()
+                    .let { if (it == "raw") "tcp" else if (it == "http" || it == "h2") "h2" else it }
                 val vmess = JSONObject().put("v", "2").put("ps", tag).put("add", server)
                     .put("port", port).put("id", id).put("aid", user.optInt("alterId", 0))
                     .put("scy", user.optString("security", "auto"))
-                    .put("net", stream.optString("network").ifBlank { "tcp" })
+                    .put("net", network)
                     .put("tls", if (security == "tls" || security == "reality") "tls" else "")
-                if (security == "tls") tls.optString("serverName").takeIf(String::isNotBlank)?.let { vmess.put("sni", it) }
+                if (security == "tls") {
+                    tls.optString("serverName").takeIf(String::isNotBlank)?.let { vmess.put("sni", it) }
+                    tls.optString("fingerprint").takeIf(String::isNotBlank)?.let { vmess.put("fp", it) }
+                    tls.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { vmess.put("alpn", it.joinToString(",")) }
+                }
+                when (network) {
+                    "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
+                        ws.optString("path").takeIf(String::isNotBlank)?.let { vmess.put("path", it) }
+                        ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { vmess.put("host", it) }
+                    }
+                    "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")
+                        ?.takeIf(String::isNotBlank)?.let { vmess.put("serviceName", it) }
+                    "h2" -> stream.optJSONObject("httpSettings")?.let { http ->
+                        http.optString("path").takeIf(String::isNotBlank)?.let { vmess.put("path", it) }
+                        http.optJSONArray("host")?.optString(0)?.takeIf(String::isNotBlank)?.let { vmess.put("host", it) }
+                    }
+                }
                 return "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(vmess.toString().toByteArray(StandardCharsets.UTF_8))
             }
             "hysteria" -> {
@@ -330,8 +348,28 @@ object SingBoxConfigImporter {
                     tls.optString("serverName").takeIf(String::isNotBlank)?.let { params["sni"] = it }
                     tls.optString("fingerprint").takeIf(String::isNotBlank)?.let { params["fp"] = it }
                     tls.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { params["alpn"] = it.joinToString(",") }
-                    if (tls.optBoolean("allowInsecure", false)) params["insecure"] = "1"
+                    if (tls.optBoolean("allowInsecure", false)) params["allowInsecure"] = "1"
                 } else if (security != "" && security != "none") return null
+                val network = stream.optString("network").ifBlank { "tcp" }.lowercase()
+                    .let { if (it == "raw") "tcp" else if (it == "h2") "http" else it }
+                if (network !in setOf("tcp", "ws", "grpc", "httpupgrade", "http")) return null
+                params["type"] = network
+                when (network) {
+                    "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
+                        ws.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                        ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                    }
+                    "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")
+                        ?.takeIf(String::isNotBlank)?.let { params["serviceName"] = it }
+                    "http" -> stream.optJSONObject("httpSettings")?.let { http ->
+                        http.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                        http.optJSONArray("host")?.optString(0)?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                    }
+                    "httpupgrade" -> stream.optJSONObject("httpupgradeSettings")?.let { upgrade ->
+                        upgrade.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                        upgrade.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
+                    }
+                }
                 return "trojan://${enc(password)}@$server:$port?${query(params)}#${enc(tag)}"
             }
             "shadowsocks" -> {
