@@ -1714,7 +1714,9 @@ fun ServersHub(modifier: Modifier) {
                                     Text(
                                         profile.name,
                                         modifier = Modifier.weight(1f),
-                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF4F7FF),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 1
                                     )
                                     ProtocolBadge(profile.protocolDisplayName())
@@ -1736,17 +1738,13 @@ fun ServersHub(modifier: Modifier) {
                                         maxLines = 1
                                     )
                                 }
-                                Surface(
-                                    color = Accent.copy(alpha = 0.10f),
-                                    shape = RoundedCornerShape(7.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        transport,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        color = Color(0xFFC0B8FF),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1
-                                    )
+                                    transport.split(" · ").filter { it.isNotBlank() }.forEach { label ->
+                                        TransportBadge(label)
+                                    }
                                 }
                                 if (details.isNotBlank()) {
                                     Text(
@@ -2846,6 +2844,34 @@ private fun ProtocolBadge(label: String) {
         border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = 0.38f))) {
         Text(label, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = tint,
             style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun TransportBadge(label: String) {
+    val normalized = label.trim().uppercase()
+    val tint = when (normalized) {
+        "REALITY" -> Color(0xFF62E0CF)
+        "TLS" -> Color(0xFF77B7FF)
+        "WS", "GRPC", "HTTP", "HTTPUPGRADE" -> Color(0xFFC0B8FF)
+        "UDP", "QUIC" -> Color(0xFFFFC078)
+        "TCP" -> Color(0xFF8FC7FF)
+        "WIREGUARD" -> Color(0xFF78D99A)
+        else -> Color(0xFFB8C5DA)
+    }
+    Surface(
+        color = tint.copy(alpha = 0.15f),
+        shape = RoundedCornerShape(7.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = 0.48f))
+    ) {
+        Text(
+            normalized,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            color = tint,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
     }
 }
 
