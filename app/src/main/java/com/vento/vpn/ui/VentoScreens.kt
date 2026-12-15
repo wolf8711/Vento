@@ -1541,12 +1541,17 @@ fun ServersHub(modifier: Modifier) {
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var searchQuery by remember { mutableStateOf("") }
-    val filteredProfiles = remember(profiles, searchQuery) {
+    var selectedProtocolFilter by remember { mutableStateOf("Все") }
+    val availableProtocolFilters = remember(profiles) {
+        listOf("Все") + profiles.map { it.protocolDisplayName() }.distinct().sorted()
+    }
+    val filteredProfiles = remember(profiles, searchQuery, selectedProtocolFilter) {
         val query = searchQuery.trim()
-        if (query.isEmpty()) profiles else profiles.filter { profile ->
-            profile.name.contains(query, ignoreCase = true) ||
+        profiles.filter { profile ->
+            (query.isEmpty() || profile.name.contains(query, ignoreCase = true) ||
                 profile.server.contains(query, ignoreCase = true) ||
-                profile.protocol.contains(query, ignoreCase = true)
+                profile.protocol.contains(query, ignoreCase = true)) &&
+                (selectedProtocolFilter == "Все" || profile.protocolDisplayName() == selectedProtocolFilter)
         }
     }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
@@ -1609,6 +1614,34 @@ fun ServersHub(modifier: Modifier) {
                 }
             }
         )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            availableProtocolFilters.forEach { protocol ->
+                val count = if (protocol == "Все") profiles.size else profiles.count { it.protocolDisplayName() == protocol }
+                FilterChip(
+                    selected = selectedProtocolFilter == protocol,
+                    onClick = { selectedProtocolFilter = protocol },
+                    label = { Text("$protocol · $count", maxLines = 1) },
+                    leadingIcon = if (protocol == "Все") null else ({
+                        Box(Modifier.size(7.dp).background(
+                            when (protocol.lowercase()) {
+                                "vless" -> Color(0xFF8F9DFF)
+                                "vmess" -> Color(0xFF63B8FF)
+                                "trojan" -> Color(0xFFFFB86B)
+                                "shadowsocks" -> Color(0xFF71D6C1)
+                                "hysteria", "hysteria2" -> Color(0xFFD19AFF)
+                                "tuic" -> Color(0xFFFF8FA3)
+                                "wireguard", "amneziawg" -> Color(0xFF78D99A)
+                                else -> Accent
+                            }, CircleShape
+                        ))
+                    })
+                )
+            }
+        }
         Text(
             if (searchQuery.isBlank()) status else "Найдено: ${filteredProfiles.size} из ${profiles.size} · $status",
             color = Muted, style = MaterialTheme.typography.bodySmall
