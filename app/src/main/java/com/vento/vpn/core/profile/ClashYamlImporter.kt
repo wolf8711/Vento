@@ -148,9 +148,33 @@ object ClashYamlImporter {
                 return@forEachIndexed
             }
             val address = rawAddress.removePrefix("https://").substringBefore('/')
-            val host = if (isHttps) uri!!.host else address.substringBeforeLast(':').takeIf { address.count { ch -> ch == ':' } == 1 } ?: address
-            val port = if (isHttps) (uri!!.port.takeIf { it in 1..65535 } ?: 443) else
-                address.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 } ?: 53
+            val host: String
+            val port: Int
+            if (isHttps) {
+                host = uri!!.host
+                port = uri.port.takeIf { it in 1..65535 } ?: 443
+            } else {
+                // Clash DNS entries may use IPv4 host:port, bracketed IPv6 [host]:port,
+                // or an unbracketed IPv6 literal without an explicit port.
+                val bracketedIpv6 = Regex("^\\[([^]]+)](?::(\\d+))?$").matchEntire(address)
+                when {
+                    bracketedIpv6 != null -> {
+                        host = bracketedIpv6.groupValues[1]
+                        val explicitPort = bracketedIpv6.groupValues[2]
+                        port = if (explicitPort.isBlank()) 53 else
+                            explicitPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: return@forEachIndexed
+                    }
+                    address.count { it == ':' } == 1 -> {
+                        host = address.substringBeforeLast(':')
+                        port = address.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 }
+                            ?: return@forEachIndexed
+                    }
+                    else -> {
+                        host = address
+                        port = 53
+                    }
+                }
+            }
             if (host.isBlank()) return@forEachIndexed
             val tag = "clash-dns-$index"
             val server = if (isHttps) {
