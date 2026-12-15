@@ -1544,10 +1544,7 @@ private fun HomePingLiveBars() {
 
 @Composable
 fun ServersHub(
-    modifier: Modifier,
-    vpnState: String,
-    pinConnectButton: Boolean,
-    onToggleVpn: () -> Unit
+    modifier: Modifier
 ) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
@@ -1781,36 +1778,6 @@ fun ServersHub(
             }
         }
       }
-      if (pinConnectButton) {
-          val connected = vpnState == VentoVpnService.STATUS_CONNECTED
-          val connecting = vpnState == VentoVpnService.STATUS_CONNECTING
-          val stopping = vpnState == VentoVpnService.STATUS_STOPPING
-          val buttonLabel = when {
-              stopping -> "Отключение…"
-              connecting -> "Отменить подключение"
-              connected -> "Отключить VPN"
-              else -> "Подключить VPN"
-          }
-          Card(
-              onClick = onToggleVpn,
-              enabled = !stopping,
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-              shape = RoundedCornerShape(18.dp),
-              colors = CardDefaults.cardColors(
-                  containerColor = if (connected) Color(0xFF244D3D) else Color(0xFF203B2D)
-              )
-          ) {
-              Row(
-                  Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 18.dp, vertical = 12.dp),
-                  horizontalArrangement = Arrangement.Center,
-                  verticalAlignment = Alignment.CenterVertically
-              ) {
-                  Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = Color(0xFF8CFFA9))
-                  Spacer(Modifier.width(10.dp))
-                  Text(buttonLabel, color = Color(0xFFB8FFCA), fontWeight = FontWeight.Bold)
-              }
-          }
-      }
     }
 }
 
@@ -1822,7 +1789,7 @@ private data class ImportResult(
 )
 
 @Composable
-fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String, vpnState: String, pinConnectButton: Boolean, onToggleVpn: () -> Unit) {
+fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String) {
     val context = LocalContext.current
     var pendingAlertText by remember { mutableStateOf("") }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -2779,9 +2746,6 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
         }
     }
-    if (pinConnectButton) {
-        PinnedConnectButton(vpnState = vpnState, onClick = onToggleVpn)
-    }
     }
     pendingDeleteSubscription?.let { url ->
         val linkedIds = subscriptionProfileIds(url)
@@ -2826,34 +2790,6 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
 }
 
 @Composable
-private fun PinnedConnectButton(vpnState: String, onClick: () -> Unit) {
-    val connected = vpnState == VentoVpnService.STATUS_CONNECTED
-    val connecting = vpnState == VentoVpnService.STATUS_CONNECTING
-    val stopping = vpnState == VentoVpnService.STATUS_STOPPING
-    val label = when {
-        stopping -> "Отключение…"
-        connecting -> "Отменить подключение"
-        connected -> "Отключить VPN"
-        else -> "Подключить VPN"
-    }
-    Card(
-        onClick = onClick,
-        enabled = !stopping,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = if (connected) Color(0xFF244D3D) else Color(0xFF203B2D))
-    ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 18.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = Color(0xFF8CFFA9))
-            Spacer(Modifier.width(10.dp))
-            Text(label, color = Color(0xFFB8FFCA), fontWeight = FontWeight.Bold)
-        }
-    }
-}
 
 @Composable
 private fun StatTile(title: String, value: String, modifier: Modifier = Modifier) {
@@ -3232,8 +3168,6 @@ fun SettingsHub(
     onOpenRouting: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenUpdates: () -> Unit,
-    pinConnectButton: Boolean,
-    onPinConnectButtonChange: (Boolean) -> Unit
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -3283,28 +3217,6 @@ fun SettingsHub(
             }
         }
         item {
-            SettingsGroup(title = "ЭКРАН СЕРВЕРОВ") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        Modifier.size(40.dp).background(Accent.copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = Accent, modifier = Modifier.size(21.dp))
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Закрепить кнопку подключения", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "Включено — список серверов прокручивается отдельно. Выключите, чтобы прокручивать весь экран.",
-                            color = Muted, style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Switch(checked = pinConnectButton, onCheckedChange = onPinConnectButtonChange)
-                }
-            }
         }
         item {
             SettingsGroup(title = "ИНСТРУМЕНТЫ") {
