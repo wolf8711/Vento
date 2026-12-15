@@ -38,6 +38,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -364,6 +365,7 @@ fun HomeDashboard(
         profiles = initial.first
         selectedKey = initial.second
         subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
+        if (expandedHomeSubscription !in subscriptionUrls) expandedHomeSubscription = subscriptionUrls.firstOrNull()
         com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context)
     }
     LaunchedEffect(refreshFromImport) {
@@ -862,6 +864,31 @@ fun HomeDashboard(
                         Text("Управление")
                     }
                 }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    subscriptionUrls.forEach { tabUrl ->
+                        val tabKey = tabUrl.hashCode()
+                        val tabTitle = subscriptionPrefs.getString("custom_title_$tabKey", null)?.takeIf { it.isNotBlank() }
+                            ?: subscriptionPrefs.getString("title_$tabKey", null)?.takeIf { it.isNotBlank() && !it.startsWith("base64:", true) && !it.startsWith("http", true) }
+                            ?: tabUrl.substringAfter("://").substringBefore('/').take(22)
+                        val tabSelected = expandedHomeSubscription == tabUrl
+                        Surface(
+                            onClick = { expandedHomeSubscription = tabUrl },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (tabSelected) Color(0xFF2A3154) else Color(0xFF121D31),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (tabSelected) Accent.copy(alpha = 0.9f) else Color(0xFF2A3953))
+                        ) {
+                            Row(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.RssFeed, null, tint = if (tabSelected) Accent else Muted, modifier = Modifier.size(14.dp))
+                                Text(tabTitle, color = if (tabSelected) Color.White else Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                Text("${homeSubscriptionProfiles[tabUrl].orEmpty().size}", color = if (tabSelected) Color(0xFFBDB4FF) else Muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(pingStatus, modifier = Modifier.weight(1f), color = if (pingingKey != null) Accent else Muted, style = MaterialTheme.typography.labelSmall)
                     if (pingActiveIdentities.isNotEmpty()) {
@@ -869,7 +896,7 @@ fun HomeDashboard(
                         Text("${pingActiveIdentities.size}", color = Accent, style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                subscriptionUrls.forEach { url ->
+                subscriptionUrls.filter { it == expandedHomeSubscription }.forEach { url ->
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
@@ -944,7 +971,7 @@ fun HomeDashboard(
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     autoTargetSubscription = url
-                                     expandedHomeSubscription = if (expanded) null else url
+                                    expandedHomeSubscription = url
                                 },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1384,7 +1411,10 @@ fun HomeDashboard(
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                                                             Text(member.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Normal)
-                                                                            Text("${member.server}:${member.port} · ${member.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                                                Text("${member.server}:${member.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                                                ProtocolBadge(member.protocolDisplayName())
+                                                                            }
                                                                         }
                                                                         val memberPing = pingResults[member.identity]
                                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1430,7 +1460,10 @@ fun HomeDashboard(
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                                 Text(profile.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                                                Text("${profile.server}:${profile.port} · ${profile.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                    Text("${profile.server}:${profile.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                    ProtocolBadge(profile.protocolDisplayName())
+                                                }
                                             }
                                             val ping = pingResults[profile.identity]
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1632,8 +1665,11 @@ fun ServersHub(modifier: Modifier) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                                Text("${profile.protocol} · $transport", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                    ProtocolBadge(profile.protocolDisplayName())
+                                }
+                                Text(transport, color = Accent, style = MaterialTheme.typography.labelSmall)
                                 Text(details, color = Muted, style = MaterialTheme.typography.bodySmall)
                                 if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
@@ -2661,6 +2697,36 @@ private fun StatTile(title: String, value: String, modifier: Modifier = Modifier
             Text(value, color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             Text(title, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
         }
+    }
+}
+
+private fun VpnProfile.protocolDisplayName(): String = when (this) {
+    is VlessVpnProfile -> "VLESS"
+    is VmessProfile -> "VMess"
+    is TrojanProfile -> "Trojan"
+    is ShadowsocksProfile -> "Shadowsocks"
+    is HysteriaProfile -> "Hysteria"
+    is Hysteria2Profile -> "Hysteria2"
+    is TuicProfile -> "TUIC"
+    is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard" else "AmneziaWG"
+}
+
+@Composable
+private fun ProtocolBadge(label: String) {
+    val tint = when (label.lowercase()) {
+        "vless" -> Color(0xFF8F9DFF)
+        "vmess" -> Color(0xFF63B8FF)
+        "trojan" -> Color(0xFFFFB86B)
+        "shadowsocks" -> Color(0xFF71D6C1)
+        "hysteria", "hysteria2" -> Color(0xFFD19AFF)
+        "tuic" -> Color(0xFFFF8FA3)
+        "wireguard", "amneziawg" -> Color(0xFF78D99A)
+        else -> Accent
+    }
+    Surface(color = tint.copy(alpha = 0.13f), shape = RoundedCornerShape(6.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = 0.38f))) {
+        Text(label, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = tint,
+            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
