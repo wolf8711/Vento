@@ -230,6 +230,60 @@ class SingBoxConfigImporterTest {
         assertTrue(ClashYamlImporter.parse(yaml).skippedTypes.contains("clash-dns:tls"))
     }
 
+    @Test fun resolvesNestedMihomoGroupsAndReportsUnrepresentableMembers() {
+        val yaml = """
+            proxies:
+              - name: node-a
+                type: ss
+                server: a.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret-a
+              - name: node-b
+                type: ss
+                server: b.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret-b
+            proxy-groups:
+              - name: INNER
+                type: select
+                proxies:
+                  - node-a
+                  - DIRECT
+              - name: OUTER
+                type: url-test
+                proxies:
+                  - INNER
+                  - node-b
+                  - missing-provider-node
+        """.trimIndent()
+        val result = ClashYamlImporter.parse(yaml)
+        assertEquals(2, result.entries.size)
+        assertEquals(2, result.groups.size)
+        val outer = result.groups.single { it.name == "OUTER" }
+        assertEquals(2, outer.memberTags.size)
+        assertTrue(outer.memberTags.all { id -> result.entries.any { it.second.identity == id } })
+        assertTrue(result.skippedTypes.contains("proxy-group-member:DIRECT"))
+        assertTrue(result.skippedTypes.contains("proxy-group-member-unresolved:missing-provider-node"))
+    }
+
+    @Test fun reportsMihomoCatchAllRuleInsteadOfSilentlyIgnoringIt() {
+        val yaml = """
+            proxies:
+              - name: node
+                type: ss
+                server: node.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret
+            rules:
+              - MATCH,DIRECT
+        """.trimIndent()
+        val result = ClashYamlImporter.parse(yaml)
+        assertTrue(result.skippedTypes.contains("clash-rule:MATCH"))
+    }
+
     @Test fun skipsUnsupportedMihomoLoadBalanceGroupExplicitly() {
         val yaml = """
             proxies:
