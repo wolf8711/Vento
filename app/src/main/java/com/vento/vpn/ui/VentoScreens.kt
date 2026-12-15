@@ -580,30 +580,30 @@ fun HomeDashboard(
     Column(
         modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().height(38.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = Color(0xFFE7E4F5))
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = Color(0xFFE7E4F5), modifier = Modifier.size(19.dp))
             }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("VENTO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                Text("Защита соединения", color = Muted, style = MaterialTheme.typography.labelSmall)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text("VENTO", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp, lineHeight = 18.sp)
+                Text("Защита соединения", color = Muted, fontSize = 9.sp, lineHeight = 11.sp)
             }
             Box {
                 FilledIconButton(
                     onClick = { addActionsExpanded = true },
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(36.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = Color(0xFF242044),
                         contentColor = Color(0xFFDCD6FF)
                     )
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Добавить", modifier = Modifier.size(27.dp))
+                    Icon(Icons.Default.Add, contentDescription = "Добавить", modifier = Modifier.size(22.dp))
                 }
                 DropdownMenu(
                     expanded = addActionsExpanded,
