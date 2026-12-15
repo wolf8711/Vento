@@ -1402,7 +1402,7 @@ fun HomeDashboard(
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                            Text(member.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Medium)
+                                                                            Text(member.displayServerTitle(), color = Color(0xFFE6F4FF), maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
                                                                         }
                                                                         val memberPing = pingResults[member.identity]
@@ -1448,7 +1448,7 @@ fun HomeDashboard(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                                                Text(profile.displayServerTitle(), color = Color(0xFFE6F4FF), maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
                                             }
                                             val ping = pingResults[profile.identity]
@@ -1702,8 +1702,8 @@ fun ServersHub(modifier: Modifier) {
                                 Text(
                                     profile.displayServerTitle(),
                                     modifier = Modifier.fillMaxWidth(),
-                                    color = Color(0xFFF4F7FF),
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color(0xFFE6F4FF),
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
@@ -2690,7 +2690,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
+                                Text(profile.displayServerTitle(), color = Color(0xFFE6F4FF), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 CompactServerMeta(profile)
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
@@ -2804,12 +2804,12 @@ private fun TransportBadge(label: String) {
     val normalized = label.trim().uppercase()
     val tint = when (normalized) {
         "REALITY" -> Color(0xFF62E0CF)
-        "TLS" -> Color(0xFF77B7FF)
+        "TLS" -> Color(0xFF79C5FF)
         "WS", "GRPC", "HTTP", "HTTPUPGRADE" -> Color(0xFFC0B8FF)
-        "UDP", "QUIC" -> Color(0xFFFFC078)
-        "TCP" -> Color(0xFF8FC7FF)
+        "UDP", "QUIC" -> Color(0xFFFFB454)
+        "TCP" -> Color(0xFF8BD5FF)
         "WIREGUARD" -> Color(0xFF78D99A)
-        else -> Color(0xFFB8C5DA)
+        else -> Color(0xFFD0DDF0)
     }
     Surface(
         color = tint.copy(alpha = 0.15f),
@@ -2836,21 +2836,21 @@ private fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier
         androidx.compose.ui.text.buildAnnotatedString {
             parts.forEachIndexed { index, part ->
                 if (index > 0) {
-                    pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF71839D)))
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF9AAAC2)))
                     append(" · ")
                     pop()
                 }
                 val tint = when (part.uppercase()) {
-                    "VLESS" -> Color(0xFF9AA7FF)
-                    "VMESS" -> Color(0xFF63B8FF)
-                    "TROJAN" -> Color(0xFFFFB86B)
-                    "SHADOWSOCKS" -> Color(0xFF71D6C1)
-                    "HYSTERIA", "HYSTERIA2" -> Color(0xFFD19AFF)
-                    "TUIC" -> Color(0xFFFF8FA3)
-                    "WIREGUARD", "AMNEZIAWG" -> Color(0xFF78D99A)
-                    "REALITY" -> Color(0xFF62DCCB)
+                    "VLESS" -> Color(0xFFB3A6FF)
+                    "VMESS" -> Color(0xFF65C7FF)
+                    "TROJAN" -> Color(0xFFFFC078)
+                    "SHADOWSOCKS" -> Color(0xFF58E0C1)
+                    "HYSTERIA", "HYSTERIA2" -> Color(0xFFE0A6FF)
+                    "TUIC" -> Color(0xFFFF91B5)
+                    "WIREGUARD", "AMNEZIAWG" -> Color(0xFF73E6A1)
+                    "REALITY" -> Color(0xFF50E6D2)
                     "TLS" -> Color(0xFF77B7FF)
-                    "WS", "GRPC", "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFC0B8FF)
+                    "WS", "GRPC", "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFC5A8FF)
                     "UDP", "QUIC" -> Color(0xFFFFC078)
                     "TCP" -> Color(0xFF8FC7FF)
                     else -> Color(0xFFB8C5DA)
@@ -2864,7 +2864,8 @@ private fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier
     Text(
         text = annotated,
         modifier = modifier,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
         maxLines = 1
     )
 }
