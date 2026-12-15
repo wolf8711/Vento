@@ -230,6 +230,60 @@ class SingBoxConfigImporterTest {
         assertTrue(ClashYamlImporter.parse(yaml).skippedTypes.contains("clash-dns:tls"))
     }
 
+    @Test fun resolvesNestedMihomoGroupsAndReportsUnrepresentableMembers() {
+        val yaml = """
+            proxies:
+              - name: node-a
+                type: ss
+                server: a.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret-a
+              - name: node-b
+                type: ss
+                server: b.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret-b
+            proxy-groups:
+              - name: INNER
+                type: select
+                proxies:
+                  - node-a
+                  - DIRECT
+              - name: OUTER
+                type: url-test
+                proxies:
+                  - INNER
+                  - node-b
+                  - missing-provider-node
+        """.trimIndent()
+        val result = ClashYamlImporter.parse(yaml)
+        assertEquals(2, result.entries.size)
+        assertEquals(2, result.groups.size)
+        val outer = result.groups.single { it.name == "OUTER" }
+        assertEquals(2, outer.memberTags.size)
+        assertTrue(outer.memberTags.all { id -> result.entries.any { it.second.identity == id } })
+        assertTrue(result.skippedTypes.contains("proxy-group-member:DIRECT"))
+        assertTrue(result.skippedTypes.contains("proxy-group-member-unresolved:missing-provider-node"))
+    }
+
+    @Test fun reportsMihomoCatchAllRuleInsteadOfSilentlyIgnoringIt() {
+        val yaml = """
+            proxies:
+              - name: node
+                type: ss
+                server: node.example
+                port: 8388
+                cipher: chacha20-ietf-poly1305
+                password: secret
+            rules:
+              - MATCH,DIRECT
+        """.trimIndent()
+        val result = ClashYamlImporter.parse(yaml)
+        assertTrue(result.skippedTypes.contains("clash-rule:MATCH"))
+    }
+
     @Test fun skipsUnsupportedMihomoLoadBalanceGroupExplicitly() {
         val yaml = """
             proxies:
@@ -257,4 +311,161 @@ class SingBoxConfigImporterTest {
         assertTrue(error is VpnShareLinkParseException)
     }
 
+    @Test fun importsXrayTrojanAndShadowsocksOutbounds() {
+        val json = """{
+          "outbounds": [
+            {"protocol":"trojan","tag":"Trojan TLS","settings":{"servers":[{"address":"tr.example","port":443,"password":"tr-secret"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"front.example","alpn":["h2","http/1.1"]}}},
+            {"protocol":"shadowsocks","tag":"SS node","settings":{"servers":[{"address":"ss.example","port":8388,"method":"chacha20-ietf-poly1305","password":"ss-secret"}]}}
+          ]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(2, result.entries.size)
+        assertTrue(result.entries.any { it.second is TrojanProfile && it.second.server == "tr.example" })
+        assertTrue(result.entries.any { it.second is ShadowsocksProfile && it.second.server == "ss.example" })
+        assertTrue(result.skippedTypes.isEmpty())
+    }
+
+    @Test fun importsModernSingBoxWireGuardEndpoint() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val json = """{
+          "endpoints": [{
+            "type": "wireguard",
+            "tag": "WG home",
+            "private_key": "$key",
+            "address": ["10.0.0.2/32", "fd00::2/128"],
+            "mtu": 1280,
+            "peers": [{
+              "address": "wg.example",
+              "port": 51820,
+              "public_key": "$key",
+              "pre_shared_key": "$key",
+              "allowed_ips": ["0.0.0.0/0", "::/0"],
+              "persistent_keepalive_interval": 25
+            }]
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as WireGuardProfile
+        assertEquals("wg.example", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals(listOf("10.0.0.2/32", "fd00::2/128"), profile.addresses)
+        assertEquals(listOf("0.0.0.0/0", "::/0"), profile.allowedIps)
+        assertEquals("25", profile.persistentKeepalive)
+        assertTrue(result.skippedTypes.isEmpty())
+    }
+
+    @Test fun importsAllPeersFromSingBoxWireGuardEndpoint() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val json = """{
+          "outbounds": [{"type":"selector","tag":"auto","outbounds":["WG multi"],"default":"WG multi"}],
+          "endpoints": [{
+            "type": "wireguard", "tag": "WG multi",
+            "private_key": "$key", "address": ["10.0.0.2/32"],
+            "jc": 4, "jmin": 10, "jmax": 50, "s1": 55, "s2": 42,
+            "h1": 1234567890, "h2": 1234567891, "h3": 1234567892, "h4": 1234567893,
+            "i1": "<b 0x000100002112a442><r 12>",
+            "peers": [
+              {"address":"one.example","port":51820,"public_key":"$key","allowed_ips":["0.0.0.0/0"],"persistent_keepalive_interval":20},
+              {"address":"two.example","port":51821,"public_key":"$key","allowed_ips":["10.0.0.0/8"]}
+            ]
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(2, result.entries.size)
+        val profiles = result.entries.map { it.second as WireGuardProfile }
+        assertEquals(setOf("one.example", "two.example"), profiles.map { it.server }.toSet())
+        assertEquals(setOf(51820, 51821), profiles.map { it.port }.toSet())
+        assertEquals(listOf("10.0.0.0/8"), profiles.single { it.server == "two.example" }.allowedIps)
+        assertEquals("20", profiles.single { it.server == "one.example" }.persistentKeepalive)
+        profiles.forEach { profile ->
+            assertEquals("4", profile.amneziaOptions["jc"])
+            assertEquals("1234567890", profile.amneziaOptions["h1"])
+            assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
+        }
+        assertEquals(2, result.groups.single().memberTags.size)
+        assertTrue(result.groups.single().memberTags.all { id -> profiles.any { it.identity == id } })
+        assertEquals(result.groups.single().memberTags.first(), result.groups.single().defaultTag)
+        assertTrue(result.skippedTypes.isEmpty())
+    }
+
+    @Test fun subscriptionParserRecognizesEndpointOnlySingBoxJson() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val json = """{
+          "endpoints": [{
+            "type": "wireguard", "tag": "WG subscription",
+            "private_key": "$key", "address": ["10.0.0.2/32"],
+            "peers": [{"address":"wg.example","port":51820,"public_key":"$key","allowed_ips":["0.0.0.0/0"]}]
+          }]
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(json)
+        assertEquals(1, parsed.entries.size)
+        assertTrue(parsed.entries.single().second is WireGuardProfile)
+    }
+
+    @Test fun importsLegacyXrayHysteriaV1AndKeepsHysteriaPlusObfuscation() {
+        val json = """{
+          "outbounds": [{
+            "protocol": "hysteria", "tag": "Hysteria+ node",
+            "settings": {"address":"hy.example","port":443,"version":1},
+            "streamSettings": {
+              "network":"hysteria",
+              "hysteriaSettings":{"version":1,"auth":"hy-auth"},
+              "tlsSettings":{"serverName":"front.example"},
+              "finalmask":{"udp":[{"type":"xplus","settings":{"password":"plus-secret"}}]}
+            }
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as HysteriaProfile
+        assertEquals("Hysteria+", profile.protocol)
+        assertEquals("xplus", profile.obfs)
+        assertEquals("plus-secret", profile.obfsPassword)
+        assertEquals("front.example", profile.serverName)
+        assertTrue(result.skippedTypes.isEmpty())
+    }
+
+
+    @Test fun preservesXrayVmessWebSocketAndTlsSettings() {
+        val json = """{
+          "outbounds": [{
+            "protocol":"vmess","tag":"VMess WS",
+            "settings":{"vnext":[{"address":"vmess.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","alterId":0,"security":"auto"}]}]},
+            "streamSettings":{"network":"ws","security":"tls",
+              "wsSettings":{"path":"/vmess-edge","headers":{"Host":"cdn.example"}},
+              "tlsSettings":{"serverName":"front.example","fingerprint":"chrome","alpn":["h2","http/1.1"]}}
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as VmessProfile
+        assertEquals("ws", profile.network)
+        assertEquals("/vmess-edge", profile.path)
+        assertEquals("cdn.example", profile.host)
+        assertEquals("front.example", profile.serverName)
+        assertEquals("chrome", profile.fingerprint)
+        assertEquals(listOf("h2", "http/1.1"), profile.alpn)
+    }
+
+    @Test fun preservesXrayTrojanGrpcTransportAndTlsSettings() {
+        val json = """{
+          "outbounds": [{
+            "protocol":"trojan","tag":"Trojan gRPC",
+            "settings":{"servers":[{"address":"trojan.example","port":443,"password":"secret"}]},
+            "streamSettings":{"network":"grpc","security":"tls",
+              "grpcSettings":{"serviceName":"edge-service"},
+              "tlsSettings":{"serverName":"front.example","fingerprint":"firefox","alpn":["h2"],"allowInsecure":true}}
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as TrojanProfile
+        assertEquals("grpc", profile.network)
+        assertEquals("edge-service", profile.serviceName)
+        assertEquals("front.example", profile.serverName)
+        assertEquals("firefox", profile.fingerprint)
+        assertEquals(listOf("h2"), profile.alpn)
+        assertTrue(profile.allowInsecure)
+    }
 }

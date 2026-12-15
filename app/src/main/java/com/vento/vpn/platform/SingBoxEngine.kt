@@ -181,25 +181,7 @@ internal class SingBoxEngine(
         "XHTTP config: type=xhttp, mode=$mode, path=$pathState, host=$hostState, fields=${safeKeys.joinToString(",")}"
     }.getOrElse { "XHTTP config: summary failed (${it.javaClass.simpleName})" }
 
-    private fun setupLibbox() = synchronized(SETUP_LOCK) {
-        if (libboxSetup) return@synchronized
-        val libbox = Class.forName("io.nekohasekai.libbox.Libbox")
-        val setupClass = Class.forName("io.nekohasekai.libbox.SetupOptions")
-        val options = setupClass.getDeclaredConstructor().newInstance()
-        val workDir = (vpnService.getExternalFilesDir(null) ?: vpnService.filesDir).apply { mkdirs() }
-        setProperty(options, "setBasePath", vpnService.filesDir.absolutePath)
-        setProperty(options, "setWorkingPath", workDir.absolutePath)
-        setProperty(options, "setTempPath", vpnService.cacheDir.absolutePath)
-        // These metadata/debug setters vary between libbox wrapper revisions.
-        // They are optional; missing methods must never abort VPN startup.
-        setOptionalProperty(options, "setFixAndroidStack", true)
-        setOptionalProperty(options, "setDebug", true)
-        setOptionalProperty(options, "setCrashReportSource", "Vento")
-        setOptionalProperty(options, "setAppVersion", "1")
-        setOptionalProperty(options, "setAppMarketingVersion", "0.1.0")
-        invokeStatic(libbox, "setup", options)
-        libboxSetup = true
-    }
+    private fun setupLibbox() = VentoLibboxRuntime.ensure(vpnService)
 
     /** Strongly typed Android/libbox boundary. JNI callbacks fail safe. */
     private inner class VentoPlatformInterface : PlatformInterface {
@@ -621,7 +603,5 @@ internal class SingBoxEngine(
 
     companion object {
         private const val TAG = "VentoSingBox"
-        private val SETUP_LOCK = Any()
-        @Volatile private var libboxSetup = false
     }
 }

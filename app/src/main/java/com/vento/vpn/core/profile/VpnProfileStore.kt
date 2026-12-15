@@ -15,8 +15,16 @@ class VpnProfileStore(context: Context) {
     }.distinctBy { it.identity }
 
     @Synchronized fun selected(): VpnProfile? {
-        val raw = prefs.getString("selected", null) ?: rawLinks().firstOrNull() ?: return null
-        return runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
+        val saved = prefs.getString("selected", null)
+        val selected = saved?.let { raw ->
+            runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
+        }
+        if (selected != null) return selected
+        val fallback = rawLinks().firstNotNullOfOrNull { raw ->
+            runCatching { raw to VpnShareLinkParser.parse(raw) }.getOrNull()
+        } ?: return null
+        prefs.edit().putString("selected", fallback.first).apply()
+        return fallback.second
     }
 
     @Synchronized fun save(link: String): VpnProfile {

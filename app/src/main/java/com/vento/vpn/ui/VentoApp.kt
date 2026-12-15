@@ -14,6 +14,8 @@ import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Dashboard
@@ -42,7 +44,21 @@ private enum class VentoTab(val label: String) {
 @Composable
 fun VentoApp() {
     val context = LocalContext.current
-    var tab by rememberSaveable { mutableStateOf(VentoTab.HOME) }
+    val navigationPrefs = remember(context) {
+        context.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE)
+    }
+    var tab by rememberSaveable {
+        mutableStateOf(
+            runCatching {
+                VentoTab.valueOf(
+                    navigationPrefs.getString("last_tab", VentoTab.HOME.name) ?: VentoTab.HOME.name
+                )
+            }.getOrDefault(VentoTab.HOME)
+        )
+    }
+    LaunchedEffect(tab) {
+        navigationPrefs.edit().putString("last_tab", tab.name).apply()
+    }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
@@ -210,7 +226,8 @@ fun VentoApp() {
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {}
         ) { padding ->
-            when (tab) {
+            Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-tab-transition") { currentTab ->
+                when (currentTab) {
                 VentoTab.HOME -> HomeDashboard(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     refreshFromImport = homeRefreshToken,
@@ -236,18 +253,21 @@ fun VentoApp() {
                     }
                 )
                 VentoTab.SERVERS -> ServersHub(
-                    modifier = androidx.compose.ui.Modifier.padding(padding)
+                    modifier = androidx.compose.ui.Modifier.padding(padding),
                 )
                 VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.MORE -> SettingsHub(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
+                    onOpenProfiles = { profileImportAction = "subscription"; showProfilesOverlay = true },
+                    onOpenPing = { tab = VentoTab.PING },
                     onOpenRouting = { tab = VentoTab.ROUTING },
                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
-                    onOpenUpdates = { tab = VentoTab.UPDATES }
+                    onOpenUpdates = { tab = VentoTab.UPDATES },
                 )
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                }
             }
             if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
         }

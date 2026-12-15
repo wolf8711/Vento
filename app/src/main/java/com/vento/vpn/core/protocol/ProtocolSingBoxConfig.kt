@@ -201,6 +201,9 @@ object ProtocolSingBoxConfig {
             .put("method", p.method).put("password", p.password)
 
     private fun hysteria(p: HysteriaProfile): JSONObject {
+        require(!p.obfs.equals("xplus", ignoreCase = true)) {
+            "Hysteria+ (Xray xplus) пока не поддерживается ядром sing-box-lx; профиль импортирован, но подключение не будет запущено с неверной обфускацией"
+        }
         val out = JSONObject().put("type", "hysteria").put("tag", "proxy")
             .put("server", p.server).put("server_port", p.port)
             .put("auth_str", p.auth).put("tls", tls(p.serverName ?: p.server, p.fingerprint, p.alpn)

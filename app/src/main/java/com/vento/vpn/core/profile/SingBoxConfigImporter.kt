@@ -62,14 +62,17 @@ object SingBoxConfigImporter {
         val root = try { JSONObject(jsonText) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный sing-box JSON")
         }
-        val outbounds = root.optJSONArray("outbounds")
-            ?: throw VpnShareLinkParseException("В JSON отсутствует массив outbounds")
+        val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
+        val endpoints = root.optJSONArray("endpoints") ?: JSONArray()
         if (outbounds.length() > 0 && outbounds.optJSONObject(0)?.has("protocol") == true) {
             return parseXray(root)
         }
+        if (outbounds.length() == 0 && endpoints.length() == 0) {
+            throw VpnShareLinkParseException("В JSON отсутствуют массивы outbounds/endpoints")
+        }
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val skipped = linkedSetOf<String>()
-        val profileIdentityByTag = LinkedHashMap<String, String>()
+        val profileIdentitiesByTag = LinkedHashMap<String, List<String>>()
         val groups = mutableListOf<Group>()
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
@@ -112,14 +115,43 @@ object SingBoxConfigImporter {
             }
             runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
                 entries[profile.identity] = link to profile
-                outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentityByTag[it] = profile.identity }
+                outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentitiesByTag[it] = listOf(profile.identity) }
             }.onFailure { skipped += type }
         }
+        // sing-box 1.12+ represents WireGuard as an endpoint, not an outbound.
+        // Convert supported single-peer endpoints through the validated wg-quick parser.
+        for (i in 0 until endpoints.length()) {
+            val endpoint = endpoints.optJSONObject(i) ?: continue
+            if (!endpoint.optString("type").equals("wireguard", true)) {
+                skipped += "endpoint:" + endpoint.optString("type").ifBlank { "unknown" }
+                continue
+            }
+            val peers = endpoint.optJSONArray("peers")
+            if (peers != null && (0 until peers.length()).any { index ->
+                    peers.optJSONObject(index)?.optJSONArray("reserved")?.length()?.let { it > 0 } == true
+                }) {
+                skipped += "wireguard:reserved"
+            }
+            val configs = runCatching { wireGuardEndpointToConfigs(endpoint) }.getOrNull()
+            if (configs.isNullOrEmpty()) { skipped += "wireguard"; continue }
+            val importedIdentities = mutableListOf<String>()
+            configs.forEach { config ->
+                runCatching { VpnShareLinkParser.parse(config) }
+                    .onSuccess { profile ->
+                        entries[profile.identity] = config to profile
+                        importedIdentities += profile.identity
+                    }
+            }
+            endpoint.optString("tag").takeIf(String::isNotBlank)?.let { tag ->
+                if (importedIdentities.isNotEmpty()) profileIdentitiesByTag[tag] = importedIdentities.distinct()
+            }
+            if (importedIdentities.isEmpty()) skipped += "wireguard"
+        }
         val resolvedGroups = groups.mapNotNull { group ->
-            val members = group.memberTags.mapNotNull(profileIdentityByTag::get).distinct()
+            val members = group.memberTags.flatMap { profileIdentitiesByTag[it].orEmpty() }.distinct()
             if (members.isEmpty()) null else group.copy(
                 memberTags = members,
-                defaultTag = group.defaultTag?.let(profileIdentityByTag::get)
+                defaultTag = group.defaultTag?.let { profileIdentitiesByTag[it]?.firstOrNull() }
             )
         }
         return Result(entries.values.toList(), skipped.toList(), resolvedGroups)
@@ -247,12 +279,30 @@ object SingBoxConfigImporter {
                     }
                     return "vless://${enc(id)}@${server}:${port}?${query(params)}#${enc(tag)}"
                 }
+                val network = stream.optString("network").ifBlank { "tcp" }.lowercase()
+                    .let { if (it == "raw") "tcp" else if (it == "http" || it == "h2") "h2" else it }
                 val vmess = JSONObject().put("v", "2").put("ps", tag).put("add", server)
                     .put("port", port).put("id", id).put("aid", user.optInt("alterId", 0))
                     .put("scy", user.optString("security", "auto"))
-                    .put("net", stream.optString("network").ifBlank { "tcp" })
+                    .put("net", network)
                     .put("tls", if (security == "tls" || security == "reality") "tls" else "")
-                if (security == "tls") tls.optString("serverName").takeIf(String::isNotBlank)?.let { vmess.put("sni", it) }
+                if (security == "tls") {
+                    tls.optString("serverName").takeIf(String::isNotBlank)?.let { vmess.put("sni", it) }
+                    tls.optString("fingerprint").takeIf(String::isNotBlank)?.let { vmess.put("fp", it) }
+                    tls.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { vmess.put("alpn", it.joinToString(",")) }
+                }
+                when (network) {
+                    "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
+                        ws.optString("path").takeIf(String::isNotBlank)?.let { vmess.put("path", it) }
+                        ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { vmess.put("host", it) }
+                    }
+                    "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")
+                        ?.takeIf(String::isNotBlank)?.let { vmess.put("serviceName", it) }
+                    "h2" -> stream.optJSONObject("httpSettings")?.let { http ->
+                        http.optString("path").takeIf(String::isNotBlank)?.let { vmess.put("path", it) }
+                        http.optJSONArray("host")?.optString(0)?.takeIf(String::isNotBlank)?.let { vmess.put("host", it) }
+                    }
+                }
                 return "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(vmess.toString().toByteArray(StandardCharsets.UTF_8))
             }
             "hysteria" -> {
@@ -276,11 +326,104 @@ object SingBoxConfigImporter {
                     }
                     return "hysteria2://${enc(auth)}@${server}:${port}?${query(params)}#${enc(tag)}"
                 }
+                // Xray forks may encode Hysteria+ as a v1 finalmask UDP xplus layer.
+                val udpObfs = stream.optJSONObject("finalmask")?.optJSONArray("udp")?.optJSONObject(0)
+                if (udpObfs?.optString("type").equals("xplus", ignoreCase = true)) {
+                    val obfsPassword = udpObfs?.optJSONObject("settings")?.optString("password")
+                        ?.takeIf(String::isNotBlank)
+                    if (obfsPassword != null) {
+                        params["obfs"] = "xplus"
+                        params["obfsParam"] = obfsPassword
+                    }
+                }
                 stream.optJSONObject("tlsSettings")?.optString("serverName")?.takeIf(String::isNotBlank)?.let { params["sni"] = it }
                 return "hysteria://${enc(auth)}@${server}:${port}?${query(params)}#${enc(tag)}"
             }
-            "trojan", "shadowsocks" -> return null // Explicitly unsupported Xray settings shape for now.
+            "trojan" -> {
+                val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
+                server = serverEntry.optString("address").takeIf(String::isNotBlank) ?: return null
+                port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
+                val password = serverEntry.optString("password").takeIf(String::isNotBlank) ?: return null
+                if (security == "tls") {
+                    tls.optString("serverName").takeIf(String::isNotBlank)?.let { params["sni"] = it }
+                    tls.optString("fingerprint").takeIf(String::isNotBlank)?.let { params["fp"] = it }
+                    tls.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { params["alpn"] = it.joinToString(",") }
+                    if (tls.optBoolean("allowInsecure", false)) params["allowInsecure"] = "1"
+                } else if (security != "" && security != "none") return null
+                val network = stream.optString("network").ifBlank { "tcp" }.lowercase()
+                    .let { if (it == "raw") "tcp" else if (it == "h2") "http" else it }
+                if (network !in setOf("tcp", "ws", "grpc", "httpupgrade", "http")) return null
+                params["type"] = network
+                when (network) {
+                    "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
+                        ws.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                        ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                    }
+                    "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")
+                        ?.takeIf(String::isNotBlank)?.let { params["serviceName"] = it }
+                    "http" -> stream.optJSONObject("httpSettings")?.let { http ->
+                        http.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                        http.optJSONArray("host")?.optString(0)?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                    }
+                    "httpupgrade" -> stream.optJSONObject("httpupgradeSettings")?.let { upgrade ->
+                        upgrade.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                        upgrade.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
+                    }
+                }
+                return "trojan://${enc(password)}@$server:$port?${query(params)}#${enc(tag)}"
+            }
+            "shadowsocks" -> {
+                val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
+                server = serverEntry.optString("address").takeIf(String::isNotBlank) ?: return null
+                port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
+                val method = serverEntry.optString("method").takeIf(String::isNotBlank) ?: return null
+                val password = serverEntry.optString("password").takeIf(String::isNotBlank) ?: return null
+                val user = Base64.getEncoder().withoutPadding()
+                    .encodeToString("$method:$password".toByteArray(StandardCharsets.UTF_8))
+                return "ss://$user@$server:$port#${enc(tag)}"
+            }
             else -> return null
+        }
+    }
+
+    /** Converts each sing-box WireGuard peer into an independent validated profile. */
+    private fun wireGuardEndpointToConfigs(endpoint: JSONObject): List<String> {
+        val privateKey = endpoint.optString("private_key").takeIf(String::isNotBlank) ?: return emptyList()
+        val addresses = endpoint.optJSONArray("address")?.strings().orEmpty()
+        if (addresses.isEmpty()) return emptyList()
+        val peers = endpoint.optJSONArray("peers") ?: return emptyList()
+        val baseName = endpoint.optString("tag").ifBlank { "WireGuard" }
+        val awgKeys = listOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+            "i1", "i2", "i3", "i4", "i5", "header_protection_key",
+            "content_padding_addition", "rekey_after_time", "rekey_timeout",
+            "reject_after_time", "keepalive_timeout", "max_handshake_attempts",
+            "random_trailers", "disable_cookies", "id", "ip", "ib")
+        return (0 until peers.length()).mapNotNull { peerIndex ->
+            val peer = peers.optJSONObject(peerIndex) ?: return@mapNotNull null
+            if (peer.optJSONArray("reserved")?.length()?.let { it > 0 } == true) return@mapNotNull null
+            val host = peer.optString("address").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val port = peer.optInt("port").takeIf { it in 1..65535 } ?: return@mapNotNull null
+            val publicKey = peer.optString("public_key").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val allowedIps = peer.optJSONArray("allowed_ips")?.strings().orEmpty()
+            if (allowedIps.isEmpty()) return@mapNotNull null
+            val name = if (peers.length() == 1) baseName else baseName + " · " + (peerIndex + 1)
+            buildList {
+                add("# " + name)
+                add("[Interface]")
+                add("PrivateKey = " + privateKey)
+                add("Address = " + addresses.joinToString(", "))
+                endpoint.optInt("mtu").takeIf { it in 576..9000 }?.let { add("MTU = " + it) }
+                awgKeys.forEach { key ->
+                    endpoint.opt(key)?.takeIf { it != JSONObject.NULL }?.let { add(key + " = " + it) }
+                }
+                add("[Peer]")
+                add("PublicKey = " + publicKey)
+                peer.optString("pre_shared_key").takeIf(String::isNotBlank)?.let { add("PresharedKey = " + it) }
+                add("Endpoint = " + (if (host.contains(":")) "[" + host + "]" else host) + ":" + port)
+                add("AllowedIPs = " + allowedIps.joinToString(", "))
+                peer.opt("persistent_keepalive_interval")?.takeIf { it != JSONObject.NULL }
+                    ?.let { add("PersistentKeepalive = " + it) }
+            }.joinToString("\n")
         }
     }
 
