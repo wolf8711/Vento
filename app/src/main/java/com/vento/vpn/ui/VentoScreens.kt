@@ -2722,11 +2722,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         } else {
             if (standaloneProfiles.isNotEmpty()) {
             Text("Отдельные профили · ${standaloneProfiles.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(standaloneProfiles, key = { it.identity }) { profile ->
+                standaloneProfiles.forEach { profile ->
                     val key = profile.identity
                     Card(
                         onClick = {
