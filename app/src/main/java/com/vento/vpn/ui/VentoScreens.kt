@@ -1402,7 +1402,7 @@ fun HomeDashboard(
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                                            Text(member.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Normal)
+                                                                            Text(member.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 2, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                                                                 Text("${member.server}:${member.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                                                                 ProtocolBadge(member.protocolDisplayName())
@@ -1456,7 +1456,7 @@ fun HomeDashboard(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                Text(profile.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.bodySmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                                                Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 2, style = MaterialTheme.typography.titleSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                                     Text("${profile.server}:${profile.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                                     ProtocolBadge(profile.protocolDisplayName())
@@ -2882,6 +2882,19 @@ private fun TransportBadge(label: String) {
             maxLines = 1
         )
     }
+}
+
+private fun VpnProfile.displayServerTitle(): String {
+    val title = name.trim()
+    val transport = when (this) {
+        is VlessVpnProfile -> value.network.uppercase()
+        is VmessProfile -> network.uppercase()
+        is TrojanProfile -> network.uppercase()
+        is HysteriaProfile, is Hysteria2Profile, is TuicProfile, is WireGuardProfile -> "UDP"
+        is ShadowsocksProfile -> ""
+    }.trim()
+    if (transport.isBlank() || title.endsWith("[$transport]", ignoreCase = true)) return title
+    return "$title [$transport]"
 }
 
 private fun VpnProfile.transportLabel(): String = when (this) {
