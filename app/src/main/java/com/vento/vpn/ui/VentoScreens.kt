@@ -3167,7 +3167,7 @@ fun SettingsHub(
     onOpenPing: () -> Unit,
     onOpenRouting: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenUpdates: () -> Unit,
+    onOpenUpdates: () -> Unit
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -3215,8 +3215,6 @@ fun SettingsHub(
                     onClick = onOpenPing
                 )
             }
-        }
-        item {
         }
         item {
             SettingsGroup(title = "ИНСТРУМЕНТЫ") {
