@@ -14,6 +14,8 @@ import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Dashboard
@@ -224,7 +226,8 @@ fun VentoApp() {
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {}
         ) { padding ->
-            when (tab) {
+            Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-tab-transition") { currentTab ->
+                when (currentTab) {
                 VentoTab.HOME -> HomeDashboard(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
                     refreshFromImport = homeRefreshToken,
@@ -264,6 +267,7 @@ fun VentoApp() {
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                }
             }
             if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
         }
