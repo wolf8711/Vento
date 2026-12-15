@@ -1759,9 +1759,7 @@ fun ServersHub(modifier: Modifier) {
                                         )
                                     }
                                     Spacer(Modifier.weight(1f))
-                                    Box(
-                                        Modifier.size(7.dp).background(pingIndicatorColor(pingValue), CircleShape)
-                                    )
+                                    PingQualityBars(pingValue)
                                     Spacer(Modifier.width(5.dp))
                                     Text(
                                         pingDisplayLabel(pingValue).let { if (it == "—") "Нет замера" else it },
@@ -2650,7 +2648,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                         Icon(if (selectedKey == profile.identity) Icons.Default.CheckCircle else Icons.Default.Dns, null, tint = if (selectedKey == profile.identity) Color(0xFF62E0CF) else Accent)
                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                            Text("●", color = pingIndicatorColor(ping), style = MaterialTheme.typography.labelSmall)
+                                                            PingQualityBars(ping)
                                                             Text(pingDisplayLabel(ping), color = if (ping == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
                                                         }
                                                     }
