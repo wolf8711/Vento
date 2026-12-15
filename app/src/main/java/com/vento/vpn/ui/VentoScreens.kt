@@ -1403,7 +1403,7 @@ fun HomeDashboard(
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                                             Text(member.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.Medium)
-                                                                            Text(member.compactServerMeta(), color = Color(0xFF91A8C8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                                            CompactServerMeta(member)
                                                                         }
                                                                         val memberPing = pingResults[member.identity]
                                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1449,7 +1449,7 @@ fun HomeDashboard(
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
-                                                Text(profile.compactServerMeta(), color = Color(0xFF91A8C8), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                CompactServerMeta(profile)
                                             }
                                             val ping = pingResults[profile.identity]
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1707,13 +1707,7 @@ fun ServersHub(modifier: Modifier) {
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
-                                Text(
-                                    profile.compactServerMeta(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = Color(0xFF91A8C8),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1
-                                )
+                                CompactServerMeta(profile, modifier = Modifier.fillMaxWidth())
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
@@ -2697,7 +2691,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
-                                Text(profile.compactServerMeta(), color = Color(0xFF91A8C8), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                CompactServerMeta(profile)
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             TextButton(onClick = {
@@ -2831,6 +2825,46 @@ private fun TransportBadge(label: String) {
             maxLines = 1
         )
     }
+}
+
+@Composable
+private fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier) {
+    val parts = (listOf(profile.protocolDisplayName()) +
+        profile.transportLabel().split(" · ").map { it.trim() }.filter { it.isNotBlank() })
+        .distinctBy { it.lowercase() }
+    val annotated = androidx.compose.ui.text.buildAnnotatedString {
+        parts.forEachIndexed { index, part ->
+            if (index > 0) {
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF71839D)))
+                append(" · ")
+                pop()
+            }
+            val tint = when (part.uppercase()) {
+                "VLESS" -> Color(0xFF9AA7FF)
+                "VMESS" -> Color(0xFF63B8FF)
+                "TROJAN" -> Color(0xFFFFB86B)
+                "SHADOWSOCKS" -> Color(0xFF71D6C1)
+                "HYSTERIA", "HYSTERIA2" -> Color(0xFFD19AFF)
+                "TUIC" -> Color(0xFFFF8FA3)
+                "WIREGUARD", "AMNEZIAWG" -> Color(0xFF78D99A)
+                "REALITY" -> Color(0xFF62DCCB)
+                "TLS" -> Color(0xFF77B7FF)
+                "WS", "GRPC", "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFC0B8FF)
+                "UDP", "QUIC" -> Color(0xFFFFC078)
+                "TCP" -> Color(0xFF8FC7FF)
+                else -> Color(0xFFB8C5DA)
+            }
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = tint))
+            append(part)
+            pop()
+        }
+    }
+    Text(
+        text = annotated,
+        modifier = modifier,
+        style = MaterialTheme.typography.labelSmall,
+        maxLines = 1
+    )
 }
 
 private fun VpnProfile.compactServerMeta(): String {
