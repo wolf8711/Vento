@@ -97,7 +97,8 @@ object ClashYamlImporter {
                 }
                 out.put("tls",tls)
             }
-            val network=p.str("network").ifBlank { "tcp" }.lowercase()
+            // Clash uses legacy "h2" for HTTP/2 transport; sing-box expects "http".
+            val network=p.str("network").ifBlank { "tcp" }.lowercase().let { if (it == "h2") "http" else it }
             if(network!="tcp"){
                 val transport=JSONObject().put("type",network)
                 val optKey=when(network){"ws"->listOf("ws-opts","ws_opts");"grpc"->listOf("grpc-opts","grpc_opts");"h2","http"->listOf("h2-opts","h2_opts","http-opts","http_opts");"xhttp"->listOf("xhttp-opts","xhttp_opts");else->emptyList()}
