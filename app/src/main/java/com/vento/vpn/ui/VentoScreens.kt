@@ -3094,85 +3094,131 @@ fun RoutingHub(modifier: Modifier) {
 }
 
 @Composable
-fun SettingsHub(modifier: Modifier, onOpenProfiles: () -> Unit, onOpenPing: () -> Unit, onOpenRouting: () -> Unit, onOpenDiagnostics: () -> Unit, onOpenUpdates: () -> Unit) {
-    ScreenColumn(modifier) {
-        Header("Настройки", "Центр управления Vento")
-        PanelCard {
-            Text("ПОДКЛЮЧЕНИЕ", color = Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Memory, tint = Accent, contentDescription = null, modifier = Modifier.size(26.dp))
-                Spacer(Modifier.width(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("sing-box-lx", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("libbox 1.14.7-lx.48 · активное ядро", color = Muted, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            HorizontalDivider(color = Color(0xFF2A3953))
-            SettingRow("VPN-интерфейс", "Android VPNService · TUN")
-            SettingRow("Режим TUN", "Системный TUN активен. Переключение на другие ядра пока не подключено.")
-            SettingRow("DNS", "Используются DNS и правила из конфигурации sing-box")
-            SettingRow("Протоколы", "Фактическая поддержка определяется импортированным профилем")
+fun SettingsHub(
+    modifier: Modifier,
+    onOpenProfiles: () -> Unit,
+    onOpenPing: () -> Unit,
+    onOpenRouting: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenUpdates: () -> Unit
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Header("Настройки", "Центр управления Vento")
         }
-        PanelCard {
-            Text("Управление серверами", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Card(onClick = onOpenProfiles, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Folder, null, tint = Accent)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Профили и подписки", fontWeight = FontWeight.SemiBold)
-                        Text("Импорт, обновление и выбор серверов", color = Muted, style = MaterialTheme.typography.bodySmall)
+        item {
+            PanelCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(42.dp).background(Accent.copy(alpha = 0.14f), RoundedCornerShape(13.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Memory, tint = Accent, contentDescription = null, modifier = Modifier.size(24.dp))
                     }
-                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
-                }
-            }
-            Card(onClick = onOpenPing, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Speed, null, tint = Accent)
                     Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Проверка Ping", fontWeight = FontWeight.SemiBold)
-                        Text("Задержка, HTTPS и проверка прокси sing-box", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Подключение", color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Text("sing-box-lx", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("libbox 1.14.7-lx.48 · активное ядро", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
-                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
                 }
+                HorizontalDivider(color = Color(0xFF2A3953))
+                SettingRow("VPN-интерфейс", "Android VPNService · TUN")
+                SettingRow("Режим TUN", "Системный TUN активен")
+                SettingRow("DNS", "Настройки DNS берутся из конфигурации sing-box")
+                SettingRow("Протоколы", "Поддержка зависит от импортированного профиля")
             }
         }
-        PanelCard {
-            Text("Инструменты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Card(onClick = onOpenRouting, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Route, null, tint = Accent)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Маршрутизация приложений", fontWeight = FontWeight.SemiBold)
-                        Text("Белый и чёрный списки", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
-                }
+        item {
+            SettingsGroup(title = "СЕРВЕРЫ И ПРОФИЛИ") {
+                SettingsActionRow(
+                    icon = Icons.Default.Folder,
+                    title = "Профили и подписки",
+                    detail = "Импорт, обновление и управление серверами",
+                    onClick = onOpenProfiles
+                )
+                SettingsActionRow(
+                    icon = Icons.Default.Speed,
+                    title = "Проверка Ping",
+                    detail = "Задержка, HTTPS и доступность прокси",
+                    onClick = onOpenPing
+                )
             }
-            Card(onClick = onOpenUpdates, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.SystemUpdate, null, tint = Accent)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Обновление приложения", fontWeight = FontWeight.SemiBold)
-                        Text("Проверить и установить новую версию Vento", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
-                }
+        }
+        item {
+            SettingsGroup(title = "ИНСТРУМЕНТЫ") {
+                SettingsActionRow(
+                    icon = Icons.Default.Route,
+                    title = "Маршрутизация приложений",
+                    detail = "Белый и чёрный списки приложений",
+                    onClick = onOpenRouting
+                )
+                SettingsActionRow(
+                    icon = Icons.Default.SystemUpdate,
+                    title = "Обновление приложения",
+                    detail = "Проверить новую версию Vento",
+                    onClick = onOpenUpdates
+                )
+                SettingsActionRow(
+                    icon = Icons.Default.BugReport,
+                    title = "Диагностика и журналы",
+                    detail = "Журнал запуска и ошибок VPN",
+                    onClick = onOpenDiagnostics
+                )
             }
-            Card(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942)), shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.BugReport, null, tint = Accent)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Диагностика", fontWeight = FontWeight.SemiBold)
-                        Text("Журнал запуска и ошибок VPN", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
-                }
+        }
+        item {
+            Text(
+                "Настройки подключения отображаются справочно. Изменение параметров ядра здесь пока не предусмотрено.",
+                color = Muted,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    PanelCard {
+        Text(title, color = Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp), content = content)
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    detail: String,
+    onClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(15.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 70.dp).padding(horizontal = 13.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                Modifier.size(40.dp).background(Accent.copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(21.dp))
             }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
+                Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            }
+            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Muted)
         }
     }
 }
