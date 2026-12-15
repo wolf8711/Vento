@@ -116,11 +116,56 @@ object ClashYamlImporter {
             outbounds.put(out); names.putIfAbsent(name,tag)
         }
 
-        (root["proxy-groups"] as? List<*>).orEmpty().forEachIndexed { index,item ->
-            val g=item as? Map<*,*> ?: return@forEachIndexed
-            val type=when(g.str("type").lowercase()){"select"->"selector";"url-test"->"urltest";"fallback"->"fallback";else->{skipped+="proxy-group:${g.str("type")}";return@forEachIndexed}}
-            val members=(g["proxies"] as? List<*>).orEmpty().mapNotNull { it?.toString()?.let(names::get) }.distinct()
-            if(members.isNotEmpty())outbounds.put(JSONObject().put("type",type).put("tag",g.str("name").ifBlank{"group-${index+1}"}).put("outbounds",JSONArray(members)))
+        // Resolve nested proxy-groups to supported leaf proxies. Vento stores
+        // group membership as profile identities, so nested groups must be flattened.
+        val groupDefinitions = (root["proxy-groups"] as? List<*>).orEmpty()
+            .mapNotNull { it as? Map<*, *> }
+        val groupsByName = groupDefinitions.mapNotNull { group ->
+            group.str("name").takeIf(String::isNotBlank)?.let { it to group }
+        }.toMap()
+        val resolvedGroupMembers = mutableMapOf<String, List<String>>()
+        val resolvingGroups = linkedSetOf<String>()
+        fun resolveGroupMembers(groupName: String): List<String> {
+            resolvedGroupMembers[groupName]?.let { return it }
+            val group = groupsByName[groupName] ?: return emptyList()
+            if (!resolvingGroups.add(groupName)) {
+                skipped += "proxy-group-cycle:$groupName"
+                return emptyList()
+            }
+            val members = linkedSetOf<String>()
+            (group["proxies"] as? List<*>).orEmpty().forEach { rawMember ->
+                val member = rawMember?.toString()?.trim().orEmpty()
+                if (member.isBlank()) return@forEach
+                when {
+                    names.containsKey(member) -> members += names.getValue(member)
+                    groupsByName.containsKey(member) -> members += resolveGroupMembers(member)
+                    member.equals("DIRECT", true) || member.equals("REJECT", true) ||
+                        member.equals("GLOBAL", true) || member.equals("PASS", true) -> skipped += "proxy-group-member:$member"
+                    else -> skipped += "proxy-group-member-unresolved:$member"
+                }
+            }
+            resolvingGroups.remove(groupName)
+            return members.toList().also { resolvedGroupMembers[groupName] = it }
+        }
+        groupDefinitions.forEachIndexed { index, g ->
+            val rawType = g.str("type").lowercase()
+            val type = when (rawType) {
+                "select" -> "selector"
+                "url-test" -> "urltest"
+                "fallback" -> "fallback"
+                else -> { skipped += "proxy-group:$rawType"; return@forEachIndexed }
+            }
+            val groupName = g.str("name").ifBlank { "group-${index + 1}" }
+            val members = resolveGroupMembers(groupName)
+            if (members.isNotEmpty()) {
+                val groupTag = unique(groupName, used)
+                outbounds.put(JSONObject().put("type", type).put("tag", groupTag).put("outbounds", JSONArray(members)))
+            } else {
+                skipped += "proxy-group-empty:$groupName"
+            }
+            if (g.containsKey("use") || g.bool("include-all") || g.bool("include-all-proxies")) {
+                skipped += "proxy-group-provider-members:$groupName"
+            }
         }
         if(outbounds.length()==0)return SingBoxConfigImporter.Result(emptyList(),skipped.toList())
         val result=SingBoxConfigImporter.parse(JSONObject().put("outbounds",outbounds).toString())
@@ -222,7 +267,7 @@ object ClashYamlImporter {
                     ?: run { skipped += "clash-rule:$kind"; return@forEach }
                 "NETWORK" -> if (value.lowercase() in setOf("tcp", "udp")) rule.put("network", value.lowercase())
                     else { skipped += "clash-rule:$kind"; return@forEach }
-                "MATCH", "FINAL" -> return@forEach
+                "MATCH", "FINAL" -> { skipped += "clash-rule:$kind"; return@forEach }
                 "GEOIP", "GEOSITE", "RULE-SET" -> { skipped += "clash-rule:$kind"; return@forEach }
                 else -> { skipped += "clash-rule:$kind"; return@forEach }
             }
