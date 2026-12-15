@@ -941,7 +941,7 @@ fun HomeDashboard(
                         filteredSourceProfiles.filterNot { it.identity in expandedGroupMemberIds }
                     }
                     Card(
-                        modifier = Modifier.fillMaxWidth().animateContentSize(animationSpec = tween(durationMillis = 220)),
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(13.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A3953))
@@ -2829,34 +2829,36 @@ private fun TransportBadge(label: String) {
 
 @Composable
 private fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier) {
-    val parts = (listOf(profile.protocolDisplayName()) +
-        profile.transportLabel().split(" · ").map { it.trim() }.filter { it.isNotBlank() })
-        .distinctBy { it.lowercase() }
-    val annotated = androidx.compose.ui.text.buildAnnotatedString {
-        parts.forEachIndexed { index, part ->
-            if (index > 0) {
-                pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF71839D)))
-                append(" · ")
+    val annotated = remember(profile) {
+        val parts = (listOf(profile.protocolDisplayName()) +
+            profile.transportLabel().split(" · ").map { it.trim() }.filter { it.isNotBlank() })
+            .distinctBy { it.lowercase() }
+        androidx.compose.ui.text.buildAnnotatedString {
+            parts.forEachIndexed { index, part ->
+                if (index > 0) {
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF71839D)))
+                    append(" · ")
+                    pop()
+                }
+                val tint = when (part.uppercase()) {
+                    "VLESS" -> Color(0xFF9AA7FF)
+                    "VMESS" -> Color(0xFF63B8FF)
+                    "TROJAN" -> Color(0xFFFFB86B)
+                    "SHADOWSOCKS" -> Color(0xFF71D6C1)
+                    "HYSTERIA", "HYSTERIA2" -> Color(0xFFD19AFF)
+                    "TUIC" -> Color(0xFFFF8FA3)
+                    "WIREGUARD", "AMNEZIAWG" -> Color(0xFF78D99A)
+                    "REALITY" -> Color(0xFF62DCCB)
+                    "TLS" -> Color(0xFF77B7FF)
+                    "WS", "GRPC", "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFC0B8FF)
+                    "UDP", "QUIC" -> Color(0xFFFFC078)
+                    "TCP" -> Color(0xFF8FC7FF)
+                    else -> Color(0xFFB8C5DA)
+                }
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = tint))
+                append(part)
                 pop()
             }
-            val tint = when (part.uppercase()) {
-                "VLESS" -> Color(0xFF9AA7FF)
-                "VMESS" -> Color(0xFF63B8FF)
-                "TROJAN" -> Color(0xFFFFB86B)
-                "SHADOWSOCKS" -> Color(0xFF71D6C1)
-                "HYSTERIA", "HYSTERIA2" -> Color(0xFFD19AFF)
-                "TUIC" -> Color(0xFFFF8FA3)
-                "WIREGUARD", "AMNEZIAWG" -> Color(0xFF78D99A)
-                "REALITY" -> Color(0xFF62DCCB)
-                "TLS" -> Color(0xFF77B7FF)
-                "WS", "GRPC", "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFC0B8FF)
-                "UDP", "QUIC" -> Color(0xFFFFC078)
-                "TCP" -> Color(0xFF8FC7FF)
-                else -> Color(0xFFB8C5DA)
-            }
-            pushStyle(androidx.compose.ui.text.SpanStyle(color = tint))
-            append(part)
-            pop()
         }
     }
     Text(
