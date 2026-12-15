@@ -2,6 +2,7 @@ package com.vento.vpn.ui
 
 import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.platform.TunTrafficStats
+import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
 import java.net.InetSocketAddress
 
