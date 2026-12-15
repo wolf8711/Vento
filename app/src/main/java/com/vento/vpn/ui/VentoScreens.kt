@@ -1822,7 +1822,7 @@ private data class ImportResult(
 )
 
 @Composable
-fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String) {
+fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String, vpnState: String, pinConnectButton: Boolean, onToggleVpn: () -> Unit) {
     val context = LocalContext.current
     var pendingAlertText by remember { mutableStateOf("") }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1967,7 +1967,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF344563)),
             shadowElevation = 18.dp
         ) {
-    ScreenColumn(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
+    ScreenColumn(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Профили", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -2778,6 +2779,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
         }
     }
+    if (pinConnectButton) {
+        PinnedConnectButton(vpnState = vpnState, onClick = onToggleVpn)
+    }
+    }
     pendingDeleteSubscription?.let { url ->
         val linkedIds = subscriptionProfileIds(url)
         val alsoLinkedElsewhere = subscriptions.filterNot { it == url }
@@ -2817,6 +2822,36 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         )
     }
     }
+    }
+}
+
+@Composable
+private fun PinnedConnectButton(vpnState: String, onClick: () -> Unit) {
+    val connected = vpnState == VentoVpnService.STATUS_CONNECTED
+    val connecting = vpnState == VentoVpnService.STATUS_CONNECTING
+    val stopping = vpnState == VentoVpnService.STATUS_STOPPING
+    val label = when {
+        stopping -> "Отключение…"
+        connecting -> "Отменить подключение"
+        connected -> "Отключить VPN"
+        else -> "Подключить VPN"
+    }
+    Card(
+        onClick = onClick,
+        enabled = !stopping,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = if (connected) Color(0xFF244D3D) else Color(0xFF203B2D))
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = Color(0xFF8CFFA9))
+            Spacer(Modifier.width(10.dp))
+            Text(label, color = Color(0xFFB8FFCA), fontWeight = FontWeight.Bold)
+        }
     }
 }
 
