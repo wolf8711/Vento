@@ -1961,13 +1961,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = true)
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 430.dp).heightIn(max = 560.dp),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 430.dp).fillMaxHeight(0.88f),
             shape = RoundedCornerShape(24.dp),
             color = Color(0xFF0D1627),
             border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF344563)),
             shadowElevation = 18.dp
         ) {
-    Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
+    Column(Modifier.fillMaxSize()) {
     ScreenColumn(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2617,11 +2617,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                 }
                                                 if (groupExpanded) {
                                                     HorizontalDivider(color = Color(0xFF30415D), modifier = Modifier.padding(vertical = 6.dp))
-                                                    LazyColumn(
-                                                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                                                    Column(
+                                                        modifier = Modifier.fillMaxWidth(),
                                                         verticalArrangement = Arrangement.spacedBy(1.dp)
                                                     ) {
-                                                        items(members, key = { it.identity }, contentType = { "server" }) { member ->
+                                                        members.forEach { member ->
                                                             val memberPing = pingResults[member.identity]
                                                             Row(
                                                                 modifier = Modifier.fillMaxWidth().clickable {
@@ -2653,11 +2653,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     if (linkedProfiles.isEmpty()) {
                                         Text("Серверы пока не загружены. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
                                     } else {
-                                        LazyColumn(
-                                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            items(standaloneLinkedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
+                                            standaloneLinkedProfiles.forEach { profile ->
                                                 val transport = remember(profile) { profile.transportLabel() }
                                                 val details = remember(profile) { profile.serverDetails() }
                                             val ping = pingResults[profile.identity]
