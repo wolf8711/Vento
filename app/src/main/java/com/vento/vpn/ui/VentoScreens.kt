@@ -847,8 +847,7 @@ fun HomeDashboard(
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
                     Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
-                }
-                selectedProfile?.let { profile ->
+                }                selectedProfile?.let { profile ->
                     Text(
                         if (isConnected) "Время подключения: $connectionTimeLabel" else "Время подключения: —",
                         color = Color(0xFFC5C9E6),
@@ -1407,6 +1406,11 @@ fun HomeDashboard(
                                                                                 Text("${member.server}:${member.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                                                                 ProtocolBadge(member.protocolDisplayName())
                                                                             }
+                                                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                                                member.transportLabel().split(" · ").filter { it.isNotBlank() }.forEach { label ->
+                                                                                    TransportBadge(label)
+                                                                                }
+                                                                            }
                                                                         }
                                                                         val memberPing = pingResults[member.identity]
                                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1455,6 +1459,11 @@ fun HomeDashboard(
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                                     Text("${profile.server}:${profile.port}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                                     ProtocolBadge(profile.protocolDisplayName())
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    profile.transportLabel().split(" · ").filter { it.isNotBlank() }.forEach { label ->
+                                                        TransportBadge(label)
+                                                    }
                                                 }
                                             }
                                             val ping = pingResults[profile.identity]
@@ -1697,8 +1706,7 @@ fun ServersHub(modifier: Modifier) {
                         colors = CardDefaults.cardColors(
                             containerColor = if (isSelected) Color(0xFF20364A) else Color(0xFF152238)
                         )
-                    ) {
-                        Row(
+                    ) {                        Row(
                             Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2547,8 +2555,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                         message = "Подписка обновлена: ${it.count} профилей"
                                                     }.onFailure { message = it.message ?: "Ошибка обновления подписки" }
                                                 }
-                                            }, "Vento-subscription-refresh").start()
-                                        }
+                                            }, "Vento-subscription-refresh").start()                                        }
                                     },
                                     enabled = !loading && isRemoteSubscription,
                                     modifier = Modifier.weight(1f).heightIn(min = 34.dp),
