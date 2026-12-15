@@ -1716,7 +1716,7 @@ fun ServersHub(modifier: Modifier) {
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    profile.name,
+                                    profile.displayServerTitle(),
                                     modifier = Modifier.fillMaxWidth(),
                                     color = Color(0xFFF4F7FF),
                                     style = MaterialTheme.typography.titleMedium,
