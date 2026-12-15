@@ -506,6 +506,8 @@ fun HomeDashboard(
     LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick) {
         if (!pingHistoryLoaded) return@LaunchedEffect
         val forceAll = manualPingRequest > 0
+        // Manual checks remain available; this preference controls only background auto-ping.
+        if (!forceAll && !pingPrefs.getBoolean("auto_ping_enabled", true)) return@LaunchedEffect
         val now = System.currentTimeMillis()
         val requested = pingTargetIdentities
         val candidates = if (forceAll && requested != null) {
@@ -3167,6 +3169,13 @@ fun SettingsHub(
     onOpenDiagnostics: () -> Unit,
     onOpenUpdates: () -> Unit
 ) {
+    val context = LocalContext.current
+    val pingPrefs = remember(context) {
+        context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
+    }
+    var autoPingEnabled by remember {
+        mutableStateOf(pingPrefs.getBoolean("auto_ping_enabled", true))
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
@@ -3196,6 +3205,33 @@ fun SettingsHub(
                 SettingRow("Режим TUN", "Системный TUN активен")
                 SettingRow("DNS", "Настройки DNS берутся из конфигурации sing-box")
                 SettingRow("Протоколы", "Поддержка зависит от импортированного профиля")
+            }
+        }
+        item {
+            SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text("Автопроверка пинга", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Фоновая проверка до 12 серверов каждые 15 минут. Ручная проверка остаётся доступной.",
+                            color = Muted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = autoPingEnabled,
+                        onCheckedChange = { enabled ->
+                            autoPingEnabled = enabled
+                            pingPrefs.edit().putBoolean("auto_ping_enabled", enabled).apply()
+                        }
+                    )
+                }
             }
         }
         item {
