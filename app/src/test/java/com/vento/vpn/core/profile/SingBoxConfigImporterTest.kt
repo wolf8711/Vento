@@ -426,4 +426,46 @@ class SingBoxConfigImporterTest {
         assertTrue(result.skippedTypes.isEmpty())
     }
 
-}
+
+    @Test fun preservesXrayVmessWebSocketAndTlsSettings() {
+        val json = """{
+          "outbounds": [{
+            "protocol":"vmess","tag":"VMess WS",
+            "settings":{"vnext":[{"address":"vmess.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","alterId":0,"security":"auto"}]}]},
+            "streamSettings":{"network":"ws","security":"tls",
+              "wsSettings":{"path":"/vmess-edge","headers":{"Host":"cdn.example"}},
+              "tlsSettings":{"serverName":"front.example","fingerprint":"chrome","alpn":["h2","http/1.1"]}}
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as VmessProfile
+        assertEquals("ws", profile.network)
+        assertEquals("/vmess-edge", profile.path)
+        assertEquals("cdn.example", profile.host)
+        assertEquals("front.example", profile.serverName)
+        assertEquals("chrome", profile.fingerprint)
+        assertEquals(listOf("h2", "http/1.1"), profile.alpn)
+    }
+
+    @Test fun preservesXrayTrojanGrpcTransportAndTlsSettings() {
+        val json = """{
+          "outbounds": [{
+            "protocol":"trojan","tag":"Trojan gRPC",
+            "settings":{"servers":[{"address":"trojan.example","port":443,"password":"secret"}]},
+            "streamSettings":{"network":"grpc","security":"tls",
+              "grpcSettings":{"serviceName":"edge-service"},
+              "tlsSettings":{"serverName":"front.example","fingerprint":"firefox","alpn":["h2"],"allowInsecure":true}}
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(1, result.entries.size)
+        val profile = result.entries.single().second as TrojanProfile
+        assertEquals("grpc", profile.network)
+        assertEquals("edge-service", profile.serviceName)
+        assertEquals("front.example", profile.serverName)
+        assertEquals("firefox", profile.fingerprint)
+        assertEquals(listOf("h2"), profile.alpn)
+        assertTrue(profile.allowInsecure)
+    }
+\n}\n
