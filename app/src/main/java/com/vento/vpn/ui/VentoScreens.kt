@@ -2695,10 +2695,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             modifier = Modifier.fillMaxWidth().padding(13.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(profile.name, fontWeight = FontWeight.SemiBold)
-                                Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                                Text("${profile.protocol} · ${profile.transportLabel()}", color = Accent, style = MaterialTheme.typography.labelSmall)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(profile.displayServerTitle(), color = Color(0xFFF4F7FF), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
+                                Text(profile.compactServerMeta(), color = Color(0xFF91A8C8), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             TextButton(onClick = {
