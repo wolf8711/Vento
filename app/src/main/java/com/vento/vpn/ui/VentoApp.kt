@@ -224,7 +224,42 @@ fun VentoApp() {
     ) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {}
+            bottomBar = {
+                NavigationBar(
+                    containerColor = Color(0xFF101A2B),
+                    contentColor = Color(0xFFE7E4F5)
+                ) {
+                    NavigationBarItem(
+                        selected = tab == VentoTab.HOME,
+                        onClick = { tab = VentoTab.HOME },
+                        icon = { Icon(Icons.Default.Dashboard, contentDescription = null) },
+                        label = { Text("Главная") },
+                        alwaysShowLabel = true
+                    )
+                    NavigationBarItem(
+                        selected = tab == VentoTab.SERVERS,
+                        onClick = { tab = VentoTab.SERVERS },
+                        icon = { Icon(Icons.Default.Dns, contentDescription = null) },
+                        label = { Text("Серверы") },
+                        alwaysShowLabel = true
+                    )
+                    NavigationBarItem(
+                        selected = tab == VentoTab.PING,
+                        onClick = { tab = VentoTab.PING },
+                        icon = { Icon(Icons.Default.Speed, contentDescription = null) },
+                        label = { Text("Пинг") },
+                        alwaysShowLabel = true
+                    )
+                    NavigationBarItem(
+                        selected = tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
+                            tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES,
+                        onClick = { tab = VentoTab.MORE },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("Настройки") },
+                        alwaysShowLabel = true
+                    )
+                }
+            }
         ) { padding ->
             Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-tab-transition") { currentTab ->
                 when (currentTab) {
