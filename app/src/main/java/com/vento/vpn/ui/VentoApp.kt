@@ -224,6 +224,7 @@ fun VentoApp() {
     ) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            // Navigation is intentionally kept off the home screen; Settings opens from the gear.
         ) { padding ->
             Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-tab-transition") { currentTab ->
                 when (currentTab) {
