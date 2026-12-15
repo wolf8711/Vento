@@ -1408,7 +1408,7 @@ fun HomeDashboard(
                                                                         val memberPing = pingResults[member.identity]
                                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                                             if (member.identity in pingActiveIdentities) HomePingLiveBars()
-                                                                            else Text("●", color = pingIndicatorColor(memberPing), style = MaterialTheme.typography.labelSmall)
+                                                                            else PingQualityBars(memberPing)
                                                                             Text(if (member.identity in pingActiveIdentities) "Проверка…" else pingDisplayLabel(memberPing), color = if (member.identity in pingActiveIdentities) Accent else if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
                                                                         }
                                                                         if (activeMember) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
@@ -1454,7 +1454,7 @@ fun HomeDashboard(
                                             val ping = pingResults[profile.identity]
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 if (profile.identity in pingActiveIdentities) HomePingLiveBars()
-                                                else Text("●", color = pingIndicatorColor(ping), style = MaterialTheme.typography.labelSmall)
+                                                else PingQualityBars(ping)
                                                 Text(if (profile.identity in pingActiveIdentities) "Проверка…" else pingDisplayLabel(ping), color = if (profile.identity in pingActiveIdentities) Accent else if (ping == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
                                             }
                                             if (active) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62E0CF), modifier = Modifier.size(15.dp))
@@ -1506,12 +1506,37 @@ fun HomeDashboard(
 
 
 @Composable
+private fun PingQualityBars(value: String?) {
+    val latency = pingLatencyMs(value)
+    val level = when {
+        value.isNullOrBlank() -> 0
+        value.startsWith("Ошибка", ignoreCase = true) || latency == null -> 1
+        latency <= 80L -> 4
+        latency <= 150L -> 3
+        latency <= 250L -> 2
+        else -> 1
+    }
+    val color = when (level) {
+        4 -> Color(0xFF35D07F)
+        3 -> Color(0xFFA8D93F)
+        2 -> Color(0xFFFFC247)
+        1 -> if ((latency != null && latency > 500L) || value?.startsWith("Ошибка", true) == true) Color(0xFFEF5350) else Color(0xFFFF963B)
+        else -> Color(0xFF718096)
+    }
+    Row(Modifier.size(width = 24.dp, height = 16.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+        for (index in 0 until 4) {
+            Box(Modifier.width(4.dp).height((4 + index * 3).dp).background(if (index < level) color else Color(0xFF344258), RoundedCornerShape(50)))
+        }
+    }
+}
+
+@Composable
 private fun HomePingLiveBars() {
     val transition = rememberInfiniteTransition(label = "home-ping-live")
-    Row(modifier = Modifier.size(width = 25.dp, height = 18.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        listOf(0, 1, 2).forEach { index ->
-            val height by transition.animateFloat(initialValue = 4f, targetValue = 8f + index * 3f, animationSpec = androidx.compose.animation.core.infiniteRepeatable(animation = tween(durationMillis = 300 + index * 110, delayMillis = index * 70), repeatMode = RepeatMode.Reverse), label = "home-ping-bar-$index")
-            Box(modifier = Modifier.size(width = 4.dp, height = height.dp).background(Accent, RoundedCornerShape(50)))
+    Row(Modifier.size(width = 24.dp, height = 16.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+        listOf(0, 1, 2, 3).forEach { index ->
+            val height by transition.animateFloat(initialValue = 4f, targetValue = 4f + index * 3f, animationSpec = androidx.compose.animation.core.infiniteRepeatable(animation = tween(durationMillis = 300 + index * 110, delayMillis = index * 70), repeatMode = RepeatMode.Reverse), label = "home-ping-bar-$index")
+            Box(Modifier.width(4.dp).height(height.dp).background(Color(0xFF35D07F), RoundedCornerShape(50)))
         }
     }
 }
