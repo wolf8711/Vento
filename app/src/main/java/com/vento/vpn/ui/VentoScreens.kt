@@ -1715,37 +1715,38 @@ fun ServersHub(modifier: Modifier) {
                                 Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Text(
+                                    profile.name,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color(0xFFF4F7FF),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2
+                                )
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
-                                    Text(
-                                        profile.name,
-                                        modifier = Modifier.weight(1f),
-                                        color = Color(0xFFF4F7FF),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
                                     ProtocolBadge(profile.protocolDisplayName())
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Dns,
-                                        contentDescription = null,
-                                        tint = Muted,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        "${profile.server}:${profile.port}",
-                                        color = Color(0xFFD5DEEF),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1
-                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Dns,
+                                            contentDescription = null,
+                                            tint = Muted,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            "${profile.server}:${profile.port}",
+                                            color = Color(0xFFD5DEEF),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 2
+                                        )
+                                    }
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
