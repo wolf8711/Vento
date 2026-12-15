@@ -1676,6 +1676,8 @@ fun ServersHub(modifier: Modifier) {
                     // otherwise rebuild transport and server-detail text for visible rows.
                     val transport = remember(profile) { profile.transportLabel() }
                     val details = remember(profile) { profile.serverDetails() }
+                    val isSelected = selectedKey == key
+                    val pingValue = results[key]
                     Card(
                         onClick = {
                             status = "Сохраняю выбранный сервер…"
@@ -1692,21 +1694,110 @@ fun ServersHub(modifier: Modifier) {
                             }, "Vento-server-select").start()
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Panel)
+                        shape = RoundedCornerShape(18.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            if (isSelected) 1.5.dp else 1.dp,
+                            if (isSelected) Color(0xFF62E0CF).copy(alpha = 0.75f) else Color(0xFF2A3953)
+                        ),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelected) Color(0xFF20364A) else Color(0xFF152238)
+                        )
                     ) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    Text("${profile.server}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        profile.name,
+                                        modifier = Modifier.weight(1f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
                                     ProtocolBadge(profile.protocolDisplayName())
                                 }
-                                Text(transport, color = Accent, style = MaterialTheme.typography.labelSmall)
-                                Text(details, color = Muted, style = MaterialTheme.typography.bodySmall)
-                                if (selectedKey == key) Text("Выбран для подключения", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Dns,
+                                        contentDescription = null,
+                                        tint = Muted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        "${profile.server}:${profile.port}",
+                                        color = Color(0xFFD5DEEF),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1
+                                    )
+                                }
+                                Surface(
+                                    color = Accent.copy(alpha = 0.10f),
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Text(
+                                        transport,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        color = Color(0xFFC0B8FF),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (details.isNotBlank()) {
+                                    Text(
+                                        details,
+                                        color = Muted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 2
+                                    )
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = Color(0xFF62E0CF),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "Выбран",
+                                            color = Color(0xFF62E0CF),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    } else {
+                                        Text(
+                                            "Нажмите, чтобы выбрать",
+                                            color = Muted,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    Box(
+                                        Modifier.size(7.dp).background(pingIndicatorColor(pingValue), CircleShape)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        pingDisplayLabel(pingValue).let { if (it == "—") "Нет замера" else it },
+                                        color = if (pingValue == null) Muted else Color.White,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
-                            Text(results[key] ?: "Нет замера", color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
