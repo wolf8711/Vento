@@ -290,4 +290,27 @@ class VpnSubscriptionParserTest {
         assertEquals("Provider notice", profile.name)
     }
 
+
+    @Test fun importsClashDnsBracketedIpv6AddressAndPort() {
+        val payload = """
+            proxies:
+              - name: VLESS
+                type: vless
+                server: vless.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                tls: true
+            dns:
+              enable: true
+              nameserver:
+                - "[2001:db8::1]:5353"
+        """.trimIndent()
+        val policy = VpnSubscriptionParser.parseDetailed(payload).runtimePolicy
+        assertNotNull(policy)
+        val dns = org.json.JSONObject(policy!!).getJSONObject("dns")
+        val server = dns.getJSONArray("servers").getJSONObject(0)
+        assertEquals("2001:db8::1", server.getString("server"))
+        assertEquals(5353, server.getInt("server_port"))
+    }
+
 }
