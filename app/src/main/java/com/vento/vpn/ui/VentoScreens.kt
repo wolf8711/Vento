@@ -3548,7 +3548,6 @@ fun SettingsHub(
                 Text("Изменения применяются при следующем подключении. VLESS и WireGuard не затрагиваются этими настройками.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
             }
-            }
         }
         item {
             if (selectedSettingsTab == "ping") {
