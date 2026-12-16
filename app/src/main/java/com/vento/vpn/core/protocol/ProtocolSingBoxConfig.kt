@@ -198,7 +198,10 @@ object ProtocolSingBoxConfig {
     private fun shadowsocks(p: ShadowsocksProfile): JSONObject =
         JSONObject().put("type", "shadowsocks").put("tag", "proxy")
             .put("server", p.server).put("server_port", p.port)
-            .put("method", p.method).put("password", p.password)
+            .put("method", p.method).put("password", p.password).apply {
+                p.plugin?.let { put("plugin", it) }
+                p.pluginOptions?.let { put("plugin_opts", it) }
+            }
 
     private fun hysteria(p: HysteriaProfile): JSONObject {
         require(!p.obfs.equals("xplus", ignoreCase = true)) {
