@@ -930,6 +930,7 @@ fun HomeDashboard(
                     }
                 }
                 subscriptionUrls.forEach { url ->
+                    androidx.compose.runtime.key(url) {
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = url.hashCode()
@@ -1558,6 +1559,7 @@ fun HomeDashboard(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
