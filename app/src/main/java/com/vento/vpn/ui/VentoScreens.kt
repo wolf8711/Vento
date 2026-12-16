@@ -3336,41 +3336,47 @@ fun SettingsHub(
                     SettingsActionRow(
                         icon = Icons.Default.Settings,
                         title = "Подключение",
-                        detail = "TUN, MTU, MUX, TLS, сеть и DNS",
+                        detail = "Настройки VPN-соединения и протоколов",
                         onClick = {
                             selectedSettingsTab = "connection"
                             selectedConnectionSection = "menu"
-                        }
+                        },
+                        iconTint = Color(0xFF8060FF)
                     )
                     SettingsActionRow(
                         icon = Icons.Default.Speed,
                         title = "Ping",
-                        detail = "Метод проверки и параметры доступности",
-                        onClick = { selectedSettingsTab = "ping" }
+                        detail = "Проверка серверов и выбор лучшего",
+                        onClick = { selectedSettingsTab = "ping" },
+                        iconTint = Color(0xFF43D982)
                     )
                     SettingsActionRow(
                         icon = Icons.Default.Route,
                         title = "Маршруты",
-                        detail = "Правила и маршрутизация приложений",
-                        onClick = { selectedSettingsTab = "routing" }
+                        detail = "Роутинг и правила доступа",
+                        onClick = { selectedSettingsTab = "routing" },
+                        iconTint = Color(0xFF25B8C9)
                     )
                     SettingsActionRow(
                         icon = Icons.Default.Tune,
                         title = "Дополнительно",
-                        detail = "Обновление приложения и диагностика",
-                        onClick = { selectedSettingsTab = "advanced" }
+                        detail = "Расширенные настройки",
+                        onClick = { selectedSettingsTab = "advanced" },
+                        iconTint = Color(0xFF63D985)
                     )
                     SettingsActionRow(
                         icon = Icons.Default.Folder,
                         title = "Профили и подписки",
-                        detail = "Импорт, обновление и управление серверами",
-                        onClick = onOpenProfiles
+                        detail = "Импорт, управление и обновление",
+                        onClick = onOpenProfiles,
+                        iconTint = Color(0xFFFFB52E)
                     )
                     SettingsActionRow(
                         icon = Icons.Default.Speed,
                         title = "Проверка Ping",
-                        detail = "Открыть список серверов и выполнить проверку",
-                        onClick = onOpenPing
+                        detail = "Задержка, HTTPS и доступность прокси",
+                        onClick = onOpenPing,
+                        iconTint = Color(0xFF8A65FF)
                     )
                 }
             }
@@ -3735,12 +3741,13 @@ private fun SettingsActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     detail: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    iconTint: Color = Accent
 ) {
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(15.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2942))
     ) {
         Row(
@@ -3749,10 +3756,10 @@ private fun SettingsActionRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
-                Modifier.size(40.dp).background(Accent.copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
+                Modifier.size(44.dp).background(iconTint.copy(alpha = 0.13f), RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(21.dp))
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(23.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
