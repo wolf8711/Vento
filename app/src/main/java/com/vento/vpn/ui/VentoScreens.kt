@@ -3342,6 +3342,44 @@ fun SettingsHub(
             }
         }
         item {
+            val pingModes = listOf(
+                "proxy_get" to "via Proxy GET",
+                "proxy_head" to "via Proxy HEAD",
+                "tcp" to "TCP",
+                "icmp" to "ICMP"
+            )
+            var selectedPingMode by remember {
+                mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp")
+            }
+            SettingsGroup(title = "ТИП ПИНГА") {
+                Text(
+                    "Один выбранный режим используется на странице Ping. HTTPS-проверка кандидатов доступна отдельным этапом после TCP.",
+                    color = Muted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                pingModes.forEach { (key, label) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                selectedPingMode = key
+                                pingPrefs.edit().putString("ping_method", key).apply()
+                            }
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedPingMode == key,
+                            onClick = {
+                                selectedPingMode = key
+                                pingPrefs.edit().putString("ping_method", key).apply()
+                            }
+                        )
+                        Text(label, modifier = Modifier.padding(start = 8.dp), fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+        item {
             SettingsGroup(title = "ПРОКРУТКА ГЛАВНОГО ЭКРАНА") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
