@@ -197,7 +197,7 @@ object VpnShareLinkParser {
         listOf("h1", "h2", "h3", "h4").forEach { key ->
             awgOptions[key]?.let { raw ->
                 val parts = raw.split('-', limit = 2)
-                val valid = parts.size in 1..2 && parts.all { it.toLongOrNull()?.let { n -> n in 5..4294967295L } == true } &&
+                val valid = parts.size in 1..2 && parts.all { it.toLongOrNull()?.let { n -> n in 0L..4294967295L } == true } &&
                     (parts.size == 1 || parts[0].toLong() <= parts[1].toLong())
                 if (!valid) throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}")
             }
