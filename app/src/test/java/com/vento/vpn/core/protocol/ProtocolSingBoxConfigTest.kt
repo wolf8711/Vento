@@ -281,6 +281,27 @@ class ProtocolSingBoxConfigTest {
         })
     }
 
+    @Test fun wireGuardDnsFromInterfaceIsAppliedToSingBoxResolver() {
+        val withCloudflareDns = wireGuardConfig.replace(
+            "DNS = 1.1.1.1, 9.9.9.9",
+            "DNS = 1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001"
+        )
+        val profile = VpnShareLinkParser.parse(withCloudflareDns) as WireGuardProfile
+        val dns = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+            .getJSONObject("dns")
+        assertEquals("wg-dns-0", dns.getString("final"))
+        val servers = dns.getJSONArray("servers")
+        val profileServers = (0 until servers.length())
+            .map { servers.getJSONObject(it) }
+            .filter { it.optString("tag").startsWith("wg-dns-") }
+        assertEquals(
+            listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"),
+            profileServers.map { it.getString("server") }
+        )
+        assertTrue(profileServers.all { it.getString("type") == "udp" })
+        assertTrue(profileServers.all { it.getString("detour") == "proxy" })
+    }
+
     @Test fun amneziaWireGuardAcceptsStandardHeaderTypeValuesOneThroughFour() {
         val awg = wireGuardConfig.replace("MTU = 1380", """MTU = 1280
         Jc = 10
