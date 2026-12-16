@@ -1468,9 +1468,11 @@ fun HomeDashboard(
                                                                                 Handler(Looper.getMainLooper()).post {
                                                                                     saved.onSuccess {
                                                                                         selectedKey = member.identity
-                                                                                        subscriptionUrls.firstOrNull { url ->
+                                                                                        (expandedHomeSubscription?.takeIf { candidate ->
+                                                                                            subscriptionPrefs.getStringSet("profiles_${candidate.hashCode()}", emptySet()).orEmpty().contains(member.identity)
+                                                                                        } ?: subscriptionUrls.firstOrNull { url ->
                                                                                             subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(member.identity)
-                                                                                        }?.let { url ->
+                                                                                        })?.let { url ->
                                                                                             expandedHomeSubscription = url
                                                                                             subscriptionPrefs.edit().putString("home_expanded_subscription", url).apply()
                                                                                         }
@@ -1518,9 +1520,11 @@ fun HomeDashboard(
                                                         Handler(Looper.getMainLooper()).post {
                                                             saved.onSuccess {
                                                                 selectedKey = profile.identity
-                                                                subscriptionUrls.firstOrNull { url ->
+                                                                (expandedHomeSubscription?.takeIf { candidate ->
+                                                                    subscriptionPrefs.getStringSet("profiles_${candidate.hashCode()}", emptySet()).orEmpty().contains(profile.identity)
+                                                                } ?: subscriptionUrls.firstOrNull { url ->
                                                                     subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(profile.identity)
-                                                                }?.let { url ->
+                                                                })?.let { url ->
                                                                     expandedHomeSubscription = url
                                                                     subscriptionPrefs.edit().putString("home_expanded_subscription", url).apply()
                                                                 }
