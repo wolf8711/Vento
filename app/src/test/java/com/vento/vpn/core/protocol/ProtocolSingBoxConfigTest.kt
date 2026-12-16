@@ -281,6 +281,24 @@ class ProtocolSingBoxConfigTest {
         })
     }
 
+    @Test fun amneziaWireGuardAcceptsStandardHeaderTypeValuesOneThroughFour() {
+        val awg = wireGuardConfig.replace("MTU = 1380", """MTU = 1280
+        Jc = 10
+        Jmin = 780
+        Jmax = 992
+        H1 = 1
+        H2 = 2
+        H3 = 3
+        H4 = 4
+        I1 = <b 0x01020304>""")
+        val profile = VpnShareLinkParser.parse(awg) as WireGuardProfile
+        assertEquals("1", profile.amneziaOptions["h1"])
+        assertEquals("2", profile.amneziaOptions["h2"])
+        assertEquals("3", profile.amneziaOptions["h3"])
+        assertEquals("4", profile.amneziaOptions["h4"])
+        assertEquals("<b 0x01020304>", profile.amneziaOptions["i1"])
+    }
+
     @Test fun amneziaWireGuardOptionsAreMappedToEndpointRoot() {
         val awg = wireGuardConfig
             .replace("MTU = 1380", """MTU = 1280
