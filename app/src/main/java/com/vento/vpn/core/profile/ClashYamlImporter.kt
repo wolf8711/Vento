@@ -71,9 +71,23 @@ object ClashYamlImporter {
                 }
                 "trojan" -> { val pass=p.str("password"); if(pass.isBlank()){skipped+=type;return@forEachIndexed};out.put("password",pass) }
                 "shadowsocks" -> {
-                    if (p.str("plugin").isNotBlank()) { skipped += "shadowsocks-plugin"; return@forEachIndexed }
                     val method=p.str("cipher","method"); val pass=p.str("password")
                     if(method.isBlank()||pass.isBlank()){skipped+=type;return@forEachIndexed}
+                    val plugin=p.str("plugin")
+                    val pluginOpts=p.value("plugin-opts","plugin_opts") as? Map<*,*>
+                    if(plugin.isNotBlank()){
+                        if(plugin !in setOf("obfs-local","v2ray-plugin")){skipped += "shadowsocks-plugin:$plugin";return@forEachIndexed}
+                        out.put("plugin",plugin)
+                        val opts=pluginOpts?.entries?.mapNotNull { (key,value) ->
+                            val k=key?.toString()?.trim().orEmpty()
+                            if(k.isBlank()||value==null) null
+                            else if(value is Boolean) if(value) k else null
+                            else "$k=${value}"
+                        }?.joinToString(";")
+                        if(!opts.isNullOrBlank())out.put("plugin_opts",opts)
+                    } else if(pluginOpts?.isNotEmpty()==true) {
+                        skipped += "shadowsocks-plugin-options";return@forEachIndexed
+                    }
                     out.put("method",method).put("password",pass)
                 }
                 "hysteria" -> {
