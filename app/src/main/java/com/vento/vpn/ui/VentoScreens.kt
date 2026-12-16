@@ -204,7 +204,7 @@ private fun EnergyPowerButton(
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            modifier = Modifier.size(212.dp),
+            modifier = Modifier.size(188.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -580,11 +580,11 @@ fun HomeDashboard(
     Column(
         modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Row(
-            Modifier.fillMaxWidth().height(38.dp),
+            Modifier.fillMaxWidth().height(34.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
@@ -791,15 +791,15 @@ fun HomeDashboard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background)
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 16.dp),
+                Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Surface(
                     color = if (isConnected) Color(0xFF164A46) else Color(0xFF29266A),
                     shape = RoundedCornerShape(50)
                 ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
