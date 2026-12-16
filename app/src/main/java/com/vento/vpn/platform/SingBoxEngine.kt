@@ -109,7 +109,14 @@ internal class SingBoxEngine(
         check(!started) { "sing-box уже запущен" }
         stopping = false
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = ProtocolSingBoxConfig.create(profile, fullRoute, appRouting, runtimePolicy)
+        val connectionPrefs = vpnService.getSharedPreferences("vento_connection_settings", android.content.Context.MODE_PRIVATE)
+        val muxEnabled = connectionPrefs.getBoolean("mux_enabled", false)
+        val tlsRecordFragment = connectionPrefs.getBoolean("tls_record_fragment_enabled", false)
+        val config = ProtocolSingBoxConfig.create(
+            profile, fullRoute, appRouting, runtimePolicy,
+            muxEnabled = muxEnabled,
+            tlsRecordFragment = tlsRecordFragment
+        )
         setupLibbox()
         val platform = VentoPlatformInterface()
         val handler = VentoCommandServerHandler()
