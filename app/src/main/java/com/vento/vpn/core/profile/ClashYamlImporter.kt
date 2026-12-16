@@ -47,7 +47,17 @@ object ClashYamlImporter {
                 skipped += type.ifBlank { "unknown" }; return@forEachIndexed
             }
             val server = p.str("server")
+            val portsSpec = if (normalized == "hysteria2") p.str("ports", "mport") else ""
+            val hoppingPorts = portsSpec.split(',').map(String::trim).filter(String::isNotBlank).mapNotNull { item ->
+                val parts = item.split('-', limit = 2)
+                val low = parts[0].toIntOrNull() ?: return@mapNotNull null
+                val high = parts.getOrNull(1)?.toIntOrNull() ?: low
+                if (low !in 1..65535 || high !in low..65535) null else "$low:$high"
+            }
+            if (portsSpec.isNotBlank() && hoppingPorts.isEmpty()) { skipped += type; return@forEachIndexed }
             val port = p.value("port")?.toString()?.toIntOrNull()
+                ?.takeIf { it in 1..65535 }
+                ?: hoppingPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
             if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; return@forEachIndexed }
             val tag = unique(name, used)
             val out = JSONObject().put("type", normalized).put("tag", tag).put("server", server).put("server_port", port)
@@ -73,7 +83,20 @@ object ClashYamlImporter {
                     p.value("down","down-mbps","down_mbps")?.toString()?.let(::bandwidth)?.let { out.put("down_mbps",it) }
                     addObfs(out,p.value("obfs"))
                 }
-                "hysteria2" -> { val pass=p.str("password");if(pass.isBlank()){skipped+=type;return@forEachIndexed};out.put("password",pass);addObfs(out,p.value("obfs")) }
+                "hysteria2" -> {
+                    val pass=p.str("password")
+                    if(pass.isBlank()){skipped+=type;return@forEachIndexed}
+                    out.put("password",pass)
+                    if(hoppingPorts.isNotEmpty()){
+                        out.remove("server_port")
+                        out.put("server_ports",JSONArray(hoppingPorts))
+                    }
+                    p.value("hop-interval","hop_interval")?.toString()?.takeIf(String::isNotBlank)?.let { raw ->
+                        val interval = raw.toIntOrNull()?.let { "${it}s" } ?: raw
+                        out.put("hop_interval",interval)
+                    }
+                    addObfs(out,p.value("obfs"))
+                }
                 "tuic" -> {
                     val uuid=p.str("uuid");val pass=p.str("password")
                     if(uuid.isBlank()||pass.isBlank()){skipped+=type;return@forEachIndexed}
