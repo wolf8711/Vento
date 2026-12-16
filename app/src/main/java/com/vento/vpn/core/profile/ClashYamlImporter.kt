@@ -135,6 +135,7 @@ object ClashYamlImporter {
                         .put("system", false).put("mtu", profile.mtu ?: 1408)
                         .put("address", JSONArray(profile.addresses))
                         .put("private_key", profile.privateKey)
+                        .put("dns", JSONArray(profile.dns))
                         .put("peers", JSONArray().put(peer)))
                     names.putIfAbsent(name, tag)
                 }
