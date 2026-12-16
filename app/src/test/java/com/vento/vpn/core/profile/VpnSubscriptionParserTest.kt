@@ -121,7 +121,7 @@ class VpnSubscriptionParserTest {
                 ip: 10.66.0.2/32
                 private-key: $key
                 public-key: $key
-                allowed-ips: [0.0.0.0/0, ::/0]
+                allowed-ips: ["0.0.0.0/0", "::/0"]
                 mtu: 1420
                 amnezia-wg-option:
                   jc: 4
