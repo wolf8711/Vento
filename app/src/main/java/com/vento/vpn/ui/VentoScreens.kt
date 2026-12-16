@@ -1560,7 +1560,10 @@ fun HomeDashboard(
                                                                     subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(profile.identity)
                                                                 })?.let { url ->
                                                                     expandedHomeSubscription = url
-                                                                    subscriptionPrefs.edit().putString("home_expanded_subscription", url).apply()
+                                                                    subscriptionPrefs.edit()
+                                                                        .putString("home_expanded_subscription", url)
+                                                                        .putString("home_last_selected_subscription", url)
+                                                                        .apply()
                                                                 }
                                                                 pingStatus = "Выбран сервер: ${profile.name}"
                                                                 onSelectServer(profile)
