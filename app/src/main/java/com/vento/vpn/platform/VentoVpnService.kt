@@ -324,12 +324,21 @@ class VentoVpnService : VpnService() {
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
         when (state) {
             STATUS_CONNECTED -> {
+                // Persist the exact profile that passed the final tunnel/HTTPS check.
+                VpnProfileStore(this).selected()?.let { profile ->
+                    editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
+                    editor.putString(KEY_ACTIVE_PROFILE_NAME, profile.name)
+                }
                 // Keep the original successful-connect timestamp across UI navigation and service status refreshes.
                 if (statusPrefs.getLong(KEY_CONNECTED_AT, 0L) <= 0L) {
                     editor.putLong(KEY_CONNECTED_AT, System.currentTimeMillis())
                 }
             }
-            STATUS_STOPPING, STATUS_DISCONNECTED, STATUS_FAILED -> editor.remove(KEY_CONNECTED_AT)
+            STATUS_STOPPING, STATUS_DISCONNECTED, STATUS_FAILED -> {
+                editor.remove(KEY_CONNECTED_AT)
+                editor.remove(KEY_ACTIVE_PROFILE_ID)
+                editor.remove(KEY_ACTIVE_PROFILE_NAME)
+            }
         }
         editor.apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
@@ -448,6 +457,8 @@ class VentoVpnService : VpnService() {
         const val STATUS_PREFS = "vento_vpn_status"
         const val KEY_STATE = "state"
         const val KEY_MESSAGE = "message"
+        const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
+        const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
         const val KEY_CONNECTED_AT = "connected_at"
         private const val KEY_DESIRED = "desired_connection"
