@@ -380,7 +380,11 @@ object SingBoxConfigImporter {
                 val password = serverEntry.optString("password").takeIf(String::isNotBlank) ?: return null
                 val user = Base64.getEncoder().withoutPadding()
                     .encodeToString("$method:$password".toByteArray(StandardCharsets.UTF_8))
-                return "ss://$user@$server:$port#${enc(tag)}"
+                serverEntry.optString("plugin").takeIf(String::isNotBlank)?.let { plugin ->
+                    params["plugin"] = listOf(plugin, serverEntry.optString("plugin_opts"))
+                        .filter(String::isNotBlank).joinToString(";")
+                }
+                return "ss://$user@$server:$port?${query(params)}#${enc(tag)}"
             }
             else -> return null
         }
