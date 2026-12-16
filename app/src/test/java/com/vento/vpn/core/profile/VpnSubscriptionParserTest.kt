@@ -115,8 +115,9 @@ class VpnSubscriptionParserTest {
               - name: Hysteria2
                 type: hysteria2
                 server: hy2.example
-                port: 443
                 password: hy2-secret
+                ports: 443,8443-8445
+                hop-interval: 15
                 obfs:
                   type: salamander
                   password: hy2-obfs
@@ -124,6 +125,10 @@ class VpnSubscriptionParserTest {
         val entries = VpnSubscriptionParser.parseDetailed(payload).entries
         assertEquals(2, entries.size)
         assertEquals(setOf("Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
+        val hysteria2 = entries.single { it.second is Hysteria2Profile }.second as Hysteria2Profile
+        assertEquals(443, hysteria2.port)
+        assertEquals(listOf("443:443", "8443:8445"), hysteria2.serverPorts)
+        assertEquals("15s", hysteria2.hopInterval)
     }
     @Test fun stripsBomAndDeduplicatesSameEndpointWithDifferentNames() {
         val id = "123e4567-e89b-12d3-a456-426614174000"
