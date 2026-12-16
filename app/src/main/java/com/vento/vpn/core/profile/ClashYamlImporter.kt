@@ -247,7 +247,21 @@ object ClashYamlImporter {
 
         val reserved = proxy.value("reserved") as? List<*>
         if (!reserved.isNullOrEmpty()) return null
-        if (proxy.value("amnezia-wg-option", "amnezia_wg_option") != null) return null
+        val awgRaw = proxy.value("amnezia-wg-option", "amnezia_wg_option")
+        val awg = awgRaw as? Map<*, *>
+        if (awgRaw != null && awg == null) return null
+        // The current profile/core bridge carries the legacy AWG parameter set.
+        // Do not silently downgrade an explicitly requested v3 profile.
+        if (awg?.get("version")?.toString()?.trim() == "3") return null
+        val awgKeys = setOf(
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+            "i1", "i2", "i3", "i4", "i5", "header-protection-key", "header_protection_key",
+            "content-padding-addition", "content_padding_addition", "rekey-after-time", "rekey_after_time",
+            "rekey-timeout", "rekey_timeout", "reject-after-time", "reject_after_time",
+            "keepalive-timeout", "keepalive_timeout", "max-handshake-attempts", "max_handshake_attempts",
+            "random-trailers", "random_trailers", "disable-cookies", "disable_cookies", "id", "ip", "ib"
+        )
+        if (awg?.keys?.any { it.toString().lowercase() !in awgKeys && it.toString().lowercase() != "version" } == true) return null
 
         fun csv(key: String, vararg aliases: String): List<String> {
             val value = proxy.value(key, *aliases)
@@ -273,6 +287,17 @@ object ClashYamlImporter {
         lines += "AllowedIPs = ${allowed.joinToString(", ")}"
         proxy.value("persistent-keepalive", "persistent_keepalive")?.toString()
             ?.takeIf(String::isNotBlank)?.let { lines += "PersistentKeepalive = $it" }
+        awg?.forEach { (rawKey, rawValue) ->
+            val key = rawKey.toString().lowercase().replace('-', '_')
+            if (key != "version") {
+                val value = when (rawValue) {
+                    is Boolean -> rawValue.toString()
+                    is List<*> -> rawValue.joinToString(",")
+                    else -> rawValue?.toString().orEmpty()
+                }
+                if (value.isNotBlank()) lines += "$key = $value"
+            }
+        }
         return lines.joinToString("\n")
     }
 
