@@ -1483,7 +1483,8 @@ fun HomeDashboard(
                                                                                     }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
                                                                                 }
                                                                             }, "Vento-home-balancer-select").start()
-                                                                        }.padding(vertical = 6.dp),
+                                                                        }.padding(vertical = 6.dp)
+                                                                            .then(if (activeMember) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier),
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1548,7 +1549,8 @@ fun HomeDashboard(
                                                         }
                                                     }, "Vento-home-subscription-select").start()
                                                 }
-                                                .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                                .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                                                .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
