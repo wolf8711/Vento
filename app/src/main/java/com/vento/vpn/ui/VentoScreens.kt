@@ -483,6 +483,12 @@ fun HomeDashboard(
     val vpnStatusPrefs = remember(context) {
         context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
     }
+    // Read the profile confirmed by the VPN service, not merely the profile selected in the UI.
+    val connectedProfileIdentity = remember(vpnState) {
+        if (vpnState == VentoVpnService.STATUS_CONNECTED) {
+            vpnStatusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+        } else null
+    }
     var connectionElapsedSeconds by remember { mutableStateOf(0L) }
     LaunchedEffect(isConnected) {
         if (isConnected) {
@@ -1484,6 +1490,15 @@ fun HomeDashboard(
                                                                             Text(member.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
                                                                         }
+                                                                        if (isConnected && member.identity == connectedProfileIdentity) {
+                                                                            Text(
+                                                                                "ПОДКЛЮЧЕНО",
+                                                                                color = Color(0xFF72E6A2),
+                                                                                fontWeight = FontWeight.Bold,
+                                                                                style = MaterialTheme.typography.labelSmall,
+                                                                                maxLines = 1
+                                                                            )
+                                                                        }
                                                                         val memberPing = pingResults[member.identity]
                                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                                             if (member.identity in pingActiveIdentities) HomePingLiveBars()
@@ -1539,6 +1554,15 @@ fun HomeDashboard(
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
+                                                if (isConnected && profile.identity == connectedProfileIdentity) {
+                                                    Text(
+                                                        "ПОДКЛЮЧЕНО",
+                                                        color = Color(0xFF72E6A2),
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1
+                                                    )
+                                                }
                                             }
                                             val ping = pingResults[profile.identity]
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
