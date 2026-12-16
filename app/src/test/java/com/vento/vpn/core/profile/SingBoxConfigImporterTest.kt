@@ -41,6 +41,21 @@ class SingBoxConfigImporterTest {
         assertTrue(parsed.any { it.second is TuicProfile })
     }
 
+    @Test fun singBoxHysteria2ImportKeepsPortHopping() {
+        val json = """{"outbounds":[
+          {"type":"hysteria2","tag":"H2 hopping","server":"h2.example",
+           "server_ports":["443:443","8443:8445"],"hop_interval":"15s",
+           "password":"pass","tls":{"enabled":true,"server_name":"front.example"}}
+        ]}"""
+        val parsed = SingBoxConfigImporter.parse(json)
+        assertEquals(1, parsed.entries.size)
+        val profile = parsed.entries.single().second as Hysteria2Profile
+        assertEquals(443, profile.port)
+        assertEquals(listOf("443:443", "8443:8445"), profile.serverPorts)
+        assertEquals("15s", profile.hopInterval)
+        assertEquals("front.example", profile.serverName)
+    }
+
     @Test fun importsXrayRemarksAndExpandsBalancerPrefixMembers() {
         val json = """{
           "remarks":"🎮 Авто Игры",
