@@ -479,7 +479,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                     }) { Text("Отмена") }
                 }
                 Text("HTTPS-проверка кандидатов", fontWeight = FontWeight.SemiBold)
-                Text("До 8 лучших серверов по одному — столько же кандидатов, сколько AUTO может проверить за запуск. Текущий VPN должен быть отключён. Каждый результат проверяется через SOCKS5 тестового туннеля; после теста туннель останавливается."), color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("До 8 лучших серверов по одному — столько же кандидатов, сколько AUTO может проверить за запуск. Текущий VPN должен быть отключён. Каждый результат проверяется через SOCKS5 тестового туннеля; после теста туннель останавливается.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (batchProgress.isNotBlank()) Text(batchProgress, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
