@@ -370,7 +370,14 @@ fun HomeDashboard(
         profiles = initial.first
         selectedKey = initial.second
         subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
-        if (expandedHomeSubscription !in subscriptionUrls) expandedHomeSubscription = subscriptionUrls.firstOrNull()
+        val selectedSubscription = subscriptionUrls.firstOrNull { url ->
+            val ids = subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
+            initial.second != null && initial.second in ids
+        }
+        val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
+        expandedHomeSubscription = selectedSubscription
+            ?: savedExpandedSubscription?.takeIf { it in subscriptionUrls }
+            ?: subscriptionUrls.firstOrNull()
         com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context)
     }
     LaunchedEffect(refreshFromImport) {
@@ -379,8 +386,15 @@ fun HomeDashboard(
             profiles = refreshed.first
             selectedKey = refreshed.second
             subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
-            expandedHomeSubscription = subscriptionUrls.lastOrNull()
-            autoTargetSubscription = subscriptionUrls.lastOrNull()
+            val selectedSubscription = subscriptionUrls.firstOrNull { url ->
+                val ids = subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
+                refreshed.second != null && refreshed.second in ids
+            }
+            val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
+            expandedHomeSubscription = selectedSubscription
+                ?: savedExpandedSubscription?.takeIf { it in subscriptionUrls }
+                ?: subscriptionUrls.lastOrNull()
+            autoTargetSubscription = expandedHomeSubscription
         }
     }
     var showServers by remember { mutableStateOf(true) }
@@ -440,6 +454,7 @@ fun HomeDashboard(
             }
             if (pendingUrl != null) {
                 expandedHomeSubscription = pendingUrl
+                subscriptionPrefs.edit().putString("home_expanded_subscription", pendingUrl).apply()
                 val ids = subscriptionPrefs.getStringSet("profiles_${pendingUrl.hashCode()}", emptySet()).orEmpty()
                 if (ids.isNotEmpty()) {
                     pingTargetIdentities = ids
@@ -511,6 +526,8 @@ fun HomeDashboard(
         // Manual checks remain available; this preference controls only background auto-ping.
         if (!forceAll && !pingPrefs.getBoolean("auto_ping_enabled", true)) return@LaunchedEffect
         val now = System.currentTimeMillis()
+        val lastAutomaticPingStartedAt = pingPrefs.getLong("home_auto_ping_last_started_at", 0L)
+        if (!forceAll && now - lastAutomaticPingStartedAt < 15L * 60L * 1000L) return@LaunchedEffect
         val requested = pingTargetIdentities
         val candidates = if (forceAll && requested != null) {
             profiles.filter { it.identity in requested }
@@ -525,6 +542,7 @@ fun HomeDashboard(
         if (candidates.isEmpty()) {
             if (forceAll) pingStatus = "Нет серверов для проверки"
         } else {
+            if (!forceAll) pingPrefs.edit().putLong("home_auto_ping_last_started_at", now).apply()
             pingActiveIdentities = candidates.mapTo(mutableSetOf()) { it.identity }
             pingStatus = if (forceAll) "Проверка TCP: ${candidates.size} серверов…" else "Обновление устаревших результатов"
             pingingKey = "batch"
@@ -555,7 +573,13 @@ fun HomeDashboard(
                             profile.identity to value
                         })
                     }
-                    tasks.mapNotNull { task -> runCatching { task.get() }.getOrNull() }
+                    tasks.mapNotNull { task ->
+                        runCatching { task.get(3, java.util.concurrent.TimeUnit.SECONDS) }
+                            .getOrElse {
+                                task.cancel(true)
+                                null
+                            }
+                    }
                 } finally {
                     executor.shutdownNow()
                 }
@@ -959,6 +983,7 @@ fun HomeDashboard(
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     val shouldExpand = expandedHomeSubscription != url
                                     expandedHomeSubscription = if (shouldExpand) url else null
+                                    subscriptionPrefs.edit().putString("home_expanded_subscription", if (shouldExpand) url else null).apply()
                                     if (shouldExpand) autoTargetSubscription = url
                                 },
                                 verticalAlignment = Alignment.CenterVertically
@@ -1421,6 +1446,12 @@ fun HomeDashboard(
                                                                                 Handler(Looper.getMainLooper()).post {
                                                                                     saved.onSuccess {
                                                                                         selectedKey = member.identity
+                                                                                        subscriptionUrls.firstOrNull { url ->
+                                                                                            subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(member.identity)
+                                                                                        }?.let { url ->
+                                                                                            expandedHomeSubscription = url
+                                                                                            subscriptionPrefs.edit().putString("home_expanded_subscription", url).apply()
+                                                                                        }
                                                                                         pingStatus = "Выбран сервер: ${member.name}"
                                                                                         onSelectServer(member)
                                                                                     }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
@@ -1465,6 +1496,12 @@ fun HomeDashboard(
                                                         Handler(Looper.getMainLooper()).post {
                                                             saved.onSuccess {
                                                                 selectedKey = profile.identity
+                                                                subscriptionUrls.firstOrNull { url ->
+                                                                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(profile.identity)
+                                                                }?.let { url ->
+                                                                    expandedHomeSubscription = url
+                                                                    subscriptionPrefs.edit().putString("home_expanded_subscription", url).apply()
+                                                                }
                                                                 pingStatus = "Выбран сервер: ${profile.name}"
                                                                 onSelectServer(profile)
                                                             }.onFailure {
