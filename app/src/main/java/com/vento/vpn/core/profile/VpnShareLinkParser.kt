@@ -365,7 +365,19 @@ object VpnShareLinkParser {
             ?: throw VpnShareLinkParseException("В Shadowsocks не указан пароль")
         val host = uri.host ?: throw VpnShareLinkParseException("В Shadowsocks не указан сервер")
         val port = uri.port.takeIf { it in 1..65535 } ?: throw VpnShareLinkParseException("Некорректный порт Shadowsocks")
-        return ShadowsocksProfile(method, password, host, port, fragment.ifBlank { host })
+        val query = queryMap(uri.rawQuery)
+        val rawPlugin = query["plugin"].orEmpty()
+        val pluginParts = rawPlugin.split(';', limit = 2)
+        val plugin = pluginParts.firstOrNull()?.trim()?.takeIf(String::isNotBlank)
+        val pluginOptions = query["plugin_opts"]?.takeIf(String::isNotBlank)
+            ?: pluginParts.getOrNull(1)?.takeIf(String::isNotBlank)
+        if (plugin != null && plugin !in setOf("obfs-local", "v2ray-plugin")) {
+            throw VpnShareLinkParseException("Shadowsocks SIP003-плагин $plugin не поддерживается ядром")
+        }
+        if (plugin == null && !pluginOptions.isNullOrBlank()) {
+            throw VpnShareLinkParseException("В Shadowsocks plugin_opts указан без plugin")
+        }
+        return ShadowsocksProfile(method, password, host, port, fragment.ifBlank { host }, plugin, pluginOptions)
     }
 
     private fun parseHysteria(value: String): HysteriaProfile {
