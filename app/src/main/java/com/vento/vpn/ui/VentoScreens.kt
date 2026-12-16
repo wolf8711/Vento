@@ -3281,6 +3281,9 @@ fun SettingsHub(
         mutableStateOf(connectionPrefs.getBoolean("tls_record_fragment_enabled", false))
     }
     var tunMtu by remember { mutableStateOf(connectionPrefs.getInt("tun_mtu", 1500).coerceIn(576, 9000)) }
+    var quicProcessing by remember {
+        mutableStateOf(connectionPrefs.getString("quic_processing", "allow") ?: "allow")
+    }
     var selectedSettingsTab by remember { mutableStateOf("main") }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
@@ -3428,6 +3431,25 @@ fun SettingsHub(
                         valueRange = 576f..9000f
                     )
                     Text("Размер пакета виртуального интерфейса. Диапазон 576–9000. Применяется при следующем подключении к протоколам, кроме VLESS и WireGuard.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                HorizontalDivider(color = Color(0xFF2A3953))
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
+                        connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
+                    }.padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Обработка QUIC", fontWeight = FontWeight.SemiBold)
+                        Text("UDP/443 (HTTP/3). При «reject» браузер обычно переключается на TCP/HTTPS.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = {
+                        quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
+                        connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
+                    }) {
+                        Text(if (quicProcessing == "reject") "reject" else "allow", color = Accent)
+                    }
                 }
                 Text("Изменения применяются при следующем подключении. MUX и фрагментация работают только для совместимых outbound; VLESS не меняется.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
