@@ -130,13 +130,17 @@ object ClashYamlImporter {
                         .put("allowed_ips", JSONArray(profile.allowedIps))
                     profile.presharedKey?.let { peer.put("pre_shared_key", it) }
                     profile.persistentKeepalive?.let { peer.put("persistent_keepalive_interval", it.toIntOrNull() ?: it) }
-                    endpoints.put(JSONObject()
+                    val endpoint = JSONObject()
                         .put("type", "wireguard").put("tag", tag)
                         .put("system", false).put("mtu", profile.mtu ?: 1408)
                         .put("address", JSONArray(profile.addresses))
                         .put("private_key", profile.privateKey)
                         .put("dns", JSONArray(profile.dns))
-                        .put("peers", JSONArray().put(peer)))
+                        .put("peers", JSONArray().put(peer))
+                    // Preserve validated legacy AmneziaWG options through the sing-box
+                    // endpoint bridge; otherwise they disappear before profile storage.
+                    profile.amneziaOptions.forEach { (key, value) -> endpoint.put(key, value) }
+                    endpoints.put(endpoint)
                     names.putIfAbsent(name, tag)
                 }
             }
