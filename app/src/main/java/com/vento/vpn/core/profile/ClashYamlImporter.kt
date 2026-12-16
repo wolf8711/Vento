@@ -51,7 +51,7 @@ object ClashYamlImporter {
             val hoppingPorts = portsSpec.split(',').map(String::trim).filter(String::isNotBlank).mapNotNull { item ->
                 val parts = item.split('-', limit = 2)
                 val low = parts[0].toIntOrNull() ?: return@mapNotNull null
-                val high = parts.getOrNull(1)?.toIntOrNull() ?: low
+                val high = if (parts.size == 2) parts[1].toIntOrNull() else low
                 if (low !in 1..65535 || high !in low..65535) null else "$low:$high"
             }
             if (portsSpec.isNotBlank() && hoppingPorts.isEmpty()) { skipped += type; return@forEachIndexed }
