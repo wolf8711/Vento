@@ -16,7 +16,8 @@ object ProtocolSingBoxConfig {
         appRouting: AppRoutingSettings = AppRoutingSettings(),
         runtimePolicy: String? = null,
         muxEnabled: Boolean = false,
-        tlsRecordFragment: Boolean = false
+        tlsRecordFragment: Boolean = false,
+        tunMtu: Int = 1500
     ): String {
         if (profile is VlessVpnProfile) {
             return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
@@ -37,7 +38,7 @@ object ProtocolSingBoxConfig {
             .put("address", JSONArray().put("172.19.0.1/30").apply {
                 if (fullRoute) put("fdfe:dcba:9876::1/126")
             })
-            .put("mtu", 1500).put("auto_route", true).put("strict_route", true)
+            .put("mtu", tunMtu.coerceIn(576, 9000)).put("auto_route", true).put("strict_route", true)
             .put("route_address", if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0")
                 else JSONArray().put("1.1.1.1/32"))
         when (appRouting.mode) {
