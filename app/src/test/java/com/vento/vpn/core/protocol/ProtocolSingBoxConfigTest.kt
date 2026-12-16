@@ -23,6 +23,26 @@ class ProtocolSingBoxConfigTest {
         assertEquals("vmess.example", outbound.getJSONObject("tls").getString("server_name"))
     }
 
+    @Test fun quicRejectAddsUdp443RuleAndCustomTunMtuIsApplied() {
+        val profile = VpnShareLinkParser.parse(vmess(
+            """{"ps":"VMess","add":"vmess.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"scy":"auto","net":"tcp","tls":"tls"}"""
+        ))
+        val rejectConfig = JSONObject(ProtocolSingBoxConfig.create(
+            profile, fullRoute = true, tunMtu = 1380, quicProcessing = "reject"
+        ))
+        val tun = rejectConfig.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals(1380, tun.getInt("mtu"))
+        val rules = rejectConfig.getJSONObject("route").getJSONArray("rules")
+        assertEquals("udp", rules.getJSONObject(0).getString("network"))
+        assertEquals(443, rules.getJSONObject(0).getJSONArray("port").getInt(0))
+        assertEquals("reject", rules.getJSONObject(0).getString("action"))
+
+        val allowConfig = JSONObject(ProtocolSingBoxConfig.create(
+            profile, fullRoute = true, quicProcessing = "allow"
+        ))
+        assertFalse(allowConfig.getJSONObject("route").has("rules"))
+    }
+
     @Test fun trojanOutboundUsesPasswordAndTls() {
         val profile = VpnShareLinkParser.parse(
             "trojan://secret@trojan.example:443?type=ws&sni=front.example&host=cdn.example&path=%2Fedge"
