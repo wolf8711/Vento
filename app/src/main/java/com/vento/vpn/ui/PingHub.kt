@@ -329,10 +329,10 @@ fun PingHub(modifier: Modifier = Modifier) {
                             }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
-                            val dnsExecutor = Executors.newFixedThreadPool(8) { task ->
+                            val dnsExecutor = Executors.newFixedThreadPool(16) { task ->
                                 Thread(task, "Vento-ping-dns").apply { isDaemon = true }
                             }
-                            val executor = Executors.newFixedThreadPool(8) { task ->
+                            val executor = Executors.newFixedThreadPool(16) { task ->
                                 Thread(task, "Vento-ping-tcp").apply { isDaemon = true }
                             }
                             snapshot.forEach { profile ->
@@ -341,18 +341,18 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     Handler(Looper.getMainLooper()).post { activeScanKeys = activeScanKeys + key }
                                     val attempt = runCatching {
                                         // Bounded per-server budget; the scan uses a modest pool to avoid exhausting Android sockets.
-                                        val probeDeadline = android.os.SystemClock.elapsedRealtime() + 4_000L
+                                        val probeDeadline = android.os.SystemClock.elapsedRealtime() + 2_600L
                                         val dnsFuture = dnsExecutor.submit<java.net.InetAddress?> {
                                             physicalNetwork.getAllByName(profile.server).firstOrNull()
                                         }
                                         val address = try {
-                                            dnsFuture.get(1_800, TimeUnit.MILLISECONDS)
+                                            dnsFuture.get(1_200, TimeUnit.MILLISECONDS)
                                         } catch (timeout: Exception) {
                                             dnsFuture.cancel(true)
                                             throw IllegalStateException("DNS timeout", timeout)
                                         } ?: error("DNS не вернул адрес")
                                         val remaining = (probeDeadline - android.os.SystemClock.elapsedRealtime())
-                                            .coerceAtLeast(1L).coerceAtMost(2_200L).toInt()
+                                            .coerceAtLeast(1L).coerceAtMost(1_400L).toInt()
                                         val started = System.nanoTime()
                                         physicalNetwork.socketFactory.createSocket().use { socket ->
                                             socket.connect(InetSocketAddress(address, profile.port), remaining)
