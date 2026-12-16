@@ -161,6 +161,9 @@ class ProtocolSingBoxConfigTest {
         assertThrows(VpnShareLinkParseException::class.java) {
             VpnShareLinkParser.parse("hy2://secret@hy2.example:443?mportHopInt=0")
         }
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("hy2://secret@hy2.example:443?mport=443-invalid")
+        }
     }
 
     @Test fun tuicOutboundPreservesCredentialsAndTransportSettings() {
