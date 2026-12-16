@@ -69,8 +69,28 @@ jobs:
             -o app/libs/libbox-1.14.7-lx.48.aar
           echo "ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
 
-      - name: Run unit tests
-        run: gradle --no-daemon clean :app:testDebugUnitTest :app:assembleDebug
+      - name: Run unit tests and build APK (retry Maven rate limits)
+        shell: bash
+        run: |
+          set +e
+          for attempt in 1 2 3; do
+            echo "Gradle build attempt $attempt/3"
+            gradle --no-daemon clean :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+            status=${PIPESTATUS[0]}
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -q "status code 429" "$RUNNER_TEMP/gradle-build.log"; then
+              exit "$status"
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 45))
+              echo "Maven Central rate limited this runner (HTTP 429); retrying in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          echo "Gradle could not complete after three retries because Maven Central kept returning HTTP 429."
+          exit 1
 
       - name: Upload ABI-specific debug APKs
         uses: actions/upload-artifact@v7
