@@ -80,6 +80,37 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("Hysteria", "Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
     }
 
+    @Test fun importsStandardWireGuardFromClashYaml() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val payload = """
+            proxies:
+              - name: WG mobile
+                type: wireguard
+                server: wg.example
+                port: 51820
+                ip: 10.66.0.2
+                ipv6: fd00::2
+                private-key: $key
+                public-key: $key
+                allowed-ips:
+                  - 0.0.0.0/0
+                  - ::/0
+                dns:
+                  - 1.1.1.1
+                  - 2606:4700:4700::1111
+                mtu: 1280
+                persistent-keepalive: 25
+        """.trimIndent()
+        val profile = VpnSubscriptionParser.parseDetailed(payload).entries.single().second as WireGuardProfile
+        assertEquals("wg.example", profile.server)
+        assertEquals(51820, profile.port)
+        assertEquals(listOf("10.66.0.2/32", "fd00::2/128"), profile.addresses)
+        assertEquals(listOf("0.0.0.0/0", "::/0"), profile.allowedIps)
+        assertEquals(listOf("1.1.1.1", "2606:4700:4700::1111"), profile.dns)
+        assertEquals(1280, profile.mtu)
+        assertEquals("25", profile.persistentKeepalive)
+    }
+
     @Test fun importsClashTrojanH2AsSingBoxHttpTransport() {
         val payload = """
             proxies:
