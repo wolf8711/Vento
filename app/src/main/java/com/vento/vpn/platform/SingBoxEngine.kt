@@ -112,10 +112,12 @@ internal class SingBoxEngine(
         val connectionPrefs = vpnService.getSharedPreferences("vento_connection_settings", android.content.Context.MODE_PRIVATE)
         val muxEnabled = connectionPrefs.getBoolean("mux_enabled", false)
         val tlsRecordFragment = connectionPrefs.getBoolean("tls_record_fragment_enabled", false)
+        val tunMtu = connectionPrefs.getInt("tun_mtu", 1500).coerceIn(576, 9000)
         val config = ProtocolSingBoxConfig.create(
             profile, fullRoute, appRouting, runtimePolicy,
             muxEnabled = muxEnabled,
-            tlsRecordFragment = tlsRecordFragment
+            tlsRecordFragment = tlsRecordFragment,
+            tunMtu = tunMtu
         )
         setupLibbox()
         val platform = VentoPlatformInterface()
