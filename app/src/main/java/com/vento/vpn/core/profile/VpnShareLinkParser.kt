@@ -431,7 +431,7 @@ object VpnShareLinkParser {
             val item = raw.trim()
             val parts = item.split('-', limit = 2)
             val first = parts[0].toIntOrNull()
-            val last = parts.getOrNull(1)?.toIntOrNull() ?: first
+            val last = if (parts.size == 2) parts[1].toIntOrNull() else first
             if (first == null || last == null || first !in 1..65535 || last !in 1..65535 || first > last) {
                 throw VpnShareLinkParseException("Некорректный диапазон портов Hysteria2: $item")
             }
