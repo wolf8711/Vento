@@ -23,6 +23,16 @@ class ProtocolSingBoxConfigTest {
         assertEquals("vmess.example", outbound.getJSONObject("tls").getString("server_name"))
     }
 
+    @Test fun dnsIpStrategyIsAppliedToSingBoxConfig() {
+        val profile = VpnShareLinkParser.parse(vmess(
+            """{"ps":"VMess","add":"vmess.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"scy":"auto","net":"tcp","tls":"tls"}"""
+        ))
+        val config = JSONObject(ProtocolSingBoxConfig.create(
+            profile, fullRoute = true, dnsStrategy = "ipv6_only"
+        ))
+        assertEquals("ipv6_only", config.getJSONObject("dns").getString("strategy"))
+    }
+
     @Test fun quicRejectAddsUdp443RuleAndCustomTunMtuIsApplied() {
         val profile = VpnShareLinkParser.parse(vmess(
             """{"ps":"VMess","add":"vmess.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"scy":"auto","net":"tcp","tls":"tls"}"""
