@@ -3288,7 +3288,7 @@ fun SettingsHub(
         mutableStateOf(connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4")
     }
     var showDnsIpChoices by remember { mutableStateOf(false) }
-    var selectedSettingsTab by remember { mutableStateOf("main") }
+    var selectedSettingsTab by remember { mutableStateOf("home") }
     var selectedConnectionSection by remember { mutableStateOf("general") }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
@@ -3300,40 +3300,84 @@ fun SettingsHub(
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = {
+                    if (selectedSettingsTab == "home") onBack()
+                    else {
+                        selectedSettingsTab = "home"
+                        selectedConnectionSection = "menu"
+                    }
+                }) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = Color(0xFFE7E4F5))
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Настройки", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("Центр управления Vento", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        when (selectedSettingsTab) {
+                            "main" -> "Основные"
+                            "connection" -> "Подключение"
+                            "ping" -> "Настройки Ping"
+                            "routing" -> "Маршруты"
+                            "advanced" -> "Дополнительно"
+                            else -> "Настройки"
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (selectedSettingsTab == "home") "Центр управления Vento" else "Настройки раздела",
+                        color = Muted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
             }
         }
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(
-                    "main" to "Основные",
-                    "connection" to "Подключение",
-                    "ping" to "Ping",
-                    "routing" to "Маршруты",
-                    "advanced" to "Дополнительно"
-                ).forEach { (key, label) ->
-                    val selected = selectedSettingsTab == key
-                    TextButton(
-                        onClick = { selectedSettingsTab = key },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = if (selected) Accent else Muted
-                        ),
-                        modifier = Modifier.background(
-                            if (selected) Accent.copy(alpha = 0.13f) else Color.Transparent,
-                            RoundedCornerShape(12.dp)
-                        )
-                    ) {
-                        Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
-                    }
+            if (selectedSettingsTab == "home") {
+                SettingsGroup(title = "РАЗДЕЛЫ НАСТРОЕК") {
+                    SettingsActionRow(
+                        icon = Icons.Default.Tune,
+                        title = "Основные",
+                        detail = "Автопроверка, поведение главного экрана",
+                        onClick = { selectedSettingsTab = "main" }
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Settings,
+                        title = "Подключение",
+                        detail = "TUN, MTU, MUX, TLS, сеть и DNS",
+                        onClick = {
+                            selectedSettingsTab = "connection"
+                            selectedConnectionSection = "menu"
+                        }
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Speed,
+                        title = "Ping",
+                        detail = "Метод проверки и параметры доступности",
+                        onClick = { selectedSettingsTab = "ping" }
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Route,
+                        title = "Маршруты",
+                        detail = "Правила и маршрутизация приложений",
+                        onClick = { selectedSettingsTab = "routing" }
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Tune,
+                        title = "Дополнительно",
+                        detail = "Обновление приложения и диагностика",
+                        onClick = { selectedSettingsTab = "advanced" }
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Folder,
+                        title = "Профили и подписки",
+                        detail = "Импорт, обновление и управление серверами",
+                        onClick = onOpenProfiles
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Speed,
+                        title = "Проверка Ping",
+                        detail = "Открыть список серверов и выполнить проверку",
+                        onClick = onOpenPing
+                    )
                 }
             }
         }
@@ -3394,28 +3438,41 @@ fun SettingsHub(
         item {
             if (selectedSettingsTab == "connection") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        "general" to "Общие",
-                        "tun" to "TUN",
-                        "mux" to "MUX",
-                        "network" to "Сеть"
-                    ).forEach { (key, label) ->
-                        val selected = selectedConnectionSection == key
-                        TextButton(
-                            onClick = { selectedConnectionSection = key },
-                            colors = ButtonDefaults.textButtonColors(contentColor = if (selected) Accent else Muted),
-                            modifier = Modifier.background(
-                                if (selected) Accent.copy(alpha = 0.15f) else Color(0xFF182541),
-                                RoundedCornerShape(12.dp)
-                            )
-                        ) {
-                            Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-                        }
+                if (selectedConnectionSection == "menu") {
+                    SettingsGroup(title = "ПАРАМЕТРЫ ПОДКЛЮЧЕНИЯ") {
+                        SettingsActionRow(
+                            icon = Icons.Default.Settings,
+                            title = "Общие",
+                            detail = "Сведения о VPN-интерфейсе и ядре",
+                            onClick = { selectedConnectionSection = "general" }
+                        )
+                        SettingsActionRow(
+                            icon = Icons.Default.Memory,
+                            title = "TUN",
+                            detail = "Виртуальный интерфейс и размер MTU",
+                            onClick = { selectedConnectionSection = "tun" }
+                        )
+                        SettingsActionRow(
+                            icon = Icons.Default.Hub,
+                            title = "MUX и TLS",
+                            detail = "Мультиплексирование и фрагментация TLS",
+                            onClick = { selectedConnectionSection = "mux" }
+                        )
+                        SettingsActionRow(
+                            icon = Icons.Default.Language,
+                            title = "Сеть и DNS",
+                            detail = "QUIC, IPv4 и IPv6",
+                            onClick = { selectedConnectionSection = "network" }
+                        )
                     }
+                }
+                if (selectedConnectionSection != "menu") {
+                    SettingsActionRow(
+                        icon = Icons.Default.ArrowBack,
+                        title = "Все параметры подключения",
+                        detail = "Вернуться к списку подразделов",
+                        onClick = { selectedConnectionSection = "menu" }
+                    )
                 }
                 if (selectedConnectionSection == "general") {
                     SettingsGroup(title = "ОБЩИЕ ПАРАМЕТРЫ") {
