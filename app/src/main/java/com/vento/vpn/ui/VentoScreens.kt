@@ -204,7 +204,7 @@ private fun EnergyPowerButton(
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            modifier = Modifier.size(156.dp),
+            modifier = Modifier.size(212.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -248,7 +248,7 @@ private fun EnergyPowerButton(
             }
             Box(
                 modifier = Modifier
-                    .size(100.dp)
+                    .size(140.dp)
                     .graphicsLayer(scaleX = pulse, scaleY = pulse)
                     .background(
                         brush = Brush.radialGradient(
@@ -264,7 +264,7 @@ private fun EnergyPowerButton(
                         Icons.Default.PowerSettingsNew,
                         contentDescription = if (connected || connecting) "Отключить VPN" else "Подключить VPN",
                         tint = Color(0xFF101609),
-                        modifier = Modifier.size(37.dp)
+                        modifier = Modifier.size(50.dp)
                     )
                     Text(
                         when {
@@ -1466,11 +1466,11 @@ fun HomeDashboard(
                                                         }
                                                     }, "Vento-home-subscription-select").start()
                                                 }
-                                                .padding(start = 24.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                                .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
                                             }
                                             val ping = pingResults[profile.identity]
