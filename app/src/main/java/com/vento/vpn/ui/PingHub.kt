@@ -479,7 +479,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                     }) { Text("Отмена") }
                 }
                 Text("HTTPS-проверка кандидатов", fontWeight = FontWeight.SemiBold)
-                Text("До 5 лучших серверов по одному. Текущий VPN должен быть отключён. Каждый результат проверяется через SOCKS5 тестового туннеля; после теста туннель останавливается.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("До 8 лучших серверов по одному — столько же кандидатов, сколько AUTO может проверить за запуск. Текущий VPN должен быть отключён. Каждый результат проверяется через SOCKS5 тестового туннеля; после теста туннель останавливается."), color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (batchProgress.isNotBlank()) Text(batchProgress, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
@@ -489,7 +489,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 val result = directResults[profile.identity].orEmpty()
                                 val latency = result.substringBefore(" ").toLongOrNull()
                                 if (checked >= System.currentTimeMillis() - 900000L && latency != null && (result.endsWith("1/2 TCP") || result.endsWith("TCP"))) profile to latency else null
-                            }.sortedBy { it.second }.take(5).map { it.first }
+                            }.sortedBy { it.second }.take(8).map { it.first }
                             if (candidates.isEmpty()) batchProgress = "Нет кандидатов: сначала выполните быстрый TCP-этап."
                             else {
                                 batchTesting = true
@@ -507,7 +507,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                             }
                         }
                     }, enabled = !batchTesting && !directTesting && !tunnelTesting && profiles.isNotEmpty()) {
-                        Text(if (batchTesting) "Проверка…" else "Проверить до 5 серверов")
+                        Text(if (batchTesting) "Проверка…" else "Проверить до 8 серверов")
                     }
                     if (batchTesting) OutlinedButton(onClick = { batchCancel?.set(true) }) { Text("Отмена") }
                 }
