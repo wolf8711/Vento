@@ -42,6 +42,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1484,7 +1485,11 @@ fun HomeDashboard(
                                                                                 }
                                                                             }, "Vento-home-balancer-select").start()
                                                                         }.padding(vertical = 6.dp)
-                                                                            .then(if (activeMember) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier),
+                                                                            .then(if (activeMember) Modifier.drawBehind {
+                                                                                val radius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
+                                                                                drawRoundRect(Color.White.copy(alpha = 0.035f), cornerRadius = radius, style = Stroke(width = 5.dp.toPx()))
+                                                                                drawRoundRect(Color.White.copy(alpha = 0.22f), cornerRadius = radius, style = Stroke(width = 1.dp.toPx()))
+                                                                            } else Modifier),
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1550,7 +1555,11 @@ fun HomeDashboard(
                                                     }, "Vento-home-subscription-select").start()
                                                 }
                                                 .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
-                                                .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier),
+                                                .then(if (active) Modifier.drawBehind {
+                                                                                val radius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
+                                                                                drawRoundRect(Color.White.copy(alpha = 0.035f), cornerRadius = radius, style = Stroke(width = 5.dp.toPx()))
+                                                                                drawRoundRect(Color.White.copy(alpha = 0.22f), cornerRadius = radius, style = Stroke(width = 1.dp.toPx()))
+                                                                            } else Modifier),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
