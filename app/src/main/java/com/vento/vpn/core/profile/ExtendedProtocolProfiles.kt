@@ -35,11 +35,14 @@ data class ShadowsocksProfile(
     val password: String,
     override val server: String,
     override val port: Int,
-    override val name: String
+    override val name: String,
+    val plugin: String? = null,
+    val pluginOptions: String? = null
 ) : VpnProfile {
-    override val identity get() = "ss:$server:$port:$method:" + secretDigest(password)
+    override val identity get() = "ss:$server:$port:$method:" +
+        secretDigest(listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()).joinToString("|"))
     override val protocol get() = "Shadowsocks"
-    override fun toString() = "ShadowsocksProfile(server=$server, port=$port, method=$method)"
+    override fun toString() = "ShadowsocksProfile(server=$server, port=$port, method=$method, plugin=$plugin)"
 }
 
 data class HysteriaProfile(
