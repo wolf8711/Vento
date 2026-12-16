@@ -218,9 +218,12 @@ object ProtocolSingBoxConfig {
 
     private fun hysteria2(p: Hysteria2Profile): JSONObject {
         val out = JSONObject().put("type", "hysteria2").put("tag", "proxy")
-            .put("server", p.server).put("server_port", p.port)
+            .put("server", p.server)
             .put("password", p.password).put("tls", tls(p.serverName ?: p.server, p.fingerprint, p.alpn)
                 .put("insecure", p.insecure))
+        if (p.serverPorts.isEmpty()) out.put("server_port", p.port)
+        else out.put("server_ports", JSONArray(p.serverPorts))
+        p.hopInterval?.let { out.put("hop_interval", it) }
         if (!p.obfs.isNullOrBlank()) out.put("obfs", JSONObject().put("type", p.obfs).put("password", p.obfsPassword.orEmpty()))
         return out
     }
