@@ -1407,7 +1407,7 @@ fun HomeDashboard(
                                                         if (groupExpanded) {
                                                             HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
                                                             LazyColumn(
-                                                                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                                                                modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll) 260.dp else 50000.dp),
                                                                 verticalArrangement = Arrangement.spacedBy(1.dp),
                                                                 contentPadding = PaddingValues(top = 5.dp, bottom = 5.dp)
                                                             ) {
@@ -1450,7 +1450,7 @@ fun HomeDashboard(
                                         }
                                     }
                                     LazyColumn(
-                                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll) 420.dp else 50000.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                         contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp)
                                     ) {
@@ -3278,9 +3278,9 @@ fun SettingsHub(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Раздельная прокрутка подписок", fontWeight = FontWeight.SemiBold)
+                        Text(if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка", fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (separateSubscriptionScroll) "Подписки прокручиваются отдельно в своей области." else "Подписки и остальная главная страница прокручиваются вместе.",
+                            if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
                             color = Muted,
                             style = MaterialTheme.typography.bodySmall
                         )
