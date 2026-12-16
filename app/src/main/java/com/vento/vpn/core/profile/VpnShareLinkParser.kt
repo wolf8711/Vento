@@ -383,32 +383,51 @@ object VpnShareLinkParser {
     }
 
     private fun parseHysteria2(value: String): Hysteria2Profile {
-        val uri = URI(value)
-        val query = queryMap(uri.rawQuery)
-        // Hysteria2 share links may put a comma-separated port list in the authority
-        // (host:443,8443-8445), which Java URI does not expose through uri.port/uri.host.
-        val authority = uri.rawAuthority ?: throw VpnShareLinkParseException("В Hysteria2 не указан сервер")
+        // Java URI rejects a comma-separated port list in the authority. Parse the
+        // authority ourselves, then build a sanitized URI using its first port.
+        val schemeEnd = value.indexOf("://").let { if (it < 0) -1 else it + 3 }
+        if (schemeEnd < 3) throw VpnShareLinkParseException("Некорректная Hysteria2-ссылка")
+        val authorityEnd = value.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd)
+            .let { if (it < 0) value.length else it }
+        val authority = value.substring(schemeEnd, authorityEnd)
+        val userInfoPrefix = authority.substringBeforeLast('@', "").let {
+            if ('@' in authority) "$it@" else ""
+        }
         val hostPort = authority.substringAfterLast('@')
         val host: String
         val authorityPorts: String?
+        val hostAuthority: String
         if (hostPort.startsWith("[")) {
             val end = hostPort.indexOf(']')
             if (end < 0) throw VpnShareLinkParseException("Некорректный IPv6-сервер Hysteria2")
             host = hostPort.substring(1, end)
-            authorityPorts = hostPort.substring(end + 1).removePrefix(":").takeIf(String::isNotBlank)
+            val suffix = hostPort.substring(end + 1)
+            authorityPorts = suffix.removePrefix(":").takeIf { suffix.startsWith(":") && it.isNotBlank() }
+            hostAuthority = hostPort.substring(0, end + 1)
         } else {
             val colon = hostPort.lastIndexOf(':')
             if (colon > 0) {
                 host = hostPort.substring(0, colon)
                 authorityPorts = hostPort.substring(colon + 1).takeIf(String::isNotBlank)
+                hostAuthority = host
             } else {
                 host = hostPort
                 authorityPorts = null
+                hostAuthority = hostPort
             }
         }
         if (host.isBlank()) throw VpnShareLinkParseException("В Hysteria2 не указан сервер")
-        val portSpec = query["mport"] ?: query["ports"] ?: authorityPorts
-        val serverPorts = portSpec?.split(',')?.map { raw ->
+        val portSpec = authorityPorts
+        val firstAuthorityPort = portSpec?.substringBefore(',')?.substringBefore('-')
+        val sanitizedAuthority = userInfoPrefix + hostAuthority +
+            firstAuthorityPort?.let { ":$it" }.orEmpty()
+        val safeValue = value.substring(0, schemeEnd) + sanitizedAuthority + value.substring(authorityEnd)
+        val uri = try { URI(safeValue) } catch (_: Exception) {
+            throw VpnShareLinkParseException("Некорректная Hysteria2-ссылка")
+        }
+        val query = queryMap(uri.rawQuery)
+        val linkPorts = query["mport"] ?: query["ports"] ?: authorityPorts
+        val serverPorts = linkPorts?.split(',')?.map { raw ->
             val item = raw.trim()
             val parts = item.split('-', limit = 2)
             val first = parts[0].toIntOrNull()
@@ -419,10 +438,7 @@ object VpnShareLinkParser {
             "$first:$last"
         }.orEmpty()
         val port = serverPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
-            ?: authorityPorts?.substringBefore(',')?.substringBefore('-')?.toIntOrNull()
             ?: 443
-        // For a comma-separated authority port list URI may classify the authority as
-        // registry-based, so rawUserInfo can be null. Extract credentials directly.
         val rawUserInfo = authority.substringBeforeLast('@', "").takeIf { '@' in authority }
         val password = decode(rawUserInfo.orEmpty()).ifBlank { query["password"].orEmpty() }
         if (password.isBlank()) throw VpnShareLinkParseException("В Hysteria2 не указан пароль")
