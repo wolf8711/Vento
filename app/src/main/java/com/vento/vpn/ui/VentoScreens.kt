@@ -204,7 +204,7 @@ private fun EnergyPowerButton(
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            modifier = Modifier.size(184.dp),
+            modifier = Modifier.size(156.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -248,7 +248,7 @@ private fun EnergyPowerButton(
             }
             Box(
                 modifier = Modifier
-                    .size(116.dp)
+                    .size(100.dp)
                     .graphicsLayer(scaleX = pulse, scaleY = pulse)
                     .background(
                         brush = Brush.radialGradient(
@@ -264,7 +264,7 @@ private fun EnergyPowerButton(
                         Icons.Default.PowerSettingsNew,
                         contentDescription = if (connected || connecting) "Отключить VPN" else "Подключить VPN",
                         tint = Color(0xFF101609),
-                        modifier = Modifier.size(43.dp)
+                        modifier = Modifier.size(37.dp)
                     )
                     Text(
                         when {
@@ -791,9 +791,9 @@ fun HomeDashboard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background)
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 16.dp),
+                Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Surface(
                     color = if (isConnected) Color(0xFF164A46) else Color(0xFF29266A),
@@ -863,7 +863,7 @@ fun HomeDashboard(
         }
 
         if (subscriptionUrls.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
@@ -1466,7 +1466,7 @@ fun HomeDashboard(
                                                         }
                                                     }, "Vento-home-subscription-select").start()
                                                 }
-                                                .padding(start = 24.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                                .padding(start = 24.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
