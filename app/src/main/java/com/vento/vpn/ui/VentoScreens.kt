@@ -3284,6 +3284,10 @@ fun SettingsHub(
     var quicProcessing by remember {
         mutableStateOf(connectionPrefs.getString("quic_processing", "allow") ?: "allow")
     }
+    var dnsIpStrategy by remember {
+        mutableStateOf(connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4")
+    }
+    var showDnsIpChoices by remember { mutableStateOf(false) }
     var selectedSettingsTab by remember { mutableStateOf("main") }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
@@ -3450,6 +3454,53 @@ fun SettingsHub(
                     }) {
                         Text(if (quicProcessing == "reject") "reject" else "allow", color = Accent)
                     }
+                }
+                HorizontalDivider(color = Color(0xFF2A3953))
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { showDnsIpChoices = true }.padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Предпочтительный IP", fontWeight = FontWeight.SemiBold)
+                        Text("Выбор адресов DNS для совместимых протоколов", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        when (dnsIpStrategy) {
+                            "prefer_ipv6" -> "IPv6"
+                            "ipv4_only" -> "Только IPv4"
+                            "ipv6_only" -> "Только IPv6"
+                            else -> "IPv4"
+                        },
+                        color = Accent
+                    )
+                }
+                if (showDnsIpChoices) {
+                    AlertDialog(
+                        onDismissRequest = { showDnsIpChoices = false },
+                        title = { Text("Предпочтительный IP") },
+                        text = {
+                            Column {
+                                listOf(
+                                    "prefer_ipv4" to "IPv4 предпочтительно",
+                                    "prefer_ipv6" to "IPv6 предпочтительно",
+                                    "ipv4_only" to "Только IPv4",
+                                    "ipv6_only" to "Только IPv6"
+                                ).forEach { (value, label) ->
+                                    TextButton(
+                                        onClick = {
+                                            dnsIpStrategy = value
+                                            connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
+                                            showDnsIpChoices = false
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text(label, color = if (dnsIpStrategy == value) Accent else Color.White) }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showDnsIpChoices = false }) { Text("Закрыть") }
+                        }
+                    )
                 }
                 Text("Изменения применяются при следующем подключении. MUX и фрагментация работают только для совместимых outbound; VLESS не меняется.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
