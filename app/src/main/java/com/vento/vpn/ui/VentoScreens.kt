@@ -3334,12 +3334,6 @@ fun SettingsHub(
             if (selectedSettingsTab == "home") {
                 SettingsGroup(title = "РАЗДЕЛЫ НАСТРОЕК") {
                     SettingsActionRow(
-                        icon = Icons.Default.Tune,
-                        title = "Основные",
-                        detail = "Автопроверка, поведение главного экрана",
-                        onClick = { selectedSettingsTab = "main" }
-                    )
-                    SettingsActionRow(
                         icon = Icons.Default.Settings,
                         title = "Подключение",
                         detail = "TUN, MTU, MUX, TLS, сеть и DNS",
@@ -3407,7 +3401,7 @@ fun SettingsHub(
             }
         }
         item {
-            if (selectedSettingsTab == "main") {
+            if (selectedSettingsTab == "home") {
             SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -3647,7 +3641,7 @@ fun SettingsHub(
             }
         }
         item {
-            if (selectedSettingsTab == "main") {
+            if (selectedSettingsTab == "home") {
             SettingsGroup(title = "ПРОКРУТКА ГЛАВНОГО ЭКРАНА") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -3673,7 +3667,7 @@ fun SettingsHub(
             }
         }
         item {
-            if (selectedSettingsTab == "main") {
+            if (selectedSettingsTab == "home") {
             SettingsGroup(title = "СЕРВЕРЫ И ПРОФИЛИ") {
                 SettingsActionRow(
                     icon = Icons.Default.Folder,
