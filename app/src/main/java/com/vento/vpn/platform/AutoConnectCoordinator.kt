@@ -74,10 +74,32 @@ class AutoConnectCoordinator private constructor(
                     return@Thread
                 }
 
-                // Reachable TCP endpoints rank first, then recent saved speed/ping.
+                // A recent successful per-server proxy test is stronger than a raw TCP port check.
                 // Keep every profile in the ranking so UDP-based protocols are not discarded.
                 val ranked = all.withIndex().sortedWith(
                     compareByDescending<IndexedValue<VpnProfile>> {
+                        val id = it.value.identity
+                        val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                        checked >= freshnessCutoff &&
+                            pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
+                    }.thenBy {
+                        val id = it.value.identity
+                        val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                        val latency = pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty()
+                            .substringBefore(" ").toLongOrNull()
+                        if (checked >= freshnessCutoff) latency ?: Long.MAX_VALUE else Long.MAX_VALUE
+                    }.thenBy {
+                        val id = it.value.identity
+                        val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                        if (checked >= freshnessCutoff &&
+                            !pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
+                        ) 1 else 0
+                    }.thenByDescending {
+                        val id = it.value.identity
+                        val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
+                        checked >= freshnessCutoff &&
+                            pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
+                    }.thenByDescending {
                         tcpLatencies.containsKey(it.value.identity)
                     }.thenBy {
                         tcpLatencies[it.value.identity] ?: Long.MAX_VALUE
