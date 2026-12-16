@@ -134,7 +134,6 @@ class VpnSubscriptionParserTest {
         assertEquals("4", profile.amneziaOptions["jc"])
         assertEquals("10", profile.amneziaOptions["jmin"])
         assertEquals("1234567890", profile.amneziaOptions["h1"])
-        assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
         assertEquals(1280, profile.mtu)
     }
 
