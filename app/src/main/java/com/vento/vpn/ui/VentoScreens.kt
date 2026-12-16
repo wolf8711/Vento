@@ -3280,6 +3280,7 @@ fun SettingsHub(
     var tlsRecordFragmentEnabled by remember {
         mutableStateOf(connectionPrefs.getBoolean("tls_record_fragment_enabled", false))
     }
+    var tunMtu by remember { mutableStateOf(connectionPrefs.getInt("tun_mtu", 1500).coerceIn(576, 9000)) }
     var selectedSettingsTab by remember { mutableStateOf("main") }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
@@ -3412,7 +3413,23 @@ fun SettingsHub(
                         connectionPrefs.edit().putBoolean("tls_record_fragment_enabled", enabled).apply()
                     })
                 }
-                Text("Изменения применяются при следующем подключении. Для VLESS текущая сетевая конфигурация не меняется.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider(color = Color(0xFF2A3953))
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Xray TUN MTU", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(tunMtu.toString(), color = Muted, fontWeight = FontWeight.Medium)
+                    }
+                    androidx.compose.material3.Slider(
+                        value = tunMtu.toFloat(),
+                        onValueChange = { value -> tunMtu = value.toInt() },
+                        onValueChangeFinished = {
+                            connectionPrefs.edit().putInt("tun_mtu", tunMtu).apply()
+                        },
+                        valueRange = 576f..9000f
+                    )
+                    Text("Размер пакета виртуального интерфейса. Диапазон 576–9000. Применяется при следующем подключении к протоколам, кроме VLESS и WireGuard.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Text("Изменения применяются при следующем подключении. MUX и фрагментация работают только для совместимых outbound; VLESS не меняется.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
             }
         }
