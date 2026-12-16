@@ -17,7 +17,8 @@ object ProtocolSingBoxConfig {
         runtimePolicy: String? = null,
         muxEnabled: Boolean = false,
         tlsRecordFragment: Boolean = false,
-        tunMtu: Int = 1500
+        tunMtu: Int = 1500,
+        quicProcessing: String = "allow"
     ): String {
         if (profile is VlessVpnProfile) {
             return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
@@ -58,6 +59,14 @@ object ProtocolSingBoxConfig {
             .put("detour", "proxy")
         val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
         CidrRouting.appendRules(route, appRouting)
+        if (quicProcessing == "reject") {
+            val rules = route.optJSONArray("rules") ?: JSONArray()
+            rules.put(0, JSONObject()
+                .put("network", "udp")
+                .put("port", JSONArray().put(443))
+                .put("action", "reject"))
+            route.put("rules", rules)
+        }
         if (tlsRecordFragment) outbound.optJSONObject("tls")?.put("record_fragment", true)
         if (muxEnabled && outbound.optString("type") in setOf("vmess", "trojan", "shadowsocks")) {
             outbound.put("multiplex", JSONObject()
