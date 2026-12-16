@@ -3273,6 +3273,13 @@ fun SettingsHub(
     var autoPingEnabled by remember {
         mutableStateOf(pingPrefs.getBoolean("auto_ping_enabled", true))
     }
+    val connectionPrefs = remember(context) {
+        context.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
+    }
+    var muxEnabled by remember { mutableStateOf(connectionPrefs.getBoolean("mux_enabled", false)) }
+    var tlsRecordFragmentEnabled by remember {
+        mutableStateOf(connectionPrefs.getBoolean("tls_record_fragment_enabled", false))
+    }
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     LazyColumn(
@@ -3339,6 +3346,38 @@ fun SettingsHub(
                         }
                     )
                 }
+            }
+        }
+        item {
+            SettingsGroup(title = "ПАРАМЕТРЫ СОЕДИНЕНИЯ") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("MUX · мультиплексирование", fontWeight = FontWeight.SemiBold)
+                        Text("Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = muxEnabled, onCheckedChange = { enabled ->
+                        muxEnabled = enabled
+                        connectionPrefs.edit().putBoolean("mux_enabled", enabled).apply()
+                    })
+                }
+                HorizontalDivider(color = Color(0xFF2A3953))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("TLS Record Fragmentation", fontWeight = FontWeight.SemiBold)
+                        Text("Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = tlsRecordFragmentEnabled, onCheckedChange = { enabled ->
+                        tlsRecordFragmentEnabled = enabled
+                        connectionPrefs.edit().putBoolean("tls_record_fragment_enabled", enabled).apply()
+                    })
+                }
+                Text("Изменения применяются при следующем подключении. Для VLESS текущая сетевая конфигурация не меняется.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         item {
