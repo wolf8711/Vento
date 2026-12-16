@@ -81,7 +81,10 @@ data class Hysteria2Profile(
     val hopInterval: String? = null
 ) : VpnProfile {
     override val identity get() = "hysteria2:$server:$port:" + secretDigest(
-        listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(),
+        if (serverPorts.isEmpty() && hopInterval.isNullOrBlank()) {
+            if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
+            else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
+        } else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(),
             serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")
     )
     override val protocol get() = "Hysteria2"
