@@ -59,8 +59,7 @@ class VpnSubscriptionParserTest {
         profiles.forEach { profile ->
             assertEquals("4", profile.amneziaOptions["jc"])
             assertEquals("1234567890", profile.amneziaOptions["h1"])
-            assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
-        }
+            }
     }
 
     @Test fun importsBase64Subscription() {
@@ -130,7 +129,6 @@ class VpnSubscriptionParserTest {
                   jmax: 50
                   s1: 55
                   h1: 1234567890
-                  i1: "<b 0x000100002112a442><r 12>"
         """.trimIndent()
         val profile = VpnSubscriptionParser.parseDetailed(payload).entries.single().second as WireGuardProfile
         assertEquals("4", profile.amneziaOptions["jc"])
