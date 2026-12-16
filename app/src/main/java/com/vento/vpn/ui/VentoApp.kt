@@ -44,6 +44,7 @@ private enum class VentoTab(val label: String) {
 @Composable
 fun VentoApp() {
     val context = LocalContext.current
+    val saveableStateHolder = rememberSaveableStateHolder()
     val navigationPrefs = remember(context) {
         context.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE)
     }
@@ -227,6 +228,7 @@ fun VentoApp() {
             // Navigation is intentionally kept off the home screen; Settings opens from the gear.
         ) { padding ->
             Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-tab-transition") { currentTab ->
+                saveableStateHolder.SaveableStateProvider(currentTab.name) {
                 when (currentTab) {
                 VentoTab.HOME -> HomeDashboard(
                     modifier = androidx.compose.ui.Modifier.padding(padding),
@@ -268,6 +270,7 @@ fun VentoApp() {
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                }
                 }
             }
             if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
