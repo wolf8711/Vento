@@ -3309,6 +3309,7 @@ fun SettingsHub(
                     "main" to "Основные",
                     "connection" to "Подключение",
                     "ping" to "Ping",
+                    "routing" to "Маршруты",
                     "advanced" to "Дополнительно"
                 ).forEach { (key, label) ->
                     val selected = selectedSettingsTab == key
@@ -3500,27 +3501,38 @@ fun SettingsHub(
             }
         }
         item {
-            if (selectedSettingsTab == "advanced") {
-            SettingsGroup(title = "ИНСТРУМЕНТЫ") {
-                SettingsActionRow(
-                    icon = Icons.Default.Route,
-                    title = "Маршрутизация приложений",
-                    detail = "Белый и чёрный списки приложений",
-                    onClick = onOpenRouting
-                )
-                SettingsActionRow(
-                    icon = Icons.Default.SystemUpdate,
-                    title = "Обновление приложения",
-                    detail = "Проверить новую версию Vento",
-                    onClick = onOpenUpdates
-                )
-                SettingsActionRow(
-                    icon = Icons.Default.BugReport,
-                    title = "Диагностика и журналы",
-                    detail = "Журнал запуска и ошибок VPN",
-                    onClick = onOpenDiagnostics
-                )
+            if (selectedSettingsTab == "routing") {
+                SettingsGroup(title = "МАРШРУТИЗАЦИЯ") {
+                    SettingsActionRow(
+                        icon = Icons.Default.Route,
+                        title = "Маршрутизация приложений",
+                        detail = "Выбор приложений, белый и чёрный списки",
+                        onClick = onOpenRouting
+                    )
+                    Text(
+                        "Правила применяются при создании VPN-туннеля. После изменения списка приложений переподключите VPN.",
+                        color = Muted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
+        }
+        item {
+            if (selectedSettingsTab == "advanced") {
+                SettingsGroup(title = "ДОПОЛНИТЕЛЬНО") {
+                    SettingsActionRow(
+                        icon = Icons.Default.SystemUpdate,
+                        title = "Обновление приложения",
+                        detail = "Проверить новую версию Vento",
+                        onClick = onOpenUpdates
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.BugReport,
+                        title = "Диагностика и журналы",
+                        detail = "Журнал запуска и ошибок VPN",
+                        onClick = onOpenDiagnostics
+                    )
+                }
             }
         }
     }
