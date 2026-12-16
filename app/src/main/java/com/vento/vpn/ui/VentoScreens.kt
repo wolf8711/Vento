@@ -3444,25 +3444,29 @@ fun SettingsHub(
                             icon = Icons.Default.Settings,
                             title = "Общие",
                             detail = "Сведения о VPN-интерфейсе и ядре",
-                            onClick = { selectedConnectionSection = "general" }
+                            onClick = { selectedConnectionSection = "general" },
+                            iconTint = Color(0xFF8060FF)
                         )
                         SettingsActionRow(
                             icon = Icons.Default.Memory,
                             title = "TUN",
                             detail = "Виртуальный интерфейс и размер MTU",
-                            onClick = { selectedConnectionSection = "tun" }
+                            onClick = { selectedConnectionSection = "tun" },
+                            iconTint = Color(0xFF43D982)
                         )
                         SettingsActionRow(
                             icon = Icons.Default.Hub,
                             title = "MUX и TLS",
                             detail = "Мультиплексирование и фрагментация TLS",
-                            onClick = { selectedConnectionSection = "mux" }
+                            onClick = { selectedConnectionSection = "mux" },
+                            iconTint = Color(0xFFFFB52E)
                         )
                         SettingsActionRow(
                             icon = Icons.Default.Language,
                             title = "Сеть и DNS",
                             detail = "QUIC, IPv4 и IPv6",
-                            onClick = { selectedConnectionSection = "network" }
+                            onClick = { selectedConnectionSection = "network" },
+                            iconTint = Color(0xFF25B8C9)
                         )
                     }
                 }
@@ -3697,7 +3701,8 @@ fun SettingsHub(
                         icon = Icons.Default.Route,
                         title = "Маршрутизация приложений",
                         detail = "Выбор приложений, белый и чёрный списки",
-                        onClick = onOpenRouting
+                        onClick = onOpenRouting,
+                        iconTint = Color(0xFF25B8C9)
                     )
                     Text(
                         "Правила применяются при создании VPN-туннеля. После изменения списка приложений переподключите VPN.",
@@ -3714,13 +3719,15 @@ fun SettingsHub(
                         icon = Icons.Default.SystemUpdate,
                         title = "Обновление приложения",
                         detail = "Проверить новую версию Vento",
-                        onClick = onOpenUpdates
+                        onClick = onOpenUpdates,
+                        iconTint = Color(0xFF43D982)
                     )
                     SettingsActionRow(
                         icon = Icons.Default.BugReport,
                         title = "Диагностика и журналы",
                         detail = "Журнал запуска и ошибок VPN",
-                        onClick = onOpenDiagnostics
+                        onClick = onOpenDiagnostics,
+                        iconTint = Color(0xFF8A65FF)
                     )
                 }
             }
