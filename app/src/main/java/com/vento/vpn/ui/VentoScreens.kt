@@ -476,8 +476,13 @@ fun HomeDashboard(
     LaunchedEffect(isConnected) {
         if (isConnected) {
             // The VPN service owns the timestamp, so leaving HomeDashboard cannot reset the timer.
-            val connectedAt = vpnStatusPrefs.getLong(VentoVpnService.KEY_CONNECTED_AT, 0L)
-                .takeIf { it > 0L } ?: System.currentTimeMillis()
+            val storedConnectedAt = vpnStatusPrefs.getLong(VentoVpnService.KEY_CONNECTED_AT, 0L)
+            val connectedAt = if (storedConnectedAt > 0L) storedConnectedAt else {
+                System.currentTimeMillis().also { startedAt ->
+                    // Migrate an already-running VPN session created before this timestamp existed.
+                    vpnStatusPrefs.edit().putLong(VentoVpnService.KEY_CONNECTED_AT, startedAt).apply()
+                }
+            }
             while (true) {
                 connectionElapsedSeconds = ((System.currentTimeMillis() - connectedAt) / 1000L).coerceAtLeast(0L)
                 kotlinx.coroutines.delay(1000L)
