@@ -384,6 +384,8 @@ fun HomeDashboard(
         }
     }
     var showServers by remember { mutableStateOf(true) }
+    val homeLayoutPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
+    var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pingCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
@@ -863,7 +865,10 @@ fun HomeDashboard(
         }
 
         if (subscriptionUrls.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = if (separateSubscriptionScroll) Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
@@ -3198,6 +3203,8 @@ fun SettingsHub(
     var autoPingEnabled by remember {
         mutableStateOf(pingPrefs.getBoolean("auto_ping_enabled", true))
     }
+    val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
+    var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
@@ -3259,6 +3266,30 @@ fun SettingsHub(
                         onCheckedChange = { enabled ->
                             autoPingEnabled = enabled
                             pingPrefs.edit().putBoolean("auto_ping_enabled", enabled).apply()
+                        }
+                    )
+                }
+            }
+        }
+        item {
+            SettingsGroup(title = "ПРОКРУТКА ГЛАВНОГО ЭКРАНА") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Раздельная прокрутка подписок", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (separateSubscriptionScroll) "Подписки прокручиваются отдельно в своей области." else "Подписки и остальная главная страница прокручиваются вместе.",
+                            color = Muted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = separateSubscriptionScroll,
+                        onCheckedChange = { enabled ->
+                            separateSubscriptionScroll = enabled
+                            homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
                         }
                     )
                 }
