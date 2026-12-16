@@ -63,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -354,7 +355,7 @@ fun HomeDashboard(
     var subscriptionUrls by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
-    var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
+    var expandedHomeSubscription by rememberSaveable { mutableStateOf<String?>(null) }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -375,13 +376,19 @@ fun HomeDashboard(
         }
         val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
             ?.takeIf { it in subscriptionUrls }
-        // When identical profiles exist in more than one subscription, retain the exact
-        // subscription the user selected from instead of choosing the first matching URL.
+        // Keep the subscription from which the current server was last selected.
+        // A profile may exist in several sources, so first-match lookup is not reliable.
+        val lastSelectedSubscription = subscriptionPrefs.getString("home_last_selected_subscription", null)
+            ?.takeIf { url ->
+                url in subscriptionUrls && initial.second != null &&
+                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(initial.second)
+            }
         val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
             initial.second == null ||
                 subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(initial.second)
         }
-        expandedHomeSubscription = savedSelectedSubscription
+        expandedHomeSubscription = lastSelectedSubscription
+            ?: savedSelectedSubscription
             ?: selectedSubscription
             ?: savedExpandedSubscription
             ?: subscriptionUrls.firstOrNull()
@@ -399,11 +406,17 @@ fun HomeDashboard(
             }
             val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
                 ?.takeIf { it in subscriptionUrls }
+            val lastSelectedSubscription = subscriptionPrefs.getString("home_last_selected_subscription", null)
+                ?.takeIf { url ->
+                    url in subscriptionUrls && refreshed.second != null &&
+                        subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(refreshed.second)
+                }
             val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
                 refreshed.second == null ||
                     subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(refreshed.second)
             }
-            expandedHomeSubscription = savedSelectedSubscription
+            expandedHomeSubscription = lastSelectedSubscription
+                ?: savedSelectedSubscription
                 ?: selectedSubscription
                 ?: savedExpandedSubscription
                 ?: subscriptionUrls.firstOrNull()
@@ -1477,7 +1490,10 @@ fun HomeDashboard(
                                                                                             subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(member.identity)
                                                                                         })?.let { url ->
                                                                                             expandedHomeSubscription = url
-                                                                                            subscriptionPrefs.edit().putString("home_expanded_subscription", url).apply()
+                                                                                            subscriptionPrefs.edit()
+                                                                                                .putString("home_expanded_subscription", url)
+                                                                                                .putString("home_last_selected_subscription", url)
+                                                                                                .apply()
                                                                                         }
                                                                                         pingStatus = "Выбран сервер: ${member.name}"
                                                                                         onSelectServer(member)
