@@ -317,11 +317,21 @@ class VentoVpnService : VpnService() {
     }
 
     private fun publishStatus(state: String, message: String) {
-        getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+        val statusPrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+        val editor = statusPrefs.edit()
             .putString(KEY_STATE, state)
             .putString(KEY_MESSAGE, message)
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
-            .apply()
+        when (state) {
+            STATUS_CONNECTED -> {
+                // Keep the original successful-connect timestamp across UI navigation and service status refreshes.
+                if (statusPrefs.getLong(KEY_CONNECTED_AT, 0L) <= 0L) {
+                    editor.putLong(KEY_CONNECTED_AT, System.currentTimeMillis())
+                }
+            }
+            STATUS_STOPPING, STATUS_DISCONNECTED, STATUS_FAILED -> editor.remove(KEY_CONNECTED_AT)
+        }
+        editor.apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
             .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
     }
@@ -439,6 +449,7 @@ class VentoVpnService : VpnService() {
         const val KEY_STATE = "state"
         const val KEY_MESSAGE = "message"
         const val KEY_UPDATED_AT = "updated_at"
+        const val KEY_CONNECTED_AT = "connected_at"
         private const val KEY_DESIRED = "desired_connection"
         const val ACTION_RECONNECT = "com.vento.vpn.action.RECONNECT"
         private const val TAG = "VentoVpnService"
