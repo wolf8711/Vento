@@ -192,8 +192,11 @@ fun PingHub(modifier: Modifier = Modifier) {
     var batchProgress by remember { mutableStateOf("") }
     var batchCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }
-    var proxyMethod by remember { mutableStateOf("GET") }
-    var status by remember { mutableStateOf("Прямой тест использует физическую сеть; HTTPS-тест идёт через локальный SOCKS-прокси активного туннеля.") }
+    var selectedPingMode by remember {
+        mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp")
+    }
+    val proxyMethod = if (selectedPingMode == "proxy_head") "HEAD" else "GET"
+    var status by remember { mutableStateOf("Выбранный режим Ping задаётся в общих настройках Vento.") }
 
     Column(
         modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
@@ -218,8 +221,17 @@ fun PingHub(modifier: Modifier = Modifier) {
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Прямое подключение", fontWeight = FontWeight.SemiBold)
-                Text("Быстрый предварительный этап: одну короткую TCP-попытку через Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN. Для этого нужен HTTPS-тест через туннель.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Проверка · " + when (selectedPingMode) {
+                    "proxy_get" -> "Proxy GET"
+                    "proxy_head" -> "Proxy HEAD"
+                    "icmp" -> "ICMP"
+                    else -> "TCP"
+                }, fontWeight = FontWeight.SemiBold)
+                Text(when (selectedPingMode) {
+                    "proxy_get", "proxy_head" -> "Выбранный HTTP-режим проверяет доступность через локальный SOCKS5-прокси активного VPN."
+                    "icmp" -> "ICMP требует отдельной проверки системной сетью; этот режим пока не запускается, чтобы не показывать ложные результаты."
+                    else -> "Быстрый предварительный этап: короткая TCP-попытка через физическую Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN."
+                }, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (directTesting) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -554,12 +566,8 @@ fun PingHub(modifier: Modifier = Modifier) {
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Проверка через активный VPN", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { proxyMethod = "GET" }, enabled = !tunnelTesting) { Text(if (proxyMethod == "GET") "✓ GET" else "GET") }
-                    OutlinedButton(onClick = { proxyMethod = "HEAD" }, enabled = !tunnelTesting) { Text(if (proxyMethod == "HEAD") "✓ HEAD" else "HEAD") }
-                }
-                Text("HTTP $proxyMethod через локальный SOCKS5-прокси работающего туннеля. GET проверяет тело ответа, HEAD — доступность по заголовкам. Это не проверка остальных серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Проверка через активный VPN · $proxyMethod", fontWeight = FontWeight.SemiBold)
+                Text("Режим берётся из Настройки → Тип пинга. GET проверяет тело ответа, HEAD — доступность по заголовкам. Это проверка выбранного активного туннеля, а не всех серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val selected = profiles.firstOrNull { it.identity == selectedKey }
@@ -590,7 +598,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                         }
                     },
                     enabled = !tunnelTesting && profiles.isNotEmpty()
-                ) { Text(if (tunnelTesting) "Proxy GET…" else "Запустить Proxy GET") }
+                ) { Text(if (tunnelTesting) "Проверка…" else "Запустить $proxyMethod") }
                 Text(tunnelResult, color = if (tunnelResult.startsWith("HTTPS OK")) Color(0xFF62E0CF) else if (tunnelResult.startsWith("HTTPS FAIL")) Color(0xFFFF8A80) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 profiles.firstOrNull { it.identity == selectedKey }?.let { activeProfile ->
                     val savedAt = httpsCheckedAt[activeProfile.identity] ?: 0L
