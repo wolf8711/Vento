@@ -2876,77 +2876,49 @@ private fun VpnProfile.protocolDisplayName(): String = when (this) {
 }
 
 @Composable
-private fun ProtocolBadge(label: String) {
-    val tint = when (label.lowercase()) {
-        "vless" -> Color(0xFFC0B0FF)
-        "vmess" -> Color(0xFFFFC078)
-        "trojan" -> Color(0xFFFFA66D)
-        "shadowsocks" -> Color(0xFF65D6B2)
-        "hysteria" -> Color(0xFFD4A0FF)
-        "hysteria2" -> Color(0xFFE3A0FF)
-        "tuic" -> Color(0xFFFF91B5)
-        "wireguard", "amneziawg" -> Color(0xFF83DFA0)
-        else -> Color(0xFFD0DDF0)
-    }
-    Surface(
-        color = tint.copy(alpha = 0.16f),
-        shape = RoundedCornerShape(6.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = 0.48f))
-    ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-            color = tint,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun TransportBadge(label: String) {
-    val normalized = label.trim().uppercase()
-    val tint = when (normalized) {
-        "REALITY" -> Color(0xFF63D9BD)
-        "TLS" -> Color(0xFFFFD18A)
-        "WS", "GRPC", "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFC7A8FF)
-        "UDP", "QUIC" -> Color(0xFFFFBC70)
-        "TCP" -> Color(0xFFB6C5D8)
-        "WIREGUARD" -> Color(0xFF83DFA0)
-        else -> Color(0xFFBBC7D8)
-    }
-    Surface(
-        color = tint.copy(alpha = 0.10f),
-        shape = RoundedCornerShape(6.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = 0.34f))
-    ) {
-        Text(
-            normalized,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-            color = tint,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
 private fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier) {
-    val transportParts = remember(profile) {
-        profile.transportLabel().split(" · ").map { it.trim() }
-            .filter { it.isNotBlank() }
+    val annotated = remember(profile) {
+        val parts = (listOf(profile.protocolDisplayName()) +
+            profile.transportLabel().split(" · ").map { it.trim() }.filter { it.isNotBlank() })
             .distinctBy { it.lowercase() }
+        androidx.compose.ui.text.buildAnnotatedString {
+            parts.forEachIndexed { index, part ->
+                if (index > 0) {
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF8293A9)))
+                    append(" · ")
+                    pop()
+                }
+                val tint = when (part.uppercase()) {
+                    "VLESS" -> Color(0xFF8FE0B2)
+                    "VMESS" -> Color(0xFFFFD18A)
+                    "TROJAN" -> Color(0xFFFFAD91)
+                    "SHADOWSOCKS" -> Color(0xFF83DCC4)
+                    "HYSTERIA" -> Color(0xFFA9D7E8)
+                    "HYSTERIA2" -> Color(0xFFC2D99A)
+                    "TUIC" -> Color(0xFFF0B0B9)
+                    "WIREGUARD", "AMNEZIAWG" -> Color(0xFF9FE0A8)
+                    "REALITY" -> Color(0xFF82DCC8)
+                    "TLS" -> Color(0xFFF3D28D)
+                    "WS" -> Color(0xFF9DD6B8)
+                    "GRPC" -> Color(0xFFB8CDA3)
+                    "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFB6D3E5)
+                    "UDP", "QUIC" -> Color(0xFFE6B77D)
+                    "TCP" -> Color(0xFFC5D0DF)
+                    else -> Color(0xFFD0DCEB)
+                }
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = tint, fontWeight = FontWeight.SemiBold))
+                append(part)
+                pop()
+            }
+        }
     }
-    Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ProtocolBadge(profile.protocolDisplayName())
-        transportParts.forEach { part -> TransportBadge(part) }
-    }
+    Text(
+        text = annotated,
+        modifier = modifier,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1
+    )
 }
 
 private fun VpnProfile.compactServerMeta(): String {
