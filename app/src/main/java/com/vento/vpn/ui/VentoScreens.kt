@@ -591,8 +591,8 @@ fun HomeDashboard(
                 Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = Color(0xFFE7E4F5), modifier = Modifier.size(19.dp))
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Text("VENTO", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp, lineHeight = 18.sp)
-                Text("Защита соединения", color = Muted, fontSize = 9.sp, lineHeight = 11.sp)
+                Text("VENTO", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, letterSpacing = 1.2.sp, lineHeight = 17.sp)
+                Text("Защита соединения", color = Muted, fontSize = 8.sp, lineHeight = 9.sp)
             }
             Box {
                 FilledIconButton(
@@ -793,13 +793,13 @@ fun HomeDashboard(
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Surface(
                     color = if (isConnected) Color(0xFF164A46) else Color(0xFF29266A),
                     shape = RoundedCornerShape(50)
                 ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -1403,7 +1403,8 @@ fun HomeDashboard(
                                                             HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
                                                             LazyColumn(
                                                                 modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
-                                                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                                                contentPadding = PaddingValues(top = 5.dp, bottom = 5.dp)
                                                             ) {
                                                                 items(members, key = { it.identity }, contentType = { "server" }) { member ->
                                                                     val activeMember = member.identity == selectedKey
@@ -1445,7 +1446,8 @@ fun HomeDashboard(
                                     }
                                     LazyColumn(
                                         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp)
                                     ) {
                                     items(displayedSourceProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                                         val active = profile.identity == selectedKey
