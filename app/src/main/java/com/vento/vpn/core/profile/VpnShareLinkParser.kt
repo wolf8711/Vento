@@ -421,7 +421,10 @@ object VpnShareLinkParser {
         val port = serverPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
             ?: authorityPorts?.substringBefore(',')?.substringBefore('-')?.toIntOrNull()
             ?: 443
-        val password = decode(uri.rawUserInfo.orEmpty()).ifBlank { query["password"].orEmpty() }
+        // For a comma-separated authority port list URI may classify the authority as
+        // registry-based, so rawUserInfo can be null. Extract credentials directly.
+        val rawUserInfo = authority.substringBeforeLast('@', "").takeIf { '@' in authority }
+        val password = decode(rawUserInfo.orEmpty()).ifBlank { query["password"].orEmpty() }
         if (password.isBlank()) throw VpnShareLinkParseException("В Hysteria2 не указан пароль")
         val hopSeconds = (query["mportHopInt"] ?: query["portHopInt"])?.toIntOrNull()
         val hopInterval = query["hop_interval"]?.takeIf(String::isNotBlank)
