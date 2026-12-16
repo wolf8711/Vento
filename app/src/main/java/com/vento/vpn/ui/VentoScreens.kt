@@ -3382,31 +3382,6 @@ fun SettingsHub(
             }
         }
         item {
-            if (selectedSettingsTab == "connection") {
-            PanelCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(42.dp).background(Accent.copy(alpha = 0.14f), RoundedCornerShape(13.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Memory, tint = Accent, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Подключение", color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        Text("sing-box-lx", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("libbox 1.14.7-lx.48 · активное ядро", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                HorizontalDivider(color = Color(0xFF2A3953))
-                SettingRow("VPN-интерфейс", "Android VPNService · TUN")
-                SettingRow("Режим TUN", "Системный TUN активен")
-                SettingRow("DNS", "Настройки DNS берутся из конфигурации sing-box")
-                SettingRow("Протоколы", "Поддержка зависит от импортированного профиля")
-            }
-            }
-        }
-        item {
             if (selectedSettingsTab == "home") {
             SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
                 Row(
@@ -3475,7 +3450,13 @@ fun SettingsHub(
                         icon = Icons.Default.ArrowBack,
                         title = "Все параметры подключения",
                         detail = "Вернуться к списку подразделов",
-                        onClick = { selectedConnectionSection = "menu" }
+                        onClick = { selectedConnectionSection = "menu" },
+                        iconTint = when (selectedConnectionSection) {
+                            "tun" -> Color(0xFF43D982)
+                            "mux" -> Color(0xFFFFB52E)
+                            "network" -> Color(0xFF25B8C9)
+                            else -> Color(0xFF8060FF)
+                        }
                     )
                 }
                 if (selectedConnectionSection == "general") {
