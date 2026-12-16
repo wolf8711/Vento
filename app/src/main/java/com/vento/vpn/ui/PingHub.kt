@@ -402,8 +402,8 @@ fun PingHub(modifier: Modifier = Modifier) {
                         }, "Vento-ping-scan-start").start()
                     }
                 },
-                enabled = !directTesting && profiles.isNotEmpty()
-            ) { Text(if (directTesting) "Проверка…" else "Проверить серверы") }
+                enabled = selectedPingMode == "tcp" && !directTesting && profiles.isNotEmpty()
+            ) { Text(if (directTesting) "Проверка…" else "Запустить TCP") }
                 }
             }
         }
@@ -597,7 +597,7 @@ fun PingHub(modifier: Modifier = Modifier) {
                             }, "Vento-https-probe").start()
                         }
                     },
-                    enabled = !tunnelTesting && profiles.isNotEmpty()
+                    enabled = selectedPingMode in setOf("proxy_get", "proxy_head") && !tunnelTesting && profiles.isNotEmpty()
                 ) { Text(if (tunnelTesting) "Проверка…" else "Запустить $proxyMethod") }
                 Text(tunnelResult, color = if (tunnelResult.startsWith("HTTPS OK")) Color(0xFF62E0CF) else if (tunnelResult.startsWith("HTTPS FAIL")) Color(0xFFFF8A80) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 profiles.firstOrNull { it.identity == selectedKey }?.let { activeProfile ->
