@@ -2273,30 +2273,40 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     val executor = Executors.newFixedThreadPool(32)
                                     try {
                                         val tasks = candidates.map { profile ->
-                                            executor.submit(Callable {
+                                            Callable {
                                                 val result = runCatching {
+                                                    // DNS is resolved before timing; the displayed value is TCP connect latency.
                                                     val address = network.getAllByName(profile.server).firstOrNull() ?: error("DNS")
                                                     val start = System.nanoTime()
                                                     network.socketFactory.createSocket().use { socket ->
-                                                        socket.connect(InetSocketAddress(address, profile.port), 900)
+                                                        socket.tcpNoDelay = true
+                                                        socket.connect(InetSocketAddress(address, profile.port), 700)
                                                     }
                                                     "${((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)} мс · TCP"
                                                 }.getOrElse { "— · TCP" }
                                                 profile.identity to result
-                                            })
+                                            }
                                         }
+                                        // One global deadline for the whole subscription, not an unbounded
+                                        // Future.get() wait for each server in sequence.
+                                        val futures = executor.invokeAll(tasks, 20, java.util.concurrent.TimeUnit.SECONDS)
                                         val results = mutableMapOf<String, String>()
-                                        tasks.forEach { task ->
-                                            runCatching { task.get() }.getOrNull()?.let { (identity, result) ->
-                                                results[identity] = result
-                                                pingPrefs.edit().putString(identity, result)
-                                                    .putLong("${identity}:checked_at", System.currentTimeMillis()).apply()
-                                                Handler(Looper.getMainLooper()).post {
-                                                    pingResults = pingResults + (identity to result)
-                                                    subscriptionPingProgress = results.size
-                                                    subscriptionPingStatus = "Проверено: ${results.size} из ${candidates.size}"
+                                        futures.forEach { future ->
+                                            if (!future.isCancelled) {
+                                                runCatching { future.get() }.getOrNull()?.let { (identity, result) ->
+                                                    results[identity] = result
                                                 }
                                             }
+                                        }
+                                        val checkedAt = System.currentTimeMillis()
+                                        results.forEach { (identity, result) ->
+                                            pingPrefs.edit().putString(identity, result)
+                                                .putLong("${identity}:checked_at", checkedAt).apply()
+                                        }
+                                        Handler(Looper.getMainLooper()).post {
+                                            pingResults = pingResults + results
+                                            subscriptionPingProgress = results.size
+                                            subscriptionPingStatus = "Проверено: ${results.size} из ${candidates.size}"
                                         }
                                     } finally {
                                         executor.shutdownNow()
