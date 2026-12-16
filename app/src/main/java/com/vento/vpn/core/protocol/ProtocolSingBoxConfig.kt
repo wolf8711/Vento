@@ -14,7 +14,9 @@ object ProtocolSingBoxConfig {
         profile: VpnProfile,
         fullRoute: Boolean = false,
         appRouting: AppRoutingSettings = AppRoutingSettings(),
-        runtimePolicy: String? = null
+        runtimePolicy: String? = null,
+        muxEnabled: Boolean = false,
+        tlsRecordFragment: Boolean = false
     ): String {
         if (profile is VlessVpnProfile) {
             return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
@@ -55,6 +57,14 @@ object ProtocolSingBoxConfig {
             .put("detour", "proxy")
         val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
         CidrRouting.appendRules(route, appRouting)
+        if (tlsRecordFragment) outbound.optJSONObject("tls")?.put("record_fragment", true)
+        if (muxEnabled && outbound.optString("type") in setOf("vmess", "trojan", "shadowsocks")) {
+            outbound.put("multiplex", JSONObject()
+                .put("enabled", true)
+                .put("protocol", "h2mux")
+                .put("max_connections", 4)
+                .put("min_streams", 4))
+        }
         val config = JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject().put("servers", JSONArray().put(bootstrap).put(remoteDns))
