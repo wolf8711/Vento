@@ -385,14 +385,55 @@ object VpnShareLinkParser {
     private fun parseHysteria2(value: String): Hysteria2Profile {
         val uri = URI(value)
         val query = queryMap(uri.rawQuery)
-        val host = uri.host ?: throw VpnShareLinkParseException("В Hysteria2 не указан сервер")
-        val port = uri.port.takeIf { it in 1..65535 } ?: 443
+        // Hysteria2 share links may put a comma-separated port list in the authority
+        // (host:443,8443-8445), which Java URI does not expose through uri.port/uri.host.
+        val authority = uri.rawAuthority ?: throw VpnShareLinkParseException("В Hysteria2 не указан сервер")
+        val hostPort = authority.substringAfterLast('@')
+        val host: String
+        val authorityPorts: String?
+        if (hostPort.startsWith("[")) {
+            val end = hostPort.indexOf(']')
+            if (end < 0) throw VpnShareLinkParseException("Некорректный IPv6-сервер Hysteria2")
+            host = hostPort.substring(1, end)
+            authorityPorts = hostPort.substring(end + 1).removePrefix(":").takeIf(String::isNotBlank)
+        } else {
+            val colon = hostPort.lastIndexOf(':')
+            if (colon > 0) {
+                host = hostPort.substring(0, colon)
+                authorityPorts = hostPort.substring(colon + 1).takeIf(String::isNotBlank)
+            } else {
+                host = hostPort
+                authorityPorts = null
+            }
+        }
+        if (host.isBlank()) throw VpnShareLinkParseException("В Hysteria2 не указан сервер")
+        val portSpec = query["mport"] ?: query["ports"] ?: authorityPorts
+        val serverPorts = portSpec?.split(',')?.map { raw ->
+            val item = raw.trim()
+            val parts = item.split('-', limit = 2)
+            val first = parts[0].toIntOrNull()
+            val last = parts.getOrNull(1)?.toIntOrNull() ?: first
+            if (first == null || last == null || first !in 1..65535 || last !in 1..65535 || first > last) {
+                throw VpnShareLinkParseException("Некорректный диапазон портов Hysteria2: $item")
+            }
+            "$first:$last"
+        }.orEmpty()
+        val port = serverPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
+            ?: authorityPorts?.substringBefore(',')?.substringBefore('-')?.toIntOrNull()
+            ?: 443
         val password = decode(uri.rawUserInfo.orEmpty()).ifBlank { query["password"].orEmpty() }
         if (password.isBlank()) throw VpnShareLinkParseException("В Hysteria2 не указан пароль")
+        val hopSeconds = (query["mportHopInt"] ?: query["portHopInt"])?.toIntOrNull()
+        val hopInterval = query["hop_interval"]?.takeIf(String::isNotBlank)
+            ?: hopSeconds?.takeIf { it in 1..86400 }?.let { "${it}s" }
+        if ((query["mportHopInt"] != null || query["portHopInt"] != null) && hopInterval == null) {
+            throw VpnShareLinkParseException("Некорректный интервал переключения портов Hysteria2")
+        }
         return Hysteria2Profile(password, host, port, decode(uri.rawFragment.orEmpty()).ifBlank { host },
-            query["obfs"], query["obfs-password"] ?: query["obfsPassword"],
+            query["obfs"]?.lowercase(), query["obfs-password"] ?: query["obfsPassword"],
             query["sni"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
-            query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty())
+            query["alpn"]?.split(',')?.map(String::trim)?.filter(String::isNotBlank).orEmpty(),
+            serverPorts, hopInterval)
     }
 
     private fun parseTuic(value: String): TuicProfile {
