@@ -3280,6 +3280,8 @@ fun SettingsHub(
     var tlsRecordFragmentEnabled by remember {
         mutableStateOf(connectionPrefs.getBoolean("tls_record_fragment_enabled", false))
     }
+    var selectedSettingsTab by remember { mutableStateOf("main") }
+
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     LazyColumn(
@@ -3299,6 +3301,34 @@ fun SettingsHub(
             }
         }
         item {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "main" to "Основные",
+                    "connection" to "Подключение",
+                    "ping" to "Ping",
+                    "advanced" to "Дополнительно"
+                ).forEach { (key, label) ->
+                    val selected = selectedSettingsTab == key
+                    TextButton(
+                        onClick = { selectedSettingsTab = key },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = if (selected) Accent else Muted
+                        ),
+                        modifier = Modifier.background(
+                            if (selected) Accent.copy(alpha = 0.13f) else Color.Transparent,
+                            RoundedCornerShape(12.dp)
+                        )
+                    ) {
+                        Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    }
+                }
+            }
+        }
+        item {
+            if (selectedSettingsTab == "connection") {
             PanelCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -3320,8 +3350,10 @@ fun SettingsHub(
                 SettingRow("DNS", "Настройки DNS берутся из конфигурации sing-box")
                 SettingRow("Протоколы", "Поддержка зависит от импортированного профиля")
             }
+            }
         }
         item {
+            if (selectedSettingsTab == "main") {
             SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -3347,8 +3379,10 @@ fun SettingsHub(
                     )
                 }
             }
+            }
         }
         item {
+            if (selectedSettingsTab == "connection") {
             SettingsGroup(title = "ПАРАМЕТРЫ СОЕДИНЕНИЯ") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -3379,8 +3413,10 @@ fun SettingsHub(
                 }
                 Text("Изменения применяются при следующем подключении. Для VLESS текущая сетевая конфигурация не меняется.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
+            }
         }
         item {
+            if (selectedSettingsTab == "ping") {
             val pingModes = listOf(
                 "proxy_get" to "via Proxy GET",
                 "proxy_head" to "via Proxy HEAD",
@@ -3417,8 +3453,10 @@ fun SettingsHub(
                     }
                 }
             }
+            }
         }
         item {
+            if (selectedSettingsTab == "main") {
             SettingsGroup(title = "ПРОКРУТКА ГЛАВНОГО ЭКРАНА") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -3441,8 +3479,10 @@ fun SettingsHub(
                     )
                 }
             }
+            }
         }
         item {
+            if (selectedSettingsTab == "main") {
             SettingsGroup(title = "СЕРВЕРЫ И ПРОФИЛИ") {
                 SettingsActionRow(
                     icon = Icons.Default.Folder,
@@ -3457,8 +3497,10 @@ fun SettingsHub(
                     onClick = onOpenPing
                 )
             }
+            }
         }
         item {
+            if (selectedSettingsTab == "advanced") {
             SettingsGroup(title = "ИНСТРУМЕНТЫ") {
                 SettingsActionRow(
                     icon = Icons.Default.Route,
@@ -3479,14 +3521,7 @@ fun SettingsHub(
                     onClick = onOpenDiagnostics
                 )
             }
-        }
-        item {
-            Text(
-                "Настройки подключения отображаются справочно. Изменение параметров ядра здесь пока не предусмотрено.",
-                color = Muted,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-            )
+            }
         }
     }
 }
