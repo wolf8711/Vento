@@ -111,6 +111,25 @@ class VpnSubscriptionParserTest {
         assertEquals("25", profile.persistentKeepalive)
     }
 
+    @Test fun clashWireGuardReservedExtensionIsNotSilentlyDropped() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val payload = """
+            proxies:
+              - name: WG reserved
+                type: wireguard
+                server: wg.example
+                port: 51820
+                ip: 10.66.0.2
+                private-key: $key
+                public-key: $key
+                allowed-ips: 0.0.0.0/0
+                reserved: [1, 2, 3]
+        """.trimIndent()
+        val result = ClashYamlImporter.parse(payload)
+        assertTrue(result.entries.isEmpty())
+        assertTrue(result.skippedTypes.contains("wireguard"))
+    }
+
     @Test fun importsClashTrojanH2AsSingBoxHttpTransport() {
         val payload = """
             proxies:
