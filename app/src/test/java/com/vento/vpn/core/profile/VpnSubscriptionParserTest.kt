@@ -130,7 +130,8 @@ class VpnSubscriptionParserTest {
                   s1: 55
                   h1: 1234567890
         """.trimIndent()
-        val profile = VpnSubscriptionParser.parseDetailed(payload).entries.single().second as WireGuardProfile
+        val profile = runCatching { VpnSubscriptionParser.parseDetailed(payload).entries.single().second as WireGuardProfile }
+            .getOrElse { throw AssertionError("AWG Clash import failed: ${it.message}", it) }
         assertEquals("4", profile.amneziaOptions["jc"])
         assertEquals("10", profile.amneziaOptions["jmin"])
         assertEquals("1234567890", profile.amneziaOptions["h1"])
