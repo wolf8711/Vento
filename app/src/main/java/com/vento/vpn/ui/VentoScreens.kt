@@ -3488,56 +3488,39 @@ fun SettingsHub(
                 }
                 if (selectedConnectionSection == "mux") {
                     SettingsGroup(title = "MUX И TLS") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("MUX · мультиплексирование", fontWeight = FontWeight.SemiBold)
-                                Text("Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Switch(checked = muxEnabled, onCheckedChange = { enabled ->
+                        SettingsSwitchRow(
+                            title = "MUX · мультиплексирование",
+                            detail = "Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.",
+                            checked = muxEnabled,
+                            onCheckedChange = { enabled ->
                                 muxEnabled = enabled
                                 connectionPrefs.edit().putBoolean("mux_enabled", enabled).apply()
-                            })
-                        }
-                        HorizontalDivider(color = Color(0xFF2A3953))
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("TLS Record Fragmentation", fontWeight = FontWeight.SemiBold)
-                                Text("Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.", color = Muted, style = MaterialTheme.typography.bodySmall)
                             }
-                            Switch(checked = tlsRecordFragmentEnabled, onCheckedChange = { enabled ->
+                        )
+                        HorizontalDivider(color = Color(0xFF2A3953))
+                        SettingsSwitchRow(
+                            title = "TLS Record Fragmentation",
+                            detail = "Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.",
+                            checked = tlsRecordFragmentEnabled,
+                            onCheckedChange = { enabled ->
                                 tlsRecordFragmentEnabled = enabled
                                 connectionPrefs.edit().putBoolean("tls_record_fragment_enabled", enabled).apply()
-                            })
-                        }
+                            }
+                        )
                         Text("Настройки MUX фиксированы на h2mux (4 соединения / 4 потока). Отдельные режимы доступны не для всех протоколов.", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 if (selectedConnectionSection == "network") {
                     SettingsGroup(title = "СЕТЬ И DNS") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
+                        SettingsSwitchRow(
+                            title = "Блокировать QUIC (UDP/443)",
+                            detail = "Отключает HTTP/3 через UDP. При включении браузер обычно переключается на TCP/HTTPS.",
+                            checked = quicProcessing == "reject",
+                            onCheckedChange = { enabled ->
+                                quicProcessing = if (enabled) "reject" else "allow"
                                 connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
-                            }.padding(vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Обработка QUIC", fontWeight = FontWeight.SemiBold)
-                                Text("UDP/443 (HTTP/3). При «reject» браузер обычно переключается на TCP/HTTPS.", color = Muted, style = MaterialTheme.typography.bodySmall)
                             }
-                            TextButton(onClick = {
-                                quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
-                                connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
-                            }) {
-                                Text(if (quicProcessing == "reject") "reject" else "allow", color = Accent)
-                            }
-                        }
+                        )
                         HorizontalDivider(color = Color(0xFF2A3953))
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable { showDnsIpChoices = true }.padding(vertical = 7.dp),
@@ -3755,6 +3738,28 @@ private fun SettingsActionRow(
             }
             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Muted)
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    detail: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 4.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
