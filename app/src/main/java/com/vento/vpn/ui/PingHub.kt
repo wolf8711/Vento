@@ -497,6 +497,13 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 batchCancel = SequentialHttpsProbe.start(context, candidates,
                                     onProgress = { message -> Handler(Looper.getMainLooper()).post { batchProgress = message } },
                                     onFinished = { outcomes, cancelled -> Handler(Looper.getMainLooper()).post {
+                                        // Persist the same HTTPS evidence that AUTO reads after app restart.
+                                        outcomes.forEach { outcome ->
+                                            pingPrefs.edit()
+                                                .putString("${outcome.identity}:https_result", outcome.label)
+                                                .putLong("${outcome.identity}:https_checked_at", outcome.checkedAt)
+                                                .apply()
+                                        }
                                         httpsHistory = httpsHistory + outcomes.associate { it.identity to it.label }
                                         httpsCheckedAt = httpsCheckedAt + outcomes.associate { it.identity to it.checkedAt }
                                         selectedKey = runCatching { store.selected()?.identity }.getOrNull()
