@@ -34,6 +34,7 @@ object ClashYamlImporter {
         val proxies = root["proxies"] as? List<*>
             ?: throw VpnShareLinkParseException("В Clash/Mihomo YAML отсутствует список proxies")
         val outbounds = JSONArray()
+        val endpoints = JSONArray()
         val names = linkedMapOf<String, String>()
         val used = linkedSetOf<String>()
         val skipped = linkedSetOf<String>()
@@ -43,7 +44,7 @@ object ClashYamlImporter {
             val name = p.str("name").ifBlank { "proxy-${index + 1}" }
             val type = p.str("type").lowercase()
             val normalized = if (type == "ss") "shadowsocks" else type
-            if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic")) {
+            if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard")) {
                 skipped += type.ifBlank { "unknown" }; return@forEachIndexed
             }
             val server = p.str("server")
@@ -117,6 +118,25 @@ object ClashYamlImporter {
                     out.put("uuid",uuid).put("password",pass)
                     p.str("congestion-controller","congestion_control").takeIf(String::isNotBlank)?.let { out.put("congestion_control",it) }
                     p.str("udp-relay-mode","udp_relay_mode").takeIf(String::isNotBlank)?.let { out.put("udp_relay_mode",it) }
+                }
+                "wireguard" -> {
+                    val config = clashWireGuardConfig(p, name)
+                    if (config == null) { skipped += "wireguard"; return@forEachIndexed }
+                    val profile = runCatching { VpnShareLinkParser.parse(config) as? WireGuardProfile }.getOrNull()
+                    if (profile == null) { skipped += "wireguard"; return@forEachIndexed }
+                    val peer = JSONObject()
+                        .put("address", profile.server).put("port", profile.port)
+                        .put("public_key", profile.peerPublicKey)
+                        .put("allowed_ips", JSONArray(profile.allowedIps))
+                    profile.presharedKey?.let { peer.put("pre_shared_key", it) }
+                    profile.persistentKeepalive?.let { peer.put("persistent_keepalive_interval", it.toIntOrNull() ?: it) }
+                    endpoints.put(JSONObject()
+                        .put("type", "wireguard").put("tag", tag)
+                        .put("system", false).put("mtu", profile.mtu ?: 1408)
+                        .put("address", JSONArray(profile.addresses))
+                        .put("private_key", profile.privateKey)
+                        .put("peers", JSONArray().put(peer)))
+                    names.putIfAbsent(name, tag)
                 }
             }
             val reality=p.value("reality-opts","reality_opts") as? Map<*,*>
@@ -206,10 +226,53 @@ object ClashYamlImporter {
                 skipped += "proxy-group-provider-members:$groupName"
             }
         }
-        if(outbounds.length()==0)return SingBoxConfigImporter.Result(emptyList(),skipped.toList())
-        val result=SingBoxConfigImporter.parse(JSONObject().put("outbounds",outbounds).toString())
+        if(outbounds.length()==0 && endpoints.length()==0)return SingBoxConfigImporter.Result(emptyList(),skipped.toList())
+        val document = JSONObject().put("outbounds",outbounds)
+        if (endpoints.length() > 0) document.put("endpoints", endpoints)
+        val result=SingBoxConfigImporter.parse(document.toString())
         val policy = buildRuntimePolicy(root, skipped)
         return result.copy(skippedTypes=(skipped+result.skippedTypes).distinct(), runtimePolicy=policy)
+    }
+
+
+    /** Convert a single-peer Clash/Mihomo WireGuard node through the same validated wg-quick parser. */
+    private fun clashWireGuardConfig(proxy: Map<*, *>, name: String): String? {
+        val privateKey = proxy.str("private-key", "private_key")
+        val publicKey = proxy.str("public-key", "public_key")
+        val endpointHost = proxy.str("server")
+        val endpointPort = proxy.value("port")?.toString()?.toIntOrNull()
+            ?.takeIf { it in 1..65535 } ?: return null
+        if (privateKey.isBlank() || publicKey.isBlank() || endpointHost.isBlank()) return null
+
+        val reserved = proxy.value("reserved") as? List<*>
+        if (!reserved.isNullOrEmpty()) return null
+        if (proxy.value("amnezia-wg-option", "amnezia_wg_option") != null) return null
+
+        fun csv(key: String, vararg aliases: String): List<String> {
+            val value = proxy.value(key, *aliases)
+            return when (value) {
+                is List<*> -> value.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
+                null -> emptyList()
+                else -> value.toString().split(',').map(String::trim).filter(String::isNotBlank)
+            }
+        }
+        val addresses = (csv("ip") + csv("ipv6")).distinct()
+        val allowed = csv("allowed-ips", "allowed_ips")
+        if (addresses.isEmpty() || allowed.isEmpty()) return null
+        val lines = mutableListOf("# $name", "[Interface]", "PrivateKey = $privateKey",
+            "Address = ${addresses.joinToString(", ")}")
+        csv("dns").takeIf { it.isNotEmpty() }?.let { lines += "DNS = ${it.joinToString(", ")}" }
+        proxy.value("mtu")?.toString()?.toIntOrNull()?.takeIf { it in 576..9000 }?.let { lines += "MTU = $it" }
+        lines += "[Peer]"
+        lines += "PublicKey = $publicKey"
+        proxy.str("pre-shared-key", "preshared-key", "pre_shared_key")
+            .takeIf(String::isNotBlank)?.let { lines += "PresharedKey = $it" }
+        val host = if (endpointHost.contains(':') && !endpointHost.startsWith("[")) "[$endpointHost]" else endpointHost
+        lines += "Endpoint = $host:$endpointPort"
+        lines += "AllowedIPs = ${allowed.joinToString(", ")}"
+        proxy.value("persistent-keepalive", "persistent_keepalive")?.toString()
+            ?.takeIf(String::isNotBlank)?.let { lines += "PersistentKeepalive = $it" }
+        return lines.joinToString("\n")
     }
 
     /** Import common Clash DNS nameservers and rule grammar into Vento runtime policy. */
