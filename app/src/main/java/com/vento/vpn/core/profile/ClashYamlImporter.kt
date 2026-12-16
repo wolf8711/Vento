@@ -288,15 +288,8 @@ object ClashYamlImporter {
             "Address = ${addresses.joinToString(", ")}")
         csv("dns").takeIf { it.isNotEmpty() }?.let { lines += "DNS = ${it.joinToString(", ")}" }
         proxy.value("mtu")?.toString()?.toIntOrNull()?.takeIf { it in 576..9000 }?.let { lines += "MTU = $it" }
-        lines += "[Peer]"
-        lines += "PublicKey = $publicKey"
-        proxy.str("pre-shared-key", "preshared-key", "pre_shared_key")
-            .takeIf(String::isNotBlank)?.let { lines += "PresharedKey = $it" }
-        val host = if (endpointHost.contains(':') && !endpointHost.startsWith("[")) "[$endpointHost]" else endpointHost
-        lines += "Endpoint = $host:$endpointPort"
-        lines += "AllowedIPs = ${allowed.joinToString(", ")}"
-        proxy.value("persistent-keepalive", "persistent_keepalive")?.toString()
-            ?.takeIf(String::isNotBlank)?.let { lines += "PersistentKeepalive = $it" }
+        // AmneziaWG options belong to [Interface]; placing them after [Peer]
+        // makes the wg-quick parser attach them to the peer and silently lose them.
         awg?.forEach { (rawKey, rawValue) ->
             val key = rawKey.toString().lowercase().replace('-', '_')
             if (key != "version") {
@@ -308,6 +301,15 @@ object ClashYamlImporter {
                 if (value.isNotBlank()) lines += "$key = $value"
             }
         }
+        lines += "[Peer]"
+        lines += "PublicKey = $publicKey"
+        proxy.str("pre-shared-key", "preshared-key", "pre_shared_key")
+            .takeIf(String::isNotBlank)?.let { lines += "PresharedKey = $it" }
+        val host = if (endpointHost.contains(':') && !endpointHost.startsWith("[")) "[$endpointHost]" else endpointHost
+        lines += "Endpoint = $host:$endpointPort"
+        lines += "AllowedIPs = ${allowed.joinToString(", ")}"
+        proxy.value("persistent-keepalive", "persistent_keepalive")?.toString()
+            ?.takeIf(String::isNotBlank)?.let { lines += "PersistentKeepalive = $it" }
         return lines.joinToString("\n")
     }
 
