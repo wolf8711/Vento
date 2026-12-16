@@ -1454,6 +1454,7 @@ fun HomeDashboard(
                                                         if (groupExpanded) {
                                                             HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
                                                             LazyColumn(
+                                                                userScrollEnabled = separateSubscriptionScroll,
                                                                 modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll) 260.dp else 50000.dp),
                                                                 verticalArrangement = Arrangement.spacedBy(1.dp),
                                                                 contentPadding = PaddingValues(top = 5.dp, bottom = 5.dp)
@@ -1505,6 +1506,7 @@ fun HomeDashboard(
                                         }
                                     }
                                     LazyColumn(
+                                        userScrollEnabled = separateSubscriptionScroll,
                                         modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll) 420.dp else 50000.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                         contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp)
