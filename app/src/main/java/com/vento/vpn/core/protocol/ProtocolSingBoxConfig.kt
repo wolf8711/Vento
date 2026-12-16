@@ -18,7 +18,8 @@ object ProtocolSingBoxConfig {
         muxEnabled: Boolean = false,
         tlsRecordFragment: Boolean = false,
         tunMtu: Int = 1500,
-        quicProcessing: String = "allow"
+        quicProcessing: String = "allow",
+        dnsStrategy: String = "prefer_ipv4"
     ): String {
         if (profile is VlessVpnProfile) {
             return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
@@ -78,7 +79,7 @@ object ProtocolSingBoxConfig {
         val config = JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject().put("servers", JSONArray().put(bootstrap).put(remoteDns))
-                .put("final", "remote-dns").put("strategy", "prefer_ipv4"))
+                .put("final", "remote-dns").put("strategy", dnsStrategy.takeIf { it in setOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only") } ?: "prefer_ipv4"))
             .put("inbounds", JSONArray().put(tun).put(JSONObject()
                 .put("type", "mixed").put("tag", "vento-self-test")
                 .put("listen", "127.0.0.1").put("listen_port", 20808)))
