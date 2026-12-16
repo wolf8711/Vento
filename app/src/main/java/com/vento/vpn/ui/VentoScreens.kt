@@ -354,8 +354,6 @@ fun HomeDashboard(
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedHomeSubscription by remember { mutableStateOf<String?>(null) }
-    // Keep AUTO selection independent from the currently expanded card.
-    var autoTargetSubscription by remember { mutableStateOf<String?>(null) }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -408,7 +406,6 @@ fun HomeDashboard(
                 ?: selectedSubscription
                 ?: savedExpandedSubscription
                 ?: subscriptionUrls.firstOrNull()
-            autoTargetSubscription = expandedHomeSubscription
         }
     }
     var showServers by remember { mutableStateOf(true) }
@@ -571,36 +568,31 @@ fun HomeDashboard(
             val checked = withContext(Dispatchers.IO) {
                 val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
                     ?: return@withContext emptyList()
-                val executor = Executors.newFixedThreadPool(8)
+                val executor = Executors.newFixedThreadPool(32)
                 try {
                     val tasks = candidates.map { profile ->
-                        executor.submit(Callable {
-                            val samples = mutableListOf<Long>()
-                            repeat(1) {
-                                runCatching {
-                                    val address = network.getAllByName(profile.server).firstOrNull()
-                                        ?: error("DNS")
-                                    val started = System.nanoTime()
-                                    network.socketFactory.createSocket().use { socket ->
-                                        socket.connect(InetSocketAddress(address, profile.port), 900)
-                                    }
-                                    samples += ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
+                        Callable {
+                            val value = runCatching {
+                                // Resolve DNS before starting the timer: show TCP connect latency,
+                                // not DNS lookup time mixed into the ping value.
+                                val address = network.getAllByName(profile.server).firstOrNull()
+                                    ?: error("DNS")
+                                val started = System.nanoTime()
+                                network.socketFactory.createSocket().use { socket ->
+                                    socket.tcpNoDelay = true
+                                    socket.connect(InetSocketAddress(address, profile.port), 700)
                                 }
-                            }
-                            val value = if (samples.isNotEmpty()) {
-                                "${samples.sorted()[samples.size / 2]} мс · ${samples.size}/1"
-                            } else {
-                                "— · ${samples.size}/1"
-                            }
-                            profile.identity to value
-                        })
+                                val latency = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
+                                profile.identity to "$latency мс · TCP"
+                            }.getOrNull()
+                            value
+                        }
                     }
-                    tasks.mapNotNull { task ->
-                        runCatching { task.get(3, java.util.concurrent.TimeUnit.SECONDS) }
-                            .getOrElse {
-                                task.cancel(true)
-                                null
-                            }
+                    // Collect the entire subscription in parallel with one global deadline.
+                    // Avoid waiting up to three seconds separately for every server.
+                    val futures = executor.invokeAll(tasks, 12, java.util.concurrent.TimeUnit.SECONDS)
+                    futures.mapNotNull { future ->
+                        if (future.isCancelled) null else runCatching { future.get() }.getOrNull()
                     }
                 } finally {
                     executor.shutdownNow()
@@ -808,7 +800,6 @@ fun HomeDashboard(
                                                             profiles = imported.second
                                                             selectedKey = imported.third
                                                             expandedHomeSubscription = source
-                                                            autoTargetSubscription = source
                                                             subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
                                                             subscriptionLinkInput = ""
                                                             subscriptionImportMessage = null
@@ -871,20 +862,24 @@ fun HomeDashboard(
                 )
                 Button(
                     onClick = {
-                        val openUrl = autoTargetSubscription?.takeIf { it in subscriptionUrls }
-                            ?: expandedHomeSubscription?.takeIf { it in subscriptionUrls }
-                        val allowed = if (openUrl != null) {
+                        // AUTO must use only the subscription currently expanded by the user.
+                        // Never reuse a stale subscription target after switching cards.
+                        val openUrl = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
+                        val effectiveAllowed = if (openUrl != null) {
                             val key = openUrl.hashCode()
                             val selectedTag = homeSubscriptionGroupSelection[openUrl]
                             val selectedBalancer = SingBoxConfigImporter.decodeGroups(
                                 subscriptionPrefs.getString("groups_$key", null)
                             ).firstOrNull { it.tag == selectedTag }
-                            selectedBalancer?.memberTags?.toSet()
-                                ?: subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-                        } else emptySet()
-                        // If no subscription/group is expanded, AUTO should still work
-                        // with the profiles already imported into Vento.
-                        val effectiveAllowed = allowed.ifEmpty { profiles.map { it.identity }.toSet() }
+                            if (selectedBalancer != null) {
+                                selectedBalancer.memberTags.toSet()
+                            } else {
+                                subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                            }
+                        } else {
+                            // Without an expanded subscription, limit AUTO to standalone profiles.
+                            standaloneHomeProfiles.map { it.identity }.toSet()
+                        }
                         onAutoConnect(AutoConnectMode.FAST, effectiveAllowed)
                     },
                     enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
@@ -1007,7 +1002,6 @@ fun HomeDashboard(
                                     val shouldExpand = expandedHomeSubscription != url
                                     expandedHomeSubscription = if (shouldExpand) url else null
                                     subscriptionPrefs.edit().putString("home_expanded_subscription", if (shouldExpand) url else null).apply()
-                                    if (shouldExpand) autoTargetSubscription = url
                                 },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
