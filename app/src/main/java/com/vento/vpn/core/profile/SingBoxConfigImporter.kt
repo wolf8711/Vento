@@ -509,7 +509,11 @@ object SingBoxConfigImporter {
                 val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
                 val user = Base64.getEncoder().withoutPadding()
                     .encodeToString("$method:$password".toByteArray(StandardCharsets.UTF_8))
-                "ss://$user@$host:$port#${enc(name)}"
+                o.optString("plugin").takeIf(String::isNotBlank)?.let { plugin ->
+                    params["plugin"] = listOf(plugin, o.optString("plugin_opts"))
+                        .filter(String::isNotBlank).joinToString(";")
+                }
+                "ss://$user@$host:$port${if (params.isEmpty()) "" else "?${query(params)}"}#${enc(name)}"
             }
             "hysteria" -> {
                 val auth = o.optString("auth_str").ifBlank { o.optString("auth") }
