@@ -101,6 +101,25 @@ class VpnSubscriptionParserTest {
         assertEquals("front.example", profile.host)
     }
 
+    @Test fun importsShadowsocksSip003PluginFromClashYaml() {
+        val payload = """
+            proxies:
+              - name: SS obfs
+                type: ss
+                server: ss.example
+                port: 8388
+                cipher: aes-256-gcm
+                password: secret
+                plugin: obfs-local
+                plugin-opts:
+                  mode: tls
+                  host: cdn.example
+        """.trimIndent()
+        val profile = VpnSubscriptionParser.parseDetailed(payload).entries.single().second as ShadowsocksProfile
+        assertEquals("obfs-local", profile.plugin)
+        assertEquals("mode=tls;host=cdn.example", profile.pluginOptions)
+    }
+
     @Test fun importsHysteriaVariantsFromClashYaml() {
         val payload = """
             proxies:
