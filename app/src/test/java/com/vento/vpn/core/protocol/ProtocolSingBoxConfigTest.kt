@@ -100,6 +100,26 @@ class ProtocolSingBoxConfigTest {
         assertFalse(profile.toString().contains("password"))
     }
 
+    @Test fun shadowsocksSip003PluginIsImportedAndPassedToCore() {
+        val profile = VpnShareLinkParser.parse(
+            "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@ss.example:8388?plugin=obfs-local%3Bobfs%3Dtls%3Bobfs-host%3Dcdn.example#SS"
+        ) as ShadowsocksProfile
+        assertEquals("obfs-local", profile.plugin)
+        assertEquals("obfs=tls;obfs-host=cdn.example", profile.pluginOptions)
+        val outbound = JSONObject(ProtocolSingBoxConfig.create(profile))
+            .getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("obfs-local", outbound.getString("plugin"))
+        assertEquals("obfs=tls;obfs-host=cdn.example", outbound.getString("plugin_opts"))
+    }
+
+    @Test fun shadowsocksRejectsUnknownSip003Plugin() {
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse(
+                "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@ss.example:8388?plugin=kcptun"
+            )
+        }
+    }
+
     @Test fun xrayHysteriaPlusIsImportedButRejectedByUnsupportedRuntime() {
         val profile = VpnShareLinkParser.parse(
             "hysteria://auth-token@hy.example:443?obfs=xplus&obfsParam=obfs-secret&peer=front.example&alpn=h3"
