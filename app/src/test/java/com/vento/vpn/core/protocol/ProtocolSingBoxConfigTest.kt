@@ -128,6 +128,41 @@ class ProtocolSingBoxConfigTest {
         assertFalse(profile.toString().contains("obfs-secret"))
     }
 
+    @Test fun hysteria2PortHoppingIsImportedFromQueryAndAuthority() {
+        val queryProfile = VpnShareLinkParser.parse(
+            "hy2://hy2-secret@hy2.example:443?mport=443,8443-8445&mportHopInt=15&sni=front.example"
+        ) as Hysteria2Profile
+        assertEquals(443, queryProfile.port)
+        assertEquals(listOf("443:443", "8443:8445"), queryProfile.serverPorts)
+        assertEquals("15s", queryProfile.hopInterval)
+        val queryOutbound = JSONObject(ProtocolSingBoxConfig.create(queryProfile))
+            .getJSONArray("outbounds").getJSONObject(0)
+        assertFalse(queryOutbound.has("server_port"))
+        assertEquals("443:443", queryOutbound.getJSONArray("server_ports").getString(0))
+        assertEquals("8443:8445", queryOutbound.getJSONArray("server_ports").getString(1))
+        assertEquals("15s", queryOutbound.getString("hop_interval"))
+        assertEquals("front.example", queryOutbound.getJSONObject("tls").getString("server_name"))
+
+        val authorityProfile = VpnShareLinkParser.parse(
+            "hysteria2://secret@[2001:db8::1]:443,8443-8445?obfs=salamander&obfs-password=key"
+        ) as Hysteria2Profile
+        assertEquals("2001:db8::1", authorityProfile.server)
+        assertEquals(443, authorityProfile.port)
+        assertEquals(listOf("443:443", "8443:8445"), authorityProfile.serverPorts)
+        val authorityOutbound = JSONObject(ProtocolSingBoxConfig.create(authorityProfile))
+            .getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("salamander", authorityOutbound.getJSONObject("obfs").getString("type"))
+    }
+
+    @Test fun hysteria2RejectsInvalidPortHoppingRangesAndIntervals() {
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("hy2://secret@hy2.example:443?mport=443,70000")
+        }
+        assertThrows(VpnShareLinkParseException::class.java) {
+            VpnShareLinkParser.parse("hy2://secret@hy2.example:443?mportHopInt=0")
+        }
+    }
+
     @Test fun tuicOutboundPreservesCredentialsAndTransportSettings() {
         val profile = VpnShareLinkParser.parse(
             "tuic://123e4567-e89b-12d3-a456-426614174000:tuic-secret@tuic.example:443?congestion_control=bbr&udp_relay_mode=native&sni=tuic-front.example"
