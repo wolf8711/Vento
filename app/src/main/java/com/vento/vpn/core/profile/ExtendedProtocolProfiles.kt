@@ -74,11 +74,15 @@ data class Hysteria2Profile(
     val serverName: String?,
     val fingerprint: String?,
     val insecure: Boolean,
-    val alpn: List<String>
+    val alpn: List<String>,
+    /** Normalized sing-box port ranges, e.g. ["443:443", "8443:8445"]. */
+    val serverPorts: List<String> = emptyList(),
+    /** Port hopping interval in sing-box duration syntax, e.g. "10s". */
+    val hopInterval: String? = null
 ) : VpnProfile {
     override val identity get() = "hysteria2:$server:$port:" + secretDigest(
-        if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
-        else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
+        listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(),
+            serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")
     )
     override val protocol get() = "Hysteria2"
     override fun toString() = "Hysteria2Profile(server=$server, port=$port)"
