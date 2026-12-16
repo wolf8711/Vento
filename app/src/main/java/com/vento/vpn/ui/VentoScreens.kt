@@ -375,8 +375,16 @@ fun HomeDashboard(
             initial.second != null && initial.second in ids
         }
         val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
-        expandedHomeSubscription = selectedSubscription
-            ?: savedExpandedSubscription?.takeIf { it in subscriptionUrls }
+            ?.takeIf { it in subscriptionUrls }
+        // When identical profiles exist in more than one subscription, retain the exact
+        // subscription the user selected from instead of choosing the first matching URL.
+        val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
+            initial.second == null ||
+                subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(initial.second)
+        }
+        expandedHomeSubscription = savedSelectedSubscription
+            ?: selectedSubscription
+            ?: savedExpandedSubscription
             ?: subscriptionUrls.firstOrNull()
         com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context)
     }
@@ -391,9 +399,15 @@ fun HomeDashboard(
                 refreshed.second != null && refreshed.second in ids
             }
             val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
-            expandedHomeSubscription = selectedSubscription
-                ?: savedExpandedSubscription?.takeIf { it in subscriptionUrls }
-                ?: subscriptionUrls.lastOrNull()
+                ?.takeIf { it in subscriptionUrls }
+            val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
+                refreshed.second == null ||
+                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(refreshed.second)
+            }
+            expandedHomeSubscription = savedSelectedSubscription
+                ?: selectedSubscription
+                ?: savedExpandedSubscription
+                ?: subscriptionUrls.firstOrNull()
             autoTargetSubscription = expandedHomeSubscription
         }
     }
