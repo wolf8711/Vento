@@ -111,6 +111,56 @@ class VpnSubscriptionParserTest {
         assertEquals("25", profile.persistentKeepalive)
     }
 
+    @Test fun importsAmneziaWireGuardOptionsFromClashYaml() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val payload = """
+            proxies:
+              - name: AWG mobile
+                type: wireguard
+                server: awg.example
+                port: 51820
+                ip: 10.66.0.2/32
+                private-key: $key
+                public-key: $key
+                allowed-ips: [0.0.0.0/0, ::/0]
+                mtu: 1420
+                amnezia-wg-option:
+                  jc: 4
+                  jmin: 10
+                  jmax: 50
+                  s1: 55
+                  h1: 1234567890
+                  i1: "<b 0x000100002112a442><r 12>"
+        """.trimIndent()
+        val profile = VpnSubscriptionParser.parseDetailed(payload).entries.single().second as WireGuardProfile
+        assertEquals("4", profile.amneziaOptions["jc"])
+        assertEquals("10", profile.amneziaOptions["jmin"])
+        assertEquals("1234567890", profile.amneziaOptions["h1"])
+        assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
+        assertEquals(1280, profile.mtu)
+    }
+
+    @Test fun rejectsUnsupportedAmneziaWireGuardV3YamlInsteadOfDowngrading() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val payload = """
+            proxies:
+              - name: AWG v3
+                type: wireguard
+                server: awg.example
+                port: 51820
+                ip: 10.66.0.2/32
+                private-key: $key
+                public-key: $key
+                allowed-ips: 0.0.0.0/0
+                amnezia-wg-option:
+                  version: 3
+                  header-protection-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        """.trimIndent()
+        val result = ClashYamlImporter.parse(payload)
+        assertTrue(result.entries.isEmpty())
+        assertTrue(result.skippedTypes.contains("wireguard"))
+    }
+
     @Test fun clashWireGuardReservedExtensionIsNotSilentlyDropped() {
         val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         val payload = """
