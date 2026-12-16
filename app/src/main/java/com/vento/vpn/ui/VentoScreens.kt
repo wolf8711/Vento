@@ -3289,6 +3289,7 @@ fun SettingsHub(
     }
     var showDnsIpChoices by remember { mutableStateOf(false) }
     var selectedSettingsTab by remember { mutableStateOf("main") }
+    var selectedConnectionSection by remember { mutableStateOf("general") }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
@@ -3392,117 +3393,160 @@ fun SettingsHub(
         }
         item {
             if (selectedSettingsTab == "connection") {
-            SettingsGroup(title = "ПАРАМЕТРЫ СОЕДИНЕНИЯ") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("MUX · мультиплексирование", fontWeight = FontWeight.SemiBold)
-                        Text("Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = muxEnabled, onCheckedChange = { enabled ->
-                        muxEnabled = enabled
-                        connectionPrefs.edit().putBoolean("mux_enabled", enabled).apply()
-                    })
-                }
-                HorizontalDivider(color = Color(0xFF2A3953))
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("TLS Record Fragmentation", fontWeight = FontWeight.SemiBold)
-                        Text("Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = tlsRecordFragmentEnabled, onCheckedChange = { enabled ->
-                        tlsRecordFragmentEnabled = enabled
-                        connectionPrefs.edit().putBoolean("tls_record_fragment_enabled", enabled).apply()
-                    })
-                }
-                HorizontalDivider(color = Color(0xFF2A3953))
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Xray TUN MTU", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text(tunMtu.toString(), color = Muted, fontWeight = FontWeight.Medium)
-                    }
-                    androidx.compose.material3.Slider(
-                        value = tunMtu.toFloat(),
-                        onValueChange = { value -> tunMtu = value.toInt() },
-                        onValueChangeFinished = {
-                            connectionPrefs.edit().putInt("tun_mtu", tunMtu).apply()
-                        },
-                        valueRange = 576f..9000f
-                    )
-                    Text("Размер пакета виртуального интерфейса. Диапазон 576–9000. Применяется при следующем подключении к протоколам, кроме VLESS и WireGuard.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                }
-                HorizontalDivider(color = Color(0xFF2A3953))
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
-                        connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
-                    }.padding(vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Обработка QUIC", fontWeight = FontWeight.SemiBold)
-                        Text("UDP/443 (HTTP/3). При «reject» браузер обычно переключается на TCP/HTTPS.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = {
-                        quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
-                        connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
-                    }) {
-                        Text(if (quicProcessing == "reject") "reject" else "allow", color = Accent)
-                    }
-                }
-                HorizontalDivider(color = Color(0xFF2A3953))
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { showDnsIpChoices = true }.padding(vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Предпочтительный IP", fontWeight = FontWeight.SemiBold)
-                        Text("Выбор адресов DNS для совместимых протоколов", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text(
-                        when (dnsIpStrategy) {
-                            "prefer_ipv6" -> "IPv6"
-                            "ipv4_only" -> "Только IPv4"
-                            "ipv6_only" -> "Только IPv6"
-                            else -> "IPv4"
-                        },
-                        color = Accent
-                    )
-                }
-                if (showDnsIpChoices) {
-                    AlertDialog(
-                        onDismissRequest = { showDnsIpChoices = false },
-                        title = { Text("Предпочтительный IP") },
-                        text = {
-                            Column {
-                                listOf(
-                                    "prefer_ipv4" to "IPv4 предпочтительно",
-                                    "prefer_ipv6" to "IPv6 предпочтительно",
-                                    "ipv4_only" to "Только IPv4",
-                                    "ipv6_only" to "Только IPv6"
-                                ).forEach { (value, label) ->
-                                    TextButton(
-                                        onClick = {
-                                            dnsIpStrategy = value
-                                            connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
-                                            showDnsIpChoices = false
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text(label, color = if (dnsIpStrategy == value) Accent else Color.White) }
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { showDnsIpChoices = false }) { Text("Закрыть") }
+                    listOf(
+                        "general" to "Общие",
+                        "tun" to "TUN",
+                        "mux" to "MUX",
+                        "network" to "Сеть"
+                    ).forEach { (key, label) ->
+                        val selected = selectedConnectionSection == key
+                        TextButton(
+                            onClick = { selectedConnectionSection = key },
+                            colors = ButtonDefaults.textButtonColors(contentColor = if (selected) Accent else Muted),
+                            modifier = Modifier.background(
+                                if (selected) Accent.copy(alpha = 0.15f) else Color(0xFF182541),
+                                RoundedCornerShape(12.dp)
+                            )
+                        ) {
+                            Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                         }
-                    )
+                    }
                 }
-                Text("Изменения применяются при следующем подключении. MUX и фрагментация работают только для совместимых outbound; VLESS не меняется.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                if (selectedConnectionSection == "general") {
+                    SettingsGroup(title = "ОБЩИЕ ПАРАМЕТРЫ") {
+                        SettingRow("VPN-интерфейс", "Android VPNService · TUN")
+                        SettingRow("Ядро", "sing-box-lx 1.14.7-lx.48")
+                        SettingRow("Протоколы", "Параметры применяются только к совместимым профилям")
+                    }
+                }
+                if (selectedConnectionSection == "tun") {
+                    SettingsGroup(title = "TUN И MTU") {
+                        Text("TUN — системный VPN-интерфейс Android. Он активен во время VPN-подключения и не отключается отдельно.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("TUN MTU", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(tunMtu.toString(), color = Muted, fontWeight = FontWeight.Medium)
+                            }
+                            androidx.compose.material3.Slider(
+                                value = tunMtu.toFloat(),
+                                onValueChange = { value -> tunMtu = value.toInt() },
+                                onValueChangeFinished = {
+                                    connectionPrefs.edit().putInt("tun_mtu", tunMtu).apply()
+                                },
+                                valueRange = 576f..9000f
+                            )
+                            Text("Размер пакета виртуального интерфейса. Диапазон 576–9000. Применяется при следующем подключении к протоколам, кроме VLESS и WireGuard.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if (selectedConnectionSection == "mux") {
+                    SettingsGroup(title = "MUX И TLS") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("MUX · мультиплексирование", fontWeight = FontWeight.SemiBold)
+                                Text("Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(checked = muxEnabled, onCheckedChange = { enabled ->
+                                muxEnabled = enabled
+                                connectionPrefs.edit().putBoolean("mux_enabled", enabled).apply()
+                            })
+                        }
+                        HorizontalDivider(color = Color(0xFF2A3953))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("TLS Record Fragmentation", fontWeight = FontWeight.SemiBold)
+                                Text("Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(checked = tlsRecordFragmentEnabled, onCheckedChange = { enabled ->
+                                tlsRecordFragmentEnabled = enabled
+                                connectionPrefs.edit().putBoolean("tls_record_fragment_enabled", enabled).apply()
+                            })
+                        }
+                        Text("Настройки MUX фиксированы на h2mux (4 соединения / 4 потока). Отдельные режимы доступны не для всех протоколов.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (selectedConnectionSection == "network") {
+                    SettingsGroup(title = "СЕТЬ И DNS") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
+                                connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
+                            }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Обработка QUIC", fontWeight = FontWeight.SemiBold)
+                                Text("UDP/443 (HTTP/3). При «reject» браузер обычно переключается на TCP/HTTPS.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(onClick = {
+                                quicProcessing = if (quicProcessing == "reject") "allow" else "reject"
+                                connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
+                            }) {
+                                Text(if (quicProcessing == "reject") "reject" else "allow", color = Accent)
+                            }
+                        }
+                        HorizontalDivider(color = Color(0xFF2A3953))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { showDnsIpChoices = true }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Предпочтительный IP", fontWeight = FontWeight.SemiBold)
+                                Text("Выбор адресов DNS для совместимых протоколов", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(
+                                when (dnsIpStrategy) {
+                                    "prefer_ipv6" -> "IPv6"
+                                    "ipv4_only" -> "Только IPv4"
+                                    "ipv6_only" -> "Только IPv6"
+                                    else -> "IPv4"
+                                },
+                                color = Accent
+                            )
+                        }
+                        if (showDnsIpChoices) {
+                            AlertDialog(
+                                onDismissRequest = { showDnsIpChoices = false },
+                                title = { Text("Предпочтительный IP") },
+                                text = {
+                                    Column {
+                                        listOf(
+                                            "prefer_ipv4" to "IPv4 предпочтительно",
+                                            "prefer_ipv6" to "IPv6 предпочтительно",
+                                            "ipv4_only" to "Только IPv4",
+                                            "ipv6_only" to "Только IPv6"
+                                        ).forEach { (value, label) ->
+                                            TextButton(
+                                                onClick = {
+                                                    dnsIpStrategy = value
+                                                    connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
+                                                    showDnsIpChoices = false
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text(label, color = if (dnsIpStrategy == value) Accent else Color.White) }
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { showDnsIpChoices = false }) { Text("Закрыть") }
+                                }
+                            )
+                        }
+                    }
+                }
+                Text("Изменения применяются при следующем подключении. VLESS и WireGuard не затрагиваются этими настройками.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
             }
             }
         }
