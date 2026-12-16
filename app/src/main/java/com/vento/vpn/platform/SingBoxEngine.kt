@@ -114,12 +114,14 @@ internal class SingBoxEngine(
         val tlsRecordFragment = connectionPrefs.getBoolean("tls_record_fragment_enabled", false)
         val tunMtu = connectionPrefs.getInt("tun_mtu", 1500).coerceIn(576, 9000)
         val quicProcessing = connectionPrefs.getString("quic_processing", "allow") ?: "allow"
+        val dnsStrategy = connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4"
         val config = ProtocolSingBoxConfig.create(
             profile, fullRoute, appRouting, runtimePolicy,
             muxEnabled = muxEnabled,
             tlsRecordFragment = tlsRecordFragment,
             tunMtu = tunMtu,
-            quicProcessing = quicProcessing
+            quicProcessing = quicProcessing,
+            dnsStrategy = dnsStrategy
         )
         setupLibbox()
         val platform = VentoPlatformInterface()
