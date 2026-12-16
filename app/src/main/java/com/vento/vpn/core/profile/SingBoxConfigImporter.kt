@@ -429,7 +429,11 @@ object SingBoxConfigImporter {
 
     private fun toShareLink(o: JSONObject, type: String): String? {
         val host = o.optString("server").takeIf(String::isNotBlank) ?: return null
-        val port = o.optInt("server_port").takeIf { it in 1..65535 } ?: return null
+        val serverPorts = o.optJSONArray("server_ports")
+        val firstHoppingPort = serverPorts?.optString(0)?.substringBefore(':')?.toIntOrNull()
+        val port = o.optInt("server_port").takeIf { it in 1..65535 }
+            ?: firstHoppingPort?.takeIf { it in 1..65535 }
+            ?: return null
         val name = o.optString("tag").ifBlank { "$type-$host" }
         val tls = o.optJSONObject("tls")
         val reality = tls?.optJSONObject("reality")
@@ -522,6 +526,19 @@ object SingBoxConfigImporter {
                     params["obfs"] = obfs.optString("type")
                     params["obfs-password"] = obfs.optString("password")
                 }
+                if (serverPorts != null && serverPorts.length() > 0) {
+                    val linkPorts = (0 until serverPorts.length()).mapNotNull { index ->
+                        val range = serverPorts.optString(index).trim()
+                        val parts = range.split(':', limit = 2)
+                        val low = parts[0].toIntOrNull() ?: return@mapNotNull null
+                        val high = parts.getOrNull(1)?.toIntOrNull() ?: low
+                        if (low !in 1..65535 || high !in low..65535) return@mapNotNull null
+                        if (low == high) low.toString() else "$low-$high"
+                    }
+                    if (linkPorts.isEmpty()) return null
+                    params["mport"] = linkPorts.joinToString(",")
+                }
+                o.optString("hop_interval").takeIf(String::isNotBlank)?.let { params["hop_interval"] = it }
                 "hysteria2://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
             }
             "tuic" -> {
