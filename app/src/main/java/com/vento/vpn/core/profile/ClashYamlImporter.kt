@@ -28,9 +28,15 @@ object ClashYamlImporter {
             maxAliasesForCollections = 50
             codePointLimit = LIMIT
         }
-        val root = runCatching { Yaml(SafeConstructor(options)).load<Any?>(source) as? Map<*, *> }
-            .getOrElse { throw VpnShareLinkParseException("Некорректный Clash/Mihomo YAML") }
-            ?: throw VpnShareLinkParseException("Пустая конфигурация Clash/Mihomo")
+        val root = try {
+            Yaml(SafeConstructor(options)).load<Any?>(source) as? Map<*, *>
+        } catch (error: Exception) {
+            // Keep the parser's actionable reason so malformed provider YAML can be
+            // diagnosed instead of collapsing every failure into the same message.
+            throw VpnShareLinkParseException(
+                "Некорректный Clash/Mihomo YAML: ${error.message?.lineSequence()?.firstOrNull().orEmpty()}"
+            )
+        } ?: throw VpnShareLinkParseException("Пустая конфигурация Clash/Mihomo")
         val proxies = root["proxies"] as? List<*>
             ?: throw VpnShareLinkParseException("В Clash/Mihomo YAML отсутствует список proxies")
         val outbounds = JSONArray()
