@@ -416,6 +416,7 @@ object SingBoxConfigImporter {
                 add("[Interface]")
                 add("PrivateKey = " + privateKey)
                 add("Address = " + addresses.joinToString(", "))
+                endpoint.optJSONArray("dns")?.strings()?.takeIf { it.isNotEmpty() }?.let { add("DNS = " + it.joinToString(", ")) }
                 endpoint.optInt("mtu").takeIf { it in 576..9000 }?.let { add("MTU = " + it) }
                 awgKeys.forEach { key ->
                     endpoint.opt(key)?.takeIf { it != JSONObject.NULL }?.let { add(key + " = " + it) }
