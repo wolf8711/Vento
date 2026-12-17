@@ -25,10 +25,12 @@ import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import com.vento.vpn.core.profile.VpnProfile
@@ -256,7 +258,31 @@ fun VentoApp() {
             containerColor = MaterialTheme.colorScheme.background,
             // Navigation is intentionally kept off the home screen; Settings opens from the gear.
         ) { padding ->
-            Box(Modifier.fillMaxSize().clipToBounds()) {
+            Box(
+                Modifier.fillMaxSize().clipToBounds().pointerInput(tab, showProfilesOverlay) {
+                    var horizontalDistance = 0f
+                    val threshold = 96.dp.toPx()
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            horizontalDistance += dragAmount
+                            change.consume()
+                        },
+                        onDragEnd = {
+                            if (tab == VentoTab.HOME && !showProfilesOverlay) {
+                                when {
+                                    horizontalDistance >= threshold -> tab = VentoTab.MORE
+                                    horizontalDistance <= -threshold -> {
+                                        profileImportAction = "subscription"
+                                        showProfilesOverlay = true
+                                    }
+                                }
+                            }
+                            horizontalDistance = 0f
+                        },
+                        onDragCancel = { horizontalDistance = 0f }
+                    )
+                }
+            ) {
                 // Keep the three frequently revisited screens composed. This preserves their
                 // in-memory lists, scroll positions, and in-flight Ping work across tab changes.
                 Box(
