@@ -891,7 +891,7 @@ fun HomeDashboard(
                                                         if (storedSource != null) {
                                                             val key = storedSource.hashCode()
                                                             val editor = subscriptionPrefs.edit()
-                                                                .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                                                .putStringSet("profiles_$key", newIds)
                                                                 .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                                 .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                                 .putStringSet("urls", nextSubscriptions.toSet())
@@ -2674,6 +2674,14 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
+                                        val key = sourceUrl.hashCode()
+                                        val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                        val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                        val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                            .asSequence().filter { it != sourceUrl }
+                                            .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
+                                            .toSet()
+                                        val obsoleteIds = previousIds - newIds - otherIds
                                         latestProfiles = store.saveAllAndGetProfiles(entries)
                                         val key = sourceUrl.hashCode()
                                         val editor = subscriptionPrefs.edit()
@@ -2704,6 +2712,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             }
                                         }
                                         check(editor.commit()) { "Не удалось сохранить метаданные подписки" }
+                                        if (obsoleteIds.isNotEmpty()) {
+                                            store.removeAll(latestProfiles.filter { it.identity in obsoleteIds })
+                                            latestProfiles = store.profiles()
+                                        }
                                         com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, sourceUrl, fetched.updateIntervalHours)
                                         "${sourceUrl.substringAfter("://").take(32)}: обновлено, ${entries.size} серверов"
                                     }.getOrElse { error ->
