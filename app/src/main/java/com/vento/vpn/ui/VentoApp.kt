@@ -281,7 +281,14 @@ fun VentoApp() {
                             onOpenPing = { tab = VentoTab.PING },
                             onOpenSettings = { tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
-                            onSubscriptionProfileSelected = { selectedProfileRevision++ }
+                            onSubscriptionProfileSelected = {
+                                selectedProfileRevision++
+                                if (autoConnectRunning) {
+                                    autoConnectCancel?.set(true)
+                                    vpnMessage = "AUTO отменён: выбрана другая подписка"
+                                    DiagnosticsStore(context).add("AUTO: отмена из-за смены выбранной подписки")
+                                }
+                            }
                         )
                     }
                 }
