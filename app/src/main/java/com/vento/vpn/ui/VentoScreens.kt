@@ -367,6 +367,7 @@ fun HomeDashboard(
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
+    var refreshingSubscriptionUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var subscriptionSettingsRevision by remember { mutableStateOf(0) }
     var httpGetTestingFor by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -1084,7 +1085,8 @@ fun HomeDashboard(
                                 }
                                 IconButton(
                                     onClick = {
-                                        if (pingingKey == null) {
+                                        if (url !in refreshingSubscriptionUrls) {
+                                            refreshingSubscriptionUrls = refreshingSubscriptionUrls + url
                                             pingStatus = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
@@ -1127,6 +1129,7 @@ fun HomeDashboard(
                                                     saved.size
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
+                                                    refreshingSubscriptionUrls = refreshingSubscriptionUrls - url
                                                     result.onSuccess { count ->
                                                         refreshProfilesRequest++
                                                         pingStatus = "Подписка обновлена: $count серверов"
@@ -1135,10 +1138,14 @@ fun HomeDashboard(
                                             }, "Vento-home-subscription-refresh").start()
                                         }
                                     },
-                                    enabled = pingingKey == null,
-                                    modifier = Modifier.size(30.dp)
+                                    enabled = url !in refreshingSubscriptionUrls,
+                                    modifier = Modifier.size(30.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку", tint = Muted, modifier = Modifier.size(17.dp))
+                                    if (url in refreshingSubscriptionUrls) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), color = Accent, strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку", tint = Color(0xFFD8E2F5), modifier = Modifier.size(17.dp))
+                                    }
                                 }
                                 IconButton(
                                     onClick = {
