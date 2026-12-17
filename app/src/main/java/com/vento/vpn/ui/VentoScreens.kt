@@ -3544,14 +3544,39 @@ fun SettingsHub(
                                             "ipv4_only" to "Только IPv4",
                                             "ipv6_only" to "Только IPv6"
                                         ).forEach { (value, label) ->
-                                            TextButton(
-                                                onClick = {
-                                                    dnsIpStrategy = value
-                                                    connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
-                                                    showDnsIpChoices = false
-                                                },
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) { Text(label, color = if (dnsIpStrategy == value) Accent else Color.White) }
+                                            val selected = dnsIpStrategy == value
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (selected) Color(0xFF25284A) else Color.Transparent)
+                                                    .clickable {
+                                                        dnsIpStrategy = value
+                                                        connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
+                                                        showDnsIpChoices = false
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                RadioButton(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        dnsIpStrategy = value
+                                                        connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
+                                                        showDnsIpChoices = false
+                                                    },
+                                                    colors = RadioButtonDefaults.colors(
+                                                        selectedColor = Accent,
+                                                        unselectedColor = Muted
+                                                    )
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    label,
+                                                    color = if (selected) Accent else Color.White,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                            }
                                         }
                                     }
                                 },
