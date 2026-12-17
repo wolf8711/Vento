@@ -2499,8 +2499,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 } else {
                                     val executor = Executors.newFixedThreadPool(32)
                                     try {
-                                        val tasks = candidates.map { profile ->
-                                            Callable {
+                                        val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
+                                        candidates.forEach { profile ->
+                                            completion.submit(Callable {
                                                 val result = runCatching {
                                                     // DNS is resolved before timing; the displayed value is TCP connect latency.
                                                     val address = network.getAllByName(profile.server).firstOrNull() ?: error("DNS")
@@ -2512,35 +2513,46 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     "${((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)} мс · TCP"
                                                 }.getOrElse { "— · TCP" }
                                                 profile.identity to result
-                                            }
+                                            })
                                         }
-                                        // One global deadline for the whole subscription, not an unbounded
-                                        // Future.get() wait for each server in sequence.
-                                        val futures = executor.invokeAll(tasks, 20, java.util.concurrent.TimeUnit.SECONDS)
+                                        // A single 20-second deadline bounds the complete scan. Publish
+                                        // each completed result immediately so progress is genuinely live.
+                                        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
                                         val results = mutableMapOf<String, String>()
-                                        futures.forEach { future ->
-                                            if (!future.isCancelled) {
-                                                runCatching { future.get() }.getOrNull()?.let { (identity, result) ->
-                                                    results[identity] = result
-                                                }
-                                            }
-                                        }
-                                        val checkedAt = System.currentTimeMillis()
-                                        results.forEach { (identity, result) ->
+                                        var completed = 0
+                                        while (completed < candidates.size) {
+                                            val remaining = deadline - System.nanoTime()
+                                            if (remaining <= 0L) break
+                                            val future = completion.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS) ?: break
+                                            val item = runCatching { future.get() }.getOrNull() ?: continue
+                                            val (identity, result) = item
+                                            results[identity] = result
+                                            completed++
+                                            val checkedAt = System.currentTimeMillis()
                                             pingPrefs.edit().putString(identity, result)
                                                 .putLong("${identity}:checked_at", checkedAt).apply()
+                                            Handler(Looper.getMainLooper()).post {
+                                                pingResults = pingResults + (identity to result)
+                                                subscriptionPingProgress = completed
+                                                subscriptionPingStatus = "Проверено: $completed из ${candidates.size}"
+                                            }
                                         }
+                                        val checkedCount = results.size
+                                        val timedOutCount = candidates.size - checkedCount
                                         Handler(Looper.getMainLooper()).post {
-                                            pingResults = pingResults + results
-                                            subscriptionPingProgress = results.size
-                                            subscriptionPingStatus = "Проверено: ${results.size} из ${candidates.size}"
+                                            subscriptionPingProgress = checkedCount
+                                            subscriptionPingStatus = if (timedOutCount > 0) {
+                                                "Проверено: $checkedCount из ${candidates.size}; тайм-аут: $timedOutCount"
+                                            } else {
+                                                "Проверено: $checkedCount из ${candidates.size}"
+                                            }
                                         }
                                     } finally {
                                         executor.shutdownNow()
                                     }
                                     Handler(Looper.getMainLooper()).post {
                                         subscriptionPingRunning = false
-                                        subscriptionPingStatus = "Проверка завершена: ${candidates.size} серверов"
+                                        subscriptionPingStatus = if (subscriptionPingProgress < candidates.size) "Проверка завершена: ${subscriptionPingProgress} из ${candidates.size}" else "Проверка завершена: ${candidates.size} серверов"
                                     }
                                 }
                             }, "Vento-subscriptions-tcp-scan").start()
