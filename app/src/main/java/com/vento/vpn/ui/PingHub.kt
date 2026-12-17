@@ -237,8 +237,8 @@ fun PingHub(
                     else -> "TCP"
                 }, fontWeight = FontWeight.SemiBold)
                 Text(when (selectedPingMode) {
-                    "proxy_get", "proxy_head" -> "Выбранный HTTP-режим проверяет доступность через локальный SOCKS5-прокси активного VPN."
-                    "icmp" -> "ICMP требует отдельной проверки системной сетью; этот режим пока не запускается, чтобы не показывать ложные результаты."
+                    "proxy_get", "proxy_head" -> "TCP-проверка ниже работает независимо от выбранного HTTP-режима. HTTP GET/HEAD отдельно проверяет активный VPN."
+                    "icmp" -> "ICMP пока не запускается. Кнопка TCP ниже выполняет реальную проверку доступности порта через физическую сеть."
                     else -> "Быстрый предварительный этап: короткая TCP-попытка через физическую Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN."
                 }, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (directTesting) {
@@ -422,7 +422,7 @@ fun PingHub(
                         }, "Vento-ping-scan-start").start()
                     }
                 },
-                enabled = selectedPingMode == "tcp" && !directTesting && profiles.isNotEmpty()
+                enabled = !directTesting && profiles.isNotEmpty()
             ) { Text(if (directTesting) "Проверка…" else "Запустить TCP") }
                 }
             }
