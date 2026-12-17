@@ -882,7 +882,7 @@ fun HomeDashboard(
                                                         if (storedSource != null) {
                                                             val key = storedSource.hashCode()
                                                             val editor = subscriptionPrefs.edit()
-                                                                .putStringSet("profiles_$key", newIds)
+                                                                .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
                                                                 .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                                 .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                                 .putStringSet("urls", nextSubscriptions.toSet())
