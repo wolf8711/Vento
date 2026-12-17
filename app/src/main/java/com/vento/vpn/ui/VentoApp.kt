@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Dashboard
@@ -243,6 +244,11 @@ fun VentoApp() {
     BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) {
         if (showProfilesOverlay) showProfilesOverlay = false else tab = VentoTab.HOME
     }
+    val homeVisibility by animateFloatAsState(
+        targetValue = if (tab == VentoTab.HOME) 1f else 0f,
+        animationSpec = tween(220),
+        label = "vento-home-visibility"
+    )
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -288,9 +294,8 @@ fun VentoApp() {
                 // in-memory lists, scroll positions, and in-flight Ping work across tab changes.
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
-                        val visible = tab == VentoTab.HOME
-                        alpha = if (visible) 1f else 0f
-                        translationX = if (visible) 0f else size.width * 2f
+                        alpha = homeVisibility
+                        translationX = (1f - homeVisibility) * size.width * 0.12f
                     }
                 ) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.HOME.name) {
@@ -340,7 +345,7 @@ fun VentoApp() {
                 if (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
                     tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES
                 ) {
-                    Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-secondary-tab-transition") { currentTab ->
+                    Crossfade(targetState = tab, animationSpec = tween(220), label = "vento-secondary-tab-transition") { currentTab ->
                         saveableStateHolder.SaveableStateProvider(currentTab.name) {
                             when (currentTab) {
                                 VentoTab.MORE -> SettingsHub(
