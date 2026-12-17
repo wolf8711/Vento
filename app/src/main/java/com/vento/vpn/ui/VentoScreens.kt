@@ -3625,7 +3625,28 @@ fun SettingsHub(
                         )
                     }
             }
+                SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Speed,
+                        iconTint = Color(0xFF43D982),
+                        title = "Автопроверка пинга",
+                        detail = "Фоновая проверка до 12 серверов каждые 15 минут. Ручная проверка остаётся доступной.",
+                        checked = autoPingEnabled,
+                        onCheckedChange = { enabled ->
+                            autoPingEnabled = enabled
+                            pingPrefs.edit().putBoolean("auto_ping_enabled", enabled).apply()
+                        }
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Speed,
+                        title = "Запустить проверку Ping",
+                        detail = "Задержка, HTTPS и доступность прокси",
+                        onClick = onOpenPing,
+                        iconTint = Color(0xFF43D982)
+                    )
+                }
             }
+        }
         }
         item {
             if (selectedSettingsTab == "main") {
