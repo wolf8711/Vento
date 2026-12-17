@@ -97,7 +97,9 @@ class SubscriptionRefreshWorker(
             fetched.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
             fetched.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
             if (fetched.updateIntervalHours != null) {
-                val providerInterval = fetched.updateIntervalHours
+                // Provider metadata is untrusted: keep the stored value consistent
+                // with WorkManager's supported 1..720 hour scheduling range.
+                val providerInterval = fetched.updateIntervalHours.coerceIn(1L, 720L)
                 editor.putLong("provider_interval_hours_$key", providerInterval)
                 if (!prefs.getBoolean("custom_interval_hours_$key", false)) {
                     editor.putLong("interval_hours_$key", providerInterval)
