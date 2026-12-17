@@ -593,13 +593,13 @@ fun PingHub(
                     onClick = {
                         val selected = profiles.firstOrNull { it.identity == selectedKey }
                         if (selected == null) {
-                            tunnelResult = "Сначала выберите и сохраните VLESS-профиль."
+                            tunnelResult = "Сначала выберите сервер и подключите VPN."
                         } else if (!tunnelTesting) {
                             tunnelTesting = true
                             tunnelResult = "Проверяю TLS и HTTPS через активный туннель…"
                             Thread({
                                 val method = proxyMethod
-                                val result = runCatching { testVlessTunnel(method) }
+                                val result = runCatching { testActiveVpn(method) }
                                 val checkedTime = System.currentTimeMillis()
                                 val label = result.fold(
                                     onSuccess = { "HTTPS OK · $it" },
@@ -697,7 +697,7 @@ fun PingHub(
                                 val measuredAt = checkedAt[key] ?: 0L
                                 val isFresh = measuredAt > 0L && System.currentTimeMillis() - measuredAt <= 15L * 60L * 1000L
                                 Text(
-                                    directResults[key] ?: "Нет замера",
+                                    "TCP: " + (directResults[key] ?: "нет замера"),
                                     color = if (directResults[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2),
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -741,58 +741,37 @@ fun PingHub(
     }
 }
 
-private fun testVlessTunnel(method: String = "GET"): String {
+private fun testActiveVpn(method: String = "GET"): String {
+    require(method == "GET" || method == "HEAD") { "Поддерживаются только GET и HEAD" }
     val started = System.nanoTime()
-    val host = "www.cloudflare.com"
-    Socket().use { raw ->
-        raw.connect(InetSocketAddress("127.0.0.1", 20808), 3000)
-        raw.soTimeout = 8000
-        val output = raw.getOutputStream()
-        val input = raw.getInputStream()
-
-        output.write(byteArrayOf(5, 1, 0))
-        output.flush()
-        val greeting = readExact(input, 2)
-        check(greeting[0].toInt() == 5 && greeting[1].toInt() == 0) {
-            "SOCKS5-прокси не принял метод без авторизации"
+    val connection = (java.net.URL("https://www.cloudflare.com/cdn-cgi/trace").openConnection() as java.net.HttpURLConnection)
+    return try {
+        connection.connectTimeout = 5_000
+        connection.readTimeout = 8_000
+        connection.requestMethod = method
+        connection.instanceFollowRedirects = false
+        connection.useCaches = false
+        connection.setRequestProperty("Cache-Control", "no-cache")
+        connection.setRequestProperty("User-Agent", "VentoVPN")
+        val code = connection.responseCode
+        check(code in 200..399) { "$method через VPN вернул HTTP $code" }
+        if (method == "GET") {
+            runCatching {
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(2_048)
+                    var remaining = buffer.size
+                    while (remaining > 0) {
+                        val count = input.read(buffer, 0, remaining)
+                        if (count <= 0) break
+                        remaining -= count
+                    }
+                }
+            }
         }
-
-        val hostBytes = host.toByteArray(Charsets.US_ASCII)
-        output.write(byteArrayOf(5, 1, 0, 3, hostBytes.size.toByte()))
-        output.write(hostBytes)
-        output.write(byteArrayOf(1, -69)) // port 443
-        output.flush()
-
-        val reply = readExact(input, 4)
-        check(reply[0].toInt() == 5 && reply[1].toInt() == 0) {
-            "SOCKS5 CONNECT отклонён, код=${reply[1].toInt() and 0xff}"
-        }
-        when (reply[3].toInt() and 0xff) {
-            1 -> readExact(input, 4)
-            3 -> readExact(input, readExact(input, 1)[0].toInt() and 0xff)
-            4 -> readExact(input, 16)
-            else -> error("Неизвестный тип адреса SOCKS5")
-        }
-        readExact(input, 2)
-
-        val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-            .createSocket(raw, host, 443, true) as SSLSocket
-        tls.use {
-            it.soTimeout = 8000
-            it.startHandshake()
-            it.getOutputStream().write(
-                "$method /cdn-cgi/trace HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nUser-Agent: VentoVPN\r\n\r\n"
-                    .toByteArray(Charsets.US_ASCII)
-            )
-            it.getOutputStream().flush()
-            val statusLine = readAsciiLine(it.getInputStream())
-            check(statusLine.startsWith("HTTP/1.")) { "Некорректный HTTPS-ответ: $statusLine" }
-            val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
-                ?: error("Не удалось прочитать HTTP-код")
-            check(code in 200..399) { "HTTPS вернул HTTP $code" }
-            val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
-            return "VLESS + TLS + HTTPS $method: HTTP $code · $elapsed мс"
-        }
+        val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
+        "$method через активный VPN: HTTP $code · $elapsed мс"
+    } finally {
+        connection.disconnect()
     }
 }
 
