@@ -55,7 +55,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 @Composable
-fun PingHub(modifier: Modifier = Modifier) {
+fun PingHub(
+    modifier: Modifier = Modifier,
+    selectionRevision: Int,
+    onSelectServer: (com.vento.vpn.core.profile.VpnProfile) -> Unit
+) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", android.content.Context.MODE_PRIVATE) }
@@ -106,6 +110,11 @@ fun PingHub(modifier: Modifier = Modifier) {
             val checked = pingPrefs.getLong("${profile.identity}:speed_checked_at", 0L)
             if (checked > 0L) profile.identity to checked else null
         }.toMap()
+    }
+    LaunchedEffect(selectionRevision) {
+        if (selectionRevision > 0) {
+            selectedKey = withContext(Dispatchers.IO) { store.selected()?.identity }
+        }
     }
     var directTesting by remember { mutableStateOf(false) }
     var batchTesting by remember { mutableStateOf(false) }
@@ -560,7 +569,8 @@ fun PingHub(modifier: Modifier = Modifier) {
                                     selectingFastest = false
                                     saved.onSuccess {
                                         selectedKey = candidate.identity
-                                        status = "Выбран сервер с подтверждёнными TCP и HTTPS: ${candidate.name} (${directResults[candidate.identity]}). Для применения переподключите VPN."
+                                        status = "Выбран сервер с подтверждёнными TCP и HTTPS: ${candidate.name} (${directResults[candidate.identity]})."
+                                        onSelectServer(candidate)
                                     }.onFailure {
                                         status = "Не удалось выбрать сервер: ${it.message}"
                                     }
@@ -658,9 +668,10 @@ fun PingHub(modifier: Modifier = Modifier) {
                                 val saved = runCatching { store.select(profile) }
                                 Handler(Looper.getMainLooper()).post {
                                     status = saved.fold(
-                                        onSuccess = { "Выбран сервер: ${profile.name}. Для применения к VPN переподключитесь." },
+                                        onSuccess = { "Выбран сервер: ${profile.name}" },
                                         onFailure = { "Не удалось сохранить выбор: ${it.message}" }
                                     )
+                                    if (saved.isSuccess) onSelectServer(profile)
                                 }
                             }, "Vento-ping-select").start()
                         },
