@@ -2159,9 +2159,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     Column(Modifier.fillMaxSize()) {
     ScreenColumn(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = Color(0xFFE7E4F5))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Профили", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Подписки и серверы в одном месте", style = MaterialTheme.typography.bodyMedium, color = Muted)
+                Text("Подписки, серверы и импорт", style = MaterialTheme.typography.bodyMedium, color = Muted)
             }
             Box {
                 FilledIconButton(onClick = { addMenuExpanded = true }) {
