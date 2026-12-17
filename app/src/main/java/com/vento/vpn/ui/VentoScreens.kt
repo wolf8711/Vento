@@ -1204,8 +1204,20 @@ fun HomeDashboard(
                                                     require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
                                                     val saved = store.saveAllAndGetProfiles(entries)
                                                     val key = url.hashCode()
+                                                    val previousSubscriptionIds = subscriptionPrefs
+                                                        .getStringSet("profiles_$key", emptySet()).orEmpty()
+                                                    val newSubscriptionIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                    val otherSubscriptionIds = subscriptionPrefs
+                                                        .getStringSet("urls", emptySet()).orEmpty()
+                                                        .asSequence()
+                                                        .filter { it != url }
+                                                        .flatMap { otherUrl ->
+                                                            subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence()
+                                                        }
+                                                        .toSet()
+                                                    val obsoleteIds = previousSubscriptionIds - newSubscriptionIds - otherSubscriptionIds
                                                     val editor = subscriptionPrefs.edit()
-                                                        .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                                        .putStringSet("profiles_$key", newSubscriptionIds)
                                              .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                              .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                         .putLong("updated_$key", fetched.fetchedAtEpochMillis)
@@ -1233,6 +1245,9 @@ fun HomeDashboard(
                                                         editor.putLong("interval_hours_$key", 6L)
                                                     }
                                                     check(editor.commit())
+                                                    if (obsoleteIds.isNotEmpty()) {
+                                                        store.removeAll(saved.filter { it.identity in obsoleteIds })
+                                                    }
                                                     com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
                                                     saved.size
                                                 }
