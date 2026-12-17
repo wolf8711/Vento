@@ -332,43 +332,6 @@ fun VentoApp() {
                     }
                 }
             }
-                    vpnState = vpnState, vpnMessage = vpnMessage,
-                    onToggleVpn = toggleVpn,
-                    onAutoConnect = autoConnectAction,
-                    autoConnectRunning = autoConnectRunning,
-                    onOpenServers = { tab = VentoTab.SERVERS },
-                    onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
-                    onOpenPing = { tab = VentoTab.PING },
-                    onOpenSettings = { tab = VentoTab.MORE },
-                    onSelectServer = {
-                        if (connected) {
-                            // Queue STOP then START immediately. VentoVpnService serializes
-                            // the handoff with restartAfterStop, so a fixed UI delay is unnecessary.
-                            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-                            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-                            vpnState = VentoVpnService.STATUS_CONNECTING
-                            vpnMessage = "Переключение сервера…"
-                        } else {
-                            beginVpnConnection()
-                        }
-                    }
-                )
-                VentoTab.SERVERS -> ServersHub(
-                    modifier = androidx.compose.ui.Modifier.padding(padding),
-                )
-                VentoTab.PING -> PingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                VentoTab.MORE -> SettingsHub(
-                    modifier = androidx.compose.ui.Modifier.padding(padding),
-                    onOpenProfiles = { profileImportAction = "subscription"; showProfilesOverlay = true },
-                    onOpenPing = { tab = VentoTab.PING },
-                    onOpenRouting = { tab = VentoTab.ROUTING },
-                    onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
-                    onOpenUpdates = { tab = VentoTab.UPDATES },
-                    onBack = { tab = VentoTab.HOME },
-                )
-                VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-
             if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
         }
     }
