@@ -491,7 +491,6 @@ fun HomeDashboard(
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pingStatus by remember { mutableStateOf("Автопроверка TCP: при открытом главном экране каждые 15 минут") }
-    var initialSubscriptionPingHandled by remember { mutableStateOf(false) }
     var autoPingRefreshTick by remember { mutableStateOf(0) }
     LaunchedEffect(homeVisible) {
         if (homeVisible) {
@@ -502,21 +501,31 @@ fun HomeDashboard(
         }
     }
     LaunchedEffect(subscriptionUrls, profiles) {
-        if (!initialSubscriptionPingHandled && profiles.isNotEmpty()) {
-            val pendingUrl = subscriptionUrls.firstOrNull { url ->
-                subscriptionPrefs.getBoolean("initial_ping_pending_${url.hashCode()}", false)
+        // Handle every newly imported subscription, not only the first one after app launch.
+        // A per-subscription pending flag survives process recreation and is cleared only
+        // after its profile identities are available in the local store.
+        if (profiles.isNotEmpty()) {
+            val pendingUrls = subscriptionUrls.filter { url ->
+                subscriptionPrefs.getBoolean("initial_ping_pending_${url.hashCode()}", false) &&
+                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().any { id ->
+                        profiles.any { it.identity == id }
+                    }
             }
-            if (pendingUrl != null) {
-                expandedHomeSubscription = pendingUrl
-                subscriptionPrefs.edit().putString("home_expanded_subscription", pendingUrl).apply()
-                val ids = subscriptionPrefs.getStringSet("profiles_${pendingUrl.hashCode()}", emptySet()).orEmpty()
+            if (pendingUrls.isNotEmpty()) {
+                val targetUrl = pendingUrls.first()
+                expandedHomeSubscription = targetUrl
+                subscriptionPrefs.edit().putString("home_expanded_subscription", targetUrl).apply()
+                val ids = pendingUrls.flatMapTo(mutableSetOf()) { url ->
+                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
+                }
                 if (ids.isNotEmpty()) {
                     pingTargetIdentities = ids
                     manualPingRequest++
                 }
-                subscriptionPrefs.edit().remove("initial_ping_pending_${pendingUrl.hashCode()}").apply()
+                subscriptionPrefs.edit().also { editor ->
+                    pendingUrls.forEach { url -> editor.remove("initial_ping_pending_${url.hashCode()}") }
+                }.apply()
             }
-            initialSubscriptionPingHandled = true
         }
     }
     val isConnected = vpnState == "connected"
