@@ -1770,6 +1770,8 @@ fun ServersHub(
     var refreshRequest by remember { mutableStateOf(0) }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var proxyResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var httpsResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedProtocolFilter by remember { mutableStateOf("Все") }
     val protocolCounts = remember(profiles) {
@@ -1794,11 +1796,19 @@ fun ServersHub(
             val savedPings = loadedProfiles.mapNotNull { profile ->
                 pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
             }.toMap()
-            Triple(loadedProfiles, store.selected()?.identity, savedPings)
+            val savedProxy = loadedProfiles.mapNotNull { profile ->
+                pingPrefs.getString("${profile.identity}:outbound_probe_result", null)?.let { profile.identity to it }
+            }.toMap()
+            val savedHttps = loadedProfiles.mapNotNull { profile ->
+                pingPrefs.getString("${profile.identity}:https_result", null)?.let { profile.identity to it }
+            }.toMap()
+            Triple(loadedProfiles, store.selected()?.identity, savedPings) to (savedProxy to savedHttps)
         }
-        profiles = initial.first
-        selectedKey = initial.second
-        results = initial.third
+        profiles = initial.first.first
+        selectedKey = initial.first.second
+        results = initial.first.third
+        proxyResults = initial.second.first
+        httpsResults = initial.second.second
         loading = false
     }
     LaunchedEffect(selectionRevision) {
@@ -1814,12 +1824,20 @@ fun ServersHub(
                 val savedPings = loadedProfiles.mapNotNull { profile ->
                     pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
                 }.toMap()
-                Triple(loadedProfiles, store.selected()?.identity, savedPings)
+                val savedProxy = loadedProfiles.mapNotNull { profile ->
+                    pingPrefs.getString("${profile.identity}:outbound_probe_result", null)?.let { profile.identity to it }
+                }.toMap()
+                val savedHttps = loadedProfiles.mapNotNull { profile ->
+                    pingPrefs.getString("${profile.identity}:https_result", null)?.let { profile.identity to it }
+                }.toMap()
+                Triple(loadedProfiles, store.selected()?.identity, savedPings) to (savedProxy to savedHttps)
             }
-            profiles = latest.first
-            selectedKey = latest.second
-            results = latest.third
-            status = "Список обновлён: ${latest.first.size} серверов"
+            profiles = latest.first.first
+            selectedKey = latest.first.second
+            results = latest.first.third
+            proxyResults = latest.second.first
+            httpsResults = latest.second.second
+            status = "Список обновлён: ${latest.first.first.size} серверов"
             loading = false
         }
     }
@@ -1988,10 +2006,34 @@ fun ServersHub(
                                     PingQualityBars(pingValue)
                                     Spacer(Modifier.width(5.dp))
                                     Text(
-                                        pingDisplayLabel(pingValue).let { if (it == "—") "Нет замера" else it },
+                                        "TCP: " + pingDisplayLabel(pingValue).let { if (it == "—") "нет замера" else it },
                                         color = if (pingValue == null) Muted else Color.White,
                                         style = MaterialTheme.typography.labelSmall
                                     )
+                                }
+                                val proxyValue = proxyResults[key]
+                                val httpsValue = httpsResults[key]
+                                if (proxyValue != null || httpsValue != null) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        proxyValue?.let {
+                                            Text(
+                                                "Proxy: $it",
+                                                modifier = Modifier.weight(1f, fill = false),
+                                                color = if (it.contains("URLTest OK")) Color(0xFF62E0CF) else Muted,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        httpsValue?.let {
+                                            Text(
+                                                it,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                                color = if (it.startsWith("HTTPS OK")) Color(0xFF62E0CF) else Color(0xFFFF9A9A),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
