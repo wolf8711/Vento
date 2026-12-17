@@ -39,6 +39,7 @@ class AutoConnectCoordinator private constructor(
         log("Запуск упрощённого AUTO mode=$mode")
         Thread({
             val original = runCatching { store.selected() }.getOrNull()
+            var lastAttemptedIdentity: String? = null
             try {
                 if (allowedProfileIdentities.isEmpty()) {
                     finish(false, "Откройте нужную подписку: AUTO работает только с её серверами.")
@@ -123,7 +124,6 @@ class AutoConnectCoordinator private constructor(
 
                 var winner: VpnProfile? = null
                 var lastFailure = "Подключение не удалось"
-                var lastAttemptedIdentity: String? = null
                 fun restoreOriginalSelectionIfUnchanged() {
                     val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
                     if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
@@ -188,7 +188,12 @@ class AutoConnectCoordinator private constructor(
             } catch (error: Throwable) {
                 log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
                 runCatching { stopAndWait() }
-                runCatching { restoreOriginalSelectionIfUnchanged() }
+                val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
+                if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
+                    original?.let { runCatching { store.select(it) } }
+                } else {
+                    log("Выбор пользователя изменён во время AUTO; сохраняю новый профиль вместо восстановления старого")
+                }
                 finish(false, "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}")
             }
         }, "Vento-auto-connect").start()
