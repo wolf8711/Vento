@@ -99,7 +99,8 @@ import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.platform.SubscriptionRequestIdentity
 import com.vento.vpn.core.profile.VlessSubscriptionParser
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -113,27 +114,6 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun launchVentoQrScan(context: Context, onValue: (String) -> Unit) {
-    val activity = context.findActivity()
-    if (activity == null) {
-        Toast.makeText(context, "Не удалось открыть сканер QR", Toast.LENGTH_LONG).show()
-        return
-    }
-    runCatching { GmsBarcodeScanning.getClient(activity).startScan() }
-        .onSuccess { task ->
-            task.addOnSuccessListener { barcode ->
-                val value = barcode.rawValue.orEmpty().trim()
-                if (value.isNotEmpty()) onValue(value)
-                else Toast.makeText(context, "В QR-коде нет текста или ссылки", Toast.LENGTH_LONG).show()
-            }.addOnFailureListener { error ->
-                val details = error.localizedMessage?.takeIf { it.isNotBlank() } ?: "проверьте Google Play Services"
-                Toast.makeText(context, "QR-сканер: $details", Toast.LENGTH_LONG).show()
-            }
-        }
-        .onFailure { error ->
-            Toast.makeText(context, "Не удалось запустить QR-сканер: ${error.localizedMessage ?: "ошибка"}", Toast.LENGTH_LONG).show()
-        }
-}
 
 @Composable
 private fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -355,6 +335,18 @@ fun HomeDashboard(
     var subscriptionImportLoading by remember { mutableStateOf(false) }
     var subscriptionImportMessage by remember { mutableStateOf<String?>(null) }
     val homeClipboard = LocalClipboardManager.current
+    val homeQrScanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val value = result.contents?.trim().orEmpty()
+        if (value.isNotEmpty()) {
+            subscriptionLinkInput = value
+            subscriptionImportMessage = null
+            showSubscriptionLinkDialog = true
+        } else if (result.contents == null) {
+            Toast.makeText(context, "Сканирование QR отменено", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "В QR-коде нет текста или ссылки", Toast.LENGTH_LONG).show()
+        }
+    }
     val homeFileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             Thread({
@@ -729,11 +721,13 @@ fun HomeDashboard(
                     AddActionRow(Icons.Default.QrCodeScanner, "QR-код", "Сканировать ссылку или профиль") {
                         addActionsExpanded = false
                         subscriptionLinkInput = ""
-                        launchVentoQrScan(context) { value ->
-                            subscriptionLinkInput = value
-                            subscriptionImportMessage = null
-                            showSubscriptionLinkDialog = true
-                        }
+                        homeQrScanLauncher.launch(
+                            ScanOptions()
+                                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                .setPrompt("Наведите камеру на QR-код")
+                                .setBeepEnabled(false)
+                                .setOrientationLocked(false)
+                        )
                     }
                     AddActionRow(Icons.Default.FolderOpen, "Из файла", "Импортировать TXT или JSON") {
                         addActionsExpanded = false
