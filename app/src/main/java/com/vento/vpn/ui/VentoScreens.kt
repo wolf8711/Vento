@@ -3625,7 +3625,8 @@ fun SettingsHub(
                         )
                     }
                 }
-                SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
+            }
+            SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
                     SettingsSwitchRow(
                         icon = Icons.Default.Speed,
                         iconTint = Color(0xFF43D982),
