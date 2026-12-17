@@ -2252,17 +2252,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
 
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = true)
+    // Profiles is a dedicated full-content screen, not a floating dialog over Home.
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        shape = RoundedCornerShape(0.dp),
+        color = Color(0xFF0D1627)
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 430.dp).fillMaxHeight(0.88f),
-            shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF0D1627),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF344563)),
-            shadowElevation = 18.dp
-        ) {
     Column(Modifier.fillMaxSize()) {
     ScreenColumn(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3138,7 +3133,6 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                 TextButton(onClick = { pendingDeleteSubscription = null }, enabled = !loading) { Text("Отмена") }
             }
         )
-    }
     }
     }
 }
