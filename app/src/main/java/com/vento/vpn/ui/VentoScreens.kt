@@ -453,6 +453,13 @@ fun HomeDashboard(
     var showServers by remember { mutableStateOf(true) }
     val homeLayoutPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
+    // Home remains composed while Settings is open. Re-read the shared preference when returning,
+    // otherwise the toggle in Settings changes disk state but the live Home UI keeps stale state.
+    LaunchedEffect(homeVisible) {
+        if (homeVisible) {
+            separateSubscriptionScroll = homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)
+        }
+    }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pingCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
