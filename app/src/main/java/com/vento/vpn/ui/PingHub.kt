@@ -43,6 +43,7 @@ import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
 import com.vento.vpn.platform.SequentialHttpsProbe
 import com.vento.vpn.platform.VentoProbeSession
+import com.vento.vpn.platform.VentoVpnService
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.net.InetSocketAddress
@@ -596,10 +597,13 @@ fun PingHub(
                         if (selected == null) {
                             tunnelResult = "Сначала выберите сервер и подключите VPN."
                         } else if (!tunnelTesting) {
-                            val vpnState = context.getSharedPreferences("vento_vpn_status", android.content.Context.MODE_PRIVATE)
-                                .getString("state", "disconnected")
-                            if (vpnState != "connected") {
+                            val vpnPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, android.content.Context.MODE_PRIVATE)
+                            val vpnState = vpnPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                            val activeProfileId = vpnPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+                            if (vpnState != VentoVpnService.STATUS_CONNECTED) {
                                 tunnelResult = "Сначала подключите VPN. Без активного туннеля GET/HEAD не запускается."
+                            } else if (activeProfileId != selected.identity) {
+                                tunnelResult = "Подключён другой сервер. Выберите активный сервер в списке или переподключитесь."
                             } else {
                             tunnelTesting = true
                             tunnelResult = "Проверяю HTTPS через активный туннель…"
