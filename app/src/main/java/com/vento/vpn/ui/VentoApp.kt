@@ -280,7 +280,7 @@ fun VentoApp() {
                                 when {
                                     horizontalDistance >= threshold -> { homeTransitionDirection = 1; tab = VentoTab.MORE }
                                     horizontalDistance <= -threshold -> {
-                                        profileImportAction = "subscription"
+                                        profileImportAction = "manage"
                                         showProfilesOverlay = true
                                     }
                                 }
