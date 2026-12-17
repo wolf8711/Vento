@@ -1129,7 +1129,6 @@ fun HomeDashboard(
                                     if (shouldExpand) {
                                         val rememberedIdentity = subscriptionPrefs.getString("selected_profile_${url.hashCode()}", null)
                                         val target = sourceProfiles.firstOrNull { it.identity == rememberedIdentity }
-                                            ?: sourceProfiles.firstOrNull { it.identity == selectedKey }
                                             ?: sourceProfiles.firstOrNull()
                                         if (target != null) {
                                             Thread({
@@ -1639,17 +1638,12 @@ fun HomeDashboard(
                                                                                     saved.onSuccess {
                                                                                         selectedKey = member.identity
                                                                                         subscriptionPrefs.edit().putString("selected_profile_${url.hashCode()}", member.identity).apply()
-                                                                                        (expandedHomeSubscription?.takeIf { candidate ->
-                                                                                            subscriptionPrefs.getStringSet("profiles_${candidate.hashCode()}", emptySet()).orEmpty().contains(member.identity)
-                                                                                        } ?: subscriptionUrls.firstOrNull { url ->
-                                                                                            subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(member.identity)
-                                                                                        })?.let { url ->
-                                                                                            expandedHomeSubscription = url
-                                                                                            subscriptionPrefs.edit()
-                                                                                                .putString("home_expanded_subscription", url)
-                                                                                                .putString("home_last_selected_subscription", url)
-                                                                                                .apply()
-                                                                                        }
+                                                                                        expandedHomeSubscription = url
+                                                                                        subscriptionPrefs.edit()
+                                                                                            .putString("selected_profile_${url.hashCode()}", member.identity)
+                                                                                            .putString("home_expanded_subscription", url)
+                                                                                            .putString("home_last_selected_subscription", url)
+                                                                                            .apply()
                                                                                         pingStatus = "Выбран сервер: ${member.name}"
                                                                                         onSelectServer(member)
                                                                                     }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
@@ -1711,17 +1705,12 @@ fun HomeDashboard(
                                                             saved.onSuccess {
                                                                 selectedKey = profile.identity
                                                                 subscriptionPrefs.edit().putString("selected_profile_${url.hashCode()}", profile.identity).apply()
-                                                                (expandedHomeSubscription?.takeIf { candidate ->
-                                                                    subscriptionPrefs.getStringSet("profiles_${candidate.hashCode()}", emptySet()).orEmpty().contains(profile.identity)
-                                                                } ?: subscriptionUrls.firstOrNull { url ->
-                                                                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(profile.identity)
-                                                                })?.let { url ->
-                                                                    expandedHomeSubscription = url
-                                                                    subscriptionPrefs.edit()
-                                                                        .putString("home_expanded_subscription", url)
-                                                                        .putString("home_last_selected_subscription", url)
-                                                                        .apply()
-                                                                }
+                                                                expandedHomeSubscription = url
+                                                                subscriptionPrefs.edit()
+                                                                    .putString("selected_profile_${url.hashCode()}", profile.identity)
+                                                                    .putString("home_expanded_subscription", url)
+                                                                    .putString("home_last_selected_subscription", url)
+                                                                    .apply()
                                                                 pingStatus = "Выбран сервер: ${profile.name}"
                                                                 onSelectServer(profile)
                                                             }.onFailure {
