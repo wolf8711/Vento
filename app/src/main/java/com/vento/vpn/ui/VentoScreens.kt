@@ -341,7 +341,8 @@ fun HomeDashboard(
     onOpenProfiles: (String) -> Unit,
     onOpenPing: () -> Unit,
     onOpenSettings: () -> Unit,
-    onSelectServer: (VpnProfile) -> Unit
+    onSelectServer: (VpnProfile) -> Unit,
+    onSubscriptionProfileSelected: (VpnProfile) -> Unit
 ) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
@@ -1032,6 +1033,30 @@ fun HomeDashboard(
                                     val shouldExpand = expandedHomeSubscription != url
                                     expandedHomeSubscription = if (shouldExpand) url else null
                                     subscriptionPrefs.edit().putString("home_expanded_subscription", if (shouldExpand) url else null).apply()
+                                    if (shouldExpand) {
+                                        val rememberedIdentity = subscriptionPrefs.getString("selected_profile_${url.hashCode()}", null)
+                                        val target = sourceProfiles.firstOrNull { it.identity == rememberedIdentity }
+                                            ?: sourceProfiles.firstOrNull { it.identity == selectedKey }
+                                            ?: sourceProfiles.firstOrNull()
+                                        if (target != null) {
+                                            Thread({
+                                                val saved = runCatching { store.select(target) }
+                                                Handler(Looper.getMainLooper()).post {
+                                                    saved.onSuccess {
+                                                        selectedKey = target.identity
+                                                        subscriptionPrefs.edit()
+                                                            .putString("selected_profile_${url.hashCode()}", target.identity)
+                                                            .putString("home_last_selected_subscription", url)
+                                                            .apply()
+                                                        pingStatus = "Открыта подписка: ${displaySubscriptionTitle}. Сервер выбран без подключения."
+                                                        onSubscriptionProfileSelected(target)
+                                                    }.onFailure {
+                                                        pingStatus = "Не удалось выбрать сервер подписки: ${it.message}"
+                                                    }
+                                                }
+                                            }, "Vento-subscription-target-select").start()
+                                        }
+                                    }
                                 },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1494,6 +1519,7 @@ fun HomeDashboard(
                                                                                 Handler(Looper.getMainLooper()).post {
                                                                                     saved.onSuccess {
                                                                                         selectedKey = member.identity
+                                                                                        subscriptionPrefs.edit().putString("selected_profile_${url.hashCode()}", member.identity).apply()
                                                                                         (expandedHomeSubscription?.takeIf { candidate ->
                                                                                             subscriptionPrefs.getStringSet("profiles_${candidate.hashCode()}", emptySet()).orEmpty().contains(member.identity)
                                                                                         } ?: subscriptionUrls.firstOrNull { url ->
@@ -1564,6 +1590,7 @@ fun HomeDashboard(
                                                         Handler(Looper.getMainLooper()).post {
                                                             saved.onSuccess {
                                                                 selectedKey = profile.identity
+                                                                subscriptionPrefs.edit().putString("selected_profile_${url.hashCode()}", profile.identity).apply()
                                                                 (expandedHomeSubscription?.takeIf { candidate ->
                                                                     subscriptionPrefs.getStringSet("profiles_${candidate.hashCode()}", emptySet()).orEmpty().contains(profile.identity)
                                                                 } ?: subscriptionUrls.firstOrNull { url ->
