@@ -64,13 +64,13 @@ fun VentoApp() {
             }.getOrDefault(VentoTab.HOME)
         )
     }
+    var serversVisited by rememberSaveable { mutableStateOf(tab == VentoTab.SERVERS) }
+    var pingVisited by rememberSaveable { mutableStateOf(tab == VentoTab.PING) }
     LaunchedEffect(tab) {
         navigationPrefs.edit().putString("last_tab", tab.name).apply()
         if (tab == VentoTab.SERVERS) serversVisited = true
         if (tab == VentoTab.PING) pingVisited = true
     }
-    var serversVisited by rememberSaveable { mutableStateOf(tab == VentoTab.SERVERS) }
-    var pingVisited by rememberSaveable { mutableStateOf(tab == VentoTab.PING) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
