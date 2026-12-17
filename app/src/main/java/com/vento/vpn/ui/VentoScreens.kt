@@ -620,6 +620,7 @@ fun HomeDashboard(
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
     LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick) {
         if (!pingHistoryLoaded) return@LaunchedEffect
+        try {
         val forceAll = manualPingRequest > 0
         // Manual checks remain available; this preference controls only background auto-ping.
         if (!forceAll && !pingPrefs.getBoolean("auto_ping_enabled", true)) return@LaunchedEffect
@@ -709,6 +710,13 @@ fun HomeDashboard(
         if (forceAll) {
             manualPingRequest = 0
             pingTargetIdentities = null
+        }
+        } finally {
+            // A cancelled/restarted Home effect must not leave the subscription Ping
+            // control permanently disabled. Keep the request counter on cancellation
+            // so the replacement effect can resume the requested batch.
+            pingActiveIdentities = emptySet()
+            pingingKey = null
         }
     }
 
