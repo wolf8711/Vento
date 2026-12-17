@@ -1074,7 +1074,7 @@ fun HomeDashboard(
                                             homeSubscriptionSearchOpen + url
                                         }
                                     },
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(30.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
                                 ) {
                                     Icon(
                                         if (url in homeSubscriptionSearchOpen) Icons.Default.Close else Icons.Default.Search,
@@ -1156,14 +1156,14 @@ fun HomeDashboard(
                                         }
                                     },
                                     enabled = sourceProfiles.isNotEmpty() && pingingKey == null,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(30.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
                                 ) {
                                     Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Muted, modifier = Modifier.size(17.dp))
                                 }
                                 Box {
                                     IconButton(
                                         onClick = { subscriptionMenuFor = url },
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(30.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
                                     ) {
                                         Icon(Icons.Default.MoreVert, contentDescription = "Настройки подписки", tint = Muted, modifier = Modifier.size(17.dp))
                                     }
