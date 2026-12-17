@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Quickly ranks the whole selected subscription, then tries up to eight best real VPN candidates.
+ * Quickly ranks the whole selected subscription, then tries up to 32 best real VPN candidates.
  * The service's normal full-route connectivity check remains the connection acceptance test.
  */
 enum class AutoConnectMode { FAST, FASTEST }
@@ -227,6 +227,7 @@ class AutoConnectCoordinator private constructor(
             if (state == VentoVpnService.STATUS_CONNECTED || state == VentoVpnService.STATUS_FAILED) return state
             SystemClock.sleep(POLL_MS)
         }
+        log("Таймаут подключения: сервер не завершил проверку за ${ATTEMPT_TIMEOUT_MS / 1000} с")
         return VentoVpnService.STATUS_FAILED
     }
 
@@ -247,7 +248,7 @@ class AutoConnectCoordinator private constructor(
     }
 
     companion object {
-        private const val MAX_AUTO_ATTEMPTS = 8
+        private const val MAX_AUTO_ATTEMPTS = 32
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
         private const val TCP_SCAN_WORKERS = 32
         private const val TCP_CONNECT_TIMEOUT_MS = 850
