@@ -350,7 +350,7 @@ fun VentoApp() {
                             when (currentTab) {
                                 VentoTab.MORE -> SettingsHub(
                                     modifier = androidx.compose.ui.Modifier.padding(padding),
-                                    onOpenProfiles = { profileImportAction = "subscription"; showProfilesOverlay = true },
+                                    onOpenProfiles = { profileImportAction = "manage"; showProfilesOverlay = true },
                                     onOpenPing = { tab = VentoTab.PING },
                                     onOpenRouting = { tab = VentoTab.ROUTING },
                                     onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
