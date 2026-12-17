@@ -3624,7 +3624,7 @@ fun SettingsHub(
                             }
                         )
                     }
-            }
+                }
                 SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
                     SettingsSwitchRow(
                         icon = Icons.Default.Speed,
@@ -3646,7 +3646,6 @@ fun SettingsHub(
                     )
                 }
             }
-        }
         }
         item {
             if (selectedSettingsTab == "main") {
