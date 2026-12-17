@@ -633,7 +633,7 @@ fun HomeDashboard(
                                 }
                                 val latency = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
                                 profile.identity to "$latency мс · TCP"
-                            }.getOrNull()
+                            }.getOrElse { profile.identity to "— · TCP" }
                             value
                         })
                     }
