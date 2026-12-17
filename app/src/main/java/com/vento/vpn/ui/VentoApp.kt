@@ -280,18 +280,12 @@ fun VentoApp() {
                             onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
                             onOpenPing = { tab = VentoTab.PING },
                             onOpenSettings = { tab = VentoTab.MORE },
-                            onSelectServer = onServerSelected
+                            onSelectServer = onServerSelected,
+                            onSubscriptionProfileSelected = { selectedProfileRevision++ }
                         )
                     }
                 }
-                if (serversVisited) {
-                Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        val visible = tab == VentoTab.SERVERS
-                        alpha = if (visible) 1f else 0f
-                        translationX = if (visible) 0f else size.width * 2f
-                    }
-                ) {
+                if (tab == VentoTab.SERVERS) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.SERVERS.name) {
                         ServersHub(
                             modifier = androidx.compose.ui.Modifier.padding(padding),
@@ -300,15 +294,7 @@ fun VentoApp() {
                         )
                     }
                 }
-                }
-                if (pingVisited) {
-                Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        val visible = tab == VentoTab.PING
-                        alpha = if (visible) 1f else 0f
-                        translationX = if (visible) 0f else size.width * 2f
-                    }
-                ) {
+                if (tab == VentoTab.PING) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.PING.name) {
                         PingHub(
                             modifier = androidx.compose.ui.Modifier.padding(padding),
@@ -316,7 +302,6 @@ fun VentoApp() {
                             onSelectServer = onServerSelected
                         )
                     }
-                }
                 }
                 if (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
                     tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES
