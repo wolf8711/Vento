@@ -60,6 +60,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -380,6 +381,18 @@ fun HomeDashboard(
     var refreshingSubscriptionUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var subscriptionSettingsRevision by remember { mutableStateOf(0) }
     var httpGetTestingFor by remember { mutableStateOf<String?>(null) }
+    // Background WorkManager refreshes update SharedPreferences without a Home callback.
+    // Observe only source membership/profile-id changes so Home reloads immediately,
+    // including while it stays composed behind another tab.
+    DisposableEffect(subscriptionPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "urls" || key?.startsWith("profiles_") == true) {
+                Handler(Looper.getMainLooper()).post { refreshProfilesRequest++ }
+            }
+        }
+        subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
         profiles = initial.first
