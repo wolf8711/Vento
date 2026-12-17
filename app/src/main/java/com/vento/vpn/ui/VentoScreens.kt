@@ -3435,7 +3435,7 @@ fun SettingsHub(
                     SettingsActionRow(
                         icon = Icons.Default.Speed,
                         title = "Параметры Ping",
-                        detail = "Метод проверки и настройки авто-выбора",
+                        detail = "TCP-сканирование, HTTP-проверка VPN и авто-выбор",
                         onClick = { selectedSettingsTab = "ping" },
                         iconTint = Color(0xFF43D982)
                     )
@@ -3678,7 +3678,7 @@ fun SettingsHub(
             LaunchedEffect(selectedPingMode) {
                 pingPrefs.edit().putString("ping_method", selectedPingMode).apply()
             }
-            SettingsGroup(title = "МЕТОД ПРОВЕРКИ") {
+            SettingsGroup(title = "ПРОВЕРКА АКТИВНОГО VPN") {
                 Text(
                     "TCP показывает доступность порта в списках серверов. GET/HEAD проверяет реальный HTTPS-ответ через уже подключённый VPN. Для проверки каждого сервера отдельно используйте прокси-проверку в разделе Ping.",
                     color = Muted,
