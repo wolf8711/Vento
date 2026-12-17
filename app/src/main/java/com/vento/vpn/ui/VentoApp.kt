@@ -280,6 +280,7 @@ fun VentoApp() {
                                 when {
                                     horizontalDistance >= threshold -> { homeTransitionDirection = 1; tab = VentoTab.MORE }
                                     horizontalDistance <= -threshold -> {
+                                        homeTransitionDirection = -1
                                         profileImportAction = "manage"
                                         showProfilesOverlay = true
                                     }
@@ -312,7 +313,7 @@ fun VentoApp() {
                             onOpenServers = { tab = VentoTab.SERVERS },
                             onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
                             onOpenPing = { tab = VentoTab.PING },
-                            onOpenSettings = { tab = VentoTab.MORE },
+                            onOpenSettings = { homeTransitionDirection = 1; tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
                             onSubscriptionProfileSelected = {
                                 selectedProfileRevision++
