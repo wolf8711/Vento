@@ -3372,6 +3372,8 @@ fun SettingsHub(
             if (selectedSettingsTab == "home") {
             SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
                 SettingsSwitchRow(
+                    icon = Icons.Default.Speed,
+                    iconTint = Color(0xFF43D982),
                     title = "Автопроверка пинга",
                     detail = "Фоновая проверка до 12 серверов каждые 15 минут. Ручная проверка остаётся доступной.",
                     checked = autoPingEnabled,
@@ -3462,6 +3464,8 @@ fun SettingsHub(
                 if (selectedConnectionSection == "mux") {
                     SettingsGroup(title = "MUX И TLS") {
                         SettingsSwitchRow(
+                            icon = Icons.Default.Hub,
+                            iconTint = Color(0xFFFFB52E),
                             title = "MUX · мультиплексирование",
                             detail = "Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.",
                             checked = muxEnabled,
@@ -3472,6 +3476,8 @@ fun SettingsHub(
                         )
                         HorizontalDivider(color = Color(0xFF2A3953))
                         SettingsSwitchRow(
+                            icon = Icons.Default.Shield,
+                            iconTint = Color(0xFF8A65FF),
                             title = "TLS Record Fragmentation",
                             detail = "Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.",
                             checked = tlsRecordFragmentEnabled,
@@ -3486,6 +3492,8 @@ fun SettingsHub(
                 if (selectedConnectionSection == "network") {
                     SettingsGroup(title = "СЕТЬ И DNS") {
                         SettingsSwitchRow(
+                            icon = Icons.Default.Language,
+                            iconTint = Color(0xFF25B8C9),
                             title = "Блокировать QUIC (UDP/443)",
                             detail = "Отключает HTTP/3 через UDP. При включении браузер обычно переключается на TCP/HTTPS.",
                             checked = quicProcessing == "reject",
@@ -3598,6 +3606,8 @@ fun SettingsHub(
             if (selectedSettingsTab == "home") {
             SettingsGroup(title = "ПРОКРУТКА ГЛАВНОГО ЭКРАНА") {
                 SettingsSwitchRow(
+                    icon = Icons.Default.Tune,
+                    iconTint = Color(0xFF8A65FF),
                     title = if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка",
                     detail = if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
                     checked = separateSubscriptionScroll,
@@ -3715,15 +3725,24 @@ private fun SettingsSwitchRow(
     title: String,
     detail: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Default.Tune,
+    iconTint: Color = Accent
 ) {
     Row(
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 4.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp)
     ) {
+        Box(
+            Modifier.size(40.dp).background(iconTint.copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(21.dp))
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
