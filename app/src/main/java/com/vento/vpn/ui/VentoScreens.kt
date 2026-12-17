@@ -865,7 +865,16 @@ fun HomeDashboard(
                                                         val entries = parsedSubscription.entries
                                                         importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} profiles=${entries.size}")
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
-                                                        val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                                        require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
+                                                    val key = url.hashCode()
+                                                    val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                                    val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                    val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                                        .asSequence().filter { it != url }
+                                                        .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
+                                                        .toSet()
+                                                    val obsoleteIds = previousIds - newIds - otherIds
+                                                    val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                         val isRemoteSubscription = fetched != null
                                                         val localGroupSource = "vento-file://${source.hashCode()}"
                                                         val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
@@ -2899,7 +2908,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                          val entries = parsedSubscription.entries
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                     val editor = subscriptionPrefs.edit()
-                                                        .putStringSet("profiles_${url.hashCode()}", entries.map { it.second.identity }.toSet())
+                                                        .putStringSet("profiles_$key", newIds)
                                                          .putString("groups_${url.hashCode()}", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                         .putString("runtime_policy_${url.hashCode()}", parsedSubscription.runtimePolicy ?: "")
                                                         .putLong("updated_${url.hashCode()}", fetched.fetchedAtEpochMillis)
@@ -2930,6 +2939,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                         editor.putLong("interval_hours_${url.hashCode()}", 6L)
                                                     }
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
+                                                     if (obsoleteIds.isNotEmpty()) {
+                                                         store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                                                     }
                                                     com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
                                                     ImportResult(subscriptions, entries.size, savedProfiles, store.selected()?.identity)
                                                 }
