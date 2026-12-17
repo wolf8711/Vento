@@ -2950,11 +2950,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                         editor.putLong("interval_hours_${url.hashCode()}", 6L)
                                                     }
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
-                                                     if (obsoleteIds.isNotEmpty()) {
+                                                     val refreshedProfiles = if (obsoleteIds.isNotEmpty()) {
                                                          store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
-                                                     }
-                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
-                                                    ImportResult(subscriptions, entries.size, savedProfiles, store.selected()?.identity)
+                                                         store.profiles()
+                                                     } else savedProfiles
+                                                     com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
+                                                     ImportResult(subscriptions, entries.size, refreshedProfiles, store.selected()?.identity)
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     loading = false
