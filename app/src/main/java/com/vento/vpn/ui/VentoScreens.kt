@@ -331,6 +331,7 @@ fun HomeDashboard(
     modifier: Modifier,
     refreshFromImport: Int,
     selectionRevision: Int,
+    homeVisible: Boolean,
     vpnState: String,
     vpnMessage: String,
     onToggleVpn: () -> Unit,
@@ -473,10 +474,12 @@ fun HomeDashboard(
     var pingStatus by remember { mutableStateOf("Автопроверка TCP: при открытом главном экране каждые 15 минут") }
     var initialSubscriptionPingHandled by remember { mutableStateOf(false) }
     var autoPingRefreshTick by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(15L * 60L * 1000L)
-            autoPingRefreshTick++
+    LaunchedEffect(homeVisible) {
+        if (homeVisible) {
+            while (true) {
+                kotlinx.coroutines.delay(15L * 60L * 1000L)
+                autoPingRefreshTick++
+            }
         }
     }
     LaunchedEffect(subscriptionUrls, profiles) {
