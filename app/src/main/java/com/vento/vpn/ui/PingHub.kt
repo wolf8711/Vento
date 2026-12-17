@@ -202,7 +202,10 @@ fun PingHub(
     var batchCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var tunnelResult by remember { mutableStateOf("HTTPS ещё не проверялся") }
     var selectedPingMode by remember {
-        mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp")
+        mutableStateOf(
+            (pingPrefs.getString("ping_method", "tcp") ?: "tcp")
+                .takeIf { it in setOf("proxy_get", "proxy_head", "tcp") } ?: "tcp"
+        )
     }
     val proxyMethod = if (selectedPingMode == "proxy_head") "HEAD" else "GET"
     var status by remember { mutableStateOf("Выбранный режим Ping задаётся в общих настройках Vento.") }
@@ -233,12 +236,10 @@ fun PingHub(
                 Text("Проверка · " + when (selectedPingMode) {
                     "proxy_get" -> "Proxy GET"
                     "proxy_head" -> "Proxy HEAD"
-                    "icmp" -> "ICMP"
                     else -> "TCP"
                 }, fontWeight = FontWeight.SemiBold)
                 Text(when (selectedPingMode) {
                     "proxy_get", "proxy_head" -> "TCP-проверка ниже работает независимо от выбранного HTTP-режима. HTTP GET/HEAD отдельно проверяет активный VPN."
-                    "icmp" -> "ICMP пока не запускается. Кнопка TCP ниже выполняет реальную проверку доступности порта через физическую сеть."
                     else -> "Быстрый предварительный этап: короткая TCP-попытка через физическую Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN."
                 }, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (directTesting) {
