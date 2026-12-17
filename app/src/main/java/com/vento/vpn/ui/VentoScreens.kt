@@ -2164,6 +2164,26 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     var addMenuExpanded by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val importScope = rememberCoroutineScope()
+    val profileQrScanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val value = result.contents?.trim().orEmpty()
+        if (value.isNotEmpty()) {
+            input = value
+            message = "QR-код считан. Проверьте содержимое и нажмите «Импортировать»."
+        } else if (result.contents == null) {
+            Toast.makeText(context, "Сканирование QR отменено", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "В QR-коде нет текста или ссылки", Toast.LENGTH_LONG).show()
+        }
+    }
+    fun startProfileQrScan() {
+        profileQrScanLauncher.launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("Наведите камеру на QR-код")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+        )
+    }
     val fileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             importScope.launch {
@@ -2191,7 +2211,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
             "manual" -> input = ""
             "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
-            "qr" -> launchVentoQrScan(context) { input = it }
+            "qr" -> startProfileQrScan()
             "file" -> fileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
             "export" -> {
                 runCatching {
@@ -2253,7 +2273,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     })
                     DropdownMenuItem(text = { Text("QR-код") }, leadingIcon = { Icon(Icons.Default.QrCodeScanner, null) }, onClick = {
                         addMenuExpanded = false
-                        launchVentoQrScan(context) { input = it }
+                        startProfileQrScan()
                     })
                     DropdownMenuItem(text = { Text("Ручной ввод") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = {
                         addMenuExpanded = false
