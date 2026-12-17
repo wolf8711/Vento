@@ -330,6 +330,7 @@ private fun AddActionRow(
 fun HomeDashboard(
     modifier: Modifier,
     refreshFromImport: Int,
+    selectionRevision: Int,
     vpnState: String,
     vpnMessage: String,
     onToggleVpn: () -> Unit,
@@ -394,6 +395,11 @@ fun HomeDashboard(
             ?: savedExpandedSubscription
             ?: subscriptionUrls.firstOrNull()
         com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context)
+    }
+    LaunchedEffect(selectionRevision) {
+        if (selectionRevision > 0) {
+            selectedKey = withContext(Dispatchers.IO) { store.selected()?.identity }
+        }
     }
     LaunchedEffect(refreshFromImport) {
         if (refreshFromImport > 0) {
@@ -1688,7 +1694,9 @@ private fun HomePingLiveBars() {
 
 @Composable
 fun ServersHub(
-    modifier: Modifier
+    modifier: Modifier,
+    selectionRevision: Int,
+    onSelectServer: (VpnProfile) -> Unit
 ) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
@@ -1728,6 +1736,11 @@ fun ServersHub(
         selectedKey = initial.second
         results = initial.third
         loading = false
+    }
+    LaunchedEffect(selectionRevision) {
+        if (selectionRevision > 0) {
+            selectedKey = withContext(Dispatchers.IO) { store.selected()?.identity }
+        }
     }
     LaunchedEffect(refreshRequest) {
         if (refreshRequest > 0) {
@@ -1849,6 +1862,7 @@ fun ServersHub(
                                     saved.onSuccess {
                                         selectedKey = key
                                         status = "Выбран сервер: ${profile.name} (${profile.protocol})"
+                                        onSelectServer(profile)
                                     }.onFailure {
                                         status = "Не удалось сохранить сервер: ${it.message}"
                                     }
