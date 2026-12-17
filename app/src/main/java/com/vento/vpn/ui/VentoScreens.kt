@@ -882,6 +882,7 @@ fun HomeDashboard(
                                                             subscriptionUrls = imported.first
                                                             profiles = imported.second
                                                             selectedKey = imported.third
+                                                            pingStatus = "Импортировано профилей: ${imported.second.size}"
                                                             val expandedSource = when {
                                                                 source.startsWith("https://", true) -> source
                                                                 subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false) -> "vento-file://${source.hashCode()}"
@@ -906,7 +907,7 @@ fun HomeDashboard(
                                         },
                                         enabled = subscriptionLinkInput.isNotBlank() && !subscriptionImportLoading,
                                         modifier = Modifier.weight(1f)
-                                    ) { Text(if (subscriptionImportLoading) "Загрузка…" else "Добавить") }
+                                    ) { Text(if (subscriptionImportLoading) "Импорт…" else "Добавить") }
                                 }
                             }
                         }
