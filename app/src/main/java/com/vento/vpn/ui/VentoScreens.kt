@@ -3346,8 +3346,8 @@ fun SettingsHub(
                     )
                     SettingsActionRow(
                         icon = Icons.Default.Speed,
-                        title = "Ping",
-                        detail = "Проверка серверов и выбор лучшего",
+                        title = "Параметры Ping",
+                        detail = "Метод проверки и настройки авто-выбора",
                         onClick = { selectedSettingsTab = "ping" },
                         iconTint = Color(0xFF43D982)
                     )
