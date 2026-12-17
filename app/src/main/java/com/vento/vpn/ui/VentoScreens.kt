@@ -355,6 +355,24 @@ fun HomeDashboard(
     var subscriptionImportLoading by remember { mutableStateOf(false) }
     var subscriptionImportMessage by remember { mutableStateOf<String?>(null) }
     val homeClipboard = LocalClipboardManager.current
+    val homeFileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            Thread({
+                val content = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(4 * 1024 * 1024) }
+                }.getOrNull()
+                Handler(Looper.getMainLooper()).post {
+                    if (!content.isNullOrBlank()) {
+                        subscriptionLinkInput = content
+                        subscriptionImportMessage = null
+                        showSubscriptionLinkDialog = true
+                    } else {
+                        Toast.makeText(context, "Не удалось прочитать файл или он пуст", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }, "Vento-home-import-file").apply { isDaemon = true }.start()
+        }
+    }
     val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
     var subscriptionUrls by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
@@ -703,15 +721,22 @@ fun HomeDashboard(
                     }
                     AddActionRow(Icons.Default.QrCodeScanner, "QR-код", "Сканировать ссылку или профиль") {
                         addActionsExpanded = false
-                        onOpenProfiles("qr")
+                        subscriptionLinkInput = ""
+                        launchVentoQrScan(context) { value ->
+                            subscriptionLinkInput = value
+                            subscriptionImportMessage = null
+                            showSubscriptionLinkDialog = true
+                        }
                     }
                     AddActionRow(Icons.Default.FolderOpen, "Из файла", "Импортировать TXT или JSON") {
                         addActionsExpanded = false
-                        onOpenProfiles("file")
+                        homeFileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
                     }
-                    AddActionRow(Icons.Default.Edit, "Ручной ввод", "Вставить или ввести ссылку") {
+                    AddActionRow(Icons.Default.Edit, "Ручной ввод", "Вставить ссылку или конфигурацию") {
                         addActionsExpanded = false
-                        onOpenProfiles("manual")
+                        subscriptionLinkInput = ""
+                        subscriptionImportMessage = null
+                        showSubscriptionLinkDialog = true
                     }
                 }
                 if (showSubscriptionLinkDialog) {
@@ -739,9 +764,10 @@ fun HomeDashboard(
                                     value = subscriptionLinkInput,
                                     onValueChange = { subscriptionLinkInput = it },
                                     modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    label = { Text("Ссылка подписки") },
-                                    placeholder = { Text("https://...") },
+                                    minLines = 2,
+                                    maxLines = 5,
+                                    label = { Text("Ссылка или конфигурация") },
+                                    placeholder = { Text("https://… или vless://… / JSON / Base64") },
                                     isError = subscriptionImportMessage != null
                                 )
                                 subscriptionImportMessage?.let { error ->
