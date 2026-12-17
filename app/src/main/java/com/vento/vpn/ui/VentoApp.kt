@@ -280,9 +280,10 @@ fun VentoApp() {
                                 when {
                                     horizontalDistance >= threshold -> { homeTransitionDirection = 1; tab = VentoTab.MORE }
                                     horizontalDistance <= -threshold -> {
+                                        // A swipe must not open the modal Profiles manager accidentally.
+                                        // Keep profile management behind its explicit button.
                                         homeTransitionDirection = -1
-                                        profileImportAction = "manage"
-                                        showProfilesOverlay = true
+                                        tab = VentoTab.SERVERS
                                     }
                                 }
                             }
