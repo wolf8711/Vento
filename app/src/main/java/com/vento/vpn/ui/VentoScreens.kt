@@ -865,15 +865,6 @@ fun HomeDashboard(
                                                         val entries = parsedSubscription.entries
                                                         importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} profiles=${entries.size}")
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
-                                                        require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
-                                                    val key = url.hashCode()
-                                                    val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-                                                    val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
-                                                    val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
-                                                        .asSequence().filter { it != url }
-                                                        .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
-                                                        .toSet()
-                                                    val obsoleteIds = previousIds - newIds - otherIds
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                         val isRemoteSubscription = fetched != null
                                                         val localGroupSource = "vento-file://${source.hashCode()}"
@@ -2683,9 +2674,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             .toSet()
                                         val obsoleteIds = previousIds - newIds - otherIds
                                         latestProfiles = store.saveAllAndGetProfiles(entries)
-                                        val key = sourceUrl.hashCode()
                                         val editor = subscriptionPrefs.edit()
-                                            .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                            .putStringSet("profiles_$key", newIds)
                                              .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                              .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
@@ -2918,6 +2908,15 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                     val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
                                                          val entries = parsedSubscription.entries
+                                                     require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
+                                                     val key = url.hashCode()
+                                                     val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                                     val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                     val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                                         .asSequence().filter { it != url }
+                                                         .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
+                                                         .toSet()
+                                                     val obsoleteIds = previousIds - newIds - otherIds
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_$key", newIds)
