@@ -3335,6 +3335,13 @@ fun SettingsHub(
             if (selectedSettingsTab == "home") {
                 SettingsGroup(title = "РАЗДЕЛЫ НАСТРОЕК") {
                     SettingsActionRow(
+                        icon = Icons.Default.Tune,
+                        title = "Основные",
+                        detail = "Поведение и оформление главного экрана",
+                        onClick = { selectedSettingsTab = "main" },
+                        iconTint = Color(0xFF8A65FF)
+                    )
+                    SettingsActionRow(
                         icon = Icons.Default.Settings,
                         title = "Подключение",
                         detail = "Настройки VPN-соединения и протоколов",
@@ -3366,23 +3373,6 @@ fun SettingsHub(
                         iconTint = Color(0xFF63D985)
                     )
                 }
-            }
-        }
-        item {
-            if (selectedSettingsTab == "home") {
-            SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
-                SettingsSwitchRow(
-                    icon = Icons.Default.Speed,
-                    iconTint = Color(0xFF43D982),
-                    title = "Автопроверка пинга",
-                    detail = "Фоновая проверка до 12 серверов каждые 15 минут. Ручная проверка остаётся доступной.",
-                    checked = autoPingEnabled,
-                    onCheckedChange = { enabled ->
-                        autoPingEnabled = enabled
-                        pingPrefs.edit().putBoolean("auto_ping_enabled", enabled).apply()
-                    }
-                )
-            }
             }
         }
         item {
@@ -3634,43 +3624,36 @@ fun SettingsHub(
                             }
                         )
                     }
+            }
+            }
+        }
+        item {
+            if (selectedSettingsTab == "main") {
+                SettingsGroup(title = "ГЛАВНЫЙ ЭКРАН") {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Tune,
+                        iconTint = Color(0xFF8A65FF),
+                        title = if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка",
+                        detail = if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
+                        checked = separateSubscriptionScroll,
+                        onCheckedChange = { enabled ->
+                            separateSubscriptionScroll = enabled
+                            homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
+                        }
+                    )
                 }
             }
-            }
         }
         item {
             if (selectedSettingsTab == "home") {
-            SettingsGroup(title = "ПРОКРУТКА ГЛАВНОГО ЭКРАНА") {
-                SettingsSwitchRow(
-                    icon = Icons.Default.Tune,
-                    iconTint = Color(0xFF8A65FF),
-                    title = if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка",
-                    detail = if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
-                    checked = separateSubscriptionScroll,
-                    onCheckedChange = { enabled ->
-                        separateSubscriptionScroll = enabled
-                        homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
-                    }
-                )
-            }
-            }
-        }
-        item {
-            if (selectedSettingsTab == "home") {
-            SettingsGroup(title = "СЕРВЕРЫ И ПРОФИЛИ") {
-                SettingsActionRow(
-                    icon = Icons.Default.Folder,
-                    title = "Профили и подписки",
-                    detail = "Импорт, обновление и управление серверами",
-                    onClick = onOpenProfiles
-                )
-                SettingsActionRow(
-                    icon = Icons.Default.Speed,
-                    title = "Проверка Ping",
-                    detail = "Задержка, HTTPS и доступность прокси",
-                    onClick = onOpenPing
-                )
-            }
+                SettingsGroup(title = "ПРОФИЛИ И ПОДПИСКИ") {
+                    SettingsActionRow(
+                        icon = Icons.Default.Folder,
+                        title = "Профили и подписки",
+                        detail = "Импорт, обновление и управление серверами",
+                        onClick = onOpenProfiles
+                    )
+                }
             }
         }
         item {
