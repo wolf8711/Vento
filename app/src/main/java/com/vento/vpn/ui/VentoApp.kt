@@ -25,7 +25,12 @@ import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import com.vento.vpn.core.profile.VpnProfile
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -64,6 +69,7 @@ fun VentoApp() {
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
+    var selectedProfileRevision by remember { mutableIntStateOf(0) }
     var vpnState by rememberSaveable {
         mutableStateOf(
             context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -182,6 +188,23 @@ fun VentoApp() {
         if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoProfileIdentities) else beginVpnConnection()
     }
 
+    val onServerSelected: (VpnProfile) -> Unit = { profile ->
+        selectedProfileRevision++
+        val activeIdentity = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+            .getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+        if (connected) {
+            if (activeIdentity != profile.identity) {
+                // The service serializes STOP -> START; do not restart when this exact profile is already active.
+                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+                vpnState = VentoVpnService.STATUS_CONNECTING
+                vpnMessage = "Переключение сервера…"
+            }
+        } else {
+            beginVpnConnection()
+        }
+    }
+
     val toggleVpn = {
         if (autoConnectRunning) {
             // The central power button is also the visible Cancel control while AUTO is running.
@@ -228,12 +251,87 @@ fun VentoApp() {
             containerColor = MaterialTheme.colorScheme.background,
             // Navigation is intentionally kept off the home screen; Settings opens from the gear.
         ) { padding ->
-            Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-tab-transition") { currentTab ->
-                saveableStateHolder.SaveableStateProvider(currentTab.name) {
-                when (currentTab) {
-                VentoTab.HOME -> HomeDashboard(
-                    modifier = androidx.compose.ui.Modifier.padding(padding),
-                    refreshFromImport = homeRefreshToken,
+            Box(Modifier.fillMaxSize().clipToBounds()) {
+                // Keep the three frequently revisited screens composed. This preserves their
+                // in-memory lists, scroll positions, and in-flight Ping work across tab changes.
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val visible = tab == VentoTab.HOME
+                        alpha = if (visible) 1f else 0f
+                        translationX = if (visible) 0f else size.width * 2f
+                    }
+                ) {
+                    saveableStateHolder.SaveableStateProvider(VentoTab.HOME.name) {
+                        HomeDashboard(
+                            modifier = androidx.compose.ui.Modifier.padding(padding),
+                            refreshFromImport = homeRefreshToken,
+                            selectionRevision = selectedProfileRevision,
+                            vpnState = vpnState, vpnMessage = vpnMessage,
+                            onToggleVpn = toggleVpn,
+                            onAutoConnect = autoConnectAction,
+                            autoConnectRunning = autoConnectRunning,
+                            onOpenServers = { tab = VentoTab.SERVERS },
+                            onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
+                            onOpenPing = { tab = VentoTab.PING },
+                            onOpenSettings = { tab = VentoTab.MORE },
+                            onSelectServer = onServerSelected
+                        )
+                    }
+                }
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val visible = tab == VentoTab.SERVERS
+                        alpha = if (visible) 1f else 0f
+                        translationX = if (visible) 0f else size.width * 2f
+                    }
+                ) {
+                    saveableStateHolder.SaveableStateProvider(VentoTab.SERVERS.name) {
+                        ServersHub(
+                            modifier = androidx.compose.ui.Modifier.padding(padding),
+                            selectionRevision = selectedProfileRevision,
+                            onSelectServer = onServerSelected
+                        )
+                    }
+                }
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val visible = tab == VentoTab.PING
+                        alpha = if (visible) 1f else 0f
+                        translationX = if (visible) 0f else size.width * 2f
+                    }
+                ) {
+                    saveableStateHolder.SaveableStateProvider(VentoTab.PING.name) {
+                        PingHub(
+                            modifier = androidx.compose.ui.Modifier.padding(padding),
+                            selectionRevision = selectedProfileRevision,
+                            onSelectServer = onServerSelected
+                        )
+                    }
+                }
+                if (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
+                    tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES
+                ) {
+                    Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-secondary-tab-transition") { currentTab ->
+                        saveableStateHolder.SaveableStateProvider(currentTab.name) {
+                            when (currentTab) {
+                                VentoTab.MORE -> SettingsHub(
+                                    modifier = androidx.compose.ui.Modifier.padding(padding),
+                                    onOpenProfiles = { profileImportAction = "subscription"; showProfilesOverlay = true },
+                                    onOpenPing = { tab = VentoTab.PING },
+                                    onOpenRouting = { tab = VentoTab.ROUTING },
+                                    onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
+                                    onOpenUpdates = { tab = VentoTab.UPDATES },
+                                    onBack = { tab = VentoTab.HOME },
+                                )
+                                VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                                VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                                VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+            }
                     vpnState = vpnState, vpnMessage = vpnMessage,
                     onToggleVpn = toggleVpn,
                     onAutoConnect = autoConnectAction,
@@ -270,10 +368,7 @@ fun VentoApp() {
                 )
                 VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
                 VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                }
-                }
-            }
+
             if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
         }
     }
