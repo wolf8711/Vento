@@ -3365,20 +3365,6 @@ fun SettingsHub(
                         onClick = { selectedSettingsTab = "advanced" },
                         iconTint = Color(0xFF63D985)
                     )
-                    SettingsActionRow(
-                        icon = Icons.Default.Folder,
-                        title = "Профили и подписки",
-                        detail = "Импорт, управление и обновление",
-                        onClick = onOpenProfiles,
-                        iconTint = Color(0xFFFFB52E)
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Default.Speed,
-                        title = "Проверка Ping",
-                        detail = "Задержка, HTTPS и доступность прокси",
-                        onClick = onOpenPing,
-                        iconTint = Color(0xFF8A65FF)
-                    )
                 }
             }
         }
