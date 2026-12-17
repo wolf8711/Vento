@@ -1652,9 +1652,9 @@ fun HomeDashboard(
                                                         if (groupExpanded) {
                                                             HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
                                                             LazyColumn(
-                                                                // Large balancer groups must stay virtualized; measuring hundreds of rows at once freezes Home.
-                                                                userScrollEnabled = separateSubscriptionScroll || members.size > 12,
-                                                                 modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || members.size > 12) 260.dp else 50000.dp),
+                                                                // Keep very large balancer groups virtualized; small and medium groups can participate in Home scrolling.
+                                                                userScrollEnabled = separateSubscriptionScroll || members.size > 32,
+                                                                 modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || members.size > 32) 260.dp else 50000.dp),
                                                                 verticalArrangement = Arrangement.spacedBy(1.dp),
                                                                 contentPadding = PaddingValues(top = 5.dp, bottom = 5.dp)
                                                             ) {
@@ -1717,9 +1717,9 @@ fun HomeDashboard(
                                         }
                                     }
                                     LazyColumn(
-                                        // Keep large subscriptions virtualized even when combined scrolling is selected.
-                                        userScrollEnabled = separateSubscriptionScroll || displayedSourceProfiles.size > 12,
-                                         modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || displayedSourceProfiles.size > 12) 420.dp else 50000.dp),
+                                        // Keep very large subscriptions virtualized; lists up to 32 servers can use combined Home scrolling.
+                                        userScrollEnabled = separateSubscriptionScroll || displayedSourceProfiles.size > 32,
+                                         modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || displayedSourceProfiles.size > 32) 420.dp else 50000.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                         contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp)
                                     ) {
