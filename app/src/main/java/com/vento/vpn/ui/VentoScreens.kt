@@ -367,6 +367,15 @@ fun HomeDashboard(
         }
     }
     val subscriptionPrefs = remember { context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE) }
+    // Serialize subscription selections so rapid card switches cannot race store.select().
+    val subscriptionSelectionExecutor = remember {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Vento-subscription-selection").apply { isDaemon = true }
+        }
+    }
+    DisposableEffect(subscriptionSelectionExecutor) {
+        onDispose { subscriptionSelectionExecutor.shutdownNow() }
+    }
     var subscriptionUrls by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
@@ -1131,8 +1140,7 @@ fun HomeDashboard(
                                         val target = sourceProfiles.firstOrNull { it.identity == rememberedIdentity }
                                             ?: sourceProfiles.firstOrNull()
                                         if (target != null) {
-                                            Thread({
-                                                val saved = runCatching { store.select(target) }
+                                            subscriptionSelectionExecutor.execute {                                                val saved = runCatching { store.select(target) }
                                                 Handler(Looper.getMainLooper()).post {
                                                     saved.onSuccess {
                                                         selectedKey = target.identity
@@ -1146,7 +1154,7 @@ fun HomeDashboard(
                                                         pingStatus = "Не удалось выбрать сервер подписки: ${it.message}"
                                                     }
                                                 }
-                                            }, "Vento-subscription-target-select").start()
+                                            }
                                         }
                                     }
                                 },
@@ -1632,8 +1640,7 @@ fun HomeDashboard(
                                                                     Row(
                                                                         modifier = Modifier.fillMaxWidth().clickable {
                                                                             pingStatus = "Переключаю выбранный сервер…"
-                                                                            Thread({
-                                                                                val saved = runCatching { store.select(member) }
+                                                                            subscriptionSelectionExecutor.execute {                                                                                val saved = runCatching { store.select(member) }
                                                                                 Handler(Looper.getMainLooper()).post {
                                                                                     saved.onSuccess {
                                                                                         selectedKey = member.identity
@@ -1648,7 +1655,7 @@ fun HomeDashboard(
                                                                                         onSelectServer(member)
                                                                                     }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
                                                                                 }
-                                                                            }, "Vento-home-balancer-select").start()
+                                                                            }
                                                                         }.padding(vertical = 6.dp)
                                                                             .then(if (activeMember) Modifier.drawBehind {
                                                                                 val radius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
@@ -1699,8 +1706,7 @@ fun HomeDashboard(
                                             modifier = Modifier.fillMaxWidth()
                                                 .clickable {
                                                     pingStatus = "Переключаю выбранный сервер…"
-                                                    Thread({
-                                                        val saved = runCatching { store.select(profile) }
+                                                    subscriptionSelectionExecutor.execute {                                                        val saved = runCatching { store.select(profile) }
                                                         Handler(Looper.getMainLooper()).post {
                                                             saved.onSuccess {
                                                                 selectedKey = profile.identity
@@ -1717,7 +1723,7 @@ fun HomeDashboard(
                                                                 pingStatus = "Не удалось сохранить сервер: ${it.message}"
                                                             }
                                                         }
-                                                    }, "Vento-home-subscription-select").start()
+                                                    }
                                                 }
                                                 .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
                                                 .then(if (active) Modifier.drawBehind {
