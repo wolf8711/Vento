@@ -3385,29 +3385,15 @@ fun SettingsHub(
         item {
             if (selectedSettingsTab == "home") {
             SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text("Автопроверка пинга", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Фоновая проверка до 12 серверов каждые 15 минут. Ручная проверка остаётся доступной.",
-                            color = Muted,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                SettingsSwitchRow(
+                    title = "Автопроверка пинга",
+                    detail = "Фоновая проверка до 12 серверов каждые 15 минут. Ручная проверка остаётся доступной.",
+                    checked = autoPingEnabled,
+                    onCheckedChange = { enabled ->
+                        autoPingEnabled = enabled
+                        pingPrefs.edit().putBoolean("auto_ping_enabled", enabled).apply()
                     }
-                    Switch(
-                        checked = autoPingEnabled,
-                        onCheckedChange = { enabled ->
-                            autoPingEnabled = enabled
-                            pingPrefs.edit().putBoolean("auto_ping_enabled", enabled).apply()
-                        }
-                    )
-                }
+                )
             }
             }
         }
@@ -3578,38 +3564,45 @@ fun SettingsHub(
         item {
             if (selectedSettingsTab == "ping") {
             val pingModes = listOf(
-                "proxy_get" to "via Proxy GET",
-                "proxy_head" to "via Proxy HEAD",
-                "tcp" to "TCP",
-                "icmp" to "ICMP"
+                Triple("proxy_get", "HTTP GET через прокси", "Проверяет получение ответа от сайта через VPN."),
+                Triple("proxy_head", "HTTP HEAD через прокси", "Быстрая проверка HTTP-заголовков без загрузки страницы."),
+                Triple("tcp", "TCP-проверка", "Проверяет доступность TCP-порта сервера."),
+                Triple("icmp", "ICMP", "Обычный ping; зависит от поддержки ICMP сетью.")
             )
             var selectedPingMode by remember {
                 mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp")
             }
-            SettingsGroup(title = "ТИП ПИНГА") {
+            SettingsGroup(title = "МЕТОД ПРОВЕРКИ") {
                 Text(
-                    "Один выбранный режим используется на странице Ping. HTTPS-проверка кандидатов доступна отдельным этапом после TCP.",
+                    "Выберите основной способ проверки серверов. HTTPS-проверка кандидатов выполняется отдельным этапом после TCP.",
                     color = Muted,
                     style = MaterialTheme.typography.bodySmall
                 )
-                pingModes.forEach { (key, label) ->
+                pingModes.forEach { (key, label, detail) ->
+                    val selected = selectedPingMode == key
                     Row(
                         modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(if (selected) Color(0xFF25284A) else Color(0xFF182541))
                             .clickable {
                                 selectedPingMode = key
                                 pingPrefs.edit().putString("ping_method", key).apply()
                             }
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 11.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(label, fontWeight = FontWeight.SemiBold, color = if (selected) Color.White else Color(0xFFE0E6F2))
+                            Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+                        }
                         RadioButton(
-                            selected = selectedPingMode == key,
+                            selected = selected,
                             onClick = {
                                 selectedPingMode = key
                                 pingPrefs.edit().putString("ping_method", key).apply()
                             }
                         )
-                        Text(label, modifier = Modifier.padding(start = 8.dp), fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -3618,26 +3611,15 @@ fun SettingsHub(
         item {
             if (selectedSettingsTab == "home") {
             SettingsGroup(title = "ПРОКРУТКА ГЛАВНОГО ЭКРАНА") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
-                            color = Muted,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                SettingsSwitchRow(
+                    title = if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка",
+                    detail = if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
+                    checked = separateSubscriptionScroll,
+                    onCheckedChange = { enabled ->
+                        separateSubscriptionScroll = enabled
+                        homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
                     }
-                    Switch(
-                        checked = separateSubscriptionScroll,
-                        onCheckedChange = { enabled ->
-                            separateSubscriptionScroll = enabled
-                            homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
-                        }
-                    )
-                }
+                )
             }
             }
         }
