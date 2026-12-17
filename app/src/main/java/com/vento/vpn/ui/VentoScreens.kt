@@ -3504,9 +3504,19 @@ fun SettingsHub(
                         )
                         HorizontalDivider(color = Color(0xFF2A3953))
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { showDnsIpChoices = true }.padding(vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showDnsIpChoices = true }
+                                .padding(horizontal = 4.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(11.dp)
                         ) {
+                            Box(
+                                Modifier.size(40.dp).background(Color(0xFF25B8C9).copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Dns, contentDescription = null, tint = Color(0xFF25B8C9), modifier = Modifier.size(21.dp))
+                            }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("Предпочтительный IP", fontWeight = FontWeight.SemiBold)
                                 Text("Выбор адресов DNS для совместимых протоколов", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -3520,6 +3530,7 @@ fun SettingsHub(
                                 },
                                 color = Accent
                             )
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Muted)
                         }
                         if (showDnsIpChoices) {
                             AlertDialog(
