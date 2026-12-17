@@ -1337,23 +1337,40 @@ fun HomeDashboard(
                                                 subscriptionMenuFor = null
                                                 Thread({
                                                     val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                                                    val results = snapshot.map { profile ->
-                                                        val result = runCatching {
-                                                            check(network != null) { "Нет физической сети" }
-                                                            val scheme = if (profile.port == 443 || profile.port == 8443) "https" else "http"
-                                                            val connection = network.openConnection(java.net.URL("$scheme://${profile.server}:${profile.port}/")) as java.net.HttpURLConnection
-                                                            connection.requestMethod = "GET"
-                                                            connection.connectTimeout = 1500
-                                                            connection.readTimeout = 1500
-                                                            connection.instanceFollowRedirects = false
-                                                            try {
-                                                                val code = connection.responseCode
-                                                                "HTTP $code"
-                                                            } finally {
-                                                                connection.disconnect()
+                                                    val executor = Executors.newFixedThreadPool(minOf(24, snapshot.size.coerceAtLeast(1)))
+                                                    val results = try {
+                                                        val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
+                                                        snapshot.forEach { profile ->
+                                                            completion.submit(Callable {
+                                                                val result = runCatching {
+                                                                    check(network != null) { "Нет физической сети" }
+                                                                    val scheme = if (profile.port == 443 || profile.port == 8443) "https" else "http"
+                                                                    val connection = network.openConnection(java.net.URL("$scheme://${profile.server}:${profile.port}/")) as java.net.HttpURLConnection
+                                                                    connection.requestMethod = "GET"
+                                                                    connection.connectTimeout = 1500
+                                                                    connection.readTimeout = 1500
+                                                                    connection.instanceFollowRedirects = false
+                                                                    try {
+                                                                        val code = connection.responseCode
+                                                                        "HTTP $code"
+                                                                    } finally {
+                                                                        connection.disconnect()
+                                                                    }
+                                                                }.getOrElse { "Нет HTTP-ответа: ${it.javaClass.simpleName}" }
+                                                                profile.identity to result
+                                                            })
+                                                        }
+                                                        val completedResults = mutableListOf<Pair<String, String>>()
+                                                        repeat(snapshot.size) {
+                                                            completedResults += completion.take().get()
+                                                            val completedCount = completedResults.size
+                                                            Handler(Looper.getMainLooper()).post {
+                                                                pingStatus = "HTTP GET напрямую: $completedCount из ${snapshot.size}"
                                                             }
-                                                        }.getOrElse { "Нет HTTP-ответа: ${it.javaClass.simpleName}" }
-                                                        profile.identity to result
+                                                        }
+                                                        completedResults
+                                                    } finally {
+                                                        executor.shutdownNow()
                                                     }
                                                     results.forEach { (identity, result) ->
                                                         pingPrefs.edit().putString("$identity:http_get_result", result)
