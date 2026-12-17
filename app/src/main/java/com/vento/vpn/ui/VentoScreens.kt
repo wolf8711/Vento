@@ -2217,9 +2217,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             }
         }
     }
+    var initialActionHandled by remember { mutableStateOf(false) }
     LaunchedEffect(initialAction, profilesLoaded) {
         // JSON export needs the complete profile snapshot; don't race the IO load.
+        if (initialActionHandled) return@LaunchedEffect
         if (initialAction == "export" && !profilesLoaded) return@LaunchedEffect
+        initialActionHandled = true
         when (initialAction) {
             "clipboard", "json" -> {
                 input = clipboard.getText()?.text.orEmpty()
