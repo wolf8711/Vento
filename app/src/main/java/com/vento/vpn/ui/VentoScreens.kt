@@ -3665,17 +3665,22 @@ fun SettingsHub(
         item {
             if (selectedSettingsTab == "ping") {
             val pingModes = listOf(
-                Triple("proxy_get", "HTTP GET через прокси", "Проверяет получение ответа от сайта через VPN."),
-                Triple("proxy_head", "HTTP HEAD через прокси", "Быстрая проверка HTTP-заголовков без загрузки страницы."),
-                Triple("tcp", "TCP-проверка", "Проверяет доступность TCP-порта сервера."),
-                Triple("icmp", "ICMP", "Обычный ping; зависит от поддержки ICMP сетью.")
+                Triple("proxy_get", "HTTP GET через прокси", "Проверяет загрузку ответа через текущий активный VPN."),
+                Triple("proxy_head", "HTTP HEAD через прокси", "Проверяет HTTP-заголовки через текущий активный VPN."),
+                Triple("tcp", "TCP-проверка", "Быстрый предварительный замер TCP-порта каждого сервера.")
             )
             var selectedPingMode by remember {
-                mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp")
+                mutableStateOf(
+                    (pingPrefs.getString("ping_method", "tcp") ?: "tcp")
+                        .takeIf { it in setOf("proxy_get", "proxy_head", "tcp") } ?: "tcp"
+                )
+            }
+            LaunchedEffect(selectedPingMode) {
+                pingPrefs.edit().putString("ping_method", selectedPingMode).apply()
             }
             SettingsGroup(title = "МЕТОД ПРОВЕРКИ") {
                 Text(
-                    "Выберите основной способ проверки серверов. HTTPS-проверка кандидатов выполняется отдельным этапом после TCP.",
+                    "TCP показывает доступность порта в списках серверов. GET/HEAD проверяет реальный HTTPS-ответ через уже подключённый VPN. Для проверки каждого сервера отдельно используйте прокси-проверку в разделе Ping.",
                     color = Muted,
                     style = MaterialTheme.typography.bodySmall
                 )
