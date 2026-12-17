@@ -1572,8 +1572,8 @@ fun HomeDashboard(
                                                             HorizontalDivider(color = Color(0xFF2A3953), modifier = Modifier.padding(vertical = 5.dp))
                                                             LazyColumn(
                                                                 // Large balancer groups must stay virtualized; measuring hundreds of rows at once freezes Home.
-                                                                userScrollEnabled = separateSubscriptionScroll,
-                                                                modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll) 260.dp else 50000.dp),
+                                                                userScrollEnabled = separateSubscriptionScroll || members.size > 12,
+                                                                 modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || members.size > 12) 260.dp else 50000.dp),
                                                                 verticalArrangement = Arrangement.spacedBy(1.dp),
                                                                 contentPadding = PaddingValues(top = 5.dp, bottom = 5.dp)
                                                             ) {
@@ -1643,8 +1643,8 @@ fun HomeDashboard(
                                     }
                                     LazyColumn(
                                         // Keep large subscriptions virtualized even when combined scrolling is selected.
-                                        userScrollEnabled = separateSubscriptionScroll,
-                                        modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll) 420.dp else 50000.dp),
+                                        userScrollEnabled = separateSubscriptionScroll || displayedSourceProfiles.size > 12,
+                                         modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || displayedSourceProfiles.size > 12) 420.dp else 50000.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                         contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp)
                                     ) {
