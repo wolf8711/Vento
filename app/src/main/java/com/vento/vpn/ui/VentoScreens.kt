@@ -618,8 +618,9 @@ fun HomeDashboard(
                     ?: return@withContext emptyList()
                 val executor = Executors.newFixedThreadPool(32)
                 try {
-                    val tasks = candidates.map { profile ->
-                        Callable {
+                    val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
+                    candidates.forEach { profile ->
+                        completion.submit(Callable {
                             val value = runCatching {
                                 // Resolve DNS before starting the timer: show TCP connect latency,
                                 // not DNS lookup time mixed into the ping value.
@@ -634,14 +635,29 @@ fun HomeDashboard(
                                 profile.identity to "$latency мс · TCP"
                             }.getOrNull()
                             value
+                        })
+                    }
+                    // One deadline for the batch; publish and persist every completed check
+                    // instead of keeping the UI blank until the slowest server finishes.
+                    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
+                    val results = mutableListOf<Pair<String, String>>()
+                    while (results.size < candidates.size) {
+                        val remaining = deadline - System.nanoTime()
+                        if (remaining <= 0L) break
+                        val future = completion.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS) ?: break
+                        val item = runCatching { future.get() }.getOrNull() ?: continue
+                        results += item
+                        val checkedAt = System.currentTimeMillis()
+                        pingPrefs.edit().putString(item.first, item.second)
+                            .putLong("${item.first}:checked_at", checkedAt).apply()
+                        Handler(Looper.getMainLooper()).post {
+                            pingResults = pingResults + (item.first to item.second)
+                            pingCheckedAt = pingCheckedAt + (item.first to checkedAt)
+                            pingActiveIdentities = pingActiveIdentities - item.first
+                            pingStatus = "Проверено: ${results.size} из ${candidates.size}"
                         }
                     }
-                    // Collect the entire subscription in parallel with one global deadline.
-                    // Avoid waiting up to three seconds separately for every server.
-                    val futures = executor.invokeAll(tasks, 12, java.util.concurrent.TimeUnit.SECONDS)
-                    futures.mapNotNull { future ->
-                        if (future.isCancelled) null else runCatching { future.get() }.getOrNull()
-                    }
+                    results
                 } finally {
                     executor.shutdownNow()
                 }
