@@ -123,12 +123,22 @@ class AutoConnectCoordinator private constructor(
 
                 var winner: VpnProfile? = null
                 var lastFailure = "Подключение не удалось"
+                var lastAttemptedIdentity: String? = null
+                fun restoreOriginalSelectionIfUnchanged() {
+                    val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
+                    if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
+                        original?.let { runCatching { store.select(it) } }
+                    } else {
+                        log("Выбор пользователя изменён во время AUTO; сохраняю новый профиль вместо восстановления старого")
+                    }
+                }
                 for ((index, profile) in ranked.withIndex()) {
                     if (cancelled.get()) break
                     val ping = pingPrefs.getString(profile.identity, "").orEmpty()
                     onProgress("Auto: подключаю сервер ${index + 1}/${ranked.size} — ${profile.name}" +
                         if (ping.isNotBlank()) " · $ping" else "")
                     log("Попытка ${index + 1}/${ranked.size}: ${profile.name}, savedPing=$ping")
+                    lastAttemptedIdentity = profile.identity
                     store.select(profile)
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
                     val now = System.currentTimeMillis()
@@ -171,14 +181,14 @@ class AutoConnectCoordinator private constructor(
                         !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
                         stopAndWait()
                     }
-                    original?.let { store.select(it) }
+                    restoreOriginalSelectionIfUnchanged()
                     finish(false, if (cancelled.get()) "Автоподключение отменено."
                         else "Не удалось подключиться к лучшим серверам по сохранённым результатам Ping. Последняя ошибка: $lastFailure")
                 }
             } catch (error: Throwable) {
                 log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
                 runCatching { stopAndWait() }
-                original?.let { runCatching { store.select(it) } }
+                runCatching { restoreOriginalSelectionIfUnchanged() }
                 finish(false, "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}")
             }
         }, "Vento-auto-connect").start()
