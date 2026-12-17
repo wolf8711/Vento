@@ -76,6 +76,7 @@ fun VentoApp() {
         if (tab == VentoTab.PING) pingVisited = true
     }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
+    var homeTransitionDirection by remember { mutableIntStateOf(1) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
     var selectedProfileRevision by remember { mutableIntStateOf(0) }
@@ -277,7 +278,7 @@ fun VentoApp() {
                         onDragEnd = {
                             if (tab == VentoTab.HOME && !showProfilesOverlay) {
                                 when {
-                                    horizontalDistance >= threshold -> tab = VentoTab.MORE
+                                    horizontalDistance >= threshold -> { homeTransitionDirection = 1; tab = VentoTab.MORE }
                                     horizontalDistance <= -threshold -> {
                                         profileImportAction = "subscription"
                                         showProfilesOverlay = true
@@ -295,7 +296,7 @@ fun VentoApp() {
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         alpha = homeVisibility
-                        translationX = (1f - homeVisibility) * size.width * 0.12f
+                        translationX = homeTransitionDirection * (1f - homeVisibility) * size.width * 0.12f
                     }
                 ) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.HOME.name) {
