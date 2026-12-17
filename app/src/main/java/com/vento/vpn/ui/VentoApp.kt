@@ -66,7 +66,11 @@ fun VentoApp() {
     }
     LaunchedEffect(tab) {
         navigationPrefs.edit().putString("last_tab", tab.name).apply()
+        if (tab == VentoTab.SERVERS) serversVisited = true
+        if (tab == VentoTab.PING) pingVisited = true
     }
+    var serversVisited by rememberSaveable { mutableStateOf(tab == VentoTab.SERVERS) }
+    var pingVisited by rememberSaveable { mutableStateOf(tab == VentoTab.PING) }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
@@ -267,6 +271,7 @@ fun VentoApp() {
                             modifier = androidx.compose.ui.Modifier.padding(padding),
                             refreshFromImport = homeRefreshToken,
                             selectionRevision = selectedProfileRevision,
+                            homeVisible = tab == VentoTab.HOME,
                             vpnState = vpnState, vpnMessage = vpnMessage,
                             onToggleVpn = toggleVpn,
                             onAutoConnect = autoConnectAction,
@@ -279,6 +284,7 @@ fun VentoApp() {
                         )
                     }
                 }
+                if (serversVisited) {
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         val visible = tab == VentoTab.SERVERS
@@ -294,6 +300,8 @@ fun VentoApp() {
                         )
                     }
                 }
+                }
+                if (pingVisited) {
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         val visible = tab == VentoTab.PING
@@ -308,6 +316,7 @@ fun VentoApp() {
                             onSelectServer = onServerSelected
                         )
                     }
+                }
                 }
                 if (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
                     tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES
