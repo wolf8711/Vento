@@ -596,8 +596,13 @@ fun PingHub(
                         if (selected == null) {
                             tunnelResult = "Сначала выберите сервер и подключите VPN."
                         } else if (!tunnelTesting) {
+                            val vpnState = context.getSharedPreferences("vento_vpn_status", android.content.Context.MODE_PRIVATE)
+                                .getString("state", "disconnected")
+                            if (vpnState != "connected") {
+                                tunnelResult = "Сначала подключите VPN. Без активного туннеля GET/HEAD не запускается."
+                            } else {
                             tunnelTesting = true
-                            tunnelResult = "Проверяю TLS и HTTPS через активный туннель…"
+                            tunnelResult = "Проверяю HTTPS через активный туннель…"
                             Thread({
                                 val method = proxyMethod
                                 val result = runCatching { testActiveVpn(method) }
@@ -617,6 +622,7 @@ fun PingHub(
                                     httpsCheckedAt = httpsCheckedAt + (selected.identity to checkedTime)
                                 }
                             }, "Vento-https-probe").start()
+                            }
                         }
                     },
                     enabled = selectedPingMode in setOf("proxy_get", "proxy_head") && !tunnelTesting && profiles.isNotEmpty()
