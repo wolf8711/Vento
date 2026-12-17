@@ -1362,7 +1362,13 @@ fun HomeDashboard(
                                                         }
                                                         val completedResults = mutableListOf<Pair<String, String>>()
                                                         repeat(snapshot.size) {
-                                                            completedResults += completion.take().get()
+                                                            val completedResult = completion.take().get()
+                                                            val checkedAt = System.currentTimeMillis()
+                                                            pingPrefs.edit()
+                                                                .putString("${completedResult.first}:http_get_result", completedResult.second)
+                                                                .putLong("${completedResult.first}:http_get_checked_at", checkedAt)
+                                                                .apply()
+                                                            completedResults += completedResult
                                                             val completedCount = completedResults.size
                                                             Handler(Looper.getMainLooper()).post {
                                                                 pingStatus = "HTTP GET напрямую: $completedCount из ${snapshot.size}"
@@ -1371,10 +1377,6 @@ fun HomeDashboard(
                                                         completedResults
                                                     } finally {
                                                         executor.shutdownNow()
-                                                    }
-                                                    results.forEach { (identity, result) ->
-                                                        pingPrefs.edit().putString("$identity:http_get_result", result)
-                                                            .putLong("$identity:http_get_checked_at", System.currentTimeMillis()).apply()
                                                     }
                                                     Handler(Looper.getMainLooper()).post {
                                                         httpGetTestingFor = null
