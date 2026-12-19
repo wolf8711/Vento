@@ -86,11 +86,30 @@ class AutoConnectCoordinator private constructor(
                         var label = "Нет ответа · probe не запущен"
                         try {
                             runId = VentoProbeSession.start(context, profile)
-                            val result = VentoProbeSession.test(
-                                runId,
-                                url = PROBE_URL,
-                                timeoutMillis = PROBE_TIMEOUT_MS
-                            )
+                            val probeFinished = AtomicBoolean(false)
+                            val probeRunId = runId
+                            val cancellationWatcher = Thread({
+                                while (!probeFinished.get()) {
+                                    if (cancelled.get()) {
+                                        VentoProbeSession.cancel(probeRunId)
+                                        break
+                                    }
+                                    SystemClock.sleep(50L)
+                                }
+                            }, "Vento-auto-probe-cancel").apply {
+                                isDaemon = true
+                                start()
+                            }
+                            val result = try {
+                                VentoProbeSession.test(
+                                    probeRunId,
+                                    url = PROBE_URL,
+                                    timeoutMillis = PROBE_TIMEOUT_MS
+                                )
+                            } finally {
+                                probeFinished.set(true)
+                                runCatching { cancellationWatcher.join(250L) }
+                            }
                             label = if (result.error.isBlank() && result.delayMillis > 0L) {
                                 "${result.delayMillis} мс · URLTest OK"
                             } else {
@@ -216,13 +235,6 @@ class AutoConnectCoordinator private constructor(
                 val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
                 checked >= freshnessCutoff &&
                     pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
-            }.thenByDescending { indexed ->
-                val id = indexed.value.identity
-                val speedAt = pingPrefs.getLong("${id}:speed_checked_at", 0L)
-                val httpsAt = pingPrefs.getLong("${id}:https_checked_at", 0L)
-                val speed = pingPrefs.getFloat("${id}:speed_mbps", 0f)
-                val httpsOk = pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
-                if (speedAt >= freshnessCutoff && httpsAt >= freshnessCutoff && httpsOk && speed > 0f) speed else -1f
             }.thenByDescending { indexed ->
                 val id = indexed.value.identity
                 val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
