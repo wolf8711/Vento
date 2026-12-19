@@ -4,12 +4,31 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version name without leading v (e.g. 0.1.4). Used only for workflow_dispatch."
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
+env:
+  LIBBOX_AAR_URL: https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar
+  LIBBOX_AAR_SHA256: ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e
+  ANDROID_COMPILE_SDK: "36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+  GRADLE_VERSION: "8.13"
+  JAVA_VERSION: "17"
+
 jobs:
   release:
+    name: Signed ARM64 release
     runs-on: ubuntu-latest
     steps:
       - name: Require persistent signing secrets
@@ -20,72 +39,126 @@ jobs:
           KEY_ALIAS: ${{ secrets.VENTO_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.VENTO_KEY_PASSWORD }}
         run: |
-          test -n "$KEYSTORE" || { echo "Missing VENTO_KEYSTORE_BASE64 secret"; exit 1; }
-          test -n "$STORE_PASSWORD" || { echo "Missing VENTO_KEYSTORE_PASSWORD secret"; exit 1; }
-          test -n "$KEY_ALIAS" || { echo "Missing VENTO_KEY_ALIAS secret"; exit 1; }
-          test -n "$KEY_PASSWORD" || { echo "Missing VENTO_KEY_PASSWORD secret"; exit 1; }
+          set -euo pipefail
+          test -n "${KEYSTORE:-}" || { echo "Missing VENTO_KEYSTORE_BASE64 secret"; exit 1; }
+          test -n "${STORE_PASSWORD:-}" || { echo "Missing VENTO_KEYSTORE_PASSWORD secret"; exit 1; }
+          test -n "${KEY_ALIAS:-}" || { echo "Missing VENTO_KEY_ALIAS secret"; exit 1; }
+          test -n "${KEY_PASSWORD:-}" || { echo "Missing VENTO_KEY_PASSWORD secret"; exit 1; }
 
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up JDK 17
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: ${{ env.JAVA_VERSION }}
 
       - name: Install Android SDK packages
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT not set}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager was not found under $SDK_ROOT"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.13"
+          gradle-version: ${{ env.GRADLE_VERSION }}
 
-      - name: Restore persistent signing key
+      - name: Restore persistent signing key and version
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.VENTO_KEYSTORE_BASE64 }}
+          DISPATCH_VERSION: ${{ inputs.version }}
         run: |
+          set -euo pipefail
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/vento-release.jks"
           echo "VENTO_KEYSTORE_PATH=$RUNNER_TEMP/vento-release.jks" >> "$GITHUB_ENV"
-          echo "VENTO_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${DISPATCH_VERSION:-}" ]; then
+            echo "VENTO_VERSION_NAME=${DISPATCH_VERSION}" >> "$GITHUB_ENV"
+          else
+            echo "VENTO_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          fi
 
       - name: Download sing-box-lx Android core
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p app/libs
-          curl --fail --location --retry 3 \
-            "https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar" \
+          curl --fail --location --retry 5 --retry-delay 5 \
+            "$LIBBOX_AAR_URL" \
             -o app/libs/libbox-1.14.7-lx.48.aar
-          echo "ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+          echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
 
-      - name: Build signed ARM64 release APK
+      - name: Test and assemble signed release (retry Maven rate limits)
         env:
           VENTO_KEYSTORE_PASSWORD: ${{ secrets.VENTO_KEYSTORE_PASSWORD }}
           VENTO_KEY_ALIAS: ${{ secrets.VENTO_KEY_ALIAS }}
           VENTO_KEY_PASSWORD: ${{ secrets.VENTO_KEY_PASSWORD }}
-        run: gradle --no-daemon clean :app:testReleaseUnitTest :app:assembleRelease
+        shell: bash
+        run: |
+          set +e
+          for attempt in 1 2 3; do
+            echo "Gradle release attempt $attempt/3"
+            gradle --no-daemon clean :app:testReleaseUnitTest :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle-release.log"
+            status=${PIPESTATUS[0]}
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -Eq "status code 429|Too Many Requests" "$RUNNER_TEMP/gradle-release.log"; then
+              exit "$status"
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 45))
+              echo "Maven Central rate limited (HTTP 429); retrying in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          echo "Release build failed after three retries due to Maven Central HTTP 429."
+          exit 1
 
       - name: Verify APK signatures and print certificate fingerprints
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
-          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT not set}}"
+          APKSIGNER="$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
           mapfile -t APKS < <(find app/build/outputs/apk/release -maxdepth 2 -type f -name 'app-arm64-v8a-release.apk' | sort)
           test "${#APKS[@]}" -eq 1 || { echo "Expected exactly one ARM64 release APK, found ${#APKS[@]}"; exit 1; }
-          for apk in "${APKS[@]}"; do
-            echo "=== $(basename "$apk") ==="
-            "$APKSIGNER" verify --verbose --print-certs "$apk"
-          done
+          {
+            echo "## Release APK"
+            echo
+            for apk in "${APKS[@]}"; do
+              size=$(du -h "$apk" | cut -f1)
+              echo "- \`$(basename "$apk")\` — $size"
+              echo
+              echo '```'
+              "$APKSIGNER" verify --verbose --print-certs "$apk"
+              echo '```'
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Publish ARM64 APK as GitHub Release asset
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: app/build/outputs/apk/release/app-arm64-v8a-release.apk
+
+      - name: Upload release APK artifact (workflow_dispatch / always)
+        uses: actions/upload-artifact@v7
+        with:
+          name: vento-arm64-release-apk
+          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          if-no-files-found: error
+          retention-days: 30
