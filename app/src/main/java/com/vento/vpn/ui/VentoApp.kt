@@ -103,12 +103,21 @@ fun VentoApp() {
         vpnState == VentoVpnService.STATUS_STOPPING
 
     DisposableEffect(context) {
+        // Reconcile Compose-restored values with the VPN service's persisted state on every
+        // fresh composition. The service is authoritative after process recreation.
+        val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+        vpnState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+            ?: VentoVpnService.STATUS_DISCONNECTED
+        vpnMessage = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "VPN остановлен")
+            ?: "VPN остановлен"
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
                 if (intent?.action != VentoVpnService.ACTION_STATUS) return
                 vpnState = intent.getStringExtra(VentoVpnService.EXTRA_STATE)
+                    ?: statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_FAILED)
                     ?: VentoVpnService.STATUS_FAILED
                 vpnMessage = intent.getStringExtra(VentoVpnService.EXTRA_MESSAGE)
+                    ?: statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Статус обновлён")
                     ?: "Статус обновлён"
             }
         }
