@@ -12,7 +12,7 @@ android {
         applicationId = "com.vento.vpn"
         minSdk = 24
         targetSdk = 35
-        val releaseVersion = System.getenv("VENTO_VERSION_NAME") ?: "0.1.0"
+        val releaseVersion = System.getenv("VENTO_VERSION_NAME") ?: "0.1.3"
         val versionParts = releaseVersion.split(".").mapNotNull { it.toIntOrNull() }
         versionCode = if (versionParts.size >= 3) {
             versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]
