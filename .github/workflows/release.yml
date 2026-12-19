@@ -90,7 +90,15 @@ jobs:
             echo "VENTO_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           fi
 
+      - name: Cache libbox AAR
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libbox-1.14.7-lx.48.aar
+          key: libbox-${{ env.LIBBOX_AAR_SHA256 }}
+
       - name: Download sing-box-lx Android core
+        if: steps.cache-libbox.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -98,6 +106,13 @@ jobs:
           curl --fail --location --retry 5 --retry-delay 5 \
             "$LIBBOX_AAR_URL" \
             -o app/libs/libbox-1.14.7-lx.48.aar
+          echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+
+      - name: Verify libbox AAR checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f app/libs/libbox-1.14.7-lx.48.aar
           echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
 
       - name: Test and assemble signed release (retry Maven rate limits)
