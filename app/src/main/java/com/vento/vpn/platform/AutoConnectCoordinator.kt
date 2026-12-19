@@ -230,11 +230,11 @@ class AutoConnectCoordinator private constructor(
                 if (checked >= freshnessCutoff && result.contains("URLTest OK")) {
                     result.substringBefore(" ").toLongOrNull() ?: Long.MAX_VALUE
                 } else Long.MAX_VALUE
-            }.thenByDescending { indexed ->
+            }.thenBy { indexed ->
                 val id = indexed.value.identity
-                val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
-                checked >= freshnessCutoff &&
-                    pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
+                val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                val result = pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty()
+                if (checked >= freshnessCutoff && !result.contains("URLTest OK")) 1 else 0
             }.thenByDescending { indexed ->
                 val id = indexed.value.identity
                 val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
