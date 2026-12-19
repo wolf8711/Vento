@@ -222,7 +222,7 @@ class AutoConnectCoordinator private constructor(
                 val httpsAt = pingPrefs.getLong("${id}:https_checked_at", 0L)
                 val speed = pingPrefs.getFloat("${id}:speed_mbps", 0f)
                 val httpsOk = pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
-                speedAt >= freshnessCutoff && httpsAt >= freshnessCutoff && httpsOk && speed > 0f
+                if (speedAt >= freshnessCutoff && httpsAt >= freshnessCutoff && httpsOk && speed > 0f) speed else -1f
             }.thenByDescending { indexed ->
                 val id = indexed.value.identity
                 val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
