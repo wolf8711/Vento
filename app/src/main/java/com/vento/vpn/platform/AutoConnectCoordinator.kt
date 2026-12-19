@@ -234,6 +234,10 @@ class AutoConnectCoordinator private constructor(
         }
 
     private fun rankProfiles(profiles: List<VpnProfile>, freshnessCutoff: Long): List<VpnProfile> {
+        // A manually selected profile must not win merely because it happens to be
+        // first in storage order. Keep it last only when all measured quality fields tie.
+        // Fresh successful URLTest/HTTPS/speed/ping results still take precedence.
+        val manuallySelectedIdentity = runCatching { store.selected()?.identity }.getOrNull()
         return profiles.withIndex().sortedWith(
             compareByDescending<IndexedValue<VpnProfile>> { indexed ->
                 val id = indexed.value.identity
@@ -269,6 +273,8 @@ class AutoConnectCoordinator private constructor(
                 val checked = pingPrefs.getLong("${id}:checked_at", 0L)
                 val latency = pingPrefs.getString(id, "").orEmpty().substringBefore(" ").toLongOrNull()
                 if (checked >= freshnessCutoff && latency != null) latency else Long.MAX_VALUE
+            }.thenBy { indexed ->
+                if (indexed.value.identity == manuallySelectedIdentity) 1 else 0
             }.thenBy { it.index }
         ).map { it.value }
     }
