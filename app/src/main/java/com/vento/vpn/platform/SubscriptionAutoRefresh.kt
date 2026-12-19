@@ -72,11 +72,22 @@ class SubscriptionRefreshWorker(
             val parsed = VpnSubscriptionParser.parseDetailed(fetched.payload)
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
-            VpnProfileStore(applicationContext).saveAllAndGetProfiles(entries)
             val key = url.hashCode()
             val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+            val store = VpnProfileStore(applicationContext)
+            val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
+            val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+            val otherSubscriptionIds = prefs.getStringSet("urls", emptySet()).orEmpty()
+                .asSequence()
+                .filterNot { it == url }
+                .flatMap { otherUrl ->
+                    prefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence()
+                }
+                .toSet()
+            val obsoleteIds = previousIds - newIds - otherSubscriptionIds
+            val savedProfiles = store.saveAllAndGetProfiles(entries)
             val editor = prefs.edit()
-                .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                .putStringSet("profiles_$key", newIds)
                 .putString("groups_$key", com.vento.vpn.core.profile.SingBoxConfigImporter.encodeGroups(parsed.groups))
                 .putString("runtime_policy_$key", parsed.runtimePolicy ?: "")
                 .putLong("updated_$key", fetched.fetchedAtEpochMillis)
@@ -109,6 +120,10 @@ class SubscriptionRefreshWorker(
                 editor.putLong("interval_hours_$key", 6L)
             }
             check(editor.commit()) { "Не удалось сохранить обновлённую подписку" }
+            if (obsoleteIds.isNotEmpty()) {
+                // Remove only profiles no longer referenced by this or another subscription.
+                store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+            }
             SubscriptionAutoRefresh.schedule(applicationContext, url)
             Result.success()
         }.getOrElse {
