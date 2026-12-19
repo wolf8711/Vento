@@ -1,40 +1,69 @@
-# sing-box integration plan
+# sing-box / libbox integration status
 
-## Decision
+## Runtime decision
 
-Use the official Android `libbox` binding as Vento's packet-processing engine. Vento remains the native Kotlin/Jetpack Compose application responsible for profiles, subscriptions, server lists, ping UI, settings, and diagnostics.
+Vento uses the Android libbox binding as its production packet-processing engine. The app remains responsible for UI, profiles, subscriptions, settings, diagnostics and Android VPN lifecycle. libbox owns packet processing and the TUN data plane.
 
-Pinned initial dependency: `com.github.singbox-android:libbox:1.14.7`.
+The binding currently packaged by the project is the local AAR:
 
-## Important architecture boundary
+`app/libs/libbox-1.14.7-lx.48.aar`
 
-sing-box must own the complete data plane and the TUN file descriptor. The Android service must implement the libbox `PlatformInterface` contract and return the descriptor created by Android `VpnService.Builder.establish()` from `openTun()`. Do not run the old packet pump, custom TCP bridge, DNS relay, or a second TUN alongside sing-box.
+Do not describe this as the generic Maven artifact `com.github.singbox-android:libbox:1.14.7`: the checked-in dependency is the `1.14.7-lx.48` build. Verify the exact source, ABI contents, API compatibility and license notices before replacing or redistributing it.
 
-Vento's existing `VlessProfile` remains the subscription/UI model. A dedicated converter will produce a validated sing-box JSON configuration from the selected profile. Raw subscription links and UUIDs must never be written to diagnostics.
+## Implemented runtime path
 
-## Migration stages
+The production connection path is:
 
-1. **Dependency and build verification** — add the pinned libbox AAR dependency and JitPack repository; confirm GitHub Actions resolves the artifact and builds the APK.
-2. **Profile-to-config conversion** — map VLESS server, port, UUID, transport, TLS/Reality, SNI, fingerprint, public key, short ID, ALPN, and flow into sing-box JSON. Reject combinations that cannot be represented; do not silently discard parameters.
-3. **Config validation** — use the libbox validation API available in the pinned binding before starting the service. Surface exact validation errors in diagnostics without exposing credentials.
-4. **Android platform adapter** — implement the required libbox `PlatformInterface` methods, especially protected socket handling, TUN establishment, network interface enumeration, and lifecycle callbacks. Keep the existing default route disabled until the engine passes controlled tests.
-5. **Service lifecycle** — start/stop/reload a `CommandServer` from `VentoVpnService`; sing-box owns packet processing. Do not mix the legacy manual TCP/DNS relay with the new engine.
-6. **Device verification** — verify VLESS TCP, TLS, Reality/Vision where configured, DNS, HTTPS, bidirectional traffic, stop/restart, and Android 13 behavior. Only then enable the full route.
-7. **Retire legacy prototype** — remove the custom VLESS socket, TCP bridge, DNS relay, and test-TUN implementation after parity and regression tests pass.
+1. `VentoVpnService` receives the connect request, selects the active `VpnProfile`, waits for an available physical network and prepares the Android foreground service.
+2. `SingBoxEngine` builds the profile-specific sing-box JSON and initializes libbox through `VentoLibboxRuntime.ensure()`.
+3. `SingBoxEngine` creates and starts a libbox `CommandServer`, then calls `startOrReloadService(config, OverrideOptions())`.
+4. The Android `PlatformInterface` implementation supplies platform callbacks. In particular, `openTun()` uses `VpnService.Builder`, calls `establish()`, retains the `ParcelFileDescriptor`, and returns its file descriptor to libbox.
+5. Outbound sockets are excluded from the VPN with `VpnService.protect()`. Failure is recorded and checked by the service before accepting the connection.
+6. Physical interfaces are reported from Android `ConnectivityManager` / `LinkProperties`; network changes are monitored and forwarded to libbox with `resetNetwork()`.
+7. Shutdown closes the libbox service before releasing the retained TUN descriptor.
 
-## Safety gates
+The production service starts `SingBoxEngine`. The legacy `TunPacketPump` helper remains in the repository, but it is not the packet-processing engine started by the production service. Do not start a second TUN or a parallel hand-written TCP/DNS packet bridge.
 
-- No full-device route until DNS, TCP handshake, bidirectional data, HTTPS, and clean shutdown pass on a physical Android device.
-- A successful ping is only endpoint reachability; it is not proof of VPN forwarding.
-- The service must not report Connected merely because Android granted VPN permission or a TUN descriptor was created.
-- On config, core, or TUN failure, close resources and leave normal device routing intact.
+## Profile conversion
 
-## Compatibility and licensing
+Profile-to-config conversion is implemented in:
 
-The initial dependency is pinned so a future upstream update cannot silently change the binding API. libbox 1.14.7 declares Android API 24 as its minimum. Vento's `minSdk` is therefore set to 24 (Android 7.0); Android 6.0 / API 23 is not supported by this engine version. Verify ABI packaging in CI before promising support for additional device architectures.
+- `VlessSingBoxConfig` — VLESS, including TCP, WebSocket, gRPC, HTTPUpgrade and XHTTP transports, TLS/Reality, Vision flow and supported XHTTP extra fields.
+- `ProtocolSingBoxConfig` — VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC and WireGuard, including AmneziaWG options represented by the profile model.
 
-The libbox Android wrapper is GPL-3.0. Before distributing Vento with this linked engine, review and satisfy the applicable GPL source, notice, and license obligations for the combined application. Keep upstream license and copyright notices with the project.
+A converter is not a blanket compatibility guarantee. Unsupported or invalid combinations must fail explicitly; each protocol, transport and server-specific option still requires real connection tests. Runtime policy options may also report warnings when a requested setting is not implemented by the adapter/core.
 
-## Current implementation status
+## Connection acceptance and routing gate
 
-Only stage 1 is started by the Gradle dependency/repository change. No sing-box service is started yet; the existing custom test-TUN path is not replaced until the adapter and lifecycle are implemented and tested.
+The service waits for a physical upstream before starting the engine. For the selected profile it starts the full-route TUN and then runs `FullRouteConnectivityCheck` through that route (DNS, TCP, TLS and HTTPS). VLESS may try the supported WebSocket Host variants. The app publishes **Connected** only when the end-to-end check succeeds and the upstream socket protection check passes.
+
+Important: the full route is installed as part of engine startup **before** the acceptance probe completes. This is not a preflight test performed while the device remains entirely outside the VPN. If the check fails, the service stops the engine and reports failure; it must not leave the UI in Connected state. Preserve this fail-closed behavior and do not weaken the acceptance checks.
+
+A successful endpoint ping alone is not evidence that TUN forwarding works. The acceptance check must exercise real traffic through the active VPN.
+
+## Implementation status by stage
+
+| Stage | Status | Notes |
+|---|---|---|
+| Pin and package libbox | Implemented | Local `1.14.7-lx.48` AAR is included and used by the app. |
+| Profile-to-config conversion | Implemented in code | VLESS and the listed protocol converters exist; compatibility is still per-profile/per-option. |
+| Config validation | Runtime-start validation only | The service submits JSON to libbox at startup and handles startup errors. A separate pre-start validation pass is not currently established by this code path. |
+| Android platform adapter | Implemented in code | Includes TUN establishment, protect(), physical interface enumeration and network monitoring. |
+| Service lifecycle | Implemented in code | Production `VentoVpnService` starts/stops `SingBoxEngine`; libbox owns packet processing. |
+| Device verification | Ongoing / per-protocol | CI build and unit tests do not prove every protocol or Android version. Verify real DNS, bidirectional traffic, HTTPS, stop/restart and network handover on physical devices. |
+| Remove legacy prototype | Not complete | Legacy helper/source files remain; confirm no production references before deleting them. |
+
+## Safety and diagnostics requirements
+
+- Do not publish **Connected** merely because VPN permission was granted, a CommandServer started, or a TUN descriptor was created.
+- Keep the end-to-end DNS/TCP/TLS/HTTPS acceptance check and upstream socket protection check.
+- On config, core, TUN or connectivity failure, close libbox and the TUN descriptor, report a useful error and avoid a false Connected state.
+- Never write raw subscription links, UUIDs, passwords, private keys, tokens, Reality keys or sensitive XHTTP values to diagnostics.
+- Treat ping as reachability only, not as proof of full VPN forwarding.
+- Do not change the working VLESS engine path as part of documentation updates.
+
+## Android and licensing
+
+The app declares `minSdk = 24` (Android 7.0). This is a build-time minimum, not a claim that every Android release from API 24 onward has been physically validated. Keep the compatibility matrix based on actual device tests.
+
+The bundled libbox distribution is GPL-3.0 according to the project’s current dependency notes. Before distributing builds, verify the exact license and source corresponding to the `1.14.7-lx.48` AAR and include all required source, license and copyright notices for the distributed combination.
