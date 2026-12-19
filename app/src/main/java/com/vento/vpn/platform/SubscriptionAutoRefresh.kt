@@ -57,6 +57,10 @@ object SubscriptionAutoRefresh {
             .forEach { url -> schedule(context, url) }
     }
 
+    fun cancel(context: Context, url: String) {
+        WorkManager.getInstance(context).cancelUniqueWork(uniqueName(url))
+    }
+
     fun uniqueName(url: String): String = "vento-subscription-${url.hashCode()}"
 }
 
