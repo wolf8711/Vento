@@ -881,8 +881,15 @@ fun HomeDashboard(
                                                         }
                                                         if (storedSource != null) {
                                                             val key = storedSource.hashCode()
+                                                            val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                                            val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                            val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                                                .asSequence().filterNot { it == storedSource }
+                                                                .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
+                                                                .toSet()
+                                                            val obsoleteIds = previousIds - newIds - otherIds
                                                             val editor = subscriptionPrefs.edit()
-                                                                .putStringSet("profiles_$key", entries.map { it.second.identity }.toSet())
+                                                                .putStringSet("profiles_$key", newIds)
                                                                 .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                                 .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                                 .putStringSet("urls", nextSubscriptions.toSet())
@@ -919,9 +926,15 @@ fun HomeDashboard(
                                                                 }
                                                             }
                                                             check(editor.commit()) { "Не удалось сохранить источник профилей" }
+                                                            if (obsoleteIds.isNotEmpty()) {
+                                                                store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                                                            }
                                                             if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                                         }
-                                                        Triple(nextSubscriptions, savedProfiles, store.selected()?.identity)
+                                                        val currentProfiles = if (storedSource != null && subscriptionPrefs.getStringSet("profiles_${storedSource.hashCode()}", emptySet()).orEmpty().size != savedProfiles.size) {
+                                                            store.profiles()
+                                                        } else savedProfiles
+                                                        Triple(nextSubscriptions, currentProfiles, store.selected()?.identity)
                                                     }
                                                     Handler(Looper.getMainLooper()).post {
                                                         importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
@@ -2495,7 +2508,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 if (isRemoteSubscription || isGroupedLocalConfig) {
                                     val storedSource = if (isRemoteSubscription) source else localProfileSource
                                     val storedKey = storedSource.hashCode()
-                                    val ids = entries.map { it.second.identity }.toSet()
+                                    val previousIds = subscriptionPrefs.getStringSet("profiles_$storedKey", emptySet()).orEmpty()
+                                    val ids = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                    val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                        .asSequence().filterNot { it == storedSource }
+                                        .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
+                                        .toSet()
+                                    val obsoleteIds = previousIds - ids - otherIds
                                     val editor = subscriptionPrefs.edit()
                                         .putStringSet("profiles_$storedKey", ids)
                                         .putString("groups_$storedKey", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
@@ -2530,9 +2549,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     val metadataSaveStartedAt = SystemClock.elapsedRealtime()
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
                                     importDiagnostics.add("PROFILE_IMPORT metadata_ms=${SystemClock.elapsedRealtime() - metadataSaveStartedAt}")
+                                    if (obsoleteIds.isNotEmpty()) {
+                                        store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                                    }
                                     if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                 }
-                                ImportResult(next, entries.size, savedProfiles, store.selected()?.identity)
+                                val currentProfiles = if ((isRemoteSubscription || isGroupedLocalConfig) && store.profiles().size != savedProfiles.size) store.profiles() else savedProfiles
+                                ImportResult(next, entries.size, currentProfiles, store.selected()?.identity)
                             }
                             Handler(Looper.getMainLooper()).post {
                                 importDiagnostics.add("PROFILE_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
