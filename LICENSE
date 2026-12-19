@@ -1,0 +1,22 @@
+Copyright (c) 2026 Vento contributors
+
+This application's original source code is provided under the terms of the
+GNU General Public License version 3 (GPL-3.0), unless a different license is
+explicitly stated for a specific file.
+
+Vento embeds a third-party network core binding:
+
+  app/libs/libbox-1.14.7-lx.48.aar  (sing-box / libbox Android binding)
+
+That binding and the underlying sing-box core are distributed under
+GPL-3.0 (and possibly additional notices from upstream). Distributing Vento
+binaries that include libbox requires compliance with GPL-3.0 for the combined
+work: providing Corresponding Source, license texts, and copyright notices.
+
+See:
+  - NOTICE
+  - third_party/LIBBOX_NOTICE.md
+  - https://www.gnu.org/licenses/gpl-3.0.html
+
+A full copy of the GNU General Public License version 3 should accompany
+distributions of this software. If not, see <https://www.gnu.org/licenses/>.
