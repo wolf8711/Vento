@@ -125,7 +125,17 @@ class AutoConnectCoordinator private constructor(
                                 .putLong("${profile.identity}:outbound_probe_checked_at", System.currentTimeMillis())
                                 .apply()
                         }
-                        log("URLTest ${profile.name}: $label")
+                        log("URLTest ${profile.name}: ${label}")
+
+                        // FASTEST is adaptive: after a useful first batch, avoid probing
+                        // the remaining subscription merely to confirm what we already know.
+                        if (mode == AutoConnectMode.FASTEST &&
+                            index + 1 >= FASTEST_MIN_PROBES &&
+                            countFreshGoodProbes(all, freshnessCutoff) >= FASTEST_TARGET_GOOD
+                        ) {
+                            log("FASTEST early stop: проверено=${index + 1}; свежих успешных URLTest=${countFreshGoodProbes(all, freshnessCutoff)}")
+                            break
+                        }
                     }
                 }
 
@@ -216,6 +226,13 @@ class AutoConnectCoordinator private constructor(
         }, "Vento-auto-connect").start()
     }
 
+    private fun countFreshGoodProbes(profiles: List<VpnProfile>, freshnessCutoff: Long): Int =
+        profiles.count { profile ->
+            val id = profile.identity
+            pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L) >= freshnessCutoff &&
+                pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
+        }
+
     private fun rankProfiles(profiles: List<VpnProfile>, freshnessCutoff: Long): List<VpnProfile> {
         return profiles.withIndex().sortedWith(
             compareByDescending<IndexedValue<VpnProfile>> { indexed ->
@@ -283,6 +300,8 @@ class AutoConnectCoordinator private constructor(
         private const val FASTEST_ATTEMPTS = 5
         private const val FAST_PROBE_CANDIDATES = 12
         private const val FASTEST_PROBE_CANDIDATES = 50
+        private const val FASTEST_MIN_PROBES = 8
+        private const val FASTEST_TARGET_GOOD = 3
         private const val PROBE_TIMEOUT_MS = 3_000
         private const val PROBE_URL = "https://www.gstatic.com/generate_204"
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
