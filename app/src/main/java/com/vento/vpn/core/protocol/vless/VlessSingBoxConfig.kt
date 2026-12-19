@@ -11,9 +11,9 @@ import org.json.JSONObject
 /**
  * Converts the UI/import profile into a sing-box 1.14.x configuration.
  *
- * The first rollout intentionally captures only the DNS resolver route. It
- * exercises the VLESS outbound and Reality/TLS handshake without redirecting
- * the phone's complete default route before device verification.
+ * When fullRoute is false, this converter emits a DNS-only route for isolated
+ * probe/config callers. Production VentoVpnService explicitly passes
+ * fullRoute=true and verifies real traffic through the full IPv4/IPv6 TUN.
  */
 enum class VlessWsHostMode { PROFILE, OMIT, SNI_FALLBACK }
 
@@ -288,7 +288,7 @@ object VlessSingBoxConfig {
             .put("mtu", 1500)
             .put("auto_route", true)
             .put("strict_route", true)
-            // Deliberately limited: DNS only. Do not add a default route here.
+            // DNS-only by default for limited callers; production explicitly requests fullRoute=true.
             .put("route_address", if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0") else JSONArray().put("$DNS_RESOLVER/32"))
         when (appRouting.mode) {
             AppRoutingMode.ALL -> Unit
