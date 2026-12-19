@@ -257,6 +257,14 @@ class AutoConnectCoordinator private constructor(
                 val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
                 checked >= freshnessCutoff &&
                     pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
+            }.thenByDescending { indexed ->
+                val id = indexed.value.identity
+                val checked = pingPrefs.getLong("${id}:speed_checked_at", 0L)
+                val result = pingPrefs.getString("${id}:speed_result", "").orEmpty()
+                if (checked >= freshnessCutoff && result.startsWith("SPEED OK")) {
+                    Regex("""(\\d+(?:[.,]\\d+)?)\\s*(?:Mbps|Mbit/s)""", RegexOption.IGNORE_CASE)
+                        .find(result)?.groupValues?.get(1)?.replace(',', '.')?.toFloatOrNull() ?: -1f
+                } else -1f
             }.thenBy { indexed ->
                 val id = indexed.value.identity
                 val checked = pingPrefs.getLong("${id}:checked_at", 0L)
