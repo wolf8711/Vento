@@ -7,6 +7,16 @@
 | **Android CI** | `.github/workflows/main.yml` | push/`main`, PR → `main`, manual | Unit tests + debug APK artifact |
 | **Android Release** | `.github/workflows/release.yml` | tag `v*`, manual | Signed arm64-v8a release APK + GitHub Release |
 
+## Caching
+
+| Layer | Mechanism | Notes |
+| --- | --- | --- |
+| Gradle dependencies + local build cache | `gradle/actions/setup-gradle@v6` | Restores `~/.gradle` (caches, transforms). **Writes** only from the default branch (`main`); PRs are read-only by action default. |
+| Task outputs | `org.gradle.caching=true` in `gradle.properties` | Local build cache; stored inside User Home and thus shared via `setup-gradle`. |
+| libbox AAR | `actions/cache@v4` key `libbox-<sha256>` | Avoids re-downloading the pinned core on cache hit; checksum always verified. |
+
+Maven Central HTTP 429 is mitigated by: Google Maven Central mirror in `settings.gradle.kts`, Gradle dependency cache hits, and step-level retries.
+
 ## Required repository secrets
 
 | Secret | Used by | Description |
