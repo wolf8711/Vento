@@ -1391,8 +1391,12 @@ fun HomeDashboard(
                                                             })
                                                         }
                                                         val completedResults = mutableListOf<Pair<String, String>>()
-                                                        repeat(snapshot.size) {
-                                                            val completedResult = completion.take().get()
+                                                        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
+                                                        while (completedResults.size < snapshot.size) {
+                                                            val remaining = deadline - System.nanoTime()
+                                                            if (remaining <= 0L) break
+                                                            val future = completion.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS) ?: break
+                                                            val completedResult = runCatching { future.get() }.getOrNull() ?: continue
                                                             val checkedAt = System.currentTimeMillis()
                                                             pingPrefs.edit()
                                                                 .putString("${completedResult.first}:http_get_result", completedResult.second)
@@ -1404,7 +1408,21 @@ fun HomeDashboard(
                                                                 pingStatus = "HTTP GET напрямую: $completedCount из ${snapshot.size}"
                                                             }
                                                         }
-                                                        completedResults
+                                                        // DNS or a stalled socket may outlive connect/read timeouts.
+                                                        // Mark every unfinished probe after the batch deadline.
+                                                        val completedIds = completedResults.mapTo(mutableSetOf()) { it.first }
+                                                        val timedOut = snapshot.asSequence()
+                                                            .filterNot { it.identity in completedIds }
+                                                            .map { it.identity to "Тайм-аут проверки" }
+                                                            .toList()
+                                                        val timeoutAt = System.currentTimeMillis()
+                                                        timedOut.forEach { (identity, result) ->
+                                                            pingPrefs.edit()
+                                                                .putString("${identity}:http_get_result", result)
+                                                                .putLong("${identity}:http_get_checked_at", timeoutAt)
+                                                                .apply()
+                                                        }
+                                                        completedResults + timedOut
                                                     } finally {
                                                         executor.shutdownNow()
                                                     }
