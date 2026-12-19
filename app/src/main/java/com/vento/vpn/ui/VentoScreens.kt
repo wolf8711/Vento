@@ -1014,20 +1014,16 @@ fun HomeDashboard(
                 )
                 Button(
                     onClick = {
-                        // AUTO must use only the subscription currently expanded by the user.
-                        // Never reuse a stale subscription target after switching cards.
+                        // The main AUTO button scans the whole expanded subscription.
+                        // A previously selected balancer/group is only a UI selection and must
+                        // not narrow AUTO to its tags (which are not VpnProfile identities).
+                        // Group-specific AUTO has its own button and passes member identities.
                         val openUrl = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
                         val effectiveAllowed = if (openUrl != null) {
-                            val key = openUrl.hashCode()
-                            val selectedTag = homeSubscriptionGroupSelection[openUrl]
-                            val selectedBalancer = SingBoxConfigImporter.decodeGroups(
-                                subscriptionPrefs.getString("groups_$key", null)
-                            ).firstOrNull { it.tag == selectedTag }
-                            if (selectedBalancer != null) {
-                                selectedBalancer.memberTags.toSet()
-                            } else {
-                                subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-                            }
+                            subscriptionPrefs.getStringSet(
+                                "profiles_${openUrl.hashCode()}",
+                                emptySet()
+                            ).orEmpty()
                         } else {
                             // Without an expanded subscription, limit AUTO to standalone profiles.
                             standaloneHomeProfiles.map { it.identity }.toSet()
