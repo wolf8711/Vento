@@ -12,7 +12,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  * TUN reads are packet-oriented: each successful read yields one IP packet.
  * The callback must not retain the reusable buffer; it receives a copy.
  * Packet writes are serialized because a TUN descriptor is shared by all flows.
+ *
+ * LEGACY — not used by production [com.vento.vpn.platform.VentoVpnService].
+ * Packet processing is owned by libbox via [com.vento.vpn.platform.SingBoxEngine].
+ * Do not start this class from the VPN service path.
  */
+@Deprecated(
+    message = "Legacy hand-written path; production uses SingBoxEngine/libbox",
+    level = DeprecationLevel.WARNING
+)
 internal class TunPacketPump(
     private val descriptor: ParcelFileDescriptor,
     private val onPacket: (ByteArray) -> Unit,
