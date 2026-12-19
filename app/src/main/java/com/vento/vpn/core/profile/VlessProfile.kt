@@ -4,6 +4,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import org.json.JSONObject
 
 /**
  * Parsed VLESS share-link data. This is a validated profile model, not an engine config.
@@ -87,6 +88,17 @@ object VlessUriParser {
         }
 
         val flow = query["flow"]?.takeIf { it.isNotBlank() }
+        if (flow != null && flow != "xtls-rprx-vision") {
+            throw VlessParseException("VLESS flow $flow пока не поддерживается")
+        }
+        if (flow == "xtls-rprx-vision") {
+            if (network != "tcp") {
+                throw VlessParseException("xtls-rprx-vision совместим только с TCP/raw, не с $network")
+            }
+            if (security != "tls" && security != "reality") {
+                throw VlessParseException("xtls-rprx-vision требует TLS или Reality")
+            }
+        }
         val publicKey = query["pbk"]?.takeIf { it.isNotBlank() }
         val shortId = query["sid"]?.takeIf { it.isNotBlank() }
         if (security == "reality" && publicKey == null) {
@@ -109,6 +121,13 @@ object VlessUriParser {
         val path = query["path"]?.takeIf { it.isNotBlank() }
         // Keep the decoded JSON intact; the engine maps only supported XHTTP fields.
         val xhttpExtra = query["extra"]?.takeIf { it.isNotBlank() }
+        if (network == "xhttp" && xhttpExtra != null) {
+            try {
+                JSONObject(xhttpExtra)
+            } catch (_: Exception) {
+                throw VlessParseException("Некорректный XHTTP extra: ожидается JSON-объект")
+            }
+        }
         val serviceName = (query["serviceName"] ?: query["service_name"])
             ?.takeIf { it.isNotBlank() }
 
