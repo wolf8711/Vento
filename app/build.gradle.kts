@@ -10,17 +10,52 @@ android {
 
     defaultConfig {
         applicationId = "com.vento.vpn"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        val releaseVersion = System.getenv("VENTO_VERSION_NAME") ?: "0.1.0"
+        val versionParts = releaseVersion.split(".").mapNotNull { it.toIntOrNull() }
+        versionCode = if (versionParts.size >= 3) {
+            versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]
+        } else {
+            (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        }
+        versionName = releaseVersion
+    }
+
+    // Publish a single ARM64 APK. The supported Samsung SM-A325F uses arm64-v8a.
+    // Avoid producing unnecessary ABI variants for this device-focused release.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("VENTO_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("VENTO_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("VENTO_KEY_ALIAS")
+                keyPassword = System.getenv("VENTO_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         debug {
-            // Keep debug builds easy to inspect and profile.
+            // CI debug APKs use the same persistent certificate as releases,
+            // so Android can install every update over the previous build.
+            val keystorePath = System.getenv("VENTO_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -32,19 +67,28 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // java.util.Base64 is used by VMess/subscription parsing and is absent
+        // from Android API 24-25 unless Java API desugaring is enabled.
+        isCoreLibraryDesugaringEnabled = true
     }
+}
 
-    kotlinOptions {
-        jvmTarget = "17"
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
 dependencies {
+    implementation(files("libs/libbox-1.14.7-lx.48.aar"))
+    // Safe YAML parsing for Clash/Mihomo profile imports.
+    implementation("org.yaml:snakeyaml:2.4")
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.activity:activity-compose:1.12.0")
     implementation("androidx.compose.ui:ui")
@@ -52,5 +96,24 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+
+    testImplementation("junit:junit:4.13.2")
+    // Use a real JSON implementation in local JVM tests; Android SDK org.json stubs throw "Method ... not mocked".
+    testImplementation("org.json:json:20250517")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showStandardStreams = true
+    }
 }

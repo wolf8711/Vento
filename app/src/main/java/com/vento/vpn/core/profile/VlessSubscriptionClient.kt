@@ -1,0 +1,260 @@
+package com.vento.vpn.core.profile
+
+import java.net.HttpURLConnection
+import java.net.URL
+import com.vento.vpn.BuildConfig
+
+data class SubscriptionFetchResult(
+    val payload: String,
+    val uploadBytes: Long?,
+    val downloadBytes: Long?,
+    val totalBytes: Long?,
+    val expiresAtEpochSeconds: Long?,
+    val title: String?,
+    val description: String?,
+    val supportUrl: String?,
+    val webPageUrl: String?,
+    val renewUrl: String?,
+    val updateIntervalHours: Long?,
+    val subExpireEnabled: Boolean? = null,
+    val subExpireButtonLink: String? = null,
+    val subInfoText: String? = null,
+    val subInfoColor: String? = null,
+    val subInfoButtonText: String? = null,
+    val subInfoButtonLink: String? = null,
+    val deviceLimitMessage: String? = null,
+    val httpStatusCode: Int = 200,
+    val contentType: String? = null,
+    val responseBytes: Int = payload.toByteArray(Charsets.UTF_8).size,
+    val responseFormat: String = "unknown",
+    val detectedUriCount: Int = 0,
+    val fetchedAtEpochMillis: Long = System.currentTimeMillis()
+) {
+    val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
+}
+
+/** HTTPS-only subscription downloader. Reads standard subscription-userinfo metadata when supplied. */
+class VlessSubscriptionClient {
+    fun download(address: String): String = downloadWithMetadata(address).payload
+
+    fun downloadWithMetadata(address: String, requestHeaders: Map<String, String> = emptyMap()): SubscriptionFetchResult {
+        require(address.startsWith("https://", true)) { "Подписка должна использовать HTTPS" }
+        var current = URL(address)
+        repeat(4) {
+            require(current.protocol.equals("https", true)) { "Разрешены только HTTPS-переадресации" }
+            val connection = (current.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 20000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Vento-android/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("Accept", "text/plain, application/json, */*")
+                requestHeaders.forEach { (name, value) ->
+                    if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) && value.isNotBlank() && value.length <= 512) {
+                        setRequestProperty(name, value)
+                    }
+                }
+            }
+            try {
+                val code = connection.responseCode
+                if (code in 300..399) {
+                    val location = connection.getHeaderField("Location") ?: error("Переадресация без адреса")
+                    current = URL(current, location)
+                    require(current.protocol.equals("https", true)) { "Небезопасная HTTP-переадресация запрещена" }
+                } else {
+                    if (code !in 200..299) {
+                        val providerNotice = firstHeader(connection, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
+                        val errorBody = runCatching {
+                            connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(1200) }
+                        }.getOrNull().orEmpty()
+                        val bodyNotice = extractPayloadMetadata(errorBody)["device-limit-message"]
+                            ?: extractPayloadMetadata(errorBody)["announce"]
+                            ?: extractPayloadMetadata(errorBody)["sub-info-text"]
+                        val plainError = errorBody.trim().takeIf {
+                            it.isNotBlank() && it.length <= 500 && !it.startsWith("<!doctype", true) && !it.startsWith("<html", true)
+                        }
+                        val notice = providerNotice ?: bodyNotice ?: plainError
+                        val deviceLimit = notice?.let(::isDeviceLimitNotice) == true || isDeviceLimitNotice(errorBody)
+                        error(
+                            when {
+                                deviceLimit -> "Достигнут максимальный лимит устройств у провайдера. Удалите лишнее устройство в личном кабинете и повторите импорт."
+                                !notice.isNullOrBlank() -> notice
+                                else -> "Сервер подписки ответил HTTP $code"
+                            }
+                        )
+                    }
+                    val headerUserInfo = connection.getHeaderField("subscription-userinfo")
+                        ?: connection.getHeaderField("Subscription-Userinfo")
+                    val bytes = connection.inputStream.use { input ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= 2 * 1024 * 1024) { "Файл подписки больше 2 МБ" }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    }
+                    val payload = String(bytes, Charsets.UTF_8)
+                    val metadata = extractPayloadMetadata(payload)
+                    val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
+                    return SubscriptionFetchResult(
+                        payload = payload,
+                        uploadBytes = info["upload"],
+                        downloadBytes = info["download"],
+                        totalBytes = info["total"],
+                        expiresAtEpochSeconds = info["expire"],
+                        title = firstHeader(connection, "profile-title", "subscription-name", "x-subscription-name")
+                            ?.let(::cleanMetadataValue) ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"] ?: contentDispositionName(firstHeader(connection, "content-disposition")),
+                        description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description")
+                            ?.let(::cleanMetadataValue) ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
+                        supportUrl = safeWebUrl(firstHeader(connection, "support-url") ?: metadata["support-url"]),
+                        webPageUrl = safeWebUrl(firstHeader(connection, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
+                        renewUrl = safeWebUrl(firstHeader(connection, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url") ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
+                        updateIntervalHours = parseUpdateInterval(firstHeader(connection, "profile-update-interval", "x-profile-update-interval") ?: metadata["profile-update-interval"]),
+                        subExpireEnabled = parseEnabled(firstHeader(connection, "sub-expire") ?: metadata["sub-expire"]),
+                        subExpireButtonLink = safeWebUrl(firstHeader(connection, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
+                        subInfoText = firstHeader(connection, "sub-info-text") ?: metadata["sub-info-text"],
+                        subInfoColor = (firstHeader(connection, "sub-info-color") ?: metadata["sub-info-color"])?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
+                        subInfoButtonText = (firstHeader(connection, "sub-info-button-text") ?: metadata["sub-info-button-text"])?.take(25),
+                        subInfoButtonLink = safeWebUrl(firstHeader(connection, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
+                        deviceLimitMessage = firstHeader(connection, "device-limit-message", "device-limit", "hwid-message") ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+                        httpStatusCode = code,
+                        contentType = connection.contentType?.substringBefore(';')?.take(100),
+                        responseBytes = bytes.size,
+                        responseFormat = classifyResponseFormat(payload),
+                        detectedUriCount = countShareUris(payload)
+                    )
+                }
+            } finally { connection.disconnect() }
+        }
+        error("Слишком много переадресаций подписки")
+    }
+
+
+    private fun isDeviceLimitNotice(value: String): Boolean {
+        val normalized = value.lowercase().replace('ё', 'е')
+        return listOf(
+            "максимальн" to "устройств",
+            "лимит" to "устройств",
+            "maximum" to "device",
+            "max devices" to "",
+            "device limit" to "",
+            "too many devices" to ""
+        ).any { (first, second) ->
+            normalized.contains(first) && (second.isEmpty() || normalized.contains(second))
+        }
+    }
+
+    private fun classifyResponseFormat(payload: String): String {
+        val value = payload.trim().removePrefix("\uFEFF").trimStart()
+        return when {
+            value.isEmpty() -> "empty"
+            value.startsWith("{") || value.startsWith("[") -> "json"
+            value.startsWith("[Interface]", true) -> "wireguard_ini"
+            value.startsWith("proxies:") || value.startsWith("proxy-providers:") -> "clash_yaml"
+            value.contains("://") -> "uri_list"
+            value.matches(Regex("[A-Za-z0-9+/=_\\-\\s]+")) -> "base64_or_encoded"
+            else -> "text_or_unknown"
+        }
+    }
+
+    private fun countShareUris(payload: String): Int =
+        Regex("(?i)(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|tuic|wireguard|vpn)://")
+            .findAll(payload).count().coerceAtMost(10000)
+
+    private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
+        names.asSequence()
+            .mapNotNull { name -> connection.getHeaderField(name) }
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() && it.length <= 2048 }
+
+    private fun cleanMetadataValue(raw: String): String? {
+        val value = raw.trim().removePrefix("\\uFEFF").trim()
+        if (value.isBlank() || value.length > 500) return null
+        if (value.startsWith("base64:", true)) {
+            val encoded = value.substringAfter(':').trim()
+            val decoded = runCatching {
+                String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8).trim()
+            }.getOrNull()
+            return decoded?.takeIf { it.isNotBlank() && it.length <= 120 && it.none(Char::isISOControl) }
+        }
+        if (value.startsWith("http://") || value.startsWith("https://")) return null
+        if (value.startsWith("vless://") || value.startsWith("vmess://") || value.startsWith("trojan://")) return null
+        return value.takeIf { it.length <= 160 && it.none(Char::isISOControl) }
+    }
+
+    /** Reads provider metadata comments from the first ten lines, before the server list. */
+    private fun extractPayloadMetadata(payload: String): Map<String, String> {
+        val candidates = ArrayList<String>()
+        candidates += payload
+        val compact = payload.trim()
+        if (compact.isNotEmpty() && compact.length <= 2 * 1024 * 1024 && compact.length % 4 == 0) {
+            runCatching { candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8) }
+        }
+        val allowed = setOf(
+            "profile-title", "profile-name", "subscription-name", "announce",
+            "profile-description", "subscription-description", "support-url",
+            "profile-web-page-url", "subscription-userinfo", "profile-update-interval",
+            "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
+            "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
+            "device-limit", "device-limit-message"
+        )
+        val result = linkedMapOf<String, String>()
+        for (candidate in candidates) {
+            for (line in candidate.lineSequence().take(10)) {
+                val trimmed = line.trim().removePrefix("\\uFEFF")
+                val comment = trimmed.removePrefix("#").removePrefix(";").removePrefix("//").trim()
+                val separator = comment.indexOfAny(charArrayOf('=', ':'))
+                if (separator <= 0) continue
+                val key = comment.substring(0, separator).trim().lowercase()
+                if (key !in allowed || key in result) continue
+                val rawValue = comment.substring(separator + 1).trim()
+                val value = if (key.endsWith("-url") || key.endsWith("-link")) {
+                    rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+                } else cleanMetadataValue(rawValue)
+                if (value != null) result[key] = value
+            }
+        }
+        return result
+    }
+
+    private fun parseEnabled(raw: String?): Boolean? = when (raw?.trim()?.lowercase()) {
+        "1", "true", "yes", "on" -> true
+        "0", "false", "no", "off" -> false
+        else -> null
+    }
+
+    private fun extractPayloadUpdateInterval(payload: String): String? = extractPayloadMetadata(payload)["profile-update-interval"]
+
+    private fun contentDispositionName(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val extended = Regex("""filename\*\s*=\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.getOrNull(1)
+        val plain = extended ?: Regex("""filename\s*=\s*["']?([^;"']+)""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.getOrNull(1)
+        val decoded = plain?.let { runCatching { java.net.URLDecoder.decode(it.trim(), "UTF-8") }.getOrDefault(it.trim()) }
+            ?.substringAfterLast('/')?.substringBeforeLast('.')
+            ?.takeIf { it.isNotBlank() && it.length <= 80 && it.none(Char::isISOControl) }
+        return decoded
+    }
+
+    private fun safeWebUrl(raw: String?): String? =
+        raw?.trim()?.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+
+    private fun parseUpdateInterval(raw: String?): Long? =
+        raw?.trim()?.toLongOrNull()?.takeIf { it in 1L..720L }
+
+    private fun parseUserInfo(header: String?): Map<String, Long> {
+        if (header.isNullOrBlank()) return emptyMap()
+        return header.split(';').mapNotNull { item ->
+            val parts = item.trim().split('=', limit = 2)
+            if (parts.size != 2) return@mapNotNull null
+            val key = parts[0].trim().lowercase()
+            if (key !in setOf("upload", "download", "total", "expire")) return@mapNotNull null
+            parts[1].trim().toLongOrNull()?.let { key to it }
+        }.toMap()
+    }
+}
