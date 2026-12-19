@@ -85,13 +85,13 @@ class AutoConnectCoordinator private constructor(
                         var runId: Long? = null
                         var label = "Нет ответа · probe не запущен"
                         try {
-                            runId = VentoProbeSession.start(context, profile)
+                            val activeRunId = VentoProbeSession.start(context, profile)
+                            runId = activeRunId
                             val probeFinished = AtomicBoolean(false)
-                            val probeRunId = runId
                             val cancellationWatcher = Thread({
                                 while (!probeFinished.get()) {
                                     if (cancelled.get()) {
-                                        VentoProbeSession.cancel(probeRunId)
+                                        VentoProbeSession.cancel(activeRunId)
                                         break
                                     }
                                     SystemClock.sleep(50L)
@@ -102,7 +102,7 @@ class AutoConnectCoordinator private constructor(
                             }
                             val result = try {
                                 VentoProbeSession.test(
-                                    probeRunId,
+                                    activeRunId,
                                     url = PROBE_URL,
                                     timeoutMillis = PROBE_TIMEOUT_MS
                                 )
