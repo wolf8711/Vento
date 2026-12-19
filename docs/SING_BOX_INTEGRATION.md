@@ -24,6 +24,12 @@ The production connection path is:
 
 The production service starts `SingBoxEngine`. The legacy `TunPacketPump` helper remains in the repository, but it is not the packet-processing engine started by the production service. Do not start a second TUN or a parallel hand-written TCP/DNS packet bridge.
 
+### Important distinction: converter defaults vs production routing
+
+`VlessSingBoxConfig.create()` and `ProtocolSingBoxConfig.create()` expose a `fullRoute` parameter whose default is `false`; that default is useful for limited configuration/probe callers and must not be interpreted as the production VPN route. The production `VentoVpnService` explicitly calls the engine with `fullRoute = true` for both VLESS and the other supported profiles. The production acceptance check therefore runs after the full IPv4/IPv6 default-route TUN has been installed. Do not change this call or the VLESS routing path as part of documentation or cleanup work.
+
+VLESS can retry supported WebSocket Host modes when the imported profile has no explicit Host header. This is a bounded compatibility fallback within the same full-route acceptance flow, not a separate DNS-only production tunnel.
+
 ## Profile conversion
 
 Profile-to-config conversion is implemented in:
@@ -64,6 +70,6 @@ A successful endpoint ping alone is not evidence that TUN forwarding works. The 
 
 ## Android and licensing
 
-The app declares `minSdk = 24` (Android 7.0). This is a build-time minimum, not a claim that every Android release from API 24 onward has been physically validated. Keep the compatibility matrix based on actual device tests.
+The app declares `minSdk = 24` (Android 7.0), `targetSdk = 35` and `compileSdk = 36`. The release ABI split currently packages only `arm64-v8a`; it is intentionally not a universal/multi-ABI APK. The configured default version name is `0.1.3`, unless overridden by the release environment. These are build settings, not proof of physical compatibility across every Android version or device. Keep the compatibility matrix based on actual device tests.
 
 The bundled libbox distribution is GPL-3.0 according to the project’s current dependency notes. Before distributing builds, verify the exact license and source corresponding to the `1.14.7-lx.48` AAR and include all required source, license and copyright notices for the distributed combination.
