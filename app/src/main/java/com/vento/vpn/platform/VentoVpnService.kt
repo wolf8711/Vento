@@ -22,8 +22,8 @@ import com.vento.vpn.platform.VlessConnectivityCheck
  * Android VPN lifecycle. sing-box/libbox owns the packet engine and the TUN
  * descriptor. The old hand-written TCP/DNS packet bridge is no longer started.
  *
- * Starts with DNS-only routing, verifies real VLESS/Reality traffic through
- * the local proxy, and enables IPv4/IPv6 default routes only after success.
+ * Production startup installs the full-route TUN, then accepts the connection
+ * only after DNS/TCP/TLS/HTTPS traffic succeeds through that active VPN route.
  */
 class VentoVpnService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
