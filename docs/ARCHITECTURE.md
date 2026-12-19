@@ -1,37 +1,38 @@
-# Архитектура VentoVPN — фактическое состояние ветки
+# Архитектура Vento — фактическое состояние `main`
 
-Этот документ описывает код ветки `feature/vless-import-foundation`, а не желаемую будущую архитектуру. Наличие экрана или модели не означает, что функция полностью реализована.
+Документ описывает **текущий** код, а не желаемую архитектуру.
+Наличие экрана или модели не означает, что функция полностью проверена на устройстве.
 
 ## Текущая схема
 
-1. **Presentation:** `MainActivity.kt`, Jetpack Compose. Главная, список VLESS-профилей, импорт подписки, настройки и диагностика.
-2. **Profile storage/import:** `VlessSubscriptionClient`, `VlessSubscriptionParser`, `VlessProfileStore`.
-3. **Android VPN lifecycle:** `VentoVpnService` управляет Android `VpnService`, разрешением, TUN и состояниями службы.
-4. **Tunnel engine:** `SingBoxEngine` связывает Android service с libbox API через reflection; CI загружает `libbox-1.14.7-lx.48.aar`.
-5. **VLESS configuration/check:** `VlessSingBoxConfig` формирует конфигурацию; `VlessConnectivityCheck` проверяет SOCKS/DNS/TCP/TLS/HTTP через локальный прокси ядра.
-6. **Legacy/custom packet code:** `TunPacketPump`, `VlessTcpFlowDispatcher`, packet codecs и `VlessTcpPacketBridge` присутствуют в проекте, но это отдельная ветка реализации. Нельзя считать их автоматически включёнными в основной service path.
+1. **Presentation:** `MainActivity`, Jetpack Compose (`VentoApp`, `VentoScreens`, `VentoShell`). Главная, профили/серверы, подписки, настройки, диагностика, обновления APK.
+2. **Profile storage/import:** `VpnProfileStore`, `VlessProfileStore`, парсеры share-link / subscription / Clash YAML / sing-box JSON.
+3. **Android VPN lifecycle:** `VentoVpnService` — разрешение, foreground service, start/stop/reconnect, статусы, fail-closed Connected.
+4. **Tunnel engine (production):** `SingBoxEngine` + `VentoLibboxRuntime` → libbox `CommandServer` / `PlatformInterface`.
+5. **Data plane:** libbox владеет TUN. FD через `VpnService.Builder.establish()` в `openTun()`; исходящие сокеты — `VpnService.protect()`.
+6. **Config:** `VlessSingBoxConfig`, `ProtocolSingBoxConfig` → sing-box JSON. Production вызывает `fullRoute = true`.
+7. **Acceptance:** `FullRouteConnectivityCheck` (DNS/TCP/TLS/HTTPS через активный full-route TUN) до публикации Connected.
+8. **Legacy (не production path):** `TunPacketPump`, `VlessTcpPacketBridge`, `VlessTcpFlowDispatcher`, `VlessDnsTcpRelay`, `VlessTcpTlsClient` — помечены `@Deprecated`, не стартуют из `VentoVpnService`.
 
 ## Подтверждённое и неподтверждённое
 
-- CI проверяет unit tests и собирает debug APK.
-- Unit tests покрывают parser, packet codecs и отдельные packet/flow компоненты.
-- Успешная сборка и unit tests **не доказывают** запуск libbox на физическом устройстве, открытие TUN, VLESS handshake или двунаправленную передачу пользовательского TCP-трафика.
-- В текущем UI ping TCP проверяет доступность TCP-порта напрямую; VLESS-проверка использует проверку через активный локальный proxy. Эти результаты имеют разный смысл и не должны смешиваться.
-- Маршрутизация приложений, белые списки, смена ядра, MUX, Noise и другие расширенные параметры не считаются готовыми функциями только потому, что для них есть упоминания в UI или roadmap.
-- Полный маршрут нельзя включать до проверки реального трафика через выбранный сервер.
+- CI собирает APK и гоняет unit-тесты (парсеры, codecs, config fingerprints, connectivity helpers).
+- Unit-тесты **не** доказывают TUN + handshake + двунаправленный пользовательский трафик на железе.
+- Ping в UI (прямой TCP) и acceptance через VPN — разные смыслы; не смешивать в статусе.
+- Per-app routing, MUX, Noise и расширенные флаги не считаются готовыми без device-тестов и явного статуса поддержки.
+- Release ABI: только `arm64-v8a` (см. `app/build.gradle.kts`).
 
 ## Инварианты безопасности и статуса
 
-- Состояние CONNECTED должно подтверждаться реальной передачей данных через туннель, а не только созданием TUN или TLS-соединением.
-- Исходящие транспортные сокеты должны быть защищены от VPN-петли через `VpnService.protect()`.
-- TLS-проверка сертификата и имени сервера не должна отключаться штатной настройкой.
-- UUID, приватные ключи, токены и полные ссылки подписок нельзя записывать в диагностический журнал.
-- Функция без рабочего обработчика не должна отображаться как активный переключатель.
+- CONNECTED только после успешной передачи данных через туннель и проверки protect().
+- Исходящие транспортные сокеты защищаются от VPN-петли через `protect()`.
+- TLS verification имени/сертификата не отключается штатной настройкой.
+- UUID, ключи, пароли, полные subscription URL не пишутся в `DiagnosticsStore` (есть redaction).
+- Функция без рабочего обработчика не должна выглядеть как рабочий переключатель.
 
-## Приоритет восстановления
+## Приоритет дальнейшей работы
 
-1. Установить фактическую точку отказа при запуске libbox и создании TUN на Android.
-2. Подтвердить рабочий TCP-поток VLESS и двунаправленную передачу данных.
-3. Подтвердить DNS и HTTPS через туннель.
-4. Только после этого разрешать полный маршрут.
-5. Затем реализовывать per-app routing и расширенные параметры с отдельными тестами и явным статусом поддержки.
+1. Device-матрица: VLESS (TCP/WS/gRPC/Reality) + остальные протоколы на Android 13+.
+2. UI per-app routing + корректное пересоздание TUN.
+3. Надёжность AUTO / subscription refresh.
+4. После подтверждения отсутствия production-ссылок — удаление legacy packet path.
