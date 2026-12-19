@@ -3238,6 +3238,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             store.removeAll(linked)
                             val next = subscriptions.filterNot { it == url }
                             check(subscriptionPrefs.edit().remove("profiles_${url.hashCode()}").putStringSet("urls", next.toSet()).commit())
+                            com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, url)
                             next to (store.profiles() to store.selected()?.identity)
                         }
                         Handler(Looper.getMainLooper()).post {
