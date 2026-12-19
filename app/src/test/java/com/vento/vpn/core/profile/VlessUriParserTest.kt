@@ -98,6 +98,42 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun acceptsVisionOnlyWithTcpAndTlsOrReality() {
+        val tls = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=tcp&security=tls&flow=xtls-rprx-vision"
+        )
+        assertEquals("xtls-rprx-vision", tls.flow)
+
+        val reality = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=raw&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&flow=xtls-rprx-vision"
+        )
+        assertEquals("tcp", reality.network)
+        assertEquals("xtls-rprx-vision", reality.flow)
+    }
+
+    @Test
+    fun rejectsVisionOnNonTcpOrWithoutTlsAndRejectsUnsupportedFlow() {
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse("vless://$uuid@example.com:443?type=ws&security=tls&flow=xtls-rprx-vision")
+        }
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse("vless://$uuid@example.com:443?type=tcp&security=none&flow=xtls-rprx-vision")
+        }
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse("vless://$uuid@example.com:443?type=tcp&security=tls&flow=xtls-rprx-vision-udp443")
+        }
+    }
+
+    @Test
+    fun rejectsMalformedXhttpExtraAtImport() {
+        assertThrows(VlessParseException::class.java) {
+            VlessUriParser.parse(
+                "vless://$uuid@example.com:443?type=xhttp&security=tls&extra=%7Bnot-json%7D"
+            )
+        }
+    }
+
+    @Test
     fun rejectsNonVlessAndInvalidPort() {
         assertThrows(VlessParseException::class.java) {
             VlessUriParser.parse("vmess://$uuid@example.com:443")
