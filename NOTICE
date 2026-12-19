@@ -1,0 +1,26 @@
+Vento
+=====
+
+This product includes software developed by the Vento contributors.
+
+Third-party components
+----------------------
+
+### sing-box / libbox Android binding
+
+- Artifact: app/libs/libbox-1.14.7-lx.48.aar
+- Package namespace used at runtime: io.nekohasekai.libbox
+- License: GNU General Public License v3.0 (GPL-3.0), per project dependency notes
+- Upstream project: https://github.com/SagerNet/sing-box
+  (and related Android binding / libbox packaging used to produce the pinned AAR)
+
+Before redistributing APKs or AARs that contain this binding, verify the exact
+source revision and license texts matching build `1.14.7-lx.48`, and include
+Corresponding Source as required by GPL-3.0.
+
+### Other open-source dependencies
+
+Release and debug builds also pull in AndroidX, Kotlin, SnakeYAML, ZXing,
+Play Services Code Scanner, and desugar_jdk_libs under their respective licenses
+(Apache-2.0 / BSD-style as applicable). Consult the dependency graph of a given
+build for the complete list.

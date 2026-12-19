@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vento_primary">#FF1B6CA8</color>
+    <color name="vento_primary_dark">#FF0E3D63</color>
+    <color name="vento_accent">#FF4FC3F7</color>
+    <color name="vento_ic_background">#FF0E3D63</color>
+    <color name="vento_notification_tint">#FF1B6CA8</color>
+</resources>

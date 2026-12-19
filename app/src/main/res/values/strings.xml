@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vento</string>
+    <string name="vpn_notification_channel_id">vento_vpn</string>
+    <string name="vpn_notification_channel_name">VPN</string>
+    <string name="vpn_notification_channel_desc">Состояние VPN-туннеля Vento</string>
+    <string name="vpn_notification_connecting">Подключение…</string>
+    <string name="vpn_notification_connected">Подключено</string>
+    <string name="vpn_notification_disconnected">Отключено</string>
+    <string name="about_libbox_notice">Сетевое ядро: sing-box/libbox (GPL-3.0). См. NOTICE в исходниках.</string>
+</resources>
