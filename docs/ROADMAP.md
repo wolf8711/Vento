@@ -27,6 +27,8 @@
 - [x] Выбран sing-box / libbox (`app/libs/libbox-1.14.7-lx.48.aar`).
 - [x] Адаптер `SingBoxEngine` + `PlatformInterface` (TUN, protect, interfaces).
 - [x] Full-route acceptance: DNS/TCP/TLS/HTTPS через активный TUN.
+- [x] `SingBoxConfigValidator.requireValid` перед запуском libbox (VLESS и остальные протоколы; PR #14).
+- [ ] Физическая проверка VLESS TCP/TLS + WS/Reality по чеклисту `docs/DEVICE_VALIDATION.md`.
 - [ ] Матрица device-тестов по всем транспортам на Android 13+ (ongoing).
 - [ ] Удаление или жёсткая изоляция legacy TUN/packet path после финальной проверки ссылок.
 
