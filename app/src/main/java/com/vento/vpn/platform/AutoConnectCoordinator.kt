@@ -6,14 +6,11 @@ import android.os.SystemClock
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Quickly ranks the whole selected subscription, then tries up to 32 best real VPN candidates.
- * The service's normal full-route connectivity check remains the connection acceptance test.
+ * Ranks only profiles belonging to the selected subscription using headless sing-box URLTest.
+ * The production VPN service remains the only connection acceptance test.
  */
 enum class AutoConnectMode { FAST, FASTEST }
 
@@ -57,17 +54,89 @@ class AutoConnectCoordinator private constructor(
                     return@Thread
                 }
 
-                // Fast, network-bound TCP pre-scan: one bounded parallel batch, no
-                // per-profile sing-box startup/shutdown. This is only a ranking hint;
-                // the normal VPN service remains the final protocol/connectivity test.
                 val freshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
-                val physicalNetwork = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                val tcpLatencies = if (physicalNetwork == null) {
-                    log("Быстрый скан пропущен: физическая сеть не найдена")
-                    emptyMap()
-                } else {
-                    onProgress("Auto: быстрый параллельный поиск ${all.size} серверов…")
-                    scanTcpCandidates(all, physicalNetwork)
+                val cachedGoodProbes = all.count { profile ->
+                    val id = profile.identity
+                    pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L) >= freshnessCutoff &&
+                        pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
+                }
+
+                // FAST reuses fresh URLTest results and only probes a small fallback set.
+                // FASTEST performs a sequential headless URLTest over at most 50 profiles.
+                // Neither mode opens a TUN or runs raw TCP pre-scans over the whole subscription.
+                val probeLimit = when (mode) {
+                    AutoConnectMode.FAST -> if (cachedGoodProbes >= FAST_ATTEMPTS) 0 else FAST_PROBE_CANDIDATES
+                    AutoConnectMode.FASTEST -> FASTEST_PROBE_CANDIDATES
+                }
+                if (probeLimit > 0) {
+                    val probeCandidates = rankProfiles(all, freshnessCutoff).take(probeLimit)
+                    log("Headless URLTest: mode=$mode, candidates=${probeCandidates.size}/${all.size}")
+                    for ((index, profile) in probeCandidates.withIndex()) {
+                        if (cancelled.get()) break
+                        val state = statusPrefs.getString(
+                            VentoVpnService.KEY_STATE,
+                            VentoVpnService.STATUS_DISCONNECTED
+                        ) ?: VentoVpnService.STATUS_DISCONNECTED
+                        if (state !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
+                            log("URLTest остановлен: VPN перешёл в состояние $state")
+                            break
+                        }
+                        onProgress("Auto: проверка сервера ${index + 1}/${probeCandidates.size} — ${profile.name}")
+                        var runId: Long? = null
+                        var label = "Нет ответа · probe не запущен"
+                        try {
+                            val activeRunId = VentoProbeSession.start(context, profile)
+                            runId = activeRunId
+                            val probeFinished = AtomicBoolean(false)
+                            val cancellationWatcher = Thread({
+                                while (!probeFinished.get()) {
+                                    if (cancelled.get()) {
+                                        VentoProbeSession.cancel(activeRunId)
+                                        break
+                                    }
+                                    SystemClock.sleep(50L)
+                                }
+                            }, "Vento-auto-probe-cancel").apply {
+                                isDaemon = true
+                                start()
+                            }
+                            val result = try {
+                                VentoProbeSession.test(
+                                    activeRunId,
+                                    url = PROBE_URL,
+                                    timeoutMillis = PROBE_TIMEOUT_MS
+                                )
+                            } finally {
+                                probeFinished.set(true)
+                                runCatching { cancellationWatcher.join(250L) }
+                            }
+                            label = if (result.error.isBlank() && result.delayMillis > 0L) {
+                                "${result.delayMillis} мс · URLTest OK"
+                            } else {
+                                "Нет ответа · ${result.error.take(100)}"
+                            }
+                        } catch (error: Throwable) {
+                            label = "Нет ответа · ${(error.message ?: error.javaClass.simpleName).take(100)}"
+                            log("URLTest ошибка для ${profile.name}: ${error.javaClass.simpleName}")
+                        } finally {
+                            runId?.let { VentoProbeSession.stop(it) }
+                            pingPrefs.edit()
+                                .putString("${profile.identity}:outbound_probe_result", label)
+                                .putLong("${profile.identity}:outbound_probe_checked_at", System.currentTimeMillis())
+                                .apply()
+                        }
+                        log("URLTest ${profile.name}: ${label}")
+
+                        // FASTEST is adaptive: after a useful first batch, avoid probing
+                        // the remaining subscription merely to confirm what we already know.
+                        if (mode == AutoConnectMode.FASTEST &&
+                            index + 1 >= FASTEST_MIN_PROBES &&
+                            countFreshGoodProbes(all, freshnessCutoff) >= FASTEST_TARGET_GOOD
+                        ) {
+                            log("FASTEST early stop: проверено=${index + 1}; свежих успешных URLTest=${countFreshGoodProbes(all, freshnessCutoff)}")
+                            break
+                        }
+                    }
                 }
 
                 if (cancelled.get()) {
@@ -75,52 +144,10 @@ class AutoConnectCoordinator private constructor(
                     return@Thread
                 }
 
-                // A recent successful per-server proxy test is stronger than a raw TCP port check.
-                // Keep every profile in the ranking so UDP-based protocols are not discarded.
-                val ranked = all.withIndex().sortedWith(
-                    compareByDescending<IndexedValue<VpnProfile>> {
-                        val id = it.value.identity
-                        val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
-                        checked >= freshnessCutoff &&
-                            pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
-                    }.thenBy {
-                        val id = it.value.identity
-                        val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
-                        val latency = pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty()
-                            .substringBefore(" ").toLongOrNull()
-                        if (checked >= freshnessCutoff) latency ?: Long.MAX_VALUE else Long.MAX_VALUE
-                    }.thenBy {
-                        val id = it.value.identity
-                        val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
-                        if (checked >= freshnessCutoff &&
-                            !pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
-                        ) 1 else 0
-                    }.thenByDescending {
-                        val id = it.value.identity
-                        val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
-                        checked >= freshnessCutoff &&
-                            pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
-                    }.thenByDescending {
-                        tcpLatencies.containsKey(it.value.identity)
-                    }.thenBy {
-                        tcpLatencies[it.value.identity] ?: Long.MAX_VALUE
-                    }.thenByDescending {
-                        val id = it.value.identity
-                        val speedAt = pingPrefs.getLong("${id}:speed_checked_at", 0L)
-                        val httpsAt = pingPrefs.getLong("${id}:https_checked_at", 0L)
-                        val speed = pingPrefs.getFloat("${id}:speed_mbps", 0f)
-                        val httpsOk = pingPrefs.getString("${id}:https_result", "").orEmpty()
-                            .startsWith("HTTPS OK")
-                        if (speedAt >= freshnessCutoff && httpsAt >= freshnessCutoff && httpsOk && speed > 0f) speed else -1f
-                    }.thenBy {
-                        val id = it.value.identity
-                        val pingAt = pingPrefs.getLong("${id}:checked_at", 0L)
-                        val latency = pingPrefs.getString(id, "").orEmpty().substringBefore(" ").toLongOrNull()
-                        if (pingAt >= freshnessCutoff && latency != null) latency else Long.MAX_VALUE
-                    }.thenBy { it.index }
-                ).take(MAX_AUTO_ATTEMPTS).map { it.value }
+                val ranked = rankProfiles(all, System.currentTimeMillis() - PING_FRESHNESS_MS)
+                    .take(if (mode == AutoConnectMode.FAST) FAST_ATTEMPTS else FASTEST_ATTEMPTS)
 
-                log("Быстрый TCP-скан: ${all.size}; TCP-ответили: ${tcpLatencies.size}; к реальному подключению: ${ranked.size}")
+                log("AUTO ranking завершён: режим=$mode; профилей подписки=${all.size}; к реальному подключению=${ranked.size}")
 
                 var winner: VpnProfile? = null
                 var lastFailure = "Подключение не удалось"
@@ -199,47 +226,44 @@ class AutoConnectCoordinator private constructor(
         }, "Vento-auto-connect").start()
     }
 
-    private fun scanTcpCandidates(
-        profiles: List<VpnProfile>,
-        network: android.net.Network
-    ): Map<String, Long> {
-        if (profiles.isEmpty()) return emptyMap()
-        val workers = Executors.newFixedThreadPool(minOf(TCP_SCAN_WORKERS, profiles.size))
-        return try {
-            val tasks = profiles.map { profile ->
-                Callable<Pair<String, Long>?> {
-                    if (cancelled.get()) return@Callable null
-                    val started = SystemClock.elapsedRealtime()
-                    try {
-                        val address = network.getAllByName(profile.server).firstOrNull()
-                            ?: return@Callable null
-                        network.socketFactory.createSocket().use { socket ->
-                            socket.tcpNoDelay = true
-                            socket.connect(
-                                java.net.InetSocketAddress(address, profile.port),
-                                TCP_CONNECT_TIMEOUT_MS
-                            )
-                        }
-                        (profile.identity to (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L))
-                    } catch (_: Throwable) {
-                        null
-                    }
-                }
-            }
-            val futures = workers.invokeAll(tasks, TCP_SCAN_TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            val reachable = LinkedHashMap<String, Long>()
-            futures.forEach { future ->
-                if (!cancelled.get() && !future.isCancelled) {
-                    runCatching { future.get() }.getOrNull()?.let { (identity, latency) ->
-                        reachable[identity] = latency
-                    }
-                }
-            }
-            log("TCP pre-scan completed: ${reachable.size}/${profiles.size} reachable")
-            reachable
-        } finally {
-            workers.shutdownNow()
+    private fun countFreshGoodProbes(profiles: List<VpnProfile>, freshnessCutoff: Long): Int =
+        profiles.count { profile ->
+            val id = profile.identity
+            pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L) >= freshnessCutoff &&
+                pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
         }
+
+    private fun rankProfiles(profiles: List<VpnProfile>, freshnessCutoff: Long): List<VpnProfile> {
+        return profiles.withIndex().sortedWith(
+            compareByDescending<IndexedValue<VpnProfile>> { indexed ->
+                val id = indexed.value.identity
+                val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                checked >= freshnessCutoff &&
+                    pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty().contains("URLTest OK")
+            }.thenBy { indexed ->
+                val id = indexed.value.identity
+                val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                val result = pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty()
+                if (checked >= freshnessCutoff && result.contains("URLTest OK")) {
+                    result.substringBefore(" ").toLongOrNull() ?: Long.MAX_VALUE
+                } else Long.MAX_VALUE
+            }.thenBy { indexed ->
+                val id = indexed.value.identity
+                val checked = pingPrefs.getLong("${id}:outbound_probe_checked_at", 0L)
+                val result = pingPrefs.getString("${id}:outbound_probe_result", "").orEmpty()
+                if (checked >= freshnessCutoff && !result.contains("URLTest OK")) 1 else 0
+            }.thenByDescending { indexed ->
+                val id = indexed.value.identity
+                val checked = pingPrefs.getLong("${id}:https_checked_at", 0L)
+                checked >= freshnessCutoff &&
+                    pingPrefs.getString("${id}:https_result", "").orEmpty().startsWith("HTTPS OK")
+            }.thenBy { indexed ->
+                val id = indexed.value.identity
+                val checked = pingPrefs.getLong("${id}:checked_at", 0L)
+                val latency = pingPrefs.getString(id, "").orEmpty().substringBefore(" ").toLongOrNull()
+                if (checked >= freshnessCutoff && latency != null) latency else Long.MAX_VALUE
+            }.thenBy { it.index }
+        ).map { it.value }
     }
 
     private fun awaitAttempt(timeoutMillis: Long): String {
@@ -272,11 +296,15 @@ class AutoConnectCoordinator private constructor(
     }
 
     companion object {
-        private const val MAX_AUTO_ATTEMPTS = 32
+        private const val FAST_ATTEMPTS = 3
+        private const val FASTEST_ATTEMPTS = 5
+        private const val FAST_PROBE_CANDIDATES = 12
+        private const val FASTEST_PROBE_CANDIDATES = 50
+        private const val FASTEST_MIN_PROBES = 8
+        private const val FASTEST_TARGET_GOOD = 3
+        private const val PROBE_TIMEOUT_MS = 3_000
+        private const val PROBE_URL = "https://www.gstatic.com/generate_204"
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
-        private const val TCP_SCAN_WORKERS = 32
-        private const val TCP_CONNECT_TIMEOUT_MS = 850
-        private const val TCP_SCAN_TOTAL_TIMEOUT_MS = 10_000L
         private const val UNVERIFIED_ATTEMPT_TIMEOUT_MS = 30_000L
         private const val VERIFIED_ATTEMPT_TIMEOUT_MS = 40_000L
         private const val STOP_TIMEOUT_MS = 4_000L
