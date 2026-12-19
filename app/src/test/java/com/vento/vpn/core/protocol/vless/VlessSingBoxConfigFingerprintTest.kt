@@ -31,6 +31,26 @@ class VlessSingBoxConfigFingerprintTest {
         assertTrue(config.contains("\"fingerprint\":\"chrome\""))
     }
     @Test
+    fun visionIsRejectedForWebSocketEvenWhenProfileWasConstructedDirectly() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=ws&security=tls"
+        ).copy(flow = "xtls-rprx-vision")
+        val error = runCatching { VlessSingBoxConfig.create(profile) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("только с TCP/raw"))
+    }
+
+    @Test
+    fun malformedXhttpExtraIsRejectedInsteadOfSilentlyDropped() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=xhttp&security=tls"
+        ).copy(xhttpExtra = "{not-json}")
+        val error = runCatching { VlessSingBoxConfig.create(profile) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("XHTTP extra"))
+    }
+
+    @Test
     fun xrayXmuxCamelCaseIsNormalizedWhenExtraContainsJsonObject() {
         val profile = VlessUriParser.parse(
             "vless://$uuid@example.com:443?type=xhttp&security=tls&sni=cdn.example.com"

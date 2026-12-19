@@ -1014,20 +1014,16 @@ fun HomeDashboard(
                 )
                 Button(
                     onClick = {
-                        // AUTO must use only the subscription currently expanded by the user.
-                        // Never reuse a stale subscription target after switching cards.
+                        // The main AUTO button scans the whole expanded subscription.
+                        // A previously selected balancer/group is only a UI selection and must
+                        // not narrow AUTO to its tags (which are not VpnProfile identities).
+                        // Group-specific AUTO has its own button and passes member identities.
                         val openUrl = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
                         val effectiveAllowed = if (openUrl != null) {
-                            val key = openUrl.hashCode()
-                            val selectedTag = homeSubscriptionGroupSelection[openUrl]
-                            val selectedBalancer = SingBoxConfigImporter.decodeGroups(
-                                subscriptionPrefs.getString("groups_$key", null)
-                            ).firstOrNull { it.tag == selectedTag }
-                            if (selectedBalancer != null) {
-                                selectedBalancer.memberTags.toSet()
-                            } else {
-                                subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-                            }
+                            subscriptionPrefs.getStringSet(
+                                "profiles_${openUrl.hashCode()}",
+                                emptySet()
+                            ).orEmpty()
                         } else {
                             // Without an expanded subscription, limit AUTO to standalone profiles.
                             standaloneHomeProfiles.map { it.identity }.toSet()
@@ -1039,7 +1035,7 @@ fun HomeDashboard(
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 12.sp)
+                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · БЫСТРЫЙ ПОИСК", fontSize = 12.sp)
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || vpnMessage.startsWith("Подключено:") ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
@@ -1669,13 +1665,13 @@ fun HomeDashboard(
                                                                 enabled = !vpnRunning && !autoConnectRunning && members.isNotEmpty(),
                                                                 onClick = {
                                                                     homeSubscriptionGroupSelection = homeSubscriptionGroupSelection + (url to group.tag)
-                                                                    onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
+                                                                    onAutoConnect(AutoConnectMode.FASTEST, members.map { it.identity }.toSet())
                                                                 },
                                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                                             ) {
                                                                 Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(14.dp))
                                                                 Spacer(Modifier.width(5.dp))
-                                                                Text("АВТО · подобрать лучший", style = MaterialTheme.typography.labelSmall)
+                                                                Text("АВТО · точный поиск", style = MaterialTheme.typography.labelSmall)
                                                             }
                                                         }
                                                         if (groupExpanded) {

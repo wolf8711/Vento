@@ -28,7 +28,9 @@ object VlessSingBoxConfig {
      */
     private fun applyXhttpExtra(transport: JSONObject, rawExtra: String?) {
         if (rawExtra.isNullOrBlank()) return
-        val extra = try { JSONObject(rawExtra) } catch (_: Exception) { return }
+        val extra = runCatching { JSONObject(rawExtra) }.getOrElse {
+            throw IllegalArgumentException("Некорректный XHTTP extra: ожидается JSON-объект")
+        }
 
         fun value(vararg names: String): Any? {
             for (name in names) {
@@ -174,6 +176,9 @@ object VlessSingBoxConfig {
             require(!profile.publicKey.isNullOrBlank()) { "Для Reality отсутствует pbk" }
         }
         if (profile.flow == "xtls-rprx-vision") {
+            require(profile.network == "tcp") {
+                "xtls-rprx-vision совместим только с TCP/raw"
+            }
             require(profile.security == "reality" || profile.security == "tls") {
                 "xtls-rprx-vision требует TLS или Reality"
             }
