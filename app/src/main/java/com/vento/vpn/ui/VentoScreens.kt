@@ -1039,7 +1039,7 @@ fun HomeDashboard(
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 12.sp)
+                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · БЫСТРЫЙ ПОИСК", fontSize = 12.sp)
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || vpnMessage.startsWith("Подключено:") ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
