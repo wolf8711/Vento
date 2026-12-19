@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Vento" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/vento_primary_dark</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+    </style>
+</resources>
