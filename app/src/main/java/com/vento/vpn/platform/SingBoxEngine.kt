@@ -14,6 +14,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
+import com.vento.vpn.core.protocol.SingBoxConfigValidator
 import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
 import com.vento.vpn.core.protocol.vless.VlessWsHostMode
@@ -69,6 +70,7 @@ internal class SingBoxEngine(
         upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
         val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy)
+        SingBoxConfigValidator.requireValid(config)
         if (profile.network == "xhttp") {
             DiagnosticsStore(vpnService).add(describeXhttpConfig(config))
         }
@@ -123,6 +125,7 @@ internal class SingBoxEngine(
             quicProcessing = quicProcessing,
             dnsStrategy = dnsStrategy
         )
+        SingBoxConfigValidator.requireValid(config)
         setupLibbox()
         val platform = VentoPlatformInterface()
         val handler = VentoCommandServerHandler()
