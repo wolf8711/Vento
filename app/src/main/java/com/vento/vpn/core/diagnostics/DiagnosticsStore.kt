@@ -11,10 +11,10 @@ class DiagnosticsStore(context: Context) {
 
     @Synchronized fun add(event: String) {
         val safe = event
-            .replace(Regex("(?i)vless://[^\\s]+"), "vless://[скрыто]")
+            .replace(Regex("(?i)(vless|vmess|trojan|ss|ssr|hysteria2?|tuic|wireguard|wg)://[^\\s]+"), "$1://[скрыто]")
             .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"), "[UUID скрыт]")
             .replace(
-                Regex("(?i)(uuid|password|token|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie)([\\s:=]+)([^\\s,;\\\"}]+)"),
+                Regex("(?i)(uuid|password|passwd|token|secret|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie|pbk|sid)([\\s:=]+)([^\\s,;\\\"}]+)"),
                 "$1$2<скрыто>"
             )
             .take(240)
