@@ -1669,13 +1669,13 @@ fun HomeDashboard(
                                                                 enabled = !vpnRunning && !autoConnectRunning && members.isNotEmpty(),
                                                                 onClick = {
                                                                     homeSubscriptionGroupSelection = homeSubscriptionGroupSelection + (url to group.tag)
-                                                                    onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
+                                                                    onAutoConnect(AutoConnectMode.FASTEST, members.map { it.identity }.toSet())
                                                                 },
                                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                                             ) {
                                                                 Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(14.dp))
                                                                 Spacer(Modifier.width(5.dp))
-                                                                Text("АВТО · подобрать лучший", style = MaterialTheme.typography.labelSmall)
+                                                                Text("АВТО · точный поиск", style = MaterialTheme.typography.labelSmall)
                                                             }
                                                         }
                                                         if (groupExpanded) {
