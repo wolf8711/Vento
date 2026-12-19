@@ -931,9 +931,7 @@ fun HomeDashboard(
                                                             }
                                                             if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                                         }
-                                                        val currentProfiles = if (storedSource != null && subscriptionPrefs.getStringSet("profiles_${storedSource.hashCode()}", emptySet()).orEmpty().size != savedProfiles.size) {
-                                                            store.profiles()
-                                                        } else savedProfiles
+                                                        val currentProfiles = if (storedSource != null) store.profiles() else savedProfiles
                                                         Triple(nextSubscriptions, currentProfiles, store.selected()?.identity)
                                                     }
                                                     Handler(Looper.getMainLooper()).post {
@@ -2554,7 +2552,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     }
                                     if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                 }
-                                val currentProfiles = if ((isRemoteSubscription || isGroupedLocalConfig) && store.profiles().size != savedProfiles.size) store.profiles() else savedProfiles
+                                val currentProfiles = if (isRemoteSubscription || isGroupedLocalConfig) store.profiles() else savedProfiles
                                 ImportResult(next, entries.size, currentProfiles, store.selected()?.identity)
                             }
                             Handler(Looper.getMainLooper()).post {
