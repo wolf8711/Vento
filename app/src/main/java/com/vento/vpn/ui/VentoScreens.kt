@@ -865,6 +865,7 @@ fun HomeDashboard(
                                                         val entries = parsedSubscription.entries
                                                         importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} profiles=${entries.size}")
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
+                                                    val importedIds = entries.mapTo(mutableSetOf()) { it.second.identity }
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                         val isRemoteSubscription = fetched != null
                                                         val localGroupSource = "vento-file://${source.hashCode()}"
@@ -882,7 +883,7 @@ fun HomeDashboard(
                                                         if (storedSource != null) {
                                                             val key = storedSource.hashCode()
                                                             val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-                                                            val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                            val newIds = importedIds
                                                             val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
                                                                 .asSequence().filterNot { it == storedSource }
                                                                 .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
@@ -932,17 +933,21 @@ fun HomeDashboard(
                                                             if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                                         }
                                                         val currentProfiles = if (storedSource != null) store.profiles() else savedProfiles
-                                                        Triple(nextSubscriptions, currentProfiles, store.selected()?.identity)
+                                                        val matchedImportedProfiles = currentProfiles.count { it.identity in importedIds }
+                                                        importDiagnostics.add(
+                                                            "HOME_IMPORT membership parsed=${entries.size} ids=${importedIds.size} matched=$matchedImportedProfiles saved_total=${currentProfiles.size} groups=${parsedSubscription.groups.size}"
+                                                        )
+                                                        Triple(nextSubscriptions, currentProfiles, store.selected()?.identity to entries.size)
                                                     }
                                                     Handler(Looper.getMainLooper()).post {
                                                         importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                         subscriptionImportLoading = false
                                                         result.onSuccess { imported ->
-                                                            importDiagnostics.add("HOME_IMPORT ui_applied profiles=${imported.second.size}")
+                                                            importDiagnostics.add("HOME_IMPORT ui_applied imported=${imported.third.second} saved_total=${imported.second.size}")
                                                             subscriptionUrls = imported.first
                                                             profiles = imported.second
-                                                            selectedKey = imported.third
-                                                            pingStatus = "Импортировано профилей: ${imported.second.size}"
+                                                            selectedKey = imported.third.first
+                                                            pingStatus = "Импортировано профилей: ${imported.third.second}"
                                                             val expandedSource = when {
                                                                 source.startsWith("https://", true) -> source
                                                                 subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false) -> "vento-file://${source.hashCode()}"
