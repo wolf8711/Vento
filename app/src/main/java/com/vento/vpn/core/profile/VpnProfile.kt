@@ -67,7 +67,8 @@ data class VmessProfile(
     val path: String?,
     val host: String?,
     val serviceName: String?,
-    val alpn: List<String>
+    val alpn: List<String>,
+    override val description: String? = null
 ) : VpnProfile {
     override val identity get() = buildString {
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
@@ -97,7 +98,8 @@ data class TrojanProfile(
     val serviceName: String?,
     val alpn: List<String>,
     val allowInsecure: Boolean,
-    val tlsEnabled: Boolean = true
+    val tlsEnabled: Boolean = true,
+    override val description: String? = null
 ) : VpnProfile {
     override val identity get() = buildString {
         append("trojan:").append(server).append(':').append(port).append(':').append(digest(password))
