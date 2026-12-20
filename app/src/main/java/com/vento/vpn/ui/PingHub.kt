@@ -373,7 +373,14 @@ fun PingHub(
                                 executor.execute {
                                     val key = profile.identity
                                     Handler(Looper.getMainLooper()).post { activeScanKeys = activeScanKeys + key }
-                                    val attempt = runCatching {
+                                    // Hysteria, Hysteria2, TUIC and WireGuard use UDP. A TCP
+                                    // handshake cannot measure them and must not be reported as a dead server.
+                                    val tcpNotApplicable = profile.protocol.lowercase() in setOf(
+                                        "hysteria", "hysteria2", "hysteria+", "tuic", "wireguard", "amneziawg"
+                                    )
+                                    val attempt = if (tcpNotApplicable) {
+                                        Result.success("UDP · TCP не применяется")
+                                    } else runCatching {
                                         // Bounded per-server budget; the scan uses a modest pool to avoid exhausting Android sockets.
                                         val probeDeadline = android.os.SystemClock.elapsedRealtime() + 2_600L
                                         val dnsFuture = dnsExecutor.submit<java.net.InetAddress?> {
