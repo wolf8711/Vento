@@ -30,9 +30,9 @@ object VpnSubscriptionParser {
             )
         }
         val wrapper = when {
-            lower.startsWith("happ://add/") -> raw.substringAfter("happ://add/")
-            lower.startsWith("incy://add/") -> raw.substringAfter("incy://add/")
-            lower.startsWith("incy://import/") -> raw.substringAfter("incy://import/")
+            lower.startsWith("happ://add/") -> raw.substring(11)
+            lower.startsWith("incy://add/") -> raw.substring(11)
+            lower.startsWith("incy://import/") -> raw.substring(14)
             else -> return raw
         }
         val decoded = java.net.URLDecoder.decode(
