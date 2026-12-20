@@ -1754,6 +1754,9 @@ fun HomeDashboard(
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                                             Text(member.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
+                                                                            member.description?.takeIf { it.isNotBlank() }?.let {
+                                                                                Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                                            }
                                                                         }
                                                                         if (isConnected && member.identity == connectedProfileIdentity) {
                                                                             Text(
@@ -1823,6 +1826,9 @@ fun HomeDashboard(
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
+                                                profile.description?.takeIf { it.isNotBlank() }?.let {
+                                                    Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                }
                                                 if (isConnected && profile.identity == connectedProfileIdentity) {
                                                     Text(
                                                         "ПОДКЛЮЧЕНО",
@@ -3338,6 +3344,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 CompactServerMeta(profile)
+                                profile.description?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, color = Accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             TextButton(onClick = {
