@@ -334,7 +334,7 @@ object VpnShareLinkParser {
         }
         return TrojanProfile(
             password=password, server=server, port=port,
-            name=decode(uri.rawFragment.orEmpty()).ifBlank { server },
+            name=displayName(uri.rawFragment, server),
             serverName=query["sni"] ?: query["peer"],
             fingerprint=query["fp"], network=network,
             path=query["path"], host=query["host"],
@@ -501,6 +501,10 @@ object VpnShareLinkParser {
             decode(if (index < 0) item else item.substring(0, index)) to
                 decode(if (index < 0) "" else item.substring(index + 1))
         }
+
+    /** Happ fragments may append ?serverDescription=<base64> after the visible name. */
+    private fun displayName(rawFragment: String?, fallback: String): String =
+        decode(rawFragment.orEmpty().substringBefore('?').substringBefore('&')).ifBlank { fallback }
 
     private fun decode(value: String): String =
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
