@@ -10,7 +10,9 @@ object VpnSubscriptionParser {
         val groups: List<SingBoxConfigImporter.Group>,
         val runtimePolicy: String? = null,
         val metadata: Map<String, String> = emptyMap(),
-        val routingLinks: List<String> = emptyList()
+        val routingLinks: List<String> = emptyList(),
+        /** Unsupported or malformed entries summarized without exposing credentials or hosts. */
+        val skippedTypes: List<String> = emptyList()
     )
 
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
@@ -94,6 +96,7 @@ object VpnSubscriptionParser {
         }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
+        val skippedUris = linkedMapOf<String, Int>()
         val uriStart = Regex("(?i)(?<!vle)(?<!vme)(?=(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|hy2|tuic|wireguard|wg|awg|amneziawg|vpn)://)")
         for (candidateText in candidates) {
             val links = candidateText.lineSequence()
@@ -112,6 +115,8 @@ object VpnSubscriptionParser {
                     }
                 } catch (error: Exception) {
                     lastError = error
+                    val scheme = link.substringBefore("://").lowercase().takeIf { it.matches(Regex("[a-z][a-z0-9+.-]*")) } ?: "unknown"
+                    skippedUris["uri:$scheme"] = (skippedUris["uri:$scheme"] ?: 0) + 1
                 }
             }
         }
@@ -119,7 +124,8 @@ object VpnSubscriptionParser {
             ?: throw VpnShareLinkParseException(
                 lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
-        return ParsedSubscription(entries, emptyList(), metadata = envelope.metadata, routingLinks = envelope.routingLinks)
+        val skipped = skippedUris.entries.map { (type, count) -> "$type:$count" }
+        return ParsedSubscription(entries, emptyList(), metadata = envelope.metadata, routingLinks = envelope.routingLinks, skippedTypes = skipped)
     }
 
     private data class NormalizedEnvelope(
@@ -213,7 +219,7 @@ object VpnSubscriptionParser {
         if (ClashYamlImporter.looksLikeConfig(raw)) {
             val imported = ClashYamlImporter.parse(raw)
             if (imported.entries.isNotEmpty()) {
-                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes)
             }
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В Clash/Mihomo YAML не найдены поддерживаемые прокси"
