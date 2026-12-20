@@ -7,9 +7,7 @@ import java.security.MessageDigest
  * Protocol-specific fields stay in their own models; secrets are never exposed
  * by toString() implementations.
  *
- * identity must distinguish nodes that share host:port:uuid but differ by
- * transport, path, security or Reality parameters — otherwise subscription
- * import collapses many servers into one list entry.
+ * Identity includes every connection-affecting field, but excludes display name.
  */
 sealed interface VpnProfile {
     val server: String
@@ -21,31 +19,33 @@ sealed interface VpnProfile {
 
 private fun appendPart(target: StringBuilder, key: String, value: String?) {
     val trimmed = value?.trim().orEmpty()
-    if (trimmed.isNotEmpty()) {
-        target.append('|').append(key).append('=').append(trimmed)
-    }
+    if (trimmed.isNotEmpty()) target.append('|').append(key).append('=').append(trimmed)
 }
+
+private fun digest(value: String): String =
+    MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
 
 data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
     override val server get() = value.server
     override val port get() = value.port
     override val name get() = value.name
     override val identity get() = buildString {
-        append("vless:").append(value.id)
-        append('@').append(value.server).append(':').append(value.port)
-        append('|').append(value.network)
-        append('|').append(value.security)
+        append("vless:").append(value.id).append('@').append(value.server).append(':').append(value.port)
+        append('|').append(value.network).append('|').append(value.security)
         appendPart(this, "flow", value.flow)
         appendPart(this, "path", value.path)
         appendPart(this, "host", value.hostHeader)
         appendPart(this, "svc", value.serviceName)
         appendPart(this, "sni", value.serverName)
         appendPart(this, "fp", value.fingerprint)
+        appendPart(this, "pbk", value.publicKey)
         appendPart(this, "sid", value.shortId)
+        appendPart(this, "spx", value.spiderX)
         appendPart(this, "mode", value.transportMode)
-        if (!value.xhttpExtra.isNullOrBlank()) {
-            append("|xhttp=").append(value.xhttpExtra!!.length)
-        }
+        if (value.alpn.isNotEmpty()) append("|alpn=").append(value.alpn.joinToString(","))
+        if (value.allowInsecure) append("|insecure=true")
+        if (!value.xhttpExtra.isNullOrBlank()) append("|xhttp=").append(digest(value.xhttpExtra!!))
     }
     override val protocol get() = "VLESS"
 }
@@ -68,8 +68,8 @@ data class VmessProfile(
 ) : VpnProfile {
     override val identity get() = buildString {
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
-        append('|').append(network)
-        append('|').append(if (tls) "tls" else "none")
+        append('|').append(network).append('|').append(if (tls) "tls" else "none")
+        append("|aid=").append(alterId).append("|cipher=").append(cipher)
         appendPart(this, "path", path)
         appendPart(this, "host", host)
         appendPart(this, "svc", serviceName)
@@ -97,20 +97,16 @@ data class TrojanProfile(
     val tlsEnabled: Boolean = true
 ) : VpnProfile {
     override val identity get() = buildString {
-        append("trojan:").append(server).append(':').append(port).append(':')
-        append(
-            MessageDigest.getInstance("SHA-256")
-                .digest(password.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-        )
-        append('|').append(network)
-        append('|').append(if (tlsEnabled) "tls" else "none")
+        append("trojan:").append(server).append(':').append(port).append(':').append(digest(password))
+        append('|').append(network).append('|').append(if (tlsEnabled) "tls" else "none")
         appendPart(this, "path", path)
         appendPart(this, "host", host)
         appendPart(this, "svc", serviceName)
         appendPart(this, "sni", serverName)
         appendPart(this, "fp", fingerprint)
+        if (allowInsecure) append("|insecure=true")
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
     }
     override val protocol get() = "Trojan"
-    override fun toString() = "TrojanProfile(server=$server, port=$port, name=$name, network=$network, tls=true)"
+    override fun toString() = "TrojanProfile(server=$server, port=$port, name=$name, network=$network, tls=$tlsEnabled)"
 }
