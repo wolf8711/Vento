@@ -118,7 +118,7 @@ object VlessUriParser {
             id = id,
             server = server,
             port = port,
-            name = decode(uri.rawFragment.orEmpty().substringBefore('?').substringBefore('&')).ifBlank { server },
+            name = displayName(uri.rawFragment, server, parseServerDescription(uri.rawFragment)),
             description = parseServerDescription(uri.rawFragment),
             network = network,
             security = security,
@@ -153,6 +153,12 @@ object VlessUriParser {
                 val value = if (separator >= 0) item.substring(separator + 1) else ""
                 decode(key) to decode(value)
             }
+
+    private fun displayName(rawFragment: String?, fallback: String, description: String?): String {
+        val visible = decode(rawFragment.orEmpty().substringBefore('?').substringBefore('&')).ifBlank { fallback }
+        val generic = visible.trim().matches(Regex("(?i)proxy(?:\\s*#?\\s*\\d+)?"))
+        return if (generic && !description.isNullOrBlank()) description else visible
+    }
 
     private fun parseServerDescription(rawFragment: String?): String? {
         val query = rawFragment?.substringAfter('?', "") ?: return null
