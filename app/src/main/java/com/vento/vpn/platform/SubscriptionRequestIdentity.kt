@@ -19,8 +19,8 @@ object SubscriptionRequestIdentity {
     data class UserAgentOption(val label: String, val value: String)
 
     fun userAgentOptions(): List<UserAgentOption> = listOf(
-        UserAgentOption("Vento (по умолчанию)", "Vento-android/${BuildConfig.VERSION_NAME}"),
-        UserAgentOption("LxBox (проверка совместимости)", "LxBox-android/${BuildConfig.VERSION_NAME}"),
+        UserAgentOption("LxBox (совместимый по умолчанию)", "LxBox-android/${BuildConfig.VERSION_NAME}"),
+        UserAgentOption("Vento", "Vento-android/${BuildConfig.VERSION_NAME}"),
         UserAgentOption("v2rayNG", "v2rayNG/1.10.0"),
         UserAgentOption("Happ", "Happ/3.5.0"),
         UserAgentOption("Hiddify", "Hiddify/2.5.7"),
