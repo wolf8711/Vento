@@ -11,12 +11,8 @@ class VpnProfileIdentityTest {
 
     @Test
     fun vlessSameHostUuidDifferentPathStayDistinct() {
-        val a = VpnShareLinkParser.parse(
-            "vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fa&host=a.example&sni=a.example#NodeA"
-        )
-        val b = VpnShareLinkParser.parse(
-            "vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fb&host=b.example&sni=b.example#NodeB"
-        )
+        val a = VpnShareLinkParser.parse("vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fa&host=a.example&sni=a.example#NodeA")
+        val b = VpnShareLinkParser.parse("vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fb&host=b.example&sni=b.example#NodeB")
         assertNotEquals(a.identity, b.identity)
         assertTrue(a.identity.contains("path=/a"))
         assertTrue(b.identity.contains("path=/b"))
@@ -24,24 +20,25 @@ class VpnProfileIdentityTest {
 
     @Test
     fun vlessSameEndpointDifferentTransportStayDistinct() {
-        val tcp = VpnShareLinkParser.parse(
-            "vless://$uuid@edge.example:443?type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd1234&sni=www.cloudflare.com&fp=chrome#TCP"
-        )
-        val grpc = VpnShareLinkParser.parse(
-            "vless://$uuid@edge.example:443?type=grpc&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd1234&sni=www.cloudflare.com&fp=chrome&serviceName=tunnel#gRPC"
-        )
+        val tcp = VpnShareLinkParser.parse("vless://$uuid@edge.example:443?type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd1234&sni=www.cloudflare.com&fp=chrome#TCP")
+        val grpc = VpnShareLinkParser.parse("vless://$uuid@edge.example:443?type=grpc&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd1234&sni=www.cloudflare.com&fp=chrome&serviceName=tunnel#gRPC")
         assertNotEquals(tcp.identity, grpc.identity)
         assertTrue(tcp.identity.contains("|tcp|"))
         assertTrue(grpc.identity.contains("|grpc|"))
     }
 
     @Test
+    fun vlessDifferentRealityKeysRemainDistinct() {
+        val first = VpnShareLinkParser.parse("vless://$uuid@edge.example:443?security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sni=front.example#A")
+        val second = VpnShareLinkParser.parse("vless://$uuid@edge.example:443?security=reality&pbk=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&sni=front.example#B")
+        assertNotEquals(first.identity, second.identity)
+    }
+
+    @Test
     fun vmessSameUuidDifferentPathStayDistinct() {
-        fun vmess(path: String, host: String) = "vmess://" + java.util.Base64.getEncoder().withoutPadding()
-            .encodeToString(
-                """{"v":"2","ps":"$host","add":"vmess.example.org","port":"443","id":"$uuid","aid":"0","scy":"auto","net":"ws","type":"none","host":"$host","path":"$path","tls":"tls","sni":"$host"}"""
-                    .toByteArray(Charsets.UTF_8)
-            )
+        fun vmess(path: String, host: String) = "vmess://" + java.util.Base64.getEncoder().withoutPadding().encodeToString(
+            """{"v":"2","ps":"$host","add":"vmess.example.org","port":"443","id":"$uuid","aid":"0","scy":"auto","net":"ws","type":"none","host":"$host","path":"$path","tls":"tls","sni":"$host"}""".toByteArray(Charsets.UTF_8)
+        )
         val a = VpnShareLinkParser.parse(vmess("/one", "one.example"))
         val b = VpnShareLinkParser.parse(vmess("/two", "two.example"))
         assertNotEquals(a.identity, b.identity)
@@ -49,12 +46,8 @@ class VpnProfileIdentityTest {
 
     @Test
     fun trojanSamePasswordDifferentPathStayDistinct() {
-        val a = VpnShareLinkParser.parse(
-            "trojan://secret@trojan.example:443?type=ws&path=%2Fedge-a&host=cdn.example#A"
-        )
-        val b = VpnShareLinkParser.parse(
-            "trojan://secret@trojan.example:443?type=ws&path=%2Fedge-b&host=cdn.example#B"
-        )
+        val a = VpnShareLinkParser.parse("trojan://secret@trojan.example:443?type=ws&path=%2Fedge-a&host=cdn.example#A")
+        val b = VpnShareLinkParser.parse("trojan://secret@trojan.example:443?type=ws&path=%2Fedge-b&host=cdn.example#B")
         assertNotEquals(a.identity, b.identity)
         assertFalse(a.identity.contains("secret"))
         assertFalse(b.identity.contains("secret"))
