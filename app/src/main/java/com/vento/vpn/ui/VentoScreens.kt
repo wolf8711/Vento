@@ -389,6 +389,7 @@ fun HomeDashboard(
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
     var homePendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
+    var showSubscriptionUserAgentDialog by remember { mutableStateOf(false) }
     var refreshingSubscriptionUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var subscriptionSettingsRevision by remember { mutableStateOf(0) }
     var httpGetTestingFor by remember { mutableStateOf<String?>(null) }
@@ -854,6 +855,7 @@ fun HomeDashboard(
                                                 val importStartedAt = SystemClock.elapsedRealtime()
                                                 val importDiagnostics = DiagnosticsStore(context)
                                                 importDiagnostics.add("HOME_IMPORT start")
+                                                importDiagnostics.add("HOME_IMPORT request_ua=${SubscriptionRequestIdentity.userAgent(context)}")
                                                 Thread({
                                                     val result = runCatching {
                                                         val fetched = if (source.startsWith("https://", true)) {
@@ -1453,6 +1455,14 @@ fun HomeDashboard(
                                             }
                                         )
                                         DropdownMenuItem(
+                                            text = { Text("Клиент подписки: ${SubscriptionRequestIdentity.userAgentLabel(context)}") },
+                                            leadingIcon = { Icon(Icons.Default.Language, null) },
+                                            onClick = {
+                                                showSubscriptionUserAgentDialog = true
+                                                subscriptionMenuFor = null
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Удалить подписку") },
                                             leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF9A9A)) },
                                             onClick = {
@@ -1833,6 +1843,47 @@ fun HomeDashboard(
             }
         }
 
+
+    if (showSubscriptionUserAgentDialog) {
+        val options = SubscriptionRequestIdentity.userAgentOptions()
+        val selectedUserAgent = SubscriptionRequestIdentity.userAgent(context)
+        AlertDialog(
+            onDismissRequest = { showSubscriptionUserAgentDialog = false },
+            title = { Text("Клиент для загрузки подписок") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Некоторые панели отдают разный список серверов в зависимости от User-Agent. Выберите вариант и повторно обновите подписку.",
+                        color = Muted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    options.forEach { option ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                SubscriptionRequestIdentity.setUserAgent(context, option.value)
+                                showSubscriptionUserAgentDialog = false
+                                pingStatus = "Клиент подписки: ${option.label}. Обновите подписку."
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedUserAgent == option.value,
+                                onClick = {
+                                    SubscriptionRequestIdentity.setUserAgent(context, option.value)
+                                    showSubscriptionUserAgentDialog = false
+                                    pingStatus = "Клиент подписки: ${option.label}. Обновите подписку."
+                                }
+                            )
+                            Text(option.label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSubscriptionUserAgentDialog = false }) { Text("Закрыть") }
+            }
+        )
+    }
 
     homePendingDeleteSubscription?.let { deleteUrl ->
         val deleteKey = deleteUrl.hashCode()
