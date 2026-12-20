@@ -104,7 +104,7 @@ object VpnSubscriptionParser {
 // The generic scheme regex then consumes "Namevless" as one scheme.
 // Match known import protocols even when glued to the previous fragment.
 val uriStart = Regex(
-    "(?i)(?=(?:vless|vmess|trojan|(?<!vle)ss|shadowsocks|hysteria2|hysteria|hy2|tuic|wireguard|amneziawg|awg|(?<!a)wg|vpn)://)"
+    "(?i)(?=(?:vless|vmess|trojan|(?<!vle)(?<!vme)ss|shadowsocks|hysteria2|hysteria|hy2|tuic|wireguard|amneziawg|awg|(?<!a)wg|vpn)://)"
 )
         for (candidateText in candidates) {
             // Some providers serialize line breaks as the two-character sequences
@@ -117,7 +117,13 @@ val uriStart = Regex(
                 val line = rawLine.trim()
                 if (line.isEmpty()) return@flatMap emptySequence()
                 val starts = uriStart.findAll(line).map { it.range.first }.toList()
-                if (starts.isEmpty()) return@flatMap emptySequence()
+                if (starts.isEmpty()) {
+                    // Preserve unknown schemes as independent skipped entries when
+                    // they occupy a complete line, rather than silently ignoring them.
+                    return@flatMap if (Regex("(?i)^[a-z][a-z0-9+.-]*://").containsMatchIn(line)) {
+                        sequenceOf(line)
+                    } else emptySequence()
+                }
                 starts.mapIndexed { index, start ->
                     val end = starts.getOrNull(index + 1) ?: line.length
                     line.substring(start, end).trim()
