@@ -2633,9 +2633,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                         importDiagnostics.add("PROFILE_IMPORT start")
                         Thread({
                             val result = runCatching {
+                                val normalizedSource = VpnSubscriptionParser.normalizeImportSource(source)
                                 val fetchStartedAt = SystemClock.elapsedRealtime()
-                                val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context)) else null
-                                val payload = fetched?.payload ?: source
+                                val fetched = if (normalizedSource.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(normalizedSource, SubscriptionRequestIdentity.headers(context)) else null
+                                val payload = fetched?.payload ?: normalizedSource
                                 if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
                                 val parseStartedAt = SystemClock.elapsedRealtime()
                                 val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
@@ -2644,16 +2645,16 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val saveStartedAt = SystemClock.elapsedRealtime()
                                 val savedProfiles = store.saveAllAndGetProfiles(entries)
                                 importDiagnostics.add("PROFILE_IMPORT store_ms=${SystemClock.elapsedRealtime() - saveStartedAt} total_profiles=${savedProfiles.size}")
-                                val isRemoteSubscription = source.startsWith("https://", true)
-                                val localProfileSource = "vento-file://${source.hashCode()}"
+                                val isRemoteSubscription = normalizedSource.startsWith("https://", true)
+                                val localProfileSource = "vento-file://${normalizedSource.hashCode()}"
                                 val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
                                 val next = when {
-                                    isRemoteSubscription -> (subscriptions + source).distinct().sorted()
+                                    isRemoteSubscription -> (subscriptions + normalizedSource).distinct().sorted()
                                     isGroupedLocalConfig -> (subscriptions + localProfileSource).distinct().sorted()
                                     else -> subscriptions
                                 }
                                 if (isRemoteSubscription || isGroupedLocalConfig) {
-                                    val storedSource = if (isRemoteSubscription) source else localProfileSource
+                                    val storedSource = if (isRemoteSubscription) normalizedSource else localProfileSource
                                     val storedKey = storedSource.hashCode()
                                     val previousIds = subscriptionPrefs.getStringSet("profiles_$storedKey", emptySet()).orEmpty()
                                     val ids = entries.mapTo(mutableSetOf()) { it.second.identity }
@@ -2699,7 +2700,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     if (obsoleteIds.isNotEmpty()) {
                                         store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
                                     }
-                                    if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
+                                    if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, normalizedSource, fetched?.updateIntervalHours)
                                 }
                                 val currentProfiles = if (isRemoteSubscription || isGroupedLocalConfig) store.profiles() else savedProfiles
                                 ImportResult(next, entries.size, currentProfiles, store.selected()?.identity)
