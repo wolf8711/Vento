@@ -13,6 +13,30 @@ object VpnSubscriptionParser {
 
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
 
+    /**
+     * Safe import diagnostics: report only decoding layer sizes and URI scheme
+     * counts. Never include node addresses, credentials, names, or share links.
+     */
+    fun diagnosticLayers(payload: String): List<String> {
+        val result = mutableListOf<String>()
+        var candidate = payload.trim().removePrefix("\\uFEFF").trimStart()
+        repeat(4) { index ->
+            val schemes = Regex("(?i)([a-z][a-z0-9+.-]*)://")
+                .findAll(candidate)
+                .map { it.groupValues[1].lowercase() }
+                .groupingBy { it }
+                .eachCount()
+            val summary = schemes.entries.sortedBy { it.key }
+                .joinToString(",") { "${it.key}:${it.value}" }
+                .ifBlank { "none" }
+            result += "layer=${index + 1} chars=${candidate.length} schemes=$summary"
+            val decoded = decodeBase64(candidate) ?: break
+            if (decoded == candidate) break
+            candidate = decoded
+        }
+        return result
+    }
+
     fun parseDetailed(payload: String): ParsedSubscription {
         val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
