@@ -295,8 +295,11 @@ object VpnShareLinkParser {
         if (tlsMode !in setOf("", "none", "tls")) {
             throw VpnShareLinkParseException("Защита VMess $tlsMode пока не поддерживается")
         }
-        val portName = text("ps", "remarks", "name")
-            ?: displayName(value.substringAfter('#', "").substringBefore('?'), server)
+        val fragment = fragmentDetails(value.substringAfter('#', ""), server)
+        val rawPortName = text("ps", "remarks", "name")
+        val portName = rawPortName?.takeUnless(::isGenericProxyName)
+            ?: fragment.name
+        val description = fragment.description
         val path = text("path")
         val host = text("host")
         val serviceName = text("serviceName", "service_name")
@@ -309,7 +312,8 @@ object VpnShareLinkParser {
             }, network=network,
             tls=tlsMode == "tls" || network == "h2", serverName=text("sni", "serverName") ?: host,
             fingerprint=text("fp"), path=path, host=host, serviceName=serviceName,
-            alpn=text("alpn")?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
+            alpn=text("alpn")?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty(),
+            description=description
         )
     }
 
@@ -335,14 +339,15 @@ object VpnShareLinkParser {
         }
         return TrojanProfile(
             password=password, server=server, port=port,
-            name=displayName(uri.rawFragment, server),
+            name=fragmentDetails(uri.rawFragment, server).name,
             serverName=query["sni"] ?: query["peer"],
             fingerprint=query["fp"], network=network,
             path=query["path"], host=query["host"],
             serviceName=query["serviceName"] ?: query["service_name"],
             alpn=query["alpn"]?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty(),
             allowInsecure=query["allowInsecure"] == "1" || query["allowInsecure"].equals("true", true),
-            tlsEnabled=!query["security"].equals("none", true)
+            tlsEnabled=!query["security"].equals("none", true),
+            description=fragmentDetails(uri.rawFragment, server).description
         )
     }
 
@@ -378,7 +383,8 @@ object VpnShareLinkParser {
         if (plugin == null && !pluginOptions.isNullOrBlank()) {
             throw VpnShareLinkParseException("В Shadowsocks plugin_opts указан без plugin")
         }
-        return ShadowsocksProfile(method, password, host, port, displayName(rawFragment, host), plugin, pluginOptions)
+        val fragment = fragmentDetails(rawFragment, host)
+        return ShadowsocksProfile(method, password, host, port, fragment.name, plugin, pluginOptions, fragment.description)
     }
 
     private fun parseHysteria(value: String): HysteriaProfile {
@@ -388,11 +394,12 @@ object VpnShareLinkParser {
         val port = uri.port.takeIf { it in 1..65535 } ?: 443
         val auth = decode(uri.rawUserInfo.orEmpty()).ifBlank { query["auth"] ?: query["auth_str"].orEmpty() }
         if (auth.isBlank()) throw VpnShareLinkParseException("В Hysteria не указан auth")
-        return HysteriaProfile(auth, host, port, displayName(uri.rawFragment, host),
+        val fragment = fragmentDetails(uri.rawFragment, host)
+        return HysteriaProfile(auth, host, port, fragment.name,
             query["obfs"], query["obfsParam"] ?: query["obfs-param"] ?: query["obfs-password"],
             query["upmbps"]?.toIntOrNull(), query["downmbps"]?.toIntOrNull(),
             query["sni"] ?: query["peer"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
-            query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty())
+            query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty(), fragment.description)
     }
 
     private fun parseHysteria2(value: String): Hysteria2Profile {
@@ -461,11 +468,12 @@ object VpnShareLinkParser {
         if ((query["mportHopInt"] != null || query["portHopInt"] != null) && hopInterval == null) {
             throw VpnShareLinkParseException("Некорректный интервал переключения портов Hysteria2")
         }
-        return Hysteria2Profile(password, host, port, decode(uri.rawFragment.orEmpty()).ifBlank { host },
+        val fragment = fragmentDetails(uri.rawFragment, host)
+        return Hysteria2Profile(password, host, port, fragment.name,
             query["obfs"]?.lowercase(), query["obfs-password"] ?: query["obfsPassword"],
             query["sni"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
             query["alpn"]?.split(',')?.map(String::trim)?.filter(String::isNotBlank).orEmpty(),
-            serverPorts, hopInterval)
+            serverPorts, hopInterval, fragment.description)
     }
 
     private fun parseTuic(value: String): TuicProfile {
@@ -490,10 +498,11 @@ object VpnShareLinkParser {
         if (udpRelayMode !in setOf("native", "quic")) {
             throw VpnShareLinkParseException("Неподдерживаемый TUIC udp_relay_mode: $udpRelayMode")
         }
-        return TuicProfile(uuid, password, host, port, decode(uri.rawFragment.orEmpty()).ifBlank { host },
+        val fragment = fragmentDetails(uri.rawFragment, host)
+        return TuicProfile(uuid, password, host, port, fragment.name,
             congestionControl, udpRelayMode,
             query["sni"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
-            query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty())
+            query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty(), fragment.description)
     }
 
     private fun queryMap(raw: String?): Map<String, String> = raw.orEmpty().split('&')
@@ -503,9 +512,34 @@ object VpnShareLinkParser {
                 decode(if (index < 0) "" else item.substring(index + 1))
         }
 
+    private data class FragmentDetails(val name: String, val description: String?)
+
     /** Happ fragments may append ?serverDescription=<base64> after the visible name. */
-    private fun displayName(rawFragment: String?, fallback: String): String =
-        decode(rawFragment.orEmpty().substringBefore('?').substringBefore('&')).ifBlank { fallback }
+    private fun fragmentDetails(rawFragment: String?, fallback: String): FragmentDetails {
+        val raw = rawFragment.orEmpty()
+        val visible = decode(raw.substringBefore('?').substringBefore('&')).ifBlank { fallback }
+        val encodedDescription = raw.substringAfter('?', "").split('&').firstOrNull {
+            it.substringBefore('=').equals("serverDescription", ignoreCase = true)
+        }?.substringAfter('=', "")?.takeIf(String::isNotBlank)
+        val urlDecoded = encodedDescription?.let { runCatching { decode(it) }.getOrDefault(it) }
+        val decodedDescription = urlDecoded?.let { candidate ->
+            runCatching {
+                val normalized = candidate.replace('-', '+').replace('_', '/')
+                val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+                String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
+            }.getOrNull()
+        }
+        val description = (decodedDescription ?: urlDecoded)?.trim()?.takeIf {
+            it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl)
+        }
+        return FragmentDetails(
+            name = if (isGenericProxyName(visible) && !description.isNullOrBlank()) description else visible,
+            description = description
+        )
+    }
+
+    private fun isGenericProxyName(value: String): Boolean =
+        value.trim().matches(Regex("(?i)proxy(?:\\s*#?\\s*\\d+)?"))
 
     private fun decode(value: String): String =
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
