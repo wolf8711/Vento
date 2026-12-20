@@ -388,7 +388,7 @@ object VpnShareLinkParser {
         val port = uri.port.takeIf { it in 1..65535 } ?: 443
         val auth = decode(uri.rawUserInfo.orEmpty()).ifBlank { query["auth"] ?: query["auth_str"].orEmpty() }
         if (auth.isBlank()) throw VpnShareLinkParseException("В Hysteria не указан auth")
-        return HysteriaProfile(auth, host, port, decode(uri.rawFragment.orEmpty()).ifBlank { host },
+        return HysteriaProfile(auth, host, port, displayName(uri.rawFragment, host),
             query["obfs"], query["obfsParam"] ?: query["obfs-param"] ?: query["obfs-password"],
             query["upmbps"]?.toIntOrNull(), query["downmbps"]?.toIntOrNull(),
             query["sni"] ?: query["peer"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
