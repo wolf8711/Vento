@@ -54,6 +54,28 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun subscriptionParserSplitsConcatenatedUrisWithoutNewlines() {
+        val first = "vless://$uuid@one.example:443?type=tcp&security=tls#One"
+        val second = "vless://$uuid@two.example:443?type=tcp&security=tls#Two"
+        val third = "vless://$uuid@three.example:443?type=tcp&security=tls#Three"
+        val entries = VpnSubscriptionParser.parseEntries(first + second + third)
+        assertEquals(3, entries.size)
+    }
+
+    @Test
+    fun subscriptionParserUnwrapsNestedBase64() {
+        val body = listOf(
+            "vless://$uuid@one.example:443?type=tcp&security=tls#One",
+            "vless://$uuid@two.example:443?type=tcp&security=tls#Two"
+        ).joinToString("\\n")
+        val once = java.util.Base64.getEncoder().withoutPadding()
+            .encodeToString(body.toByteArray(Charsets.UTF_8))
+        val twice = java.util.Base64.getEncoder().withoutPadding()
+            .encodeToString(once.toByteArray(Charsets.UTF_8))
+        assertEquals(2, VpnSubscriptionParser.parseEntries(twice).size)
+    }
+
+    @Test
     fun subscriptionParserKeepsDistinctVlessPaths() {
         val payload = """
             vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fa&host=a.example#A
