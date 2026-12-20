@@ -6,11 +6,10 @@ import com.vento.vpn.BuildConfig
 import java.util.UUID
 
 /**
- * LxBox-compatible subscription fetch identity.
+ * Vento subscription request identity.
  *
- * Subscription panels commonly gate the real node list by User-Agent and
- * Remnawave-style HWID headers. Keep one stable UUIDv4 per app installation.
- * This is not an IMEI, serial number, Android ID, or hardware fingerprint.
+ * Keep one stable random UUIDv4 per app installation for providers that
+ * support device identification. It is not derived from hardware identifiers.
  */
 object SubscriptionRequestIdentity {
     private const val PREFS = "vento_subscription_identity"
@@ -19,10 +18,9 @@ object SubscriptionRequestIdentity {
     data class UserAgentOption(val label: String, val value: String)
 
     fun userAgentOptions(): List<UserAgentOption> = listOf(
-        UserAgentOption("LxBox (совместимый по умолчанию)", "LxBox-android/${BuildConfig.VERSION_NAME}"),
-        UserAgentOption("Vento", "Vento-android/${BuildConfig.VERSION_NAME}"),
+        UserAgentOption("Vento (по умолчанию)", "Vento-android/${BuildConfig.VERSION_NAME}"),
         UserAgentOption("v2rayNG", "v2rayNG/1.10.0"),
-        UserAgentOption("Happ", "Happ/3.5.0"),
+        UserAgentOption("Happ (совместимость)", "Happ/3.5.0"),
         UserAgentOption("Hiddify", "Hiddify/2.5.7"),
         UserAgentOption("Karing", "Karing/1.1"),
         UserAgentOption("Streisand", "Streisand"),
@@ -56,9 +54,8 @@ object SubscriptionRequestIdentity {
                 prefs.edit().putString(KEY_HWID, it).apply()
             }
         val result = linkedMapOf("User-Agent" to userAgent(context))
-        // Match current LxBox behavior: an unset preference enables the
-        // stable install UUID and Android device metadata. An explicit false
-        // remains an opt-out for providers that do not require device identity.
+        // Device metadata is opt-out and uses only a random install UUID plus
+        // non-unique Android model/version fields.
         if (prefs.getBoolean("send_hwid", true)) {
             result["x-hwid"] = hwid
             result["x-device-os"] = "android"
