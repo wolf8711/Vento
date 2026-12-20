@@ -48,7 +48,7 @@ class VlessSubscriptionClient {
                 readTimeout = 20000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "Vento-android/${BuildConfig.VERSION_NAME}")
-                setRequestProperty("Accept", "text/plain, application/json, */*")
+                setRequestProperty("Accept", "*/*")
                 requestHeaders.forEach { (name, value) ->
                     if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) && value.isNotBlank() && value.length <= 512) {
                         setRequestProperty(name, value)
