@@ -120,7 +120,7 @@ object VpnSubscriptionParser {
             val cleaned = payloadLines.joinToString("\n").trim()
             if (cleaned.isEmpty()) break
             if (candidates.none { it == cleaned }) candidates += cleaned
-            if (cleaned.startsWith("{") || cleaned.startsWith("[")) structured += cleaned
+            structured += cleaned
 
             val decoded = decodeBase64(cleaned) ?: break
             if (decoded == cleaned || candidates.contains(decoded)) break
