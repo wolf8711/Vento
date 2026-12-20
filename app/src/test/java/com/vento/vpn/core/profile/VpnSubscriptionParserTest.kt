@@ -435,4 +435,17 @@ class VpnSubscriptionParserTest {
         assertEquals(5353, server.getInt("server_port"))
     }
 
+    @Test fun diagnosticsReportNestedBase64LayersWithoutExposingNodeData() {
+        val secretLink = "vless://123e4567-e89b-12d3-a456-426614174000@private.example:443?security=tls#private-name"
+        val once = Base64.getEncoder().encodeToString(secretLink.toByteArray())
+        val twice = Base64.getEncoder().encodeToString(once.toByteArray())
+        val layers = VpnSubscriptionParser.diagnosticLayers(twice)
+        assertEquals(3, layers.size)
+        assertTrue(layers[0].contains("schemes=none"))
+        assertTrue(layers[1].contains("schemes=none"))
+        assertTrue(layers[2].contains("vless:1"))
+        assertFalse(layers.joinToString().contains("private.example"))
+        assertFalse(layers.joinToString().contains("private-name"))
+    }
+
 }
