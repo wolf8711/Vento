@@ -97,12 +97,19 @@ object VpnSubscriptionParser {
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
         val skippedUris = linkedMapOf<String, Int>()
-        val uriStart = Regex("(?i)(?=[a-z][a-z0-9+.-]*://)")
+        // Zero-width Regex.split() does not split at index 0 on the JVM.
+        // Find URI starts explicitly so the first node is retained and every
+        // subsequent URI (including unknown schemes) becomes an independent item.
+        val uriStart = Regex("(?i)[a-z][a-z0-9+.-]*://")
         for (candidateText in candidates) {
-            val links = candidateText.lineSequence()
-                .flatMap { line -> uriStart.split(line.trim()).asSequence() }
-                .map(String::trim)
-                .filter { it.contains("://") }
+            val links = candidateText.lineSequence().flatMap { rawLine ->
+                val line = rawLine.trim()
+                val starts = uriStart.findAll(line).map { it.range.first }.toList()
+                starts.mapIndexed { index, start ->
+                    val end = starts.getOrNull(index + 1) ?: line.length
+                    line.substring(start, end).trim()
+                }.asSequence()
+            }.filter { it.contains("://") }
             links.forEach { link ->
                 try {
                     if (link.startsWith("vpn://", ignoreCase = true)) {
