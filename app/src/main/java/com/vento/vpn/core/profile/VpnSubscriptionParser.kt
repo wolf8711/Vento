@@ -230,7 +230,7 @@ object VpnSubscriptionParser {
         if (raw.startsWith("{") || raw.startsWith("[")) {
             val imported = parseJsonSubscription(raw)
             if (imported.entries.isNotEmpty()) {
-                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes)
             }
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В JSON не найдены поддерживаемые outbound-профили"
