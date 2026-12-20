@@ -3,6 +3,7 @@ package com.vento.vpn.platform
 import android.content.Context
 import android.os.Build
 import com.vento.vpn.BuildConfig
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -14,13 +15,15 @@ import java.util.UUID
 object SubscriptionRequestIdentity {
     private const val PREFS = "vento_subscription_identity"
     private const val KEY_HWID = "hwid"
+    private const val INCY_COMPAT_VERSION = "3.0.0"
 
     data class UserAgentOption(val label: String, val value: String)
 
     fun userAgentOptions(): List<UserAgentOption> = listOf(
         UserAgentOption("Vento (по умолчанию)", "Vento-android/${BuildConfig.VERSION_NAME}"),
         UserAgentOption("v2rayNG", "v2rayNG/1.10.0"),
-        UserAgentOption("Happ (совместимость)", "Happ/3.5.0"),
+        UserAgentOption("Happ (совместимость)", "Happ/4.13.0"),
+        UserAgentOption("INCY (совместимость)", "INCY/$INCY_COMPAT_VERSION/android Dalvik/2.1.0"),
         UserAgentOption("Hiddify", "Hiddify/2.5.7"),
         UserAgentOption("Karing", "Karing/1.1"),
         UserAgentOption("Streisand", "Streisand"),
@@ -53,7 +56,8 @@ object SubscriptionRequestIdentity {
             ?: UUID.randomUUID().toString().lowercase().also {
                 prefs.edit().putString(KEY_HWID, it).apply()
             }
-        val result = linkedMapOf("User-Agent" to userAgent(context))
+        val selectedAgent = userAgent(context)
+        val result = linkedMapOf("User-Agent" to selectedAgent)
         // Device metadata is opt-out and uses only a random install UUID plus
         // non-unique Android model/version fields.
         if (prefs.getBoolean("send_hwid", true)) {
@@ -61,6 +65,17 @@ object SubscriptionRequestIdentity {
             result["x-device-os"] = "android"
             result["x-ver-os"] = Build.VERSION.RELEASE.orEmpty().take(100)
             result["x-device-model"] = Build.MODEL.orEmpty().take(100)
+            if (selectedAgent.startsWith("INCY/", ignoreCase = true)) {
+                // INCY documents X-Device-ID as an Android alias for x-hwid.
+                result["X-Device-ID"] = hwid
+            }
+        }
+        if (selectedAgent.startsWith("INCY/", ignoreCase = true)) {
+            val locale = Locale.getDefault().toLanguageTag().take(35)
+            result["Accept-Language"] = locale
+            result["x-app-version"] = INCY_COMPAT_VERSION
+            result["x-device-locale"] = locale
+            result["x-client"] = "INCY"
         }
         return result
     }
