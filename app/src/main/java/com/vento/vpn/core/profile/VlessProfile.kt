@@ -116,7 +116,7 @@ object VlessUriParser {
             id = id,
             server = server,
             port = port,
-            name = decode(uri.rawFragment.orEmpty()).ifBlank { server },
+            name = decode(uri.rawFragment.orEmpty().substringBefore('?').substringBefore('&')).ifBlank { server },
             network = network,
             security = security,
             flow = flow,
