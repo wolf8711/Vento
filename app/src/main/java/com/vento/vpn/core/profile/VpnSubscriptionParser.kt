@@ -34,7 +34,7 @@ object VpnSubscriptionParser {
         }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
-        val uriStart = Regex("(?i)(?=(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|hy2|tuic|wireguard|wg|awg|amneziawg|vpn)://)")
+        val uriStart = Regex("(?i)(?<![A-Za-z0-9+.-])(?=(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|hy2|tuic|wireguard|wg|awg|amneziawg|vpn)://)")
         for (candidateText in candidates) {
             if (candidateText != raw) {
                 parseStructuredDocument(candidateText)?.let { return it }
