@@ -39,6 +39,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
@@ -387,6 +388,7 @@ fun HomeDashboard(
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
+    var homePendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     var refreshingSubscriptionUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var subscriptionSettingsRevision by remember { mutableStateOf(0) }
     var httpGetTestingFor by remember { mutableStateOf<String?>(null) }
@@ -1153,7 +1155,8 @@ fun HomeDashboard(
                     ) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().clickable {
+                                modifier = Modifier.fillMaxWidth().combinedClickable(
+                                    onClick = {
                                     val shouldExpand = expandedHomeSubscription != url
                                     expandedHomeSubscription = if (shouldExpand) url else null
                                     subscriptionPrefs.edit().putString("home_expanded_subscription", if (shouldExpand) url else null).apply()
@@ -1179,7 +1182,9 @@ fun HomeDashboard(
                                             }
                                         }
                                     }
-                                },
+                                    },
+                                    onLongClick = { homePendingDeleteSubscription = url }
+                                ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(17.dp))
@@ -1445,6 +1450,14 @@ fun HomeDashboard(
                                                         pingStatus = "HTTP GET напрямую завершён: ${results.count { it.second.startsWith("HTTP ") }} из ${results.size} ответили"
                                                     }
                                                 }, "Vento-direct-http-get").start()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Удалить подписку") },
+                                            leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF9A9A)) },
+                                            onClick = {
+                                                homePendingDeleteSubscription = url
+                                                subscriptionMenuFor = null
                                             }
                                         )
                                         DropdownMenuItem(
@@ -1820,6 +1833,73 @@ fun HomeDashboard(
             }
         }
 
+
+    homePendingDeleteSubscription?.let { deleteUrl ->
+        val deleteKey = deleteUrl.hashCode()
+        val linkedIds = subscriptionPrefs.getStringSet("profiles_$deleteKey", emptySet()).orEmpty()
+        val idsUsedElsewhere = subscriptionUrls.asSequence()
+            .filterNot { it == deleteUrl }
+            .flatMap { otherUrl ->
+                subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence()
+            }.toSet()
+        val profilesToRemove = profiles.filter { it.identity in linkedIds && it.identity !in idsUsedElsewhere }
+        AlertDialog(
+            onDismissRequest = { homePendingDeleteSubscription = null },
+            title = { Text("Удалить подписку?") },
+            text = {
+                Text("Ссылка будет удалена. Также удалятся ${profilesToRemove.size} серверов, которые не используются другими подписками. Общие серверы останутся.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    homePendingDeleteSubscription = null
+                    Thread({
+                        val result = runCatching {
+                            store.removeAll(profilesToRemove)
+                            val nextUrls = subscriptionUrls.filterNot { it == deleteUrl }
+                            val editor = subscriptionPrefs.edit()
+                                .putStringSet("urls", nextUrls.toSet())
+                            listOf(
+                                "profiles_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
+                                "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
+                                "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
+                                "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
+                                "local_group_", "initial_ping_pending_", "custom_title_"
+                            ).forEach { prefix -> editor.remove(prefix + deleteKey) }
+                            if (subscriptionPrefs.getString("home_expanded_subscription", null) == deleteUrl) {
+                                editor.putString("home_expanded_subscription", nextUrls.firstOrNull())
+                            }
+                            if (subscriptionPrefs.getString("home_last_selected_subscription", null) == deleteUrl) {
+                                editor.remove("home_last_selected_subscription")
+                            }
+                            check(editor.commit())
+                            com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, deleteUrl)
+                            nextUrls to (store.profiles() to store.selected()?.identity)
+                        }
+                        Handler(Looper.getMainLooper()).post {
+                            result.onSuccess { updated ->
+                                subscriptionUrls = updated.first
+                                profiles = updated.second.first
+                                selectedKey = updated.second.second
+                                expandedHomeSubscription = updated.first.firstOrNull()
+                                homeSubscriptionSearch = homeSubscriptionSearch - deleteUrl
+                                homeSubscriptionSearchOpen = homeSubscriptionSearchOpen - deleteUrl
+                                homeSubscriptionSortByName = homeSubscriptionSortByName - deleteUrl
+                                homeSubscriptionGroupSelection = homeSubscriptionGroupSelection - deleteUrl
+                                refreshProfilesRequest++
+                                pingStatus = "Подписка удалена"
+                            }.onFailure { error ->
+                                pingStatus = "Не удалось удалить подписку: ${error.message}"
+                            }
+                        }
+                    }, "Vento-home-subscription-delete").start()
+                }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { homePendingDeleteSubscription = null }) { Text("Отмена") }
+            }
+        )
+    }
 
     editingSubscriptionUrl?.let { editUrl ->
         AlertDialog(
