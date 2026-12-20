@@ -525,4 +525,26 @@ class VpnSubscriptionParserTest {
         assertEquals("Large subscription node", parsed.entries.single().second.name)
     }
 
+
+    @Test fun reportsUnsupportedClashProxyTypesInsteadOfSilentlyDroppingThem() {
+        val yaml = """
+            proxies:
+              - name: Supported VLESS
+                type: vless
+                server: supported.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                tls: true
+              - name: Unsupported node
+                type: snell
+                server: unsupported.example
+                port: 443
+                psk: secret
+                version: 3
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(yaml)
+        assertEquals(1, parsed.entries.size)
+        assertTrue(parsed.skippedTypes.contains("snell"))
+    }
+
 }
