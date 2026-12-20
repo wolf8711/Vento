@@ -102,9 +102,17 @@ object VpnSubscriptionParser {
         // subsequent URI (including unknown schemes) becomes an independent item.
         val uriStart = Regex("(?i)[a-z][a-z0-9+.-]*://")
         for (candidateText in candidates) {
-            val links = candidateText.lineSequence().flatMap { rawLine ->
+            // Some providers serialize line breaks as the two-character sequences
+            // "\\n"/"\\r" instead of real newlines. Normalize those before
+            // splitting; otherwise an unsupported URI can poison the preceding
+            // supported link when both are treated as one URI.
+            val normalizedText = candidateText
+                .replace(Regex("""\\r\\n|\\n|\\r"""), "\n")
+            val links = normalizedText.lineSequence().flatMap { rawLine ->
                 val line = rawLine.trim()
+                if (line.isEmpty()) return@flatMap emptySequence()
                 val starts = uriStart.findAll(line).map { it.range.first }.toList()
+                if (starts.isEmpty()) return@flatMap emptySequence()
                 starts.mapIndexed { index, start ->
                     val end = starts.getOrNull(index + 1) ?: line.length
                     line.substring(start, end).trim()
