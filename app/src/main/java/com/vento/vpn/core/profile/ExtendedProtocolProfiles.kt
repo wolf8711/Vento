@@ -36,7 +36,8 @@ data class ShadowsocksProfile(
     override val port: Int,
     override val name: String,
     val plugin: String? = null,
-    val pluginOptions: String? = null
+    val pluginOptions: String? = null,
+    override val description: String? = null
 ) : VpnProfile {
     override val identity get() = "ss:$server:$port:$method:" +
         secretDigest(listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()).joinToString("|"))
@@ -56,7 +57,8 @@ data class HysteriaProfile(
     val serverName: String?,
     val fingerprint: String?,
     val insecure: Boolean,
-    val alpn: List<String>
+    val alpn: List<String>,
+    override val description: String? = null
 ) : VpnProfile {
     override val identity get() = "hysteria:$server:$port:" + secretDigest(
         listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
@@ -79,7 +81,8 @@ data class Hysteria2Profile(
     val insecure: Boolean,
     val alpn: List<String>,
     val serverPorts: List<String> = emptyList(),
-    val hopInterval: String? = null
+    val hopInterval: String? = null,
+    override val description: String? = null
 ) : VpnProfile {
     override val identity get() = "hysteria2:$server:$port:" + secretDigest(
         listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
@@ -101,7 +104,8 @@ data class TuicProfile(
     val serverName: String?,
     val fingerprint: String?,
     val insecure: Boolean,
-    val alpn: List<String>
+    val alpn: List<String>,
+    override val description: String? = null
 ) : VpnProfile {
     override val identity get() = "tuic:$server:$port:" + secretDigest(
         listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
