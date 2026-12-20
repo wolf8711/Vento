@@ -857,7 +857,7 @@ fun HomeDashboard(
                                                         val fetched = if (source.startsWith("https://", true)) {
                                                             val fetchStartedAt = SystemClock.elapsedRealtime()
                                                             VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
-                                                                .also { importDiagnostics.add("HOME_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${it.httpStatusCode} bytes=${it.responseBytes} format=${it.responseFormat} content_type=${it.contentType ?: "unknown"} detected_uris=${it.detectedUriCount}") }
+                                                                .also { importDiagnostics.add("HOME_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${it.httpStatusCode} bytes=${it.responseBytes} format=${it.responseFormat} content_type=${it.contentType ?: "unknown"} detected_uris=${it.detectedUriCount} detected_schemes=${it.detectedUriSchemes.entries.sortedBy { entry -> entry.key }.joinToString(",") { entry -> "${entry.key}:${entry.value}" }}") }
                                                         } else null
                                                         val payload = fetched?.payload ?: source
                                                         val parseStartedAt = SystemClock.elapsedRealtime()
