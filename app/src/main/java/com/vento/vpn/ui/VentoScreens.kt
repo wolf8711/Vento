@@ -1219,8 +1219,17 @@ fun HomeDashboard(
                                             pingStatus = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
+                                                    val refreshDiagnostics = DiagnosticsStore(context)
+                                                    refreshDiagnostics.add("HOME_REFRESH start request_ua=${SubscriptionRequestIdentity.userAgent(context)}")
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
+                                                        .also { result ->
+                                                            refreshDiagnostics.add("HOME_REFRESH fetch status=${result.httpStatusCode} bytes=${result.responseBytes} content_type=${result.contentType ?: "unknown"} detected_uris=${result.detectedUriCount} detected_schemes=${result.detectedUriSchemes.entries.sortedBy { entry -> entry.key }.joinToString(",") { entry -> "${entry.key}:${entry.value}" }}")
+                                                        }
+                                                    VpnSubscriptionParser.diagnosticLayers(fetched.payload).forEach { layer ->
+                                                        refreshDiagnostics.add("HOME_REFRESH decode $layer")
+                                                    }
                                                     val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                    refreshDiagnostics.add("HOME_REFRESH parse profiles=${parsedSubscription.entries.size}")
                                                          val entries = parsedSubscription.entries
                                                     require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
                                                     val saved = store.saveAllAndGetProfiles(entries)
@@ -1915,7 +1924,7 @@ fun HomeDashboard(
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                 "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
-                                "local_group_", "initial_ping_pending_", "custom_title_"
+                                "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
                             ).forEach { prefix -> editor.remove(prefix + deleteKey) }
                             if (subscriptionPrefs.getString("home_expanded_subscription", null) == deleteUrl) {
                                 editor.putString("home_expanded_subscription", nextUrls.firstOrNull())
