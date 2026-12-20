@@ -100,7 +100,12 @@ object VpnSubscriptionParser {
         // Zero-width Regex.split() does not split at index 0 on the JVM.
         // Find URI starts explicitly so the first node is retained and every
         // subsequent URI (including unknown schemes) becomes an independent item.
-        val uriStart = Regex("(?i)[a-z][a-z0-9+.-]*://")
+        // A provider may concatenate links directly after a fragment (#Namevless://...).
+// The generic scheme regex then consumes "Namevless" as one scheme.
+// Match known import protocols even when glued to the previous fragment.
+val uriStart = Regex(
+    "(?i)(?=(?:vless|vmess|trojan|ss|shadowsocks|hysteria|hysteria2|hy2|tuic|wireguard|wg|awg|amneziawg|vpn)://)"
+)
         for (candidateText in candidates) {
             // Some providers serialize line breaks as the two-character sequences
             // "\\n"/"\\r" instead of real newlines. Normalize those before
