@@ -547,4 +547,13 @@ class VpnSubscriptionParserTest {
         assertTrue(parsed.skippedTypes.contains("snell"))
     }
 
+
+    @Test fun reportsUnknownShareUriSchemesWithoutDiscardingSupportedNodes() {
+        val supported = "vless://123e4567-e89b-12d3-a456-426614174000@node.example:443?security=tls#Node"
+        val payload = supported + "\\n" + "snell://secret@unknown.example:443#Unknown"
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertTrue(parsed.skippedTypes.contains("uri:snell:1"))
+    }
+
 }
