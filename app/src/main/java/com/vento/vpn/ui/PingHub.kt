@@ -526,7 +526,7 @@ fun PingHub(
                     Button(onClick = {
                         if (!batchTesting) {
                             val freshnessLimit = System.currentTimeMillis() - 900_000L
-                            val candidates = profiles.mapNotNull { profile ->
+                            val rankedCandidates = profiles.mapNotNull { profile ->
                                 val id = profile.identity
                                 val protocol = profile.protocol.lowercase()
                                 val tcpNotApplicable = protocol in setOf(
@@ -554,7 +554,15 @@ fun PingHub(
                                 } else null
                             }.sortedWith(compareBy<Pair<com.vento.vpn.core.profile.VpnProfile, Long>> { it.second }
                                 .thenBy { it.first.name.lowercase() })
-                                .take(5).map { it.first }
+                            val tcpCandidates = rankedCandidates.filter { it.second != Long.MAX_VALUE }
+                            val udpCandidates = rankedCandidates.filter { it.second == Long.MAX_VALUE }
+                            // Reserve one slot for UDP so a large TCP-only list cannot starve
+                            // Hysteria/TUIC/WireGuard during the real tunnel test.
+                            val selectedCandidates = (tcpCandidates.take(4) + udpCandidates.take(1) +
+                                (tcpCandidates.drop(4) + udpCandidates.drop(1)).take(5 -
+                                    minOf(5, tcpCandidates.take(4).size + udpCandidates.take(1).size)))
+                                .take(5)
+                            val candidates = selectedCandidates.map { it.first }
                             if (candidates.isEmpty()) batchProgress = "Нет кандидатов: выполните быстрый скан или прокси-проверку."
                             else {
                                 batchTesting = true
