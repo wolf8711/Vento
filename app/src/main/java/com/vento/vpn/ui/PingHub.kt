@@ -520,18 +520,42 @@ fun PingHub(
                     }) { Text("Отмена") }
                 }
                 Text("HTTPS-проверка кандидатов", fontWeight = FontWeight.SemiBold)
-                Text("До 5 лучших TCP-кандидатов по одному. Это отдельная ручная HTTPS-проверка; AUTO самостоятельно ранжирует подписку и может проверить до 32 серверов. Текущий VPN должен быть отключён. Каждый результат проверяется через тестовый туннель, который останавливается после проверки.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("До 5 кандидатов: TCP-серверы и UDP-протоколы (Hysteria, Hysteria2, TUIC, WireGuard). Проверяется реальный HTTPS через отдельный тестовый туннель; текущий VPN должен быть отключён.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (batchProgress.isNotBlank()) Text(batchProgress, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         if (!batchTesting) {
+                            val freshnessLimit = System.currentTimeMillis() - 900_000L
                             val candidates = profiles.mapNotNull { profile ->
-                                val checked = checkedAt[profile.identity] ?: 0L
-                                val result = directResults[profile.identity].orEmpty()
+                                val id = profile.identity
+                                val protocol = profile.protocol.lowercase()
+                                val tcpNotApplicable = protocol in setOf(
+                                    "hysteria", "hysteria2", "hysteria+", "tuic", "wireguard", "amneziawg"
+                                )
+                                val checked = checkedAt[id] ?: 0L
+                                val result = directResults[id].orEmpty()
                                 val latency = result.substringBefore(" ").toLongOrNull()
-                                if (checked >= System.currentTimeMillis() - 900000L && latency != null && (result.endsWith("1/2 TCP") || result.endsWith("TCP"))) profile to latency else null
-                            }.sortedBy { it.second }.take(5).map { it.first }
-                            if (candidates.isEmpty()) batchProgress = "Нет кандидатов: сначала выполните быстрый TCP-этап."
+                                val tcpOk = checked >= freshnessLimit && latency != null &&
+                                    (result.endsWith("1/2 TCP") || result.endsWith("TCP"))
+                                val proxyChecked = outboundCheckedAt[id] ?: 0L
+                                val proxyOk = proxyChecked >= freshnessLimit &&
+                                    outboundHistory[id].orEmpty().contains("URLTest OK")
+                                // UDP protocols cannot pass a TCP-port prefilter. Include them
+                                // in the real HTTPS-over-tunnel check instead of discarding them.
+                                if (tcpOk || (tcpNotApplicable && !(
+                                        proxyChecked >= freshnessLimit &&
+                                            !outboundHistory[id].orEmpty().contains("URLTest OK")
+                                    ))) {
+                                    profile to when {
+                                        proxyOk -> 0L
+                                        tcpOk -> latency!!
+                                        else -> Long.MAX_VALUE
+                                    }
+                                } else null
+                            }.sortedWith(compareBy<Pair<com.vento.vpn.core.profile.VpnProfile, Long>> { it.second }
+                                .thenBy { it.first.name.lowercase() })
+                                .take(5).map { it.first }
+                            if (candidates.isEmpty()) batchProgress = "Нет кандидатов: выполните быстрый скан или прокси-проверку."
                             else {
                                 batchTesting = true
                                 batchProgress = "Подготовка кандидатов: " + candidates.size
@@ -715,7 +739,9 @@ fun PingHub(
                                 val measuredAt = checkedAt[key] ?: 0L
                                 val isFresh = measuredAt > 0L && System.currentTimeMillis() - measuredAt <= 15L * 60L * 1000L
                                 Text(
-                                    "TCP: " + (directResults[key] ?: "нет замера"),
+                                    if (directResults[key]?.startsWith("UDP") == true)
+                                        "TCP: не применяется · UDP-протокол"
+                                    else "TCP: " + (directResults[key] ?: "нет замера"),
                                     color = if (directResults[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2),
                                     style = MaterialTheme.typography.bodySmall
                                 )
