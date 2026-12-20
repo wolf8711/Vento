@@ -594,7 +594,7 @@ fun PingHub(
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
                     fastestProfile?.let { "Проверенный сервер: ${it.name} · TCP ${directResults[it.identity]} · ${httpsHistory[it.identity]}" }
-                        ?: "Для допуска нужны успешный TCP-замер и успешный HTTPS через этот же профиль за последние 15 минут. HTTPS проверяется кнопкой Proxy GET на работающем выбранном туннеле.",
+                        ?: "Для TCP нужны успешные TCP и HTTPS; для UDP (Hysteria/TUIC/WireGuard) — успешный Proxy URLTest через этот профиль. Результаты действуют 15 минут.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -610,7 +610,7 @@ fun PingHub(
                                     selectingFastest = false
                                     saved.onSuccess {
                                         selectedKey = candidate.identity
-                                        status = "Выбран сервер с подтверждёнными TCP и HTTPS: ${candidate.name} (${directResults[candidate.identity]})."
+                                        status = "Выбран сервер с подтверждённой проверкой ${candidate.protocol}: ${candidate.name}."
                                         onSelectServer(candidate)
                                     }.onFailure {
                                         status = "Не удалось выбрать сервер: ${it.message}"
