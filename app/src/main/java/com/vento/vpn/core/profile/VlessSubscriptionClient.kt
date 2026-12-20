@@ -28,6 +28,7 @@ data class SubscriptionFetchResult(
     val responseBytes: Int = payload.toByteArray(Charsets.UTF_8).size,
     val responseFormat: String = "unknown",
     val detectedUriCount: Int = 0,
+    val detectedUriSchemes: Map<String, Int> = emptyMap(),
     val fetchedAtEpochMillis: Long = System.currentTimeMillis()
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
@@ -125,7 +126,8 @@ class VlessSubscriptionClient {
                         contentType = connection.contentType?.substringBefore(';')?.take(100),
                         responseBytes = bytes.size,
                         responseFormat = classifyResponseFormat(payload),
-                        detectedUriCount = countShareUris(payload)
+                        detectedUriCount = countShareUriSchemes(payload).values.sum(),
+                        detectedUriSchemes = countShareUriSchemes(payload)
                     )
                 }
             } finally { connection.disconnect() }
@@ -161,18 +163,26 @@ class VlessSubscriptionClient {
         }
     }
 
-    private fun countShareUris(payload: String): Int {
-        val uriPattern = Regex("(?i)(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|tuic|wireguard|vpn)://")
-        val directCount = uriPattern.findAll(payload).count()
-        if (directCount > 0) return directCount.coerceAtMost(10000)
+    /**
+     * Count every URI scheme, not only protocols Vento currently imports.
+     * This makes unsupported provider nodes visible in diagnostics without
+     * logging credentials, hosts, paths, or complete share links.
+     */
+    private fun countShareUriSchemes(payload: String): Map<String, Int> {
+        val pattern = Regex("(?i)([a-z][a-z0-9+.-]*)://")
+        fun count(text: String): Map<String, Int> =
+            pattern.findAll(text).map { it.groupValues[1].lowercase() }
+                .groupingBy { it }.eachCount()
+        val direct = count(payload)
+        if (direct.isNotEmpty()) return direct
         val compact = payload.filterNot(Char::isWhitespace)
-        if (compact.isEmpty() || compact.length > 2 * 1024 * 1024) return 0
+        if (compact.isEmpty() || compact.length > 2 * 1024 * 1024) return emptyMap()
         val decoded = runCatching {
             val normalized = compact.replace('-', '+').replace('_', '/').trimEnd('=')
             val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
             String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
-        }.getOrNull() ?: return 0
-        return uriPattern.findAll(decoded).count().coerceAtMost(10000)
+        }.getOrNull() ?: return emptyMap()
+        return count(decoded)
     }
 
     private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
