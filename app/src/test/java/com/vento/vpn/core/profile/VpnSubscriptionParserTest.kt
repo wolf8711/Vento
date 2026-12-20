@@ -476,7 +476,7 @@ class VpnSubscriptionParserTest {
 
 
     @Test fun keepsHappServerDescriptionSeparateFromGenericProxyName() {
-        val link = "vless://123e4567-e89b-12d3-a456-426614174000@lte.example:443?security=tls#Proxy?serverDescription=TFQ="
+        val link = "vless://123e4567-e89b-12d3-a456-426614174000@lte.example:443?security=tls#Proxy?serverDescription=TFRF"
         val profile = VlessUriParser.parse(link)
         assertEquals("Proxy", profile.name)
         assertEquals("LTE", profile.description)
