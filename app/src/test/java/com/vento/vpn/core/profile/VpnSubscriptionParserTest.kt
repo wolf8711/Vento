@@ -509,4 +509,20 @@ class VpnSubscriptionParserTest {
         assertTrue(error?.message.orEmpty().contains("Зашифрованная ссылка"))
     }
 
+
+    @Test fun importsClashYamlLargerThanTwoMegabytes() {
+        val yaml = """
+            proxies:
+              - name: Large subscription node
+                type: vless
+                server: large.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                tls: true
+        """.trimIndent() + "\n# " + "x".repeat(2 * 1024 * 1024)
+        val parsed = VpnSubscriptionParser.parseDetailed(yaml)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("Large subscription node", parsed.entries.single().second.name)
+    }
+
 }
