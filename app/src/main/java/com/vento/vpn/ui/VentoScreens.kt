@@ -860,6 +860,9 @@ fun HomeDashboard(
                                                                 .also { importDiagnostics.add("HOME_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${it.httpStatusCode} bytes=${it.responseBytes} format=${it.responseFormat} content_type=${it.contentType ?: "unknown"} detected_uris=${it.detectedUriCount} detected_schemes=${it.detectedUriSchemes.entries.sortedBy { entry -> entry.key }.joinToString(",") { entry -> "${entry.key}:${entry.value}" }}") }
                                                         } else null
                                                         val payload = fetched?.payload ?: source
+                                                        VpnSubscriptionParser.diagnosticLayers(payload).forEach { layer ->
+                                                            importDiagnostics.add("HOME_IMPORT decode $layer")
+                                                        }
                                                         val parseStartedAt = SystemClock.elapsedRealtime()
                                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
                                                         val entries = parsedSubscription.entries
