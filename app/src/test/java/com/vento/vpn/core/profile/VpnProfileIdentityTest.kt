@@ -67,7 +67,7 @@ class VpnProfileIdentityTest {
         val body = listOf(
             "vless://$uuid@one.example:443?type=tcp&security=tls#One",
             "vless://$uuid@two.example:443?type=tcp&security=tls#Two"
-        ).joinToString("\\n")
+        ).joinToString("\n")
         val once = java.util.Base64.getEncoder().withoutPadding()
             .encodeToString(body.toByteArray(Charsets.UTF_8))
         val twice = java.util.Base64.getEncoder().withoutPadding()
