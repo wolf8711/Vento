@@ -16,7 +16,36 @@ object SubscriptionRequestIdentity {
     private const val PREFS = "vento_subscription_identity"
     private const val KEY_HWID = "hwid"
 
-    fun userAgent(): String = "Vento-android/${BuildConfig.VERSION_NAME}"
+    data class UserAgentOption(val label: String, val value: String)
+
+    fun userAgentOptions(): List<UserAgentOption> = listOf(
+        UserAgentOption("Vento (по умолчанию)", "Vento-android/${BuildConfig.VERSION_NAME}"),
+        UserAgentOption("v2rayNG", "v2rayNG/1.10.0"),
+        UserAgentOption("Happ", "Happ/3.5.0"),
+        UserAgentOption("Hiddify", "Hiddify/2.5.7"),
+        UserAgentOption("Karing", "Karing/1.1"),
+        UserAgentOption("Streisand", "Streisand"),
+        UserAgentOption("sing-box", "sing-box/1.12.0")
+    )
+
+    fun userAgent(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val selected = prefs.getString("user_agent", null)
+        return userAgentOptions().firstOrNull { it.value == selected }?.value
+            ?: userAgentOptions().first().value
+    }
+
+    fun userAgentLabel(context: Context): String {
+        val value = userAgent(context)
+        return userAgentOptions().firstOrNull { it.value == value }?.label ?: "Vento"
+    }
+
+    fun setUserAgent(context: Context, value: String) {
+        val allowed = userAgentOptions().any { it.value == value }
+        require(allowed) { "Неизвестный User-Agent" }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString("user_agent", value).apply()
+    }
 
     fun headers(context: Context): Map<String, String> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -25,7 +54,7 @@ object SubscriptionRequestIdentity {
             ?: UUID.randomUUID().toString().lowercase().also {
                 prefs.edit().putString(KEY_HWID, it).apply()
             }
-        val result = linkedMapOf("User-Agent" to userAgent())
+        val result = linkedMapOf("User-Agent" to userAgent(context))
         // Match current LxBox behavior: an unset preference enables the
         // stable install UUID and Android device metadata. An explicit false
         // remains an opt-out for providers that do not require device identity.
