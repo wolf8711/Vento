@@ -943,7 +943,7 @@ fun HomeDashboard(
                                                         importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                         subscriptionImportLoading = false
                                                         result.onSuccess { imported ->
-                                                            importDiagnostics.add("HOME_IMPORT ui_applied profiles=${imported.second.size}")
+                                                            importDiagnostics.add("HOME_IMPORT ui_applied imported=${imported.third.second} saved_total=${imported.second.size}")
                                                             subscriptionUrls = imported.first
                                                             profiles = imported.second
                                                             selectedKey = imported.third.first
