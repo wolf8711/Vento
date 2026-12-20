@@ -97,7 +97,7 @@ object VpnSubscriptionParser {
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
         val skippedUris = linkedMapOf<String, Int>()
-        val uriStart = Regex("(?i)(?<!vle)(?<!vme)(?=(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|hy2|tuic|wireguard|wg|awg|amneziawg|vpn)://)")
+        val uriStart = Regex("(?i)(?<![a-z0-9+.-])(?=[a-z][a-z0-9+.-]*://)")
         for (candidateText in candidates) {
             val links = candidateText.lineSequence()
                 .flatMap { line -> uriStart.split(line.trim()).asSequence() }
