@@ -13,6 +13,8 @@ sealed interface VpnProfile {
     val server: String
     val port: Int
     val name: String
+    /** Optional provider-supplied server description (e.g. LTE/region labels). */
+    val description: String? get() = null
     val identity: String
     val protocol: String
 }
@@ -30,6 +32,7 @@ data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
     override val server get() = value.server
     override val port get() = value.port
     override val name get() = value.name
+    override val description get() = value.description
     override val identity get() = buildString {
         append("vless:").append(value.id).append('@').append(value.server).append(':').append(value.port)
         append('|').append(value.network).append('|').append(value.security)
