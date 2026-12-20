@@ -36,6 +36,10 @@ data class SubscriptionFetchResult(
 
 /** HTTPS-only subscription downloader. Reads standard subscription-userinfo metadata when supplied. */
 class VlessSubscriptionClient {
+    private companion object {
+        const val MAX_SUBSCRIPTION_BYTES = 10 * 1024 * 1024
+    }
+
     fun download(address: String): String = downloadWithMetadata(address).payload
 
     fun downloadWithMetadata(address: String, requestHeaders: Map<String, String> = emptyMap()): SubscriptionFetchResult {
@@ -93,7 +97,7 @@ class VlessSubscriptionClient {
                             val count = input.read(buffer)
                             if (count < 0) break
                             total += count
-                            require(total <= 2 * 1024 * 1024) { "Файл подписки больше 2 МБ" }
+                            require(total <= MAX_SUBSCRIPTION_BYTES) { "Файл подписки больше 10 МБ" }
                             output.write(buffer, 0, count)
                         }
                         output.toByteArray()
@@ -176,7 +180,7 @@ class VlessSubscriptionClient {
         val direct = count(payload)
         if (direct.isNotEmpty()) return direct
         val compact = payload.filterNot(Char::isWhitespace)
-        if (compact.isEmpty() || compact.length > 2 * 1024 * 1024) return emptyMap()
+        if (compact.isEmpty() || compact.length > MAX_SUBSCRIPTION_BYTES) return emptyMap()
         val decoded = runCatching {
             val normalized = compact.replace('-', '+').replace('_', '/').trimEnd('=')
             val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
@@ -211,7 +215,7 @@ class VlessSubscriptionClient {
         val candidates = ArrayList<String>()
         candidates += payload
         val compact = payload.trim()
-        if (compact.isNotEmpty() && compact.length <= 2 * 1024 * 1024 && compact.length % 4 == 0) {
+        if (compact.isNotEmpty() && compact.length <= MAX_SUBSCRIPTION_BYTES && compact.length % 4 == 0) {
             runCatching { candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8) }
         }
         val allowed = setOf(
