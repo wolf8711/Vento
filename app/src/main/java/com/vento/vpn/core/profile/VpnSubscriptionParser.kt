@@ -19,29 +19,44 @@ object VpnSubscriptionParser {
 
         parseStructuredDocument(raw)?.let { return it }
 
-        val candidates = listOfNotNull(raw, decodeBase64(raw)).distinct()
+        // Providers may wrap a subscription more than once (Base64 inside
+        // Base64), or concatenate share URIs without line breaks. Unwrap a
+        // bounded number of layers and split at known URI scheme boundaries
+        // before parsing each entry independently.
+        val candidates = mutableListOf<String>()
+        var candidate = raw
+        repeat(3) {
+            if (candidates.contains(candidate)) return@repeat
+            candidates += candidate
+            val decoded = decodeBase64(candidate) ?: return@repeat
+            if (decoded == candidate || candidates.contains(decoded)) return@repeat
+            candidate = decoded
+        }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
-        for (candidate in candidates) {
-            if (candidate != raw) {
-                parseStructuredDocument(candidate)?.let { return it }
+        val uriStart = Regex("(?i)(?=(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|hy2|tuic|wireguard|wg|awg|amneziawg|vpn)://)")
+        for (candidateText in candidates) {
+            if (candidateText != raw) {
+                parseStructuredDocument(candidateText)?.let { return it }
             }
-            candidate.lineSequence().map(String::trim)
+            val links = candidateText.lineSequence()
+                .flatMap { line -> uriStart.split(line.trim()).asSequence() }
+                .map(String::trim)
                 .filter { it.contains("://") }
-                .forEach { link ->
-                    try {
-                        if (link.startsWith("vpn://", ignoreCase = true)) {
-                            AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
-                                accepted[entry.second.identity] = entry
-                            }
-                        } else {
-                            val profile = VpnShareLinkParser.parse(link)
-                            accepted[profile.identity] = link to profile
+            links.forEach { link ->
+                try {
+                    if (link.startsWith("vpn://", ignoreCase = true)) {
+                        AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
+                            accepted[entry.second.identity] = entry
                         }
-                    } catch (error: Exception) {
-                        lastError = error
+                    } else {
+                        val profile = VpnShareLinkParser.parse(link)
+                        accepted[profile.identity] = link to profile
                     }
+                } catch (error: Exception) {
+                    lastError = error
                 }
+            }
         }
         val entries = accepted.values.toList().takeIf { it.isNotEmpty() }
             ?: throw VpnShareLinkParseException(
