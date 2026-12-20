@@ -33,7 +33,7 @@ object VpnShareLinkParser {
     private fun parseWireGuardUri(value: String): WireGuardProfile {
         val scheme = value.substringBefore("://").lowercase()
         val payload = value.substringAfter("://")
-        val fragment = displayName(payload.substringAfter('#', "").substringBefore('?'), "")
+        val fragment = decode(payload.substringAfter('#', "").substringBefore('?'))
         val authorityCandidate = payload.substringBefore('#').substringBefore('?')
         // Amnezia panels may wrap a complete wg-quick file in base64 instead of a key@host URI.
         if (!authorityCandidate.contains('@') && !authorityCandidate.contains(':') &&
