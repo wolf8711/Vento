@@ -8,7 +8,9 @@ object VpnSubscriptionParser {
     data class ParsedSubscription(
         val entries: List<Pair<String, VpnProfile>>,
         val groups: List<SingBoxConfigImporter.Group>,
-        val runtimePolicy: String? = null
+        val runtimePolicy: String? = null,
+        val metadata: Map<String, String> = emptyMap(),
+        val routingLinks: List<String> = emptyList()
     )
 
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
@@ -41,28 +43,20 @@ object VpnSubscriptionParser {
         val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
-        parseStructuredDocument(raw)?.let { return it }
-
-        // Providers may wrap a subscription more than once (Base64 inside
-        // Base64), or concatenate share URIs without line breaks. Unwrap a
-        // bounded number of layers and split at known URI scheme boundaries
-        // before parsing each entry independently.
-        val candidates = mutableListOf<String>()
-        var candidate = raw
-        repeat(3) {
-            if (candidates.contains(candidate)) return@repeat
-            candidates += candidate
-            val decoded = decodeBase64(candidate) ?: return@repeat
-            if (decoded == candidate || candidates.contains(decoded)) return@repeat
-            candidate = decoded
+        // Happ-compatible envelope handling: extract metadata/routing directives
+        // before attempting whole-body Base64 decoding. This is essential when
+        // providers prepend #key: value lines to an otherwise Base64 payload.
+        val envelope = normalizeSubscriptionBody(raw)
+        val candidates = envelope.payloadCandidates
+        envelope.structuredCandidates.forEach { candidate ->
+            parseStructuredDocument(candidate)?.let { parsed ->
+                return parsed.copy(metadata = envelope.metadata, routingLinks = envelope.routingLinks)
+            }
         }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
         val uriStart = Regex("(?i)(?<!vle)(?<!vme)(?=(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|hy2|tuic|wireguard|wg|awg|amneziawg|vpn)://)")
         for (candidateText in candidates) {
-            if (candidateText != raw) {
-                parseStructuredDocument(candidateText)?.let { return it }
-            }
             val links = candidateText.lineSequence()
                 .flatMap { line -> uriStart.split(line.trim()).asSequence() }
                 .map(String::trim)
@@ -86,7 +80,70 @@ object VpnSubscriptionParser {
             ?: throw VpnShareLinkParseException(
                 lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
-        return ParsedSubscription(entries, emptyList())
+        return ParsedSubscription(entries, emptyList(), metadata = envelope.metadata, routingLinks = envelope.routingLinks)
+    }
+
+    private data class NormalizedEnvelope(
+        val payloadCandidates: List<String>,
+        val structuredCandidates: List<String>,
+        val metadata: Map<String, String>,
+        val routingLinks: List<String>
+    )
+
+    /**
+     * Happ-compatible subscription envelope:
+     * - #key: value lines are metadata, not proxy links;
+     * - other full-line # comments are ignored;
+     * - happ://routing/ lines are kept separately from server nodes;
+     * - one outer Base64 layer is decoded after directive extraction.
+     */
+    private fun normalizeSubscriptionBody(source: String): NormalizedEnvelope {
+        val metadata = linkedMapOf<String, String>()
+        val routing = mutableListOf<String>()
+        val candidates = mutableListOf<String>()
+        val structured = mutableListOf<String>()
+        var current = source.trim().removePrefix("\uFEFF").trimStart()
+
+        repeat(2) {
+            val payloadLines = mutableListOf<String>()
+            current.lineSequence().forEach { rawLine ->
+                val line = rawLine.trim()
+                if (line.isEmpty()) return@forEach
+                val directive = Regex("^#([a-z0-9-]+)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE).matchEntire(line)
+                when {
+                    directive != null -> metadata[directive.groupValues[1].lowercase()] = decodeMetaValue(directive.groupValues[2].trim())
+                    line.startsWith("happ://routing/", ignoreCase = true) -> routing += line
+                    line.startsWith("#") -> Unit
+                    else -> payloadLines += rawLine
+                }
+            }
+            val cleaned = payloadLines.joinToString("\n").trim()
+            if (cleaned.isEmpty()) break
+            if (candidates.none { it == cleaned }) candidates += cleaned
+            if (cleaned.startsWith("{") || cleaned.startsWith("[")) structured += cleaned
+
+            val decoded = decodeBase64(cleaned) ?: break
+            if (decoded == cleaned || candidates.contains(decoded)) break
+            current = decoded.trim().removePrefix("\uFEFF").trimStart()
+        }
+        // Keep all payload stages for diagnostics and fallback, but try the
+        // deepest successfully decoded body first.
+        return NormalizedEnvelope(
+            payloadCandidates = candidates.asReversed(),
+            structuredCandidates = structured.asReversed(),
+            metadata = metadata,
+            routingLinks = routing
+        )
+    }
+
+    private fun decodeMetaValue(raw: String): String {
+        if (!raw.startsWith("base64:", ignoreCase = true)) return raw
+        val encoded = raw.substringAfter(':').trim()
+        return runCatching {
+            val normalized = encoded.replace('-', '+').replace('_', '/')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+        }.getOrDefault(raw)
     }
 
     /**
