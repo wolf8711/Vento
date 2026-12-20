@@ -448,4 +448,30 @@ class VpnSubscriptionParserTest {
         assertFalse(layers.joinToString().contains("private-name"))
     }
 
+
+    @Test fun importsHappMetadataBeforeDecodingBase64Body() {
+        val link = "vless://123e4567-e89b-12d3-a456-426614174000@lte.example:443?security=tls#LTE%20Europe?serverDescription=U29tZSBkZXNj"
+        val encoded = Base64.getEncoder().encodeToString(link.toByteArray())
+        val payload = """
+            #profile-title: base64:VGVzdCBzdWJzY3JpcHRpb24=
+            #announce: Maintenance notice
+            happ://routing/off
+            $encoded
+        """.trimIndent()
+
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("LTE Europe", parsed.entries.single().second.name)
+        assertEquals("Test subscription", parsed.metadata["profile-title"])
+        assertEquals("Maintenance notice", parsed.metadata["announce"])
+        assertEquals(listOf("happ://routing/off"), parsed.routingLinks)
+    }
+
+    @Test fun importsVmessRemarksAsDisplayName() {
+        val json = """{"ps":"LTE Germany","add":"lte.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp"}"""
+        val link = "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(json.toByteArray())
+        val profile = VpnShareLinkParser.parse(link)
+        assertEquals("LTE Germany", profile.name)
+    }
+
 }
