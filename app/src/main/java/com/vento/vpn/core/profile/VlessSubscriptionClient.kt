@@ -161,9 +161,19 @@ class VlessSubscriptionClient {
         }
     }
 
-    private fun countShareUris(payload: String): Int =
-        Regex("(?i)(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|tuic|wireguard|vpn)://")
-            .findAll(payload).count().coerceAtMost(10000)
+    private fun countShareUris(payload: String): Int {
+        val uriPattern = Regex("(?i)(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|tuic|wireguard|vpn)://")
+        val directCount = uriPattern.findAll(payload).count()
+        if (directCount > 0) return directCount.coerceAtMost(10000)
+        val compact = payload.filterNot(Char::isWhitespace)
+        if (compact.isEmpty() || compact.length > 2 * 1024 * 1024) return 0
+        val decoded = runCatching {
+            val normalized = compact.replace('-', '+').replace('_', '/').trimEnd('=')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+        }.getOrNull() ?: return 0
+        return uriPattern.findAll(decoded).count().coerceAtMost(10000)
+    }
 
     private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
         names.asSequence()
