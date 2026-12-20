@@ -33,7 +33,7 @@ object VpnShareLinkParser {
     private fun parseWireGuardUri(value: String): WireGuardProfile {
         val scheme = value.substringBefore("://").lowercase()
         val payload = value.substringAfter("://")
-        val fragment = payload.substringAfter('#', "").let(::decode)
+        val fragment = displayName(payload.substringAfter('#', "").substringBefore('?'), "")
         val authorityCandidate = payload.substringBefore('#').substringBefore('?')
         // Amnezia panels may wrap a complete wg-quick file in base64 instead of a key@host URI.
         if (!authorityCandidate.contains('@') && !authorityCandidate.contains(':') &&
@@ -351,7 +351,7 @@ object VpnShareLinkParser {
         val uri = try { URI(value) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректная Shadowsocks-ссылка")
         }
-        val fragment = decode(uri.rawFragment.orEmpty())
+        val rawFragment = uri.rawFragment
         val rawUserInfo = uri.rawUserInfo ?: value.substringAfter("://").substringBefore('@', "")
         val decodedUserInfo = runCatching { decode(rawUserInfo) }.getOrDefault(rawUserInfo)
         val credentials = if (decodedUserInfo.contains(':')) decodedUserInfo else {
@@ -378,7 +378,7 @@ object VpnShareLinkParser {
         if (plugin == null && !pluginOptions.isNullOrBlank()) {
             throw VpnShareLinkParseException("В Shadowsocks plugin_opts указан без plugin")
         }
-        return ShadowsocksProfile(method, password, host, port, fragment.ifBlank { host }, plugin, pluginOptions)
+        return ShadowsocksProfile(method, password, host, port, displayName(rawFragment, host), plugin, pluginOptions)
     }
 
     private fun parseHysteria(value: String): HysteriaProfile {
