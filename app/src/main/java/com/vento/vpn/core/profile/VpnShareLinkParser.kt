@@ -295,7 +295,8 @@ object VpnShareLinkParser {
         if (tlsMode !in setOf("", "none", "tls")) {
             throw VpnShareLinkParseException("Защита VMess $tlsMode пока не поддерживается")
         }
-        val portName = json.optString("ps").ifBlank { server }
+        val portName = text("ps", "remarks", "name")
+            ?: displayName(value.substringAfter('#', "").substringBefore('?'), server)
         val path = text("path")
         val host = text("host")
         val serviceName = text("serviceName", "service_name")
