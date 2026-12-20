@@ -19,8 +19,8 @@ object VpnSubscriptionParser {
      */
     fun diagnosticLayers(payload: String): List<String> {
         val result = mutableListOf<String>()
-        var candidate = payload.trim().removePrefix("\\uFEFF").trimStart()
-        repeat(4) { index ->
+        var candidate = payload.trim().removePrefix("\uFEFF").trimStart()
+        for (index in 0 until 4) {
             val schemes = Regex("(?i)([a-z][a-z0-9+.-]*)://")
                 .findAll(candidate)
                 .map { it.groupValues[1].lowercase() }
