@@ -9,7 +9,7 @@ import java.net.URI
 
 /** Safe importer for the common Clash/Mihomo proxy and group subset. */
 object ClashYamlImporter {
-    private const val LIMIT = 2 * 1024 * 1024
+    private const val LIMIT = 10 * 1024 * 1024
 
     fun looksLikeConfig(value: String): Boolean {
         val text = value.removePrefix("\uFEFF").trimStart()
@@ -22,7 +22,7 @@ object ClashYamlImporter {
     }
 
     fun parse(source: String): SingBoxConfigImporter.Result {
-        if (source.length > LIMIT) throw VpnShareLinkParseException("Clash/Mihomo YAML больше 2 МБ")
+        if (source.length > LIMIT) throw VpnShareLinkParseException("Clash/Mihomo YAML больше 10 МБ")
         val options = LoaderOptions().apply {
             isAllowDuplicateKeys = false
             maxAliasesForCollections = 50
