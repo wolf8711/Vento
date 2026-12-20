@@ -483,4 +483,30 @@ class VpnSubscriptionParserTest {
         assertEquals("LTE", profile.description)
     }
 
+    @Test fun resolvesPublicHappAndIncyImportWrappers() {
+        assertEquals(
+            "https://sub.example/path?a=one+two",
+            VpnSubscriptionParser.normalizeImportSource("happ://add/https://sub.example/path?a=one+two")
+        )
+        assertEquals(
+            "https://sub.example/abc",
+            VpnSubscriptionParser.normalizeImportSource("incy://import/https://sub.example/abc")
+        )
+        val profileLink = "vless://123e4567-e89b-12d3-a456-426614174000@node.example:443?security=tls#Node"
+        assertEquals(profileLink, VpnSubscriptionParser.normalizeImportSource("incy://add/$profileLink"))
+    }
+
+    @Test fun resolvesBase64IncyImportPayload() {
+        val config = "[Interface]\\nPrivateKey = test\\n[Peer]\\nPublicKey = test\\nEndpoint = node.example:51820"
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(config.toByteArray())
+        assertEquals(config, VpnSubscriptionParser.normalizeImportSource("incy://import/$encoded"))
+    }
+
+    @Test fun doesNotSilentlyAcceptProviderEncryptedLinks() {
+        val error = runCatching {
+            VpnSubscriptionParser.normalizeImportSource("incy://crypt1/opaque-payload")
+        }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("Зашифрованная ссылка"))
+    }
+
 }
