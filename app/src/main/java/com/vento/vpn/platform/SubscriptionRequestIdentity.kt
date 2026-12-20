@@ -15,7 +15,7 @@ import java.util.UUID
 object SubscriptionRequestIdentity {
     private const val PREFS = "vento_subscription_identity"
     private const val KEY_HWID = "hwid"
-    private const val INCY_COMPAT_VERSION = "3.0.0"
+    private const val INCY_COMPAT_VERSION = "3.3.1"
 
     data class UserAgentOption(val label: String, val value: String)
 
@@ -23,7 +23,7 @@ object SubscriptionRequestIdentity {
         UserAgentOption("Vento (по умолчанию)", "Vento-android/${BuildConfig.VERSION_NAME}"),
         UserAgentOption("v2rayNG", "v2rayNG/1.10.0"),
         UserAgentOption("Happ (совместимость)", "Happ/4.13.0"),
-        UserAgentOption("INCY (совместимость)", "INCY/$INCY_COMPAT_VERSION/android Dalvik/2.1.0"),
+        UserAgentOption("INCY (совместимость)", "INCY/$INCY_COMPAT_VERSION"),
         UserAgentOption("Hiddify", "Hiddify/2.5.7"),
         UserAgentOption("Karing", "Karing/1.1"),
         UserAgentOption("Streisand", "Streisand"),
