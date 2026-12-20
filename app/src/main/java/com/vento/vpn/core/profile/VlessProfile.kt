@@ -29,7 +29,9 @@ data class VlessProfile(
     val alpn: List<String>,
     val allowInsecure: Boolean,
     /** Raw decoded XHTTP extra JSON from the share link; retained for engine mapping. */
-    val xhttpExtra: String? = null
+    val xhttpExtra: String? = null,
+    /** Optional provider-supplied label/description from Happ serverDescription metadata. */
+    val description: String? = null
 ) {
     override fun toString(): String =
         "VlessProfile(server=$server, port=$port, name=$name, network=$network, security=$security)"
@@ -117,6 +119,7 @@ object VlessUriParser {
             server = server,
             port = port,
             name = decode(uri.rawFragment.orEmpty().substringBefore('?').substringBefore('&')).ifBlank { server },
+            description = parseServerDescription(uri.rawFragment),
             network = network,
             security = security,
             flow = flow,
@@ -150,6 +153,23 @@ object VlessUriParser {
                 val value = if (separator >= 0) item.substring(separator + 1) else ""
                 decode(key) to decode(value)
             }
+
+    private fun parseServerDescription(rawFragment: String?): String? {
+        val query = rawFragment?.substringAfter('?', "") ?: return null
+        val encoded = query.split('&').firstOrNull {
+            it.substringBefore('=').equals("serverDescription", ignoreCase = true)
+        }?.substringAfter('=', "")?.takeIf(String::isNotBlank) ?: return null
+        val urlDecoded = runCatching { decode(encoded) }.getOrDefault(encoded)
+        val decoded = runCatching {
+            val normalized = urlDecoded.replace('-', '+').replace('_', '/')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
+        }.getOrNull()
+        val value = decoded?.takeIf { candidate ->
+            candidate.isNotBlank() && candidate.length <= 512 && candidate.none(Char::isISOControl)
+        } ?: urlDecoded
+        return value.trim().takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+    }
 
     private fun decode(value: String): String =
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
