@@ -1754,7 +1754,7 @@ fun HomeDashboard(
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                                             Text(member.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
-                                                                            member.description?.takeIf { it.isNotBlank() }?.let {
+                                                                            member.description?.takeIf { it.isNotBlank() && it != member.name }?.let {
                                                                                 Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                                                             }
                                                                         }
@@ -1826,7 +1826,7 @@ fun HomeDashboard(
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
-                                                profile.description?.takeIf { it.isNotBlank() }?.let {
+                                                profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
                                                     Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                                 }
                                                 if (isConnected && profile.identity == connectedProfileIdentity) {
