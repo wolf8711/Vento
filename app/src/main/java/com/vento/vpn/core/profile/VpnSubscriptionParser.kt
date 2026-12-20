@@ -104,7 +104,7 @@ object VpnSubscriptionParser {
         val structured = mutableListOf<String>()
         var current = source.trim().removePrefix("\uFEFF").trimStart()
 
-        for (layer in 0 until 2) {
+        for (layer in 0 until 4) {
             val payloadLines = mutableListOf<String>()
             current.lineSequence().forEach { rawLine ->
                 val line = rawLine.trim()
