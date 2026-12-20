@@ -16,6 +16,45 @@ object VpnSubscriptionParser {
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
 
     /**
+     * Resolve public import deeplinks without decrypting provider-protected crypt links.
+     * INCY documents add/import as URL or raw configuration wrappers; Happ add is a URL wrapper.
+     */
+    fun normalizeImportSource(input: String): String {
+        val raw = input.trim().removePrefix("\uFEFF").trimStart()
+        require(raw.isNotEmpty()) { "Пустая ссылка импорта" }
+        val lower = raw.lowercase()
+        if (lower.startsWith("happ://crypt") || lower.startsWith("v2raytun://crypt") ||
+            lower.startsWith("incy://crypt1/")) {
+            throw VpnShareLinkParseException(
+                "Зашифрованная ссылка провайдера не поддерживается напрямую. Добавьте открытую HTTPS-ссылку подписки от провайдера."
+            )
+        }
+        val wrapper = when {
+            lower.startsWith("happ://add/") -> raw.substringAfter("happ://add/")
+            lower.startsWith("incy://add/") -> raw.substringAfter("incy://add/")
+            lower.startsWith("incy://import/") -> raw.substringAfter("incy://import/")
+            else -> return raw
+        }
+        val decoded = java.net.URLDecoder.decode(
+            wrapper.replace("+", "%2B"), Charsets.UTF_8.name()
+        ).trim()
+        require(decoded.isNotBlank()) { "В ссылке импорта нет данных" }
+        if (decoded.startsWith("https://", true) || decoded.startsWith("http://", true) ||
+            decoded.startsWith("vless://", true) || decoded.startsWith("vmess://", true) ||
+            decoded.startsWith("trojan://", true) || decoded.startsWith("ss://", true) ||
+            decoded.startsWith("hysteria://", true) || decoded.startsWith("hysteria2://", true) ||
+            decoded.startsWith("hy2://", true) || decoded.startsWith("tuic://", true) ||
+            decoded.startsWith("wireguard://", true) || decoded.startsWith("awg://", true) ||
+            decoded.startsWith("vpn://", true) || decoded.startsWith("[Interface]", true) ||
+            decoded.startsWith("{") || decoded.startsWith("[") || decoded.startsWith("proxies:")) {
+            return decoded
+        }
+        val base64Decoded = decodeBase64(decoded)
+        if (!base64Decoded.isNullOrBlank()) return base64Decoded.trim()
+        return decoded
+    }
+
+    /**
      * Safe import diagnostics: report only decoding layer sizes and URI scheme
      * counts. Never include node addresses, credentials, names, or share links.
      */
