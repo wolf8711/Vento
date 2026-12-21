@@ -155,16 +155,18 @@ object VlessUriParser {
             }
 
     private fun displayName(rawFragment: String?, fallback: String, description: String?): String {
-        val visible = decode(rawFragment.orEmpty().substringBefore('?').substringBefore('&')).ifBlank { fallback }
+        val raw = rawFragment.orEmpty()
+        val metadata = Regex("(?i)[?&]serverDescription=").find(raw)
+        val visibleRaw = if (metadata == null) raw else raw.substring(0, metadata.range.first)
+        val visible = decode(visibleRaw).ifBlank { fallback }
         val generic = visible.trim().matches(Regex("(?i)proxy(?:\\s*#?\\s*\\d+)?"))
         return if (generic && !description.isNullOrBlank()) description else visible
     }
 
     private fun parseServerDescription(rawFragment: String?): String? {
-        val query = rawFragment?.substringAfter('?', "") ?: return null
-        val encoded = query.split('&').firstOrNull {
-            it.substringBefore('=').equals("serverDescription", ignoreCase = true)
-        }?.substringAfter('=', "")?.takeIf(String::isNotBlank) ?: return null
+        val raw = rawFragment ?: return null
+        val match = Regex("(?i)(?:[?&])serverDescription=([^&]*)").find(raw) ?: return null
+        val encoded = match.groupValues.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
         val urlDecoded = runCatching { decode(encoded) }.getOrDefault(encoded)
         val decoded = runCatching {
             val normalized = urlDecoded.replace('-', '+').replace('_', '/')
