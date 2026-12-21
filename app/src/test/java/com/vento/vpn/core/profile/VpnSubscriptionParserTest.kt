@@ -1235,6 +1235,8 @@ class VpnSubscriptionParserTest {
             "2001:0000::1",       // IETF protocol assignments
             "2001:0001::4",       // unallocated IETF protocol assignment
             "2001:0100::1",       // unallocated IETF protocol assignment
+            "2001:2f::1",          // outside the ORCHIDv2 /28 allocation
+            "2001:3f::1",          // outside the Drone Remote ID /28 allocation
             "2001:0002::1",       // benchmarking
             "2001:0010::1",       // deprecated ORCHID
             "2001:db8::1",        // documentation
