@@ -517,10 +517,10 @@ object VpnShareLinkParser {
     /** Happ fragments may append ?serverDescription=<base64> after the visible name. */
     private fun fragmentDetails(rawFragment: String?, fallback: String): FragmentDetails {
         val raw = rawFragment.orEmpty()
-        val visible = decode(raw.substringBefore('?').substringBefore('&')).ifBlank { fallback }
-        val encodedDescription = raw.substringAfter('?', "").split('&').firstOrNull {
-            it.substringBefore('=').equals("serverDescription", ignoreCase = true)
-        }?.substringAfter('=', "")?.takeIf(String::isNotBlank)
+        val metadata = Regex("(?i)(?:[?&])serverDescription=([^&]*)").find(raw)
+        val visibleRaw = if (metadata == null) raw else raw.substring(0, metadata.range.first)
+        val visible = decode(visibleRaw).ifBlank { fallback }
+        val encodedDescription = metadata?.groupValues?.getOrNull(1)?.takeIf(String::isNotBlank)
         val urlDecoded = encodedDescription?.let { runCatching { decode(it) }.getOrDefault(it) }
         val decodedDescription = urlDecoded?.let { candidate ->
             runCatching {
