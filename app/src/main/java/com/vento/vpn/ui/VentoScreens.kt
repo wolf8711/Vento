@@ -406,7 +406,10 @@ fun HomeDashboard(
         onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     LaunchedEffect(Unit) {
-        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        val initial = withContext(Dispatchers.IO) {
+            store.migrateSubscriptionReferences(subscriptionPrefs)
+            store.profiles() to store.selected()?.identity
+        }
         profiles = initial.first
         selectedKey = initial.second
         subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
@@ -1948,7 +1951,10 @@ fun HomeDashboard(
                                 subscriptionUrls = updated.first
                                 profiles = updated.second.first
                                 selectedKey = updated.second.second
-                                expandedHomeSubscription = updated.first.firstOrNull()
+                                val currentExpanded = expandedHomeSubscription
+                                expandedHomeSubscription = if (currentExpanded == deleteUrl || currentExpanded !in updated.first) {
+                                    updated.first.firstOrNull()
+                                } else currentExpanded
                                 homeSubscriptionSearch = homeSubscriptionSearch - deleteUrl
                                 homeSubscriptionSearchOpen = homeSubscriptionSearchOpen - deleteUrl
                                 homeSubscriptionSortByName = homeSubscriptionSortByName - deleteUrl
