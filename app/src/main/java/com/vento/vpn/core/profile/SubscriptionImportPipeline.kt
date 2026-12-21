@@ -9,7 +9,8 @@ import java.net.URL
  * is touched, preserving the previous subscription contents.
  */
 object SubscriptionImportPipeline {
-    private const val MAX_PROVIDERS = 32
+    private const val MAX_PROVIDERS = 16
+    private const val MAX_TOTAL_PROVIDER_BYTES = 20 * 1024 * 1024
 
     fun parseDetailed(
         payload: String,
@@ -27,6 +28,7 @@ object SubscriptionImportPipeline {
         }
 
         val providerPayloads = linkedMapOf<String, String>()
+        var totalProviderBytes = 0
         providerUrls.forEach { (name, rawUrl) ->
             val providerUrl = runCatching { URL(URL(requireNotNull(sourceUrl)), rawUrl) }.getOrNull()
                 ?: throw VpnShareLinkParseException("Некорректный адрес Clash/Mihomo proxy-provider")
@@ -40,6 +42,10 @@ object SubscriptionImportPipeline {
                 throw VpnShareLinkParseException(
                     "Не удалось загрузить Clash/Mihomo proxy-provider. Предыдущий список серверов сохранён; повторите обновление."
                 )
+            }
+            totalProviderBytes += body.toByteArray(Charsets.UTF_8).size
+            if (totalProviderBytes > MAX_TOTAL_PROVIDER_BYTES) {
+                throw VpnShareLinkParseException("Общий размер Clash/Mihomo proxy-providers превышает 20 МБ; прежний список серверов сохранён.")
             }
             providerPayloads[name] = body
         }
