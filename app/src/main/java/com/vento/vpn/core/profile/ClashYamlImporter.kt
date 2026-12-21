@@ -74,7 +74,10 @@ object ClashYamlImporter {
                     if (uuid.isBlank()) { skipped += type; return@forEachIndexed }
                     out.put("uuid", uuid)
                     if (normalized == "vless") p.str("flow").takeIf(String::isNotBlank)?.let { out.put("flow", it) }
-                    else p.value("alter-id", "alter_id")?.toString()?.toIntOrNull()?.let { out.put("alter_id", it) }
+                    else {
+                        p.value("alter-id", "alter_id")?.toString()?.toIntOrNull()?.let { out.put("alter_id", it) }
+                        out.put("security", p.str("cipher", "security").ifBlank { "auto" })
+                    }
                 }
                 "trojan" -> { val pass=p.str("password"); if(pass.isBlank()){skipped+=type;return@forEachIndexed};out.put("password",pass) }
                 "shadowsocks" -> {
@@ -174,7 +177,13 @@ object ClashYamlImporter {
                 if(opts!=null){
                     opts.str("path").takeIf(String::isNotBlank)?.let { transport.put("path",it) }
                     val headers=opts.value("headers") as? Map<*,*>
-                    headers?.str("Host","host")?.takeIf(String::isNotBlank)?.let { transport.put("headers",JSONObject().put("Host",it)) }
+                    val headerHost = headers?.str("Host","host")
+                        ?.takeIf(String::isNotBlank)
+                        ?: strings(opts.value("host")).firstOrNull()
+                    headerHost?.takeIf(String::isNotBlank)?.let { host ->
+                        if (network == "ws") transport.put("headers", JSONObject().put("Host", host))
+                        else if (network == "http") transport.put("host", JSONArray().put(host))
+                    }
                     opts.str("grpc-service-name","service-name","service_name").takeIf(String::isNotBlank)?.let { transport.put("service_name",it) }
                     opts.str("mode").takeIf(String::isNotBlank)?.let { transport.put("mode",it) }
                     opts.value("extra")?.let { transport.put("extra",if(it is Map<*,*>) JSONObject(it.entries.associate { e->e.key.toString() to e.value }) else it.toString()) }
