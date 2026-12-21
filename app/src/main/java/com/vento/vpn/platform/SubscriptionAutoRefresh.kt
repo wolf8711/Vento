@@ -11,7 +11,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VpnProfileStore
-import com.vento.vpn.core.profile.VpnSubscriptionParser
+import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import java.util.concurrent.TimeUnit
 
 object SubscriptionAutoRefresh {
@@ -73,7 +73,11 @@ class SubscriptionRefreshWorker(
             ?: return Result.failure()
         return runCatching {
             val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(applicationContext))
-            val parsed = VpnSubscriptionParser.parseDetailed(fetched.payload)
+            val parsed = SubscriptionImportPipeline.parseDetailed(
+                fetched.payload,
+                sourceUrl = url,
+                requestHeaders = SubscriptionRequestIdentity.headers(applicationContext)
+            )
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
             val key = url.hashCode()
