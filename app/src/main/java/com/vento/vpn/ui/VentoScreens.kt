@@ -893,7 +893,7 @@ fun HomeDashboard(
                                                         val parseStartedAt = SystemClock.elapsedRealtime()
                                                         val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
                                                         val entries = parsedSubscription.entries
-                                                        importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} profiles=${entries.size}")
+                                                        importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
                                                         if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_types=${parsedSubscription.skippedTypes.joinToString(",")}")
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
@@ -914,6 +914,7 @@ fun HomeDashboard(
                                                             val key = storedSource.hashCode()
                                                             val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
                                                             val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                            importDiagnostics.add("HOME_IMPORT source_membership parsed=${entries.size} unique=${newIds.size} previous=${previousIds.size}")
                                                             val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
                                                                 .asSequence().filterNot { it == storedSource }
                                                                 .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
@@ -969,16 +970,19 @@ fun HomeDashboard(
                                                         importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                         subscriptionImportLoading = false
                                                         result.onSuccess { imported ->
-                                                            importDiagnostics.add("HOME_IMPORT ui_applied profiles=${imported.second.size}")
-                                                            subscriptionUrls = imported.first
-                                                            profiles = imported.second
-                                                            selectedKey = imported.third
-                                                            pingStatus = "Импортировано профилей: ${imported.second.size}"
                                                             val expandedSource = when {
                                                                 source.startsWith("https://", true) -> source
                                                                 subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false) -> "vento-file://${source.hashCode()}"
                                                                 else -> null
                                                             }
+                                                            val importedSourceCount = expandedSource?.let { importedUrl ->
+                                                                subscriptionPrefs.getStringSet("profiles_${importedUrl.hashCode()}", emptySet()).orEmpty().size
+                                                            } ?: imported.second.size
+                                                            importDiagnostics.add("HOME_IMPORT ui_applied total_store_profiles=${imported.second.size} source_profiles=${importedSourceCount}")
+                                                            subscriptionUrls = imported.first
+                                                            profiles = imported.second
+                                                            selectedKey = imported.third
+                                                            pingStatus = "Импортировано серверов: ${importedSourceCount}"
                                                             if (expandedSource != null) expandedHomeSubscription = expandedSource
                                                             if (source.startsWith("https://", true)) {
                                                                 subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
@@ -1303,7 +1307,7 @@ fun HomeDashboard(
                                                         store.removeAll(saved.filter { it.identity in obsoleteIds })
                                                     }
                                                     com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
-                                                    saved.size
+                                                    newSubscriptionIds.size
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     refreshingSubscriptionUrls = refreshingSubscriptionUrls - url
