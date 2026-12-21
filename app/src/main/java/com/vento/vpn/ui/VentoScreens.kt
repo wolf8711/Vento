@@ -872,8 +872,8 @@ fun HomeDashboard(
                                     }
                                     Button(
                                         onClick = {
-                                            val source = VpnSubscriptionParser.normalizeImportSource(subscriptionLinkInput.trim())
-                                            if (source.isNotBlank() && !subscriptionImportLoading) {
+                                            val rawSource = subscriptionLinkInput.trim()
+                                            if (rawSource.isNotBlank() && !subscriptionImportLoading) {
                                                 subscriptionImportLoading = true
                                                 subscriptionImportMessage = "Импортирую профиль или подписку…"
                                                 val importStartedAt = SystemClock.elapsedRealtime()
@@ -882,6 +882,7 @@ fun HomeDashboard(
                                                 importDiagnostics.add("HOME_IMPORT request_ua=${SubscriptionRequestIdentity.userAgent(context)}")
                                                 Thread({
                                                     val result = runCatching {
+                                                        val source = VpnSubscriptionParser.normalizeImportSource(rawSource)
                                                         val fetched = if (source.startsWith("https://", true)) {
                                                             val fetchStartedAt = SystemClock.elapsedRealtime()
                                                             VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
