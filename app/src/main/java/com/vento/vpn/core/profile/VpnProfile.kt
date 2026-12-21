@@ -72,12 +72,8 @@ data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
         appendPart(this, "svc", value.serviceName)
         appendPart(this, "sni", value.serverName)
         appendPart(this, "fp", value.fingerprint)
-        appendPart(this, "pbk", value.publicKey)
         appendPart(this, "sid", value.shortId)
-        appendPart(this, "spx", value.spiderX)
         appendPart(this, "mode", value.transportMode)
-        if (value.alpn.isNotEmpty()) append("|alpn=").append(value.alpn.joinToString(","))
-        if (value.allowInsecure) append("|insecure=true")
         if (!value.xhttpExtra.isNullOrBlank()) append("|xhttp=").append(value.xhttpExtra!!.length)
     }
     override val protocol get() = "VLESS"
@@ -162,8 +158,6 @@ data class TrojanProfile(
         appendPart(this, "svc", serviceName)
         appendPart(this, "sni", serverName)
         appendPart(this, "fp", fingerprint)
-        if (allowInsecure) append("|insecure=true")
-        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
     }
     override val protocol get() = "Trojan"
     override fun toString() = "TrojanProfile(server=$server, port=$port, name=$name, network=$network, tls=$tlsEnabled)"
