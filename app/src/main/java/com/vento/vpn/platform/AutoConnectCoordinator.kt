@@ -148,6 +148,9 @@ class AutoConnectCoordinator private constructor(
                     log("Попытка ${index + 1}/${ranked.size}: ${profile.name}, savedPing=$ping")
                     lastAttemptedIdentity = profile.identity
                     store.select(profile)
+                    // Ignore a terminal state left by the previous candidate. The service
+                    // publishes a fresh status timestamp when it accepts this start request.
+                    val statusUpdatedAtBeforeStart = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
                     val now = System.currentTimeMillis()
                     val proxyAt = pingPrefs.getLong("${profile.identity}:outbound_probe_checked_at", 0L)
@@ -159,7 +162,7 @@ class AutoConnectCoordinator private constructor(
                     val configuredTimeout = if (proxyOk || httpsOk) VERIFIED_ATTEMPT_TIMEOUT_MS else UNVERIFIED_ATTEMPT_TIMEOUT_MS
                     val attemptTimeout = minOf(configuredTimeout, remainingBudget)
                     log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk; общий лимит=${AUTO_TOTAL_BUDGET_MS / 1000} с")
-                    val result = awaitAttempt(attemptTimeout)
+                    val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart)
                     if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
                     if (cancelled.get()) {
@@ -265,13 +268,18 @@ class AutoConnectCoordinator private constructor(
         }
     }
 
-    private fun awaitAttempt(timeoutMillis: Long): String {
+    private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long): String {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         while (SystemClock.elapsedRealtime() < deadline) {
             if (cancelled.get()) return VentoVpnService.STATUS_FAILED
             val state = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                 ?: VentoVpnService.STATUS_DISCONNECTED
-            if (state == VentoVpnService.STATUS_CONNECTED || state == VentoVpnService.STATUS_FAILED) return state
+            val statusUpdatedAt = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
+            // FAILED may belong to the previous candidate. Accept terminal states only
+            // after this start request has caused a new service status publication.
+            if (statusUpdatedAt > statusUpdatedAtBeforeStart &&
+                (state == VentoVpnService.STATUS_CONNECTED || state == VentoVpnService.STATUS_FAILED)
+            ) return state
             SystemClock.sleep(POLL_MS)
         }
         log("Таймаут подключения: сервер не завершил проверку за ${timeoutMillis / 1000} с")
