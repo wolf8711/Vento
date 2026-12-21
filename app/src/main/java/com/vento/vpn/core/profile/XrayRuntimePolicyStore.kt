@@ -7,7 +7,11 @@ class XrayRuntimePolicyStore(context: Context) {
     private val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
 
     fun forProfile(profile: VpnProfile): String? {
-        val keys = prefs.all.keys.filter { it.startsWith("profiles_") }
+        // Ignore legacy numeric hashCode keys. Current profiles and policies are
+        // resolved only from the migrated collision-resistant subscription namespace.
+        val keys = prefs.all.keys.filter {
+            it.startsWith("profiles_") && it.removePrefix("profiles_").matches(Regex("[0-9a-f]{32}"))
+        }
         var bestPolicy: String? = null
         var bestUpdated = Long.MIN_VALUE
         for (storageKey in keys) {
