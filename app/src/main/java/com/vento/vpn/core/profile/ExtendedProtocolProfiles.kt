@@ -6,6 +6,9 @@ private fun secretDigest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
 /** Hash unambiguously framed fields; delimiter characters inside credentials/options are data. */
+private fun encodeIdentityParts(values: List<String>): String =
+    buildString { values.forEach { append(it.length).append(':').append(it) } }
+
 private fun identityDigest(parts: List<String>): String {
     val canonical = buildString { parts.forEach { append(it.length).append(':').append(it) } }
     return secretDigest(canonical)
@@ -26,9 +29,9 @@ data class WireGuardProfile(
     val amneziaOptions: Map<String, String> = emptyMap()
 ) : VpnProfile {
     override val identity get() = "wireguard:$server:$port:" + identityDigest(listOf(privateKey, peerPublicKey, presharedKey.orEmpty(),
-            addresses.joinToString(","), allowedIps.joinToString(","),
-            dns.joinToString(","), mtu?.toString().orEmpty(),
-            persistentKeepalive.orEmpty(), amneziaOptions.toSortedMap().toString()))
+            encodeIdentityParts(addresses), encodeIdentityParts(allowedIps),
+            encodeIdentityParts(dns), mtu?.toString().orEmpty(),
+            persistentKeepalive.orEmpty(), encodeIdentityParts(amneziaOptions.toSortedMap().flatMap { listOf(it.key, it.value) })))
     override val protocol get() = "WireGuard"
     override fun toString() = "WireGuardProfile(server=$server, port=$port, name=$name)"
 }
@@ -69,7 +72,7 @@ data class HysteriaProfile(
 ) : VpnProfile {
     override val identity get() = "hysteria:$server:$port:" + identityDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
             downMbps?.toString().orEmpty(), serverName.orEmpty(), fingerprint.orEmpty(),
-            insecure.toString(), alpn.joinToString(",")))
+            insecure.toString(), encodeIdentityParts(alpn)))
     override val legacyIdentity get() = "hysteria:$server:$port:" + secretDigest(
         if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
         else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
@@ -94,14 +97,14 @@ data class Hysteria2Profile(
     override val description: String? = null
 ) : VpnProfile {
     override val identity get() = "hysteria2:$server:$port:" + identityDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
-            fingerprint.orEmpty(), insecure.toString(), alpn.joinToString(","),
-            serverPorts.joinToString(","), hopInterval.orEmpty()))
+            fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn),
+            encodeIdentityParts(serverPorts), hopInterval.orEmpty()))
     override val legacyIdentity get() = "hysteria2:$server:$port:" + secretDigest(
         if (serverPorts.isEmpty() && hopInterval.isNullOrBlank()) {
             if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
             else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
         } else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(),
-            serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")
+            encodeIdentityParts(serverPorts), hopInterval.orEmpty()).joinToString("|")
     )
     override val protocol get() = "Hysteria2"
     override fun toString() = "Hysteria2Profile(server=$server, port=$port)"
@@ -122,7 +125,7 @@ data class TuicProfile(
     override val description: String? = null
 ) : VpnProfile {
     override val identity get() = "tuic:$server:$port:" + identityDigest(listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
-            fingerprint.orEmpty(), insecure.toString(), alpn.joinToString(",")))
+            fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn)))
     override val legacyIdentity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
     override val protocol get() = "TUIC"
     override fun toString() = "TuicProfile(server=$server, port=$port)"
