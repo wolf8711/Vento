@@ -199,6 +199,27 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun ambiguousLegacyIdentityDoesNotClaimUnrelatedCurrentProfiles() {
+        val legacy = "legacy-shared-id"
+        val currentA = "current-profile-a"
+        val currentB = "current-profile-b"
+        val ambiguous = mapOf(legacy to listOf(currentA, currentB))
+
+        assertEquals(
+            listOf(legacy),
+            migrateLegacyIdentityReference(legacy, emptySet(), ambiguous)
+        )
+        assertEquals(
+            listOf(currentA),
+            migrateLegacyIdentityReference(currentA, setOf(currentA), mapOf(currentA to listOf(currentB)))
+        )
+        assertEquals(
+            listOf(currentA),
+            migrateLegacyIdentityReference(legacy, emptySet(), mapOf(legacy to listOf(currentA)))
+        )
+    }
+
+    @Test
     fun subscriptionParserSplitsConcatenatedUrisWithoutNewlines() {
         val first = "vless://$uuid@one.example:443?type=tcp&security=tls#One"
         val second = "vless://$uuid@two.example:443?type=tcp&security=tls#Two"
