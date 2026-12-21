@@ -75,9 +75,14 @@ object SequentialHttpsProbe {
                     ownsTunnel = true
                     send(VentoVpnService.ACTION_START)
                     val observedState = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
-                    val started = if (observedState == VentoVpnService.STATUS_CONNECTED &&
-                        statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != profile.identity
-                    ) VentoVpnService.STATUS_FAILED else observedState
+                    val activeProfileId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+                    if (observedState == VentoVpnService.STATUS_CONNECTED && activeProfileId != profile.identity) {
+                        // The service was already owned by another connection; never stop it as probe cleanup.
+                        ownsTunnel = false
+                        lastProbeSelection = null
+                        throw IllegalStateException("Во время проверки подключился другой профиль; активный VPN оставлен без изменений")
+                    }
+                    val started = observedState
                     val checkedAt = System.currentTimeMillis()
                     log("Результат старта ${profile.name}: state=${started ?: "timeout"}, elapsed=${checkedAt - attemptStartedAt}ms")
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
