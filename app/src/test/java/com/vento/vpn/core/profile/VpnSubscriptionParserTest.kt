@@ -548,6 +548,22 @@ class VpnSubscriptionParserTest {
     }
 
 
+    @Test fun splitsConcatenatedAmneziaWgUrisWithoutMatchingAwgSuffix() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 8 })
+        fun link(endpoint: String, name: String): String {
+            val config = "[Interface]\\nPrivateKey = $privateKey\\nAddress = 10.0.0.2/32\\n" +
+                "[Peer]\\nPublicKey = $publicKey\\nEndpoint = $endpoint\\nAllowedIPs = 0.0.0.0/0"
+            val encoded = Base64.getEncoder().withoutPadding().encodeToString(config.toByteArray())
+            return "amneziawg://$encoded#$name"
+        }
+        val entries = VpnSubscriptionParser.parseEntries(
+            link("one.example:51820", "First") + link("two.example:51821", "Second")
+        )
+        assertEquals(2, entries.size)
+        assertEquals(setOf("one.example", "two.example"), entries.map { it.second.server }.toSet())
+    }
+
     @Test fun reportsUnknownShareUriSchemesWithoutDiscardingSupportedNodes() {
         val supported = "vless://123e4567-e89b-12d3-a456-426614174000@node.example:443?security=tls#Node"
         val payload = supported + "\\n" + "snell://secret@unknown.example:443#Unknown"
