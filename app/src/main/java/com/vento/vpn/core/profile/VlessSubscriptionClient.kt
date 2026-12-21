@@ -53,18 +53,30 @@ internal fun isPublicInternetAddress(address: InetAddress): Boolean {
     // protocol/documentation ranges excluded below.
     if ((b[0] and 0xe0) != 0x20) return false
     if (b[0] == 0x20 && b[1] == 0x01) {
-        // IETF protocol assignments: 2001::/23 (conservative block, including nested anycast exceptions).
-        if (b[2] <= 0x01) return false
-        // Benchmarking: 2001:0002::/48.
-        if (b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00) return false
-        // ORCHID / ORCHIDv2 special-purpose prefixes: 2001:0010::/28 and 2001:0020::/28.
-        if (b[2] == 0x00 && (b[3] and 0xf0) in setOf(0x10, 0x20)) return false
+        // IANA 2001::/23 is non-global except for explicitly allocated global anycast/service prefixes.
+        if (b[2] <= 0x01) {
+            val globalException =
+                // PCP, TURN, and DNS-SD anycast host addresses.
+                (b[2] == 0x00 && b[3] == 0x01 && b[4] == 0x00 && b[5] == 0x00 &&
+                    b[6] == 0x00 && b[7] == 0x00 && b[8] == 0x00 && b[9] == 0x00 &&
+                    b[10] == 0x00 && b[11] == 0x00 && b[12] == 0x00 && b[13] == 0x00 &&
+                    b[14] == 0x00 && b[15] in 1..3) ||
+                // AMT: 2001:3::/32.
+                (b[2] == 0x00 && b[3] == 0x03) ||
+                // AS112-v6: 2001:4:112::/48.
+                (b[2] == 0x00 && b[3] == 0x04 && b[4] == 0x01 && b[5] == 0x12) ||
+                // ORCHIDv2 and Drone Remote ID DETs are marked globally reachable by IANA.
+                (b[2] == 0x00 && b[3] in 0x20..0x3f)
+            if (!globalException) return false
+        }
         // Documentation: 2001:db8::/32.
         if (b[2] == 0x0d && b[3] == 0xb8) return false
     }
     // Deprecated 6to4 transition space and documentation prefix.
     if (b[0] == 0x20 && b[1] == 0x02) return false // 2002::/16
     if (b[0] == 0x3f && b[1] == 0xff && (b[2] and 0xf0) == 0x00) return false // 3fff::/20
+    // Segment Routing SIDs are not globally reachable according to IANA.
+    if (b[0] == 0x5f && b[1] == 0x00) return false // 5f00::/16
     return true
 }
 
