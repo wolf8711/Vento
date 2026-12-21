@@ -15,7 +15,7 @@ object ClashYamlImporter {
         val text = value.removePrefix("\uFEFF").trimStart()
         val first = text.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && it != "---" }.orEmpty()
-        val hasRootProxySection = Regex("(?m)^(?:proxies|proxy-groups):\\s*(?:#.*)?$").containsMatchIn(text)
+        val hasRootProxySection = Regex("(?m)^(?:proxies|proxy-groups|proxy-providers):\\s*(?:#.*)?$").containsMatchIn(text)
         return first.startsWith("proxies:") || first.startsWith("proxy-groups:") ||
             first.startsWith("mixed-port:") || (first.startsWith("port:") && text.contains("\nproxies:")) ||
             hasRootProxySection
@@ -35,8 +35,12 @@ object ClashYamlImporter {
             val name = rawName?.toString()?.trim().orEmpty()
             val provider = rawValue as? Map<*, *> ?: return@mapNotNull null
             val url = provider["url"]?.toString()?.trim().orEmpty()
-            if (name.isBlank() || url.isBlank() || !provider["type"].toString().equals("http", true)) null
-            else name to url
+            if (name.isBlank()) return@mapNotNull null
+            val type = provider["type"]?.toString()?.trim().orEmpty()
+            if (!type.equals("http", true) || url.isBlank()) {
+                throw VpnShareLinkParseException("Обнаружен неподдерживаемый Clash/Mihomo proxy-provider. Обновление остановлено, прежний список серверов сохранён.")
+            }
+            name to url
         }.toMap()
     }
 
