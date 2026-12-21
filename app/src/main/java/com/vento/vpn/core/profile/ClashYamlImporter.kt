@@ -21,7 +21,26 @@ object ClashYamlImporter {
             hasRootProxySection
     }
 
-    fun parse(source: String): SingBoxConfigImporter.Result {
+    fun providerUrls(source: String): Map<String, String> {
+        if (source.length > LIMIT) throw VpnShareLinkParseException("Clash/Mihomo YAML больше 10 МБ")
+        val options = LoaderOptions().apply {
+            isAllowDuplicateKeys = false
+            maxAliasesForCollections = 50
+            codePointLimit = LIMIT
+        }
+        val root = runCatching { Yaml(SafeConstructor(options)).load<Any?>(source) as? Map<*, *> }
+            .getOrNull() ?: return emptyMap()
+        val providers = root["proxy-providers"] as? Map<*, *> ?: return emptyMap()
+        return providers.entries.mapNotNull { (rawName, rawValue) ->
+            val name = rawName?.toString()?.trim().orEmpty()
+            val provider = rawValue as? Map<*, *> ?: return@mapNotNull null
+            val url = provider["url"]?.toString()?.trim().orEmpty()
+            if (name.isBlank() || url.isBlank() || !provider["type"].toString().equals("http", true)) null
+            else name to url
+        }.toMap()
+    }
+
+    fun parse(source: String, providerPayloads: Map<String, String> = emptyMap()): SingBoxConfigImporter.Result {
         if (source.length > LIMIT) throw VpnShareLinkParseException("Clash/Mihomo YAML больше 10 МБ")
         val options = LoaderOptions().apply {
             isAllowDuplicateKeys = false
@@ -37,15 +56,36 @@ object ClashYamlImporter {
                 "Некорректный Clash/Mihomo YAML: ${error.message?.lineSequence()?.firstOrNull().orEmpty()}"
             )
         } ?: throw VpnShareLinkParseException("Пустая конфигурация Clash/Mihomo")
-        val proxies = root["proxies"] as? List<*>
-            ?: throw VpnShareLinkParseException("В Clash/Mihomo YAML отсутствует список proxies")
+        val inlineProxies = root["proxies"] as? List<*> ?: emptyList<Any>()
+        val providerProxies = linkedMapOf<String, List<*>>()
+        providerPayloads.forEach { (providerName, payload) ->
+            if (payload.length > LIMIT) throw VpnShareLinkParseException("Файл proxy-provider больше 10 МБ")
+            val providerRoot = runCatching {
+                Yaml(SafeConstructor(LoaderOptions().apply {
+                    isAllowDuplicateKeys = false
+                    maxAliasesForCollections = 50
+                    codePointLimit = LIMIT
+                })).load<Any?>(payload) as? Map<*, *>
+            }.getOrNull()
+            val nodes = providerRoot?.get("proxies") as? List<*>
+                ?: throw VpnShareLinkParseException("Некорректный Clash/Mihomo proxy-provider")
+            providerProxies[providerName] = nodes
+        }
+        if (inlineProxies.isEmpty() && providerProxies.isEmpty()) {
+            throw VpnShareLinkParseException("В Clash/Mihomo YAML отсутствуют inline proxies и загруженные proxy-providers")
+        }
+        val proxySources = inlineProxies.map { null to it } +
+            providerProxies.flatMap { (providerName, nodes) -> nodes.map { providerName to it } }
+        val providerNodeTags = linkedMapOf<String, MutableList<String>>()
         val outbounds = JSONArray()
         val endpoints = JSONArray()
         val names = linkedMapOf<String, String>()
         val used = linkedSetOf<String>()
         val skipped = linkedSetOf<String>()
 
-        proxies.forEachIndexed { index, item ->
+        proxySources.forEachIndexed { index, sourceEntry ->
+            val providerName = sourceEntry.first
+            val item = sourceEntry.second
             val p = item as? Map<*, *> ?: run { skipped += "proxy-entry"; return@forEachIndexed }
             val name = p.str("name").ifBlank { "proxy-${index + 1}" }
             val type = p.str("type").lowercase()
@@ -151,6 +191,7 @@ object ClashYamlImporter {
                     profile.amneziaOptions.forEach { (key, value) -> endpoint.put(key, value) }
                     endpoints.put(endpoint)
                     names.putIfAbsent(name, tag)
+                    if (providerName != null) providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
                 }
             }
             val reality=p.value("reality-opts","reality_opts") as? Map<*,*>
@@ -191,6 +232,7 @@ object ClashYamlImporter {
                 out.put("transport",transport)
             }
             outbounds.put(out); names.putIfAbsent(name,tag)
+            if (providerName != null) providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
         }
 
         // Resolve nested proxy-groups to supported leaf proxies. Provider-backed `use` entries
@@ -223,6 +265,19 @@ object ClashYamlImporter {
                     else -> skipped += "proxy-group-member-unresolved:$member"
                 }
             }
+            strings(group.value("use")).forEach { providerName ->
+                val tags = providerNodeTags[providerName]
+                if (tags.isNullOrEmpty()) skipped += "proxy-group-provider-unresolved"
+                else members += tags
+            }
+            if (group.bool("include-all", "include-all-proxies")) {
+                members += providerNodeTags.values.flatten()
+            }
+            val excluded = strings(group.value("exclude"))
+            if (excluded.isNotEmpty()) {
+                val excludedTags = excluded.flatMap { providerNodeTags[it].orEmpty() }.toSet()
+                members.removeAll(excludedTags)
+            }
             resolvingGroups.remove(groupName)
             return members.toList().also { resolvedGroupMembers[groupName] = it }
         }
@@ -242,9 +297,7 @@ object ClashYamlImporter {
             } else {
                 skipped += "proxy-group-empty:$groupName"
             }
-            if (g.containsKey("use") || g.bool("include-all") || g.bool("include-all-proxies")) {
-                skipped += "proxy-group-provider-members:$groupName"
-            }
+            // Provider-backed members are resolved from fetched provider payloads above.
         }
         if(outbounds.length()==0 && endpoints.length()==0)return SingBoxConfigImporter.Result(emptyList(),skipped.toList())
         val document = JSONObject().put("outbounds",outbounds)
