@@ -243,6 +243,90 @@ class VpnSubscriptionParserTest {
         assertEquals(1, parsed.groups.single().memberTags.size)
     }
 
+    @Test fun keepsSameNamedNodesFromDifferentProvidersDistinct() {
+        val root = """
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile.yaml
+              backup:
+                type: http
+                url: https://provider.example/backup.yaml
+            proxy-groups:
+              - name: MOBILE
+                type: select
+                use: [mobile]
+              - name: BACKUP
+                type: select
+                use: [backup]
+              - name: ALL PROVIDERS
+                type: url-test
+                include-all-providers: true
+        """.trimIndent()
+        val providerNode = { host: String ->
+            """
+            proxies:
+              - name: Duplicate LTE
+                type: vless
+                server: $host
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174097
+            """.trimIndent()
+        }
+
+        val parsed = VpnSubscriptionParser.parseDetailed(
+            root,
+            mapOf("mobile" to providerNode("mobile.example"), "backup" to providerNode("backup.example"))
+        )
+        assertEquals(2, parsed.entries.size)
+        assertEquals(setOf("mobile.example", "backup.example"), parsed.entries.map { it.second.server }.toSet())
+        val byGroup = parsed.groups.associate { group ->
+            group.name to parsed.entries.filter { it.second.identity in group.memberTags }.map { it.second.server }.toSet()
+        }
+        assertEquals(setOf("mobile.example"), byGroup["MOBILE"])
+        assertEquals(setOf("backup.example"), byGroup["BACKUP"])
+        assertEquals(setOf("mobile.example", "backup.example"), byGroup["ALL PROVIDERS"])
+    }
+
+    @Test fun overlappingNestedGroupsKeepUniqueMembershipAndAllExpectedNodes() {
+        val root = """
+            proxies:
+              - name: Node A
+                type: vless
+                server: a.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174098
+              - name: Node B
+                type: vless
+                server: b.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174098
+            proxy-groups:
+              - name: INNER
+                type: select
+                proxies: [Node A, Node B]
+              - name: OUTER
+                type: url-test
+                proxies: [INNER, Node A]
+              - name: SECOND OUTER
+                type: select
+                proxies: [INNER, Node B]
+        """.trimIndent()
+
+        val parsed = VpnSubscriptionParser.parseDetailed(root)
+        assertEquals(2, parsed.entries.size)
+        val byGroup = parsed.groups.associate { group ->
+            group.name to group.memberTags
+        }
+        val nodeA = parsed.entries.single { it.second.server == "a.example" }.second.identity
+        val nodeB = parsed.entries.single { it.second.server == "b.example" }.second.identity
+        assertEquals(setOf(nodeA, nodeB), byGroup["INNER"]?.toSet())
+        assertEquals(setOf(nodeA, nodeB), byGroup["OUTER"]?.toSet())
+        assertEquals(setOf(nodeA, nodeB), byGroup["SECOND OUTER"]?.toSet())
+        assertEquals(2, byGroup["OUTER"]?.size)
+        assertEquals(2, byGroup["SECOND OUTER"]?.size)
+    }
+
     @Test fun includeAllContainsOnlyFullyValidatedProxyNodes() {
         val root = """
             proxy-providers:
