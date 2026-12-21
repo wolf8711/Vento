@@ -369,7 +369,9 @@ object ClashYamlImporter {
             if (includeAll || group.bool("include-all-providers")) {
                 providerNodeTags.keys.forEach(::addProviderNodes)
             }
-            members += includedTags
+            // exclude-type applies only to automatic inclusion. If a node was
+            // also named explicitly in the group, keep that explicit membership.
+            members += includedTags.filter { proxyTypesByTag[it].orEmpty() !in groupExcludeTypes }
             // Exclude-filter applies to the final group membership, including explicit proxy entries.
             if (groupExcludeFilter.isNotBlank()) {
                 members.removeAll { tag ->
@@ -377,10 +379,6 @@ object ClashYamlImporter {
                 }
             }
 
-            // Mihomo exclude-type applies only to automatically included outbound proxies.
-            if (groupExcludeTypes.isNotEmpty()) {
-                members.removeAll(includedTags.filter { proxyTypesByTag[it].orEmpty() in groupExcludeTypes }.toSet())
-            }
             resolvingGroups.remove(groupName)
             return members.toList().also { resolvedGroupMembers[groupName] = it }
         }
