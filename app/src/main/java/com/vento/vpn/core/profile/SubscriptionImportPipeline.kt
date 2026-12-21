@@ -28,10 +28,10 @@ object SubscriptionImportPipeline {
 
         val providerPayloads = linkedMapOf<String, String>()
         providerUrls.forEach { (name, rawUrl) ->
-            val providerUrl = runCatching { URL(URL(sourceUrl), rawUrl) }.getOrNull()
+            val providerUrl = runCatching { URL(URL(requireNotNull(sourceUrl)), rawUrl) }.getOrNull()
                 ?: throw VpnShareLinkParseException("Некорректный адрес Clash/Mihomo proxy-provider")
             if (!providerUrl.protocol.equals("https", true) || providerUrl.host.isBlank() ||
-                providerUrl.userInfo != null) {
+                providerUrl.toURI().userInfo != null) {
                 throw VpnShareLinkParseException("Для Clash/Mihomo proxy-providers разрешены только HTTPS-адреса без встроенных учётных данных")
             }
             val body = runCatching {
