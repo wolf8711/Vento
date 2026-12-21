@@ -55,7 +55,10 @@ object SubscriptionKey {
                         is Set<*> -> editor.putStringSet(newName, stored.filterIsInstance<String>().toSet())
                     }
                 }
-                check(editor.putBoolean(marker, true).commit()) { "Не удалось обновить ключи подписки" }
+                // Keep migration pending while the legacy hash is ambiguous.
+                // If one colliding URL is removed later, retry and recover its settings.
+                if (!legacyKeyCollision) editor.putBoolean(marker, true)
+                check(editor.commit()) { "Не удалось обновить ключи подписки" }
             }
         }
         return stableKey
