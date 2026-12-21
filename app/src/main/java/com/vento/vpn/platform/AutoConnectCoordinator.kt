@@ -45,6 +45,7 @@ class AutoConnectCoordinator private constructor(
                     finish(false, "Откройте нужную подписку: AUTO работает только с её серверами.")
                     return@Thread
                 }
+                val autoDeadline = SystemClock.elapsedRealtime() + AUTO_TOTAL_BUDGET_MS
                 val all = scopedProfiles
                 if (all.isEmpty()) {
                     finish(false, "В выбранной подписке нет сохранённых серверов.")
@@ -125,7 +126,6 @@ class AutoConnectCoordinator private constructor(
                 var winner: VpnProfile? = null
                 var lastFailure = "Подключение не удалось"
                 var budgetExpired = false
-                val autoDeadline = SystemClock.elapsedRealtime() + AUTO_TOTAL_BUDGET_MS
                 fun restoreOriginalSelectionIfUnchanged() {
                     val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
                     if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
@@ -165,6 +165,14 @@ class AutoConnectCoordinator private constructor(
                     if (cancelled.get()) {
                         log("Отмена получена во время попытки ${profile.name}; останавливаю туннель")
                         if (!stopAndWait()) lastFailure = "Отмена запрошена, но остановка туннеля не подтверждена"
+                        break
+                    }
+                    if (budgetExpired) {
+                        lastFailure = "Общий лимит быстрого AUTO исчерпан; результат последней попытки не принимается"
+                        log("Общий deadline достигнут; отклоняю результат последней попытки и останавливаю туннель")
+                        if (!stopAndWait()) {
+                            lastFailure = "$lastFailure; остановка туннеля не подтверждена"
+                        }
                         break
                     }
                     if (result == VentoVpnService.STATUS_CONNECTED) {
