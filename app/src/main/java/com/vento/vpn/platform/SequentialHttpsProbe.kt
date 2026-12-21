@@ -78,6 +78,12 @@ object SequentialHttpsProbe {
                     ownsTunnel = true
                     send(VentoVpnService.ACTION_START)
                     val observedState = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
+                    if (statusPrefs.getString(VentoVpnService.KEY_PROBE_CANCELLED_SESSION_ID, null) == probeSessionId) {
+                        ownsTunnel = false
+                        lastProbeSelection = null
+                        cancel.set(true)
+                        break
+                    }
                     val activeProfileId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
                     val activeProbeOwner = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null)
                     if (observedState == VentoVpnService.STATUS_CONNECTED &&
@@ -131,6 +137,11 @@ object SequentialHttpsProbe {
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
                     val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 3_500L, ignoreCancel = true)
+                    if (statusPrefs.getString(VentoVpnService.KEY_PROBE_CANCELLED_SESSION_ID, null) == probeSessionId) {
+                        ownsTunnel = false
+                        cancel.set(true)
+                        break
+                    }
                     log("Остановка тестового туннеля ${index + 1}/${candidates.size}: ${stopped ?: "timeout"}")
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
