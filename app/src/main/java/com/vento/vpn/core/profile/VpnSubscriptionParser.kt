@@ -37,8 +37,18 @@ object VpnSubscriptionParser {
             lower.startsWith("incy://import/") -> raw.substring(14)
             else -> return raw
         }
+        val rawWrapper = wrapper.trim()
+        // Already-recognizable URLs and share links are the inner payload, not
+        // an encoded outer wrapper. Decoding them would corrupt %2F/%26 inside
+        // paths and query values before the protocol parser sees the URI.
+        if (Regex("(?i)^(?:https?|vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|awg|amneziawg|vpn)://")
+                .containsMatchIn(rawWrapper) ||
+            rawWrapper.startsWith("[Interface]", true) ||
+            rawWrapper.startsWith("{") || rawWrapper.startsWith("[")) {
+            return rawWrapper
+        }
         val decoded = java.net.URLDecoder.decode(
-            wrapper.replace("+", "%2B"), Charsets.UTF_8.name()
+            rawWrapper.replace("+", "%2B"), Charsets.UTF_8.name()
         ).trim()
         require(decoded.isNotBlank()) { "В ссылке импорта нет данных" }
         if (decoded.startsWith("https://", true) || decoded.startsWith("http://", true) ||
