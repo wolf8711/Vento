@@ -114,9 +114,6 @@ object ClashYamlImporter {
                 ?: hoppingPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
             if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; return@forEachIndexed }
             val tag = unique(name, used)
-            allProxyTags += tag
-            proxyNamesByTag[tag] = name
-            proxyTypesByTag[tag] = normalized
             val out = JSONObject().put("type", normalized).put("tag", tag).put("server", server).put("server_port", port)
             when (normalized) {
                 "vless", "vmess" -> {
@@ -201,9 +198,14 @@ object ClashYamlImporter {
                     profile.amneziaOptions.forEach { (key, value) -> endpoint.put(key, value) }
                     endpoints.put(endpoint)
                     names.putIfAbsent(name, tag)
-                    if (providerName != null) providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
                 }
             }
+            // Register only after the protocol-specific validation above succeeded.
+            allProxyTags += tag
+            proxyNamesByTag[tag] = name
+            proxyTypesByTag[tag] = normalized
+            if (providerName != null) providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
+
             val reality=p.value("reality-opts","reality_opts") as? Map<*,*>
             if(p.bool("tls")||reality!=null){
                 val tls=JSONObject().put("enabled",true)
