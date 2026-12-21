@@ -122,6 +122,28 @@ class VpnProfileIdentityTest {
 
     @Test
     fun extendedProtocolLegacyIdentitiesMatchPreviousDigestInputs() {
+        val wireGuard = WireGuardProfile(
+            privateKey = "private-key",
+            addresses = listOf("10.0.0.2/32"),
+            dns = listOf("1.1.1.1"),
+            mtu = 1280,
+            peerPublicKey = "peer-public-key",
+            presharedKey = null,
+            server = "legacy.example",
+            port = 51820,
+            name = "WG",
+            allowedIps = listOf("0.0.0.0/0"),
+            persistentKeepalive = "25"
+        )
+        val wireGuardInput = listOf(
+            "private-key", "peer-public-key", "", "10.0.0.2/32", "0.0.0.0/0",
+            "1.1.1.1", "1280", "25", "{}"
+        ).joinToString("|")
+        assertEquals(
+            "wireguard:legacy.example:51820:" + previousDigest(wireGuardInput),
+            wireGuard.legacyIdentity
+        )
+
         val ss = ShadowsocksProfile(
             method = "aes-128-gcm", password = "ss-secret",
             server = "legacy.example", port = 8388, name = "SS"
