@@ -90,7 +90,9 @@ class VpnProfileStore(context: Context) {
                     val selected = subscriptionPrefs.getString(key, null) ?: return@forEach
                     // A selected ID that is already current must never be redirected
                     // to another profile merely because it is also a legacy alias.
-                    val replacement = if (selected in currentIdentities) null else replacements[selected]?.firstOrNull()
+                    val replacement = migrateLegacyIdentityReference(
+                        selected, currentIdentities, replacements
+                    ).first().takeIf { it != selected }
                     if (replacement != null) {
                         editor.putString(key, replacement)
                         changedKeys++
