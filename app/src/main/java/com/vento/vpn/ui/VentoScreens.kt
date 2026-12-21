@@ -3155,7 +3155,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                          store.profiles()
                                                      } else savedProfiles
                                                      com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
-                                                     ImportResult(subscriptions, entries.size, refreshedProfiles, store.selected()?.identity)
+                                                     ImportResult(subscriptions, entries.size, refreshedProfiles, store.selected()?.identity, url)
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     loading = false
