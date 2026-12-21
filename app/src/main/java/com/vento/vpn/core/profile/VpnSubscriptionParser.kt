@@ -123,6 +123,10 @@ object VpnSubscriptionParser {
         return result
     }
 
+    /** Returns decoded document candidates for stages that inspect structured imports before parsing. */
+    fun structuredImportCandidates(payload: String): List<String> =
+        normalizeSubscriptionBody(payload.trim().removePrefix("\uFEFF").trimStart()).structuredCandidates
+
     fun parseDetailed(payload: String, clashProviderPayloads: Map<String, String> = emptyMap()): ParsedSubscription {
         val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
