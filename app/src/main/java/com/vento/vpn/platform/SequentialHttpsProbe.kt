@@ -34,6 +34,9 @@ object SequentialHttpsProbe {
             val pingPrefs = app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
             val original = runCatching { store.selected() }.getOrNull()
             val outcomes = mutableListOf<Outcome>()
+            // Cleanup may stop only a tunnel started by this probe. A rejected
+            // run must never send ACTION_STOP to the user's active VPN.
+            var ownsTunnel = false
             fun state(): String = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) ?: VentoVpnService.STATUS_DISCONNECTED
             fun publish(value: String) { onProgress(value) }
             fun send(action: String) {
@@ -63,6 +66,7 @@ object SequentialHttpsProbe {
                     log("Кандидат ${index + 1}/${candidates.size}: ${profile.name}, ${profile.server}:${profile.port}")
                     store.select(profile)
                     val attemptStartedAt = System.currentTimeMillis()
+                    ownsTunnel = true
                     send(VentoVpnService.ACTION_START)
                     val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
                     val checkedAt = System.currentTimeMillis()
@@ -111,6 +115,7 @@ object SequentialHttpsProbe {
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
                     }
+                    if (stopped == VentoVpnService.STATUS_DISCONNECTED) ownsTunnel = false
                     // Full-route CONNECTED is the acceptance criterion. Do not start
                     // another profile after finding a working one; the coordinator will
                     // reconnect only this winner after the temporary tunnel is closed.
@@ -122,7 +127,7 @@ object SequentialHttpsProbe {
             } catch (error: Exception) {
                 publish("Сканирование остановлено: ${error.message ?: error.javaClass.simpleName}")
             } finally {
-                if (state() != VentoVpnService.STATUS_DISCONNECTED) {
+                if (ownsTunnel && state() != VentoVpnService.STATUS_DISCONNECTED) {
                     runCatching { send(VentoVpnService.ACTION_STOP) }
                     runCatching { await(setOf(VentoVpnService.STATUS_DISCONNECTED), 5_000L, ignoreCancel = true) }
                 }
