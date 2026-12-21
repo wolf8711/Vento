@@ -144,7 +144,8 @@ class VentoVpnService : VpnService() {
                     }
                     userRequestedStop = false
                     reconnectAttempts = 0
-                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(KEY_DESIRED, requestedProbeSessionId == null).apply()
                 }
                 if (stopping) {
                     // Preserve a fast OFF→ON tap without starting a second libbox/TUN instance.
