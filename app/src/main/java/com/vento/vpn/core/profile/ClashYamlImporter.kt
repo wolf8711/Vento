@@ -30,18 +30,26 @@ object ClashYamlImporter {
         }
         val root = runCatching { Yaml(SafeConstructor(options)).load<Any?>(source) as? Map<*, *> }
             .getOrNull() ?: return emptyMap()
-        val providers = root["proxy-providers"] as? Map<*, *> ?: return emptyMap()
-        return providers.entries.mapNotNull { (rawName, rawValue) ->
+        if (!root.containsKey("proxy-providers")) return emptyMap()
+        val providers = root["proxy-providers"] as? Map<*, *>
+            ?: throw VpnShareLinkParseException(
+                "Некорректный раздел Clash/Mihomo proxy-providers. Обновление остановлено, прежний список серверов сохранён."
+            )
+        return providers.entries.associate { (rawName, rawValue) ->
             val name = rawName?.toString()?.trim().orEmpty()
-            val provider = rawValue as? Map<*, *> ?: return@mapNotNull null
+            val provider = rawValue as? Map<*, *>
+                ?: throw VpnShareLinkParseException(
+                    "Некорректное описание Clash/Mihomo proxy-provider. Обновление остановлено, прежний список серверов сохранён."
+                )
             val url = provider["url"]?.toString()?.trim().orEmpty()
-            if (name.isBlank()) return@mapNotNull null
             val type = provider["type"]?.toString()?.trim().orEmpty()
-            if (!type.equals("http", true) || url.isBlank()) {
-                throw VpnShareLinkParseException("Обнаружен неподдерживаемый Clash/Mihomo proxy-provider. Обновление остановлено, прежний список серверов сохранён.")
+            if (name.isBlank() || !type.equals("http", true) || url.isBlank()) {
+                throw VpnShareLinkParseException(
+                    "Clash/Mihomo proxy-provider должен иметь имя, type: http и URL. Обновление остановлено, прежний список серверов сохранён."
+                )
             }
             name to url
-        }.toMap()
+        }
     }
 
     fun parse(source: String, providerPayloads: Map<String, String> = emptyMap()): SingBoxConfigImporter.Result {
