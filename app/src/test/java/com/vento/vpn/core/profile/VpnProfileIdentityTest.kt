@@ -397,6 +397,17 @@ class VpnProfileIdentityTest {
 
 
     @Test
+    fun legacyHashCollisionDoesNotDuplicateSubscriptionOwnership() {
+        val first = "https://Aa.example/sub"
+        val second = "https://BB.example/sub"
+        assertEquals(first.hashCode(), second.hashCode())
+        val urls = setOf(first, second)
+        assertTrue(com.vento.vpn.platform.SubscriptionKey.hasLegacyKeyCollision(first, urls))
+        assertTrue(com.vento.vpn.platform.SubscriptionKey.hasLegacyKeyCollision(second, urls))
+        assertFalse(com.vento.vpn.platform.SubscriptionKey.hasLegacyKeyCollision(first, setOf(first)))
+    }
+
+    @Test
     fun productionMigrationMovesRealLegacyVmessMembershipToCurrentIdentity() {
         val profile = VmessProfile(
             uuid = uuid,
