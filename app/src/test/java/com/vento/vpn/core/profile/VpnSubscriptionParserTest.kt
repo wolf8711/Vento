@@ -1235,8 +1235,8 @@ class VpnSubscriptionParserTest {
             "2001:0000::1",       // IETF protocol assignments
             "2001:0001::4",       // unallocated IETF protocol assignment
             "2001:0100::1",       // unallocated IETF protocol assignment
-            "2001:2f::1",          // outside the ORCHIDv2 /28 allocation
-            "2001:3f::1",          // outside the Drone Remote ID /28 allocation
+            "2001:1f::1",          // immediately before ORCHIDv2 /28
+            "2001:40::1",          // immediately after Drone Remote ID /28
             "2001:0002::1",       // benchmarking
             "2001:0010::1",       // deprecated ORCHID
             "2001:db8::1",        // documentation
@@ -1256,7 +1256,9 @@ class VpnSubscriptionParserTest {
             "2001:3::1",          // AMT
             "2001:4:112::1",      // AS112-v6
             "2001:20::1",         // ORCHIDv2
-            "2001:30::1"          // Drone Remote ID DETs
+            "2001:2f::1",         // last address block in ORCHIDv2 /28
+            "2001:30::1",         // Drone Remote ID DETs
+            "2001:3f::1"          // last address block in Drone Remote ID /28
         ).forEach { host ->
             assertTrue("$host must remain allowed", isPublicInternetAddress(java.net.InetAddress.getByName(host)))
         }
