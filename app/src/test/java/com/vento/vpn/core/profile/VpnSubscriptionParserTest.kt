@@ -1229,4 +1229,28 @@ class VpnSubscriptionParserTest {
         }
     }
 
+
+    @Test fun subscriptionDnsRejectsSpecialPurposeIpv6WithoutBlockingOrdinaryGlobalUnicast() {
+        listOf(
+            "2001:0000::1",       // IETF protocol assignments
+            "2001:0001::1",       // IETF protocol assignments
+            "2001:0200::1",       // benchmarking
+            "2001:0201::1",       // benchmarking
+            "2001:0010::1",       // ORCHID
+            "2001:0020::1",       // ORCHIDv2
+            "2001:db8::1",        // documentation
+            "2002:c000:0201::1",  // 6to4
+            "3fff::1"             // documentation
+        ).forEach { host ->
+            assertFalse("$host must not be accepted", isPublicInternetAddress(java.net.InetAddress.getByName(host)))
+        }
+        listOf(
+            "2001:4860:4860::8888",
+            "2606:4700:4700::1111",
+            "2a00:1450:4001::1"
+        ).forEach { host ->
+            assertTrue("$host must remain allowed", isPublicInternetAddress(java.net.InetAddress.getByName(host)))
+        }
+    }
+
 }
