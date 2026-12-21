@@ -902,7 +902,7 @@ fun HomeDashboard(
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                         val isRemoteSubscription = fetched != null
-                                                        val localGroupSource = "vento-file://${com.vento.vpn.platform.SubscriptionKey.stable(source)}"
+                                                        val localGroupSource = "vento-file://${source.hashCode()}"
                                                         val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
                                                         val storedSource = when {
                                                             isRemoteSubscription -> source
@@ -977,7 +977,7 @@ fun HomeDashboard(
                                                             val source = normalizedSourceForUi
                                                             val expandedSource = when {
                                                                 source.startsWith("https://", true) -> source
-                                                                subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${com.vento.vpn.platform.SubscriptionKey.stable(source)}")}", false) -> "vento-file://${com.vento.vpn.platform.SubscriptionKey.stable(source)}"
+                                                                subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${source.hashCode()}")}", false) -> "vento-file://${source.hashCode()}"
                                                                 else -> null
                                                             }
                                                             val importedSourceCount = expandedSource?.let { importedUrl ->
@@ -2698,7 +2698,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val savedProfiles = store.saveAllAndGetProfiles(entries)
                                 importDiagnostics.add("PROFILE_IMPORT store_ms=${SystemClock.elapsedRealtime() - saveStartedAt} total_profiles=${savedProfiles.size}")
                                 val isRemoteSubscription = normalizedSource.startsWith("https://", true)
-                                val localProfileSource = "vento-file://${com.vento.vpn.platform.SubscriptionKey.stable(normalizedSource)}"
+                                val localProfileSource = "vento-file://${normalizedSource.hashCode()}"
                                 val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
                                 val next = when {
                                     isRemoteSubscription -> (subscriptions + normalizedSource).distinct().sorted()
@@ -2771,7 +2771,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         expandedSubscription = imported.normalizedSource
                                         subscriptionPrefs.edit().putBoolean("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, imported.normalizedSource)}", true).apply()
                                         onDismiss()
-                                    } else if (subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${com.vento.vpn.platform.SubscriptionKey.stable(imported.normalizedSource)}")}", false)) {
+                                    } else if (subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${imported.normalizedSource.hashCode()}")}", false)) {
                                         onDismiss()
                                     }
                                 }.onFailure { error ->
