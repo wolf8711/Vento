@@ -3448,11 +3448,30 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     loading = true
                     Thread({
                         val result = runCatching {
-                            store.removeAll(linked)
-                            val next = subscriptions.filterNot { it == url }
-                            check(subscriptionPrefs.edit().remove("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}").putStringSet("urls", next.toSet()).commit())
-                            com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, url)
-                            next to (store.profiles() to store.selected()?.identity)
+                            synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                                val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+                                store.removeAll(linked)
+                                val next = subscriptions.filterNot { it == url }
+                                val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
+                                listOf(
+                                    "profiles_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                    "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
+                                    "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
+                                    "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
+                                    "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
+                                    "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
+                                ).forEach { prefix -> editor.remove(prefix + key) }
+                                if (subscriptionPrefs.getString("home_expanded_subscription", null) == url) {
+                                    editor.putString("home_expanded_subscription", next.firstOrNull())
+                                }
+                                if (subscriptionPrefs.getString("home_last_selected_subscription", null) == url) {
+                                    editor.remove("home_last_selected_subscription")
+                                }
+                                check(editor.commit())
+                                com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, url)
+                                com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, url)
+                                next to (store.profiles() to store.selected()?.identity)
+                            }
                         }
                         Handler(Looper.getMainLooper()).post {
                             loading = false
