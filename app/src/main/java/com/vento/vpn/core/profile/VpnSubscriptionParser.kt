@@ -280,9 +280,19 @@ val uriStart = Regex(
         val firstConfigLine = raw.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
         if (firstConfigLine.equals("[Interface]", ignoreCase = true)) {
+            val subscriptionLabel = raw.lineSequence()
+                .map(String::trim)
+                .firstOrNull { it.startsWith("#") && !it.matches(Regex("(?i)^#[a-z0-9-]+\\s*:.*$")) }
+                ?.removePrefix("#")?.trim()?.takeIf(String::isNotBlank)
             val peerConfigs = splitWireGuardPeers(raw)
             val entries = peerConfigs.mapNotNull { config ->
-                runCatching { VpnShareLinkParser.parse(config) }.getOrNull()?.let { it.identity to (config to it) }
+                runCatching {
+                    val parsed = VpnShareLinkParser.parse(config)
+                    val profile = if (parsed is WireGuardProfile && subscriptionLabel != null) {
+                        parsed.copy(name = subscriptionLabel)
+                    } else parsed
+                    profile.identity to (config to profile)
+                }.getOrNull()
             }.distinctBy { it.first }.map { it.second }
             if (entries.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации не найдено ни одного корректного [Peer]")
             return ParsedSubscription(entries, emptyList())
