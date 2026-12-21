@@ -89,9 +89,11 @@ object ClashYamlImporter {
         val proxySources = inlineProxies.map { null to it } +
             providerProxies.flatMap { (providerName, nodes) -> nodes.map { providerName to it } }
         val providerNodeTags = linkedMapOf<String, MutableList<String>>()
+        val inlineProxyTags = linkedSetOf<String>()
         val allProxyTags = linkedSetOf<String>()
         val proxyNamesByTag = linkedMapOf<String, String>()
         val proxyTypesByTag = linkedMapOf<String, String>()
+        val providerDefinitions = root["proxy-providers"] as? Map<*, *> ?: emptyMap<Any, Any>()
         val outbounds = JSONArray()
         val endpoints = JSONArray()
         val names = linkedMapOf<String, String>()
@@ -212,7 +214,8 @@ object ClashYamlImporter {
             allProxyTags += tag
             proxyNamesByTag[tag] = name
             proxyTypesByTag[tag] = normalized
-            if (providerName != null) providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
+            if (providerName == null) inlineProxyTags += tag
+            else providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
 
             val reality=p.value("reality-opts","reality_opts") as? Map<*,*>
             if(p.bool("tls")||reality!=null){
@@ -252,7 +255,6 @@ object ClashYamlImporter {
                 out.put("transport",transport)
             }
             outbounds.put(out); names.putIfAbsent(name,tag)
-            if (providerName != null) providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
         }
 
         // Resolve nested proxy-groups to supported leaf proxies. Provider-backed `use` entries
@@ -274,6 +276,7 @@ object ClashYamlImporter {
                 return emptyList()
             }
             val members = linkedSetOf<String>()
+            val includedTags = linkedSetOf<String>()
             (group["proxies"] as? List<*>).orEmpty().forEach { rawMember ->
                 val member = rawMember?.toString()?.trim().orEmpty()
                 if (member.isBlank()) return@forEach
@@ -285,27 +288,49 @@ object ClashYamlImporter {
                     else -> skipped += "proxy-group-member-unresolved:$member"
                 }
             }
-            strings(group.value("use")).forEach { providerName ->
+
+            val groupFilter = group.str("filter", "filter")
+            val groupExcludeFilter = group.str("exclude-filter", "exclude_filter")
+            val groupExcludeTypes = splitTypes(group.value("exclude-type", "exclude_type"))
+            fun includedByGroupFilters(tag: String): Boolean {
+                val name = proxyNamesByTag[tag].orEmpty()
+                if (groupFilter.isNotBlank() && !matchesClashFilter(name, groupFilter)) return false
+                if (groupExcludeFilter.isNotBlank() && matchesClashFilter(name, groupExcludeFilter)) return false
+                return true
+            }
+            fun addProviderNodes(providerName: String) {
                 val tags = providerNodeTags[providerName]
-                if (tags.isNullOrEmpty()) skipped += "proxy-group-provider-unresolved"
-                else members += tags
+                if (tags.isNullOrEmpty()) {
+                    skipped += "proxy-group-provider-unresolved"
+                    return
+                }
+                val definition = providerDefinitions[providerName] as? Map<*, *>
+                val providerFilter = definition?.str("filter")
+                val providerExcludeFilter = definition?.str("exclude-filter", "exclude_filter")
+                val providerExcludeTypes = splitTypes(definition?.value("exclude-type", "exclude_type"))
+                tags.filter { tag ->
+                    val name = proxyNamesByTag[tag].orEmpty()
+                    val type = proxyTypesByTag[tag].orEmpty()
+                    (providerFilter.isNullOrBlank() || matchesClashFilter(name, providerFilter)) &&
+                        (providerExcludeFilter.isNullOrBlank() || !matchesClashFilter(name, providerExcludeFilter)) &&
+                        type !in providerExcludeTypes && includedByGroupFilters(tag)
+                }.forEach { includedTags += it }
             }
-            if (group.bool("include-all", "include-all-proxies")) {
-                members += allProxyTags
+            strings(group.value("use")).forEach(::addProviderNodes)
+
+            val includeAll = group.bool("include-all")
+            if (includeAll || group.bool("include-all-proxies")) {
+                inlineProxyTags.filter(::includedByGroupFilters).forEach { includedTags += it }
             }
-            val excluded = strings(group.value("exclude"))
-            if (excluded.isNotEmpty()) {
-                val excludedTags = excluded.flatMap { providerNodeTags[it].orEmpty() }.toSet()
-                members.removeAll(excludedTags)
+            if (includeAll || group.bool("include-all-providers")) {
+                providerNodeTags.keys.forEach(::addProviderNodes)
             }
-            val excludeFilter = group.str("exclude-filter", "exclude_filter")
-            if (excludeFilter.isNotBlank()) {
-                val pattern = runCatching { Regex(excludeFilter) }.getOrNull()
-                if (pattern == null) skipped += "proxy-group-exclude-filter-invalid"
-                else members.removeAll { tag -> pattern.containsMatchIn(proxyNamesByTag[tag].orEmpty()) }
+            members += includedTags
+
+            // Mihomo exclude-type applies only to automatically included outbound proxies.
+            if (groupExcludeTypes.isNotEmpty()) {
+                members.removeAll(includedTags.filter { proxyTypesByTag[it].orEmpty() in groupExcludeTypes }.toSet())
             }
-            val excludeTypes = strings(group.value("exclude-type", "exclude_type")).map { it.lowercase() }.toSet()
-            if (excludeTypes.isNotEmpty()) members.removeAll { tag -> proxyTypesByTag[tag].orEmpty() in excludeTypes }
             resolvingGroups.remove(groupName)
             return members.toList().also { resolvedGroupMembers[groupName] = it }
         }
@@ -512,6 +537,22 @@ object ClashYamlImporter {
         if (dnsOut.length() > 0) policy.put("dns", dnsOut)
         if (rules.length() > 0) policy.put("route_rules", rules)
         return policy.toString().takeIf { policy.length() > 0 }
+    }
+
+    private fun splitTypes(value: Any?): Set<String> = when (value) {
+        is List<*> -> value.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
+        is String -> value.split('|').map(String::trim).filter(String::isNotBlank)
+        else -> emptyList()
+    }.map { it.lowercase() }.toSet()
+
+    /** Mihomo accepts keywords or regular expressions, separated by triple backticks. */
+    private fun matchesClashFilter(name: String, rawFilter: String): Boolean {
+        val filters = rawFilter.split("```").map(String::trim).filter(String::isNotBlank)
+        return filters.any { filter ->
+            runCatching { Regex(filter).containsMatchIn(name) }.getOrElse {
+                name.contains(filter, ignoreCase = true)
+            }
+        }
     }
 
     private fun addObfs(out:JSONObject,value:Any?){
