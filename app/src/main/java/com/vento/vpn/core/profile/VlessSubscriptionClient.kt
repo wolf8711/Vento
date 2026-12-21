@@ -40,11 +40,20 @@ class VlessSubscriptionClient {
         const val MAX_SUBSCRIPTION_BYTES = 10 * 1024 * 1024
     }
 
+    private fun sameHttpsOrigin(first: URL, second: URL): Boolean {
+        fun effectivePort(url: URL) = if (url.port == -1) 443 else url.port
+        return first.protocol.equals("https", true) &&
+            second.protocol.equals("https", true) &&
+            first.host.equals(second.host, ignoreCase = true) &&
+            effectivePort(first) == effectivePort(second)
+    }
+
     fun download(address: String): String = downloadWithMetadata(address).payload
 
     fun downloadWithMetadata(address: String, requestHeaders: Map<String, String> = emptyMap()): SubscriptionFetchResult {
         require(address.startsWith("https://", true)) { "Подписка должна использовать HTTPS" }
         var current = URL(address)
+        var activeRequestHeaders = requestHeaders
         repeat(4) {
             require(current.protocol.equals("https", true)) { "Разрешены только HTTPS-переадресации" }
             val connection = (current.openConnection() as HttpURLConnection).apply {
@@ -53,7 +62,7 @@ class VlessSubscriptionClient {
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "Vento-android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept", "*/*")
-                requestHeaders.forEach { (name, value) ->
+                activeRequestHeaders.forEach { (name, value) ->
                     if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) && value.isNotBlank() && value.length <= 512) {
                         setRequestProperty(name, value)
                     }
@@ -63,8 +72,17 @@ class VlessSubscriptionClient {
                 val code = connection.responseCode
                 if (code in 300..399) {
                     val location = connection.getHeaderField("Location") ?: error("Переадресация без адреса")
-                    current = URL(current, location)
-                    require(current.protocol.equals("https", true)) { "Небезопасная HTTP-переадресация запрещена" }
+                    val redirected = URL(current, location)
+                    require(redirected.protocol.equals("https", true)) { "Небезопасная HTTP-переадресация запрещена" }
+                    if (!sameHttpsOrigin(current, redirected)) {
+                        // Device identity headers are valid only for the original
+                        // subscription origin, never for a redirect target.
+                        activeRequestHeaders = activeRequestHeaders.filterKeys {
+                            it.equals("User-Agent", ignoreCase = true) ||
+                                it.equals("Accept", ignoreCase = true)
+                        }
+                    }
+                    current = redirected
                 } else {
                     if (code !in 200..299) {
                         val providerNotice = firstHeader(connection, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
