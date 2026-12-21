@@ -125,7 +125,7 @@ object SequentialHttpsProbe {
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
                     val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 3_500L, ignoreCancel = true)
-                    log("Остановка тестового туннеля ${profile.name}: ${stopped ?: "timeout"}")
+                    log("Остановка тестового туннеля ${index + 1}/${candidates.size}: ${stopped ?: "timeout"}")
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
                     }
