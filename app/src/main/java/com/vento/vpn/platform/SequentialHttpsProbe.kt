@@ -9,6 +9,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.UUID
 
 /** Runs one temporary VPN profile at a time. Never interrupts an already active VPN. */
 object SequentialHttpsProbe {
@@ -33,6 +34,7 @@ object SequentialHttpsProbe {
             val statusPrefs = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
             val pingPrefs = app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
             val original = runCatching { store.selected() }.getOrNull()
+            val probeSessionId = UUID.randomUUID().toString()
             var lastProbeSelection: String? = null
             val outcomes = mutableListOf<Outcome>()
             // Cleanup may stop only a tunnel started by this probe. A rejected
@@ -42,6 +44,7 @@ object SequentialHttpsProbe {
             fun publish(value: String) { onProgress(value) }
             fun send(action: String) {
                 val intent = Intent(app, VentoVpnService::class.java).setAction(action)
+                    .putExtra(VentoVpnService.EXTRA_PROBE_SESSION_ID, probeSessionId)
                 if (Build.VERSION.SDK_INT >= 26 && action == VentoVpnService.ACTION_START) app.startForegroundService(intent)
                 else app.startService(intent)
             }
@@ -76,11 +79,14 @@ object SequentialHttpsProbe {
                     send(VentoVpnService.ACTION_START)
                     val observedState = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
                     val activeProfileId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
-                    if (observedState == VentoVpnService.STATUS_CONNECTED && activeProfileId != profile.identity) {
-                        // The service was already owned by another connection; never stop it as probe cleanup.
+                    val activeProbeOwner = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null)
+                    if (observedState == VentoVpnService.STATUS_CONNECTED &&
+                        (activeProfileId != profile.identity || activeProbeOwner != probeSessionId)) {
+                        // A manual connection may take over even to the same profile.
+                        // A session token, not profile identity, decides who may stop this TUN.
                         ownsTunnel = false
                         lastProbeSelection = null
-                        throw IllegalStateException("Во время проверки подключился другой профиль; активный VPN оставлен без изменений")
+                        throw IllegalStateException("Проверка потеряла владение VPN; активное подключение оставлено без изменений")
                     }
                     val started = observedState
                     val checkedAt = System.currentTimeMillis()
