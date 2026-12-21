@@ -19,6 +19,9 @@ object SubscriptionKey {
     internal fun hasLegacyKeyCollision(url: String, urls: Set<String>): Boolean =
         urls.any { it != url && it.hashCode() == url.hashCode() }
 
+    internal fun shouldMigrateLegacyKey(markerSet: Boolean, url: String, urls: Set<String>): Boolean =
+        !markerSet && !hasLegacyKeyCollision(url, urls)
+
     private val prefixes = setOf(
         "profiles", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
         "title", "description", "support", "webpage", "renew", "sub_expire", "sub_expire_link",
@@ -35,15 +38,12 @@ object SubscriptionKey {
         val stableKey = stable(value)
         val marker = "subscription_key_migrated_$stableKey"
         synchronized(this) {
-            if (!prefs.getBoolean(marker, false)) {
+            val urls = prefs.getStringSet("urls", emptySet()).orEmpty()
+            if (shouldMigrateLegacyKey(prefs.getBoolean(marker, false), value, urls)) {
                 val legacyKey = value.hashCode().toString()
                 val editor = prefs.edit()
-                val legacyKeyCollision = hasLegacyKeyCollision(
-                    value, prefs.getStringSet("urls", emptySet()).orEmpty()
-                )
                 prefs.all.forEach { (oldName, stored) ->
                     val prefix = prefixes.firstOrNull { oldName == "${it}_$legacyKey" } ?: return@forEach
-                    if (legacyKeyCollision) return@forEach
                     val newName = "${prefix}_$stableKey"
                     if (prefs.contains(newName)) return@forEach
                     when (stored) {
@@ -55,10 +55,15 @@ object SubscriptionKey {
                         is Set<*> -> editor.putStringSet(newName, stored.filterIsInstance<String>().toSet())
                     }
                 }
-                // Keep migration pending while the legacy hash is ambiguous.
-                // If one colliding URL is removed later, retry and recover its settings.
-                if (!legacyKeyCollision) editor.putBoolean(marker, true)
-                check(editor.commit()) { "Не удалось обновить ключи подписки" }
+                check(editor.putBoolean(marker, true).commit()) {
+                    "Не удалось обновить ключи подписки"
+                }
+            } else if (!prefs.getBoolean(marker, false)) {
+                // A legacy hash shared by multiple URLs has no recoverable owner.
+                // Permanently block migration; never assign its shared state to whichever URL remains.
+                check(prefs.edit().putBoolean(marker, true).commit()) {
+                    "Не удалось обновить ключи подписки"
+                }
             }
         }
         return stableKey
