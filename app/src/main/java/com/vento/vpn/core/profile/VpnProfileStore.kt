@@ -44,7 +44,7 @@ class VpnProfileStore(context: Context) {
                 key.startsWith("profiles_") && key.removePrefix("profiles_") in currentSubscriptionKeys -> {
                     val oldIds = subscriptionPrefs.getStringSet(key, emptySet()).orEmpty()
                     val newIds = oldIds.flatMapTo(linkedSetOf()) { id ->
-                        val mapped = replacements[id] ?: return@flatMap listOf(id)
+                        val mapped = replacements[id] ?: return@flatMapTo listOf(id)
                         // If the legacy value is also a valid current identity, keep it
                         // and add the other migrated identities: ownership is ambiguous.
                         if (id in currentIdentities) listOf(id) + mapped else mapped
