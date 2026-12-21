@@ -372,7 +372,7 @@ class VpnProfileIdentityTest {
             replacements = replacements
         )
 
-        assertEquals(setOf(currentA, currentB), updates["profiles_$subscription"])
+        assertEquals(setOf(currentA, currentB, ambiguousLegacy), updates["profiles_$subscription"])
         assertEquals(currentB, updates["selected_profile_$subscription"])
         val migratedGroups = SingBoxConfigImporter.decodeGroups(
             updates["groups_$subscription"] as String
