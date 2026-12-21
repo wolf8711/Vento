@@ -66,6 +66,43 @@ object VpnSubscriptionParser {
         return decoded
     }
 
+    private val knownUriSchemes = listOf(
+        "amneziawg", "shadowsocks", "hysteria2", "wireguard", "vless", "vmess",
+        "trojan", "hysteria", "tuic", "socks5", "https", "http", "socks",
+        "snell", "ssr", "awg", "hy2", "vpn", "happ", "incy", "wg", "ss"
+    )
+
+    /**
+     * Linear-time scheme scanner. Known protocols are matched as suffixes so
+     * concatenated links after a #label are recognized without logging the
+     * label as part of a fabricated scheme. Unknown schemes are counted only
+     * at clear token boundaries.
+     */
+    fun countUriSchemes(value: String): Map<String, Int> {
+        val counts = linkedMapOf<String, Int>()
+        var cursor = 0
+        while (true) {
+            val separator = value.indexOf("://", cursor)
+            if (separator < 0) break
+            val known = knownUriSchemes.firstOrNull { scheme ->
+                separator >= scheme.length &&
+                    value.regionMatches(separator - scheme.length, scheme, 0, scheme.length, ignoreCase = true)
+            }
+            val scheme = known ?: run {
+                var start = separator - 1
+                while (start >= 0 && (value[start].isLetterOrDigit() || value[start] in "+.-")) start--
+                val candidate = value.substring(start + 1, separator)
+                val hasBoundary = start < 0 || value[start].isWhitespace() || value[start] == ',' || value[start] == ';'
+                candidate.takeIf {
+                    hasBoundary && it.matches(Regex("(?i)[a-z][a-z0-9+.-]*"))
+                }?.lowercase()
+            }
+            if (scheme != null) counts[scheme] = (counts[scheme] ?: 0) + 1
+            cursor = separator + 3
+        }
+        return counts
+    }
+
     /**
      * Safe import diagnostics: report only decoding layer sizes and URI scheme
      * counts. Never include node addresses, credentials, names, or share links.
@@ -74,11 +111,7 @@ object VpnSubscriptionParser {
         val result = mutableListOf<String>()
         var candidate = payload.trim().removePrefix("\uFEFF").trimStart()
         for (index in 0 until 4) {
-            val schemes = Regex("(?i)([a-z][a-z0-9+.-]*)://")
-                .findAll(candidate)
-                .map { it.groupValues[1].lowercase() }
-                .groupingBy { it }
-                .eachCount()
+            val schemes = countUriSchemes(candidate)
             val summary = schemes.entries.sortedBy { it.key }
                 .joinToString(",") { "${it.key}:${it.value}" }
                 .ifBlank { "none" }
