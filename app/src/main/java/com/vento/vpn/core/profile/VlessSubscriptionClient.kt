@@ -301,12 +301,6 @@ class VlessSubscriptionClient {
         return VpnSubscriptionParser.countUriSchemes(decoded)
     }
 
-    private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
-        names.asSequence()
-            .mapNotNull { name -> connection.getHeaderField(name) }
-            .map { it.trim() }
-            .firstOrNull { it.isNotBlank() && it.length <= 2048 }
-
     private fun cleanMetadataValue(raw: String): String? {
         val value = raw.trim().removePrefix("\\uFEFF").trim()
         if (value.isBlank() || value.length > 500) return null
