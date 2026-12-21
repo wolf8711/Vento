@@ -35,7 +35,8 @@ object SequentialHttpsProbe {
             val pingPrefs = app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
             val original = runCatching { store.selected() }.getOrNull()
             val probeSessionId = UUID.randomUUID().toString()
-            var probeCommandGeneration = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
+            val initialManualCommandGeneration = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
+            var probeCommandGeneration = initialManualCommandGeneration
             var lastProbeSelection: String? = null
             val outcomes = mutableListOf<Outcome>()
             // Cleanup may stop only a tunnel started by this probe. A rejected
@@ -68,6 +69,10 @@ object SequentialHttpsProbe {
                 }
                 for ((index, profile) in candidates.withIndex()) {
                     if (cancel.get()) break
+                    if (statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration) {
+                        cancel.set(true)
+                        break
+                    }
                     require(state() == VentoVpnService.STATUS_DISCONNECTED || state() == VentoVpnService.STATUS_FAILED) {
                         "VPN был включён во время проверки; активное соединение не трогаю"
                     }
@@ -77,7 +82,6 @@ object SequentialHttpsProbe {
                     lastProbeSelection = profile.identity
                     check(store.selected()?.identity == profile.identity) { "Не удалось закрепить выбранный сервер для проверки" }
                     val attemptStartedAt = System.currentTimeMillis()
-                    probeCommandGeneration = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
                     ownsTunnel = true
                     val startIntent = Intent(app, VentoVpnService::class.java)
                         .setAction(VentoVpnService.ACTION_START)
