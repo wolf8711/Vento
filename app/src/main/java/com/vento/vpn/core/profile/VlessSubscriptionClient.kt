@@ -77,10 +77,10 @@ class VlessSubscriptionClient {
                     if (!sameHttpsOrigin(current, redirected)) {
                         // Device identity headers are valid only for the original
                         // subscription origin, never for a redirect target.
-                        activeRequestHeaders = activeRequestHeaders.filterKeys {
-                            it.equals("User-Agent", ignoreCase = true) ||
-                                it.equals("Accept", ignoreCase = true)
-                        }
+                        activeRequestHeaders = safeHeadersAfterRedirect(
+                            activeRequestHeaders,
+                            sameHttpsOrigin(current, redirected)
+                        )
                     }
                     current = redirected
                 } else {
@@ -295,4 +295,13 @@ class VlessSubscriptionClient {
             parts[1].trim().toLongOrNull()?.let { key to it }
         }.toMap()
     }
+}
+
+
+/** Device-identifying headers must never cross an HTTPS origin redirect. */
+internal fun safeHeadersAfterRedirect(
+    headers: Map<String, String>,
+    sameOrigin: Boolean
+): Map<String, String> = if (sameOrigin) headers else headers.filterKeys {
+    it.equals("User-Agent", ignoreCase = true) || it.equals("Accept", ignoreCase = true)
 }
