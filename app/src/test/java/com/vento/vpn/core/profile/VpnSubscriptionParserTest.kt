@@ -2,9 +2,15 @@ package com.vento.vpn.core.profile
 
 import org.junit.Assert.*
 import org.junit.Test
+import com.vento.vpn.platform.SubscriptionKey
 import java.util.Base64
 
 class VpnSubscriptionParserTest {
+    @Test fun subscriptionStorageKeysAvoidJavaHashCollisions() {
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        assertNotEquals(SubscriptionKey.stable("Aa"), SubscriptionKey.stable("BB"))
+    }
+
     @Test fun normalizesHappAddHttpsWrapperBeforeHomeFetch() {
         assertEquals(
             "https://sub.example/list",
@@ -373,6 +379,28 @@ class VpnSubscriptionParserTest {
             setOf("Inline Fast VLESS", "Mobile Fast VLESS"),
             parsed.entries.filter { it.second.identity in members }.map { it.second.name }.toSet()
         )
+    }
+
+    @Test fun excludeTypeDoesNotRemoveAnExplicitlySelectedProxy() {
+        val root = """
+            proxies:
+              - name: Explicit VLESS
+                type: vless
+                server: explicit.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174096
+            proxy-groups:
+              - name: MANUAL
+                type: select
+                proxies:
+                  - Explicit VLESS
+                include-all-proxies: true
+                exclude-type:
+                  - vless
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(root)
+        val profile = parsed.entries.single().second
+        assertEquals(listOf(profile.identity), parsed.groups.single().memberTags)
     }
 
     @Test fun includeAllProxyAndProviderFlagsSelectTheirOwnSources() {
