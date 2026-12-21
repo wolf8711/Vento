@@ -42,7 +42,7 @@ class VlessParseException(message: String) : IllegalArgumentException(message)
 object VlessUriParser {
     // sing-box represents VLESS RAW as the default TCP stream: no transport object.
     // Normalize Xray's explicit "raw" spelling to that canonical internal value.
-    private val supportedNetworks = setOf("tcp", "raw", "ws", "grpc", "httpupgrade", "xhttp")
+    private val supportedNetworks = setOf("tcp", "raw", "ws", "grpc", "http", "httpupgrade", "xhttp")
     private val supportedSecurity = setOf("none", "tls", "reality")
 
     fun parse(link: String): VlessProfile {
