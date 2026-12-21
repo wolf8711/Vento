@@ -14,6 +14,8 @@ import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import java.util.concurrent.TimeUnit
 
+internal class StaleSubscriptionRefreshException : IllegalStateException("Подписка была удалена или заменена во время обновления")
+
 /** Serializes refresh commits with subscription deletion and rejects stale downloads. */
 object SubscriptionMutationLock {
     val lock = Any()
@@ -28,9 +30,7 @@ object SubscriptionMutationLock {
         action: () -> T
     ): T = synchronized(lock) {
         val exists = url in prefs.getStringSet("urls", emptySet()).orEmpty()
-        check(exists && generation(prefs, url) == expectedGeneration) {
-            "Подписка была удалена или заменена во время обновления"
-        }
+        if (!exists || generation(prefs, url) != expectedGeneration) throw StaleSubscriptionRefreshException()
         action()
     }
 
@@ -165,8 +165,9 @@ class SubscriptionRefreshWorker(
             SubscriptionAutoRefresh.schedule(applicationContext, url)
             Result.success()
             }
-        }.getOrElse {
-            if (runAttemptCount < 5) Result.retry() else Result.failure()
+        }.getOrElse { error ->
+            if (error is StaleSubscriptionRefreshException) Result.success()
+            else if (runAttemptCount < 5) Result.retry() else Result.failure()
         }
     }
 
