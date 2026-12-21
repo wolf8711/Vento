@@ -67,13 +67,9 @@ class VpnProfileIdentityTest {
             "vless://$uuid@legacy.example:443?type=ws&security=tls&pbk=old-public-key&sid=abcd&spx=%2Fedge&alpn=h2%2Chttp%2F1.1&allowInsecure=1#Legacy"
         ) as VlessVpnProfile
         assertEquals(
-            "vless:$uuid@legacy.example:443|ws|tls|sid=abcd",
+            "vless:$uuid@legacy.example:443|ws|tls|pbk=old-public-key|sid=abcd|spx=/edge|alpn=h2,http/1.1|insecure=true",
             vless.legacyIdentity
         )
-        assertFalse(vless.legacyIdentity.orEmpty().contains("old-public-key"))
-        assertFalse(vless.legacyIdentity.orEmpty().contains("spx="))
-        assertFalse(vless.legacyIdentity.orEmpty().contains("alpn="))
-        assertFalse(vless.legacyIdentity.orEmpty().contains("insecure="))
         assertNotEquals(vless.legacyIdentity, vless.identity)
     }
 
@@ -115,10 +111,8 @@ class VpnProfileIdentityTest {
             allowInsecure = true
         )
         assertTrue(trojan.legacyIdentity.orEmpty().endsWith(
-            "|path=/edge|host=cdn.example"
+            "|path=/edge|host=cdn.example|insecure=true|alpn=h2,http/1.1"
         ))
-        assertFalse(trojan.legacyIdentity.orEmpty().contains("insecure="))
-        assertFalse(trojan.legacyIdentity.orEmpty().contains("alpn="))
         assertFalse(trojan.legacyIdentity.orEmpty().contains("legacy-secret"))
     }
 
@@ -155,7 +149,7 @@ class VpnProfileIdentityTest {
             server = "legacy.example", port = 8388, name = "SS"
         )
         assertEquals(
-            "ss:legacy.example:8388:aes-128-gcm:" + previousDigest("ss-secret"),
+            "ss:legacy.example:8388:aes-128-gcm:" + previousDigest("ss-secret||"),
             ss.legacyIdentity
         )
 
@@ -165,7 +159,10 @@ class VpnProfileIdentityTest {
             serverName = "front.example", fingerprint = "chrome", insecure = true,
             alpn = listOf("h3")
         )
-        val hysteriaInput = listOf("hy-auth", "salamander", "obfs-secret").joinToString("|")
+        val hysteriaInput = listOf(
+            "hy-auth", "salamander", "obfs-secret", "10", "50",
+            "front.example", "chrome", "true", "h3"
+        ).joinToString("|")
         assertEquals(
             "hysteria:legacy.example:443:" + previousDigest(hysteriaInput),
             hysteria.legacyIdentity
@@ -178,7 +175,8 @@ class VpnProfileIdentityTest {
             serverPorts = listOf("2000:3000"), hopInterval = "30s"
         )
         val hysteria2Input = listOf(
-            "hy2-secret", "salamander", "obfs-secret", "2000:3000", "30s"
+            "hy2-secret", "salamander", "obfs-secret", "front.example", "chrome",
+            "true", "h3", "2000:3000", "30s"
         ).joinToString("|")
         assertEquals(
             "hysteria2:legacy.example:443:" + previousDigest(hysteria2Input),
@@ -191,8 +189,11 @@ class VpnProfileIdentityTest {
             serverName = "front.example", fingerprint = "chrome", insecure = true,
             alpn = listOf("h3")
         )
+        val tuicInput = listOf(
+            uuid, "tuic-secret", "bbr", "native", "front.example", "chrome", "true", "h3"
+        ).joinToString("|")
         assertEquals(
-            "tuic:legacy.example:443:$uuid:" + previousDigest("tuic-secret"),
+            "tuic:legacy.example:443:" + previousDigest(tuicInput),
             tuic.legacyIdentity
         )
     }
