@@ -173,11 +173,7 @@ class VlessSubscriptionClient {
      * logging credentials, hosts, paths, or complete share links.
      */
     private fun countShareUriSchemes(payload: String): Map<String, Int> {
-        val pattern = Regex("(?i)([a-z][a-z0-9+.-]*)://")
-        fun count(text: String): Map<String, Int> =
-            pattern.findAll(text).map { it.groupValues[1].lowercase() }
-                .groupingBy { it }.eachCount()
-        val direct = count(payload)
+        val direct = VpnSubscriptionParser.countUriSchemes(payload)
         if (direct.isNotEmpty()) return direct
         val compact = payload.filterNot(Char::isWhitespace)
         if (compact.isEmpty() || compact.length > MAX_SUBSCRIPTION_BYTES) return emptyMap()
@@ -186,7 +182,7 @@ class VlessSubscriptionClient {
             val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
             String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
         }.getOrNull() ?: return emptyMap()
-        return count(decoded)
+        return VpnSubscriptionParser.countUriSchemes(decoded)
     }
 
     private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
