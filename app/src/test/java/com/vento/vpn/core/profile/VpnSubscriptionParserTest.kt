@@ -145,6 +145,61 @@ class VpnSubscriptionParserTest {
         assertEquals(1, parsed.groups.single().memberTags.size)
     }
 
+    @Test fun includeAllContainsOnlyFullyValidatedProxyNodes() {
+        val root = """
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile.yaml
+            proxy-groups:
+              - name: ALL
+                type: select
+                include-all: true
+        """.trimIndent()
+        val provider = """
+            proxies:
+              - name: Broken VLESS
+                type: vless
+                server: broken.example
+                port: 443
+              - name: Valid VLESS
+                type: vless
+                server: valid.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174099
+        """.trimIndent()
+
+        val parsed = VpnSubscriptionParser.parseDetailed(root, mapOf("mobile" to provider))
+        assertEquals(listOf("Valid VLESS"), parsed.entries.map { it.second.name })
+        assertEquals(1, parsed.groups.single().memberTags.size)
+    }
+
+    @Test fun externalProviderHeadersNeverContainDeviceMetadata() {
+        val headers = mapOf(
+            "User-Agent" to "INCY/3.3.1",
+            "x-hwid" to "random-install-id",
+            "x-device-model" to "device-model",
+            "x-ver-os" to "android-version",
+            "x-device-locale" to "et-EE",
+            "Accept-Language" to "et-EE"
+        )
+        assertEquals(mapOf("User-Agent" to "INCY/3.3.1"), safeProviderRequestHeaders(headers))
+    }
+
+    @Test fun crossOriginRedirectStripsDeviceMetadataHeaders() {
+        val headers = mapOf(
+            "User-Agent" to "Vento",
+            "Accept" to "*/*",
+            "x-hwid" to "random-install-id",
+            "x-device-model" to "device-model"
+        )
+        assertEquals(
+            mapOf("User-Agent" to "Vento", "Accept" to "*/*"),
+            safeHeadersAfterRedirect(headers, sameOrigin = false)
+        )
+        assertEquals(headers, safeHeadersAfterRedirect(headers, sameOrigin = true))
+    }
+
     @Test fun preservesWireGuardCommentLabelDuringSubscriptionEnvelopeNormalization() {
         val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         val payload = """
