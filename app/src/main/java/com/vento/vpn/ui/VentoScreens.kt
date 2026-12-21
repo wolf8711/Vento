@@ -1174,13 +1174,10 @@ fun HomeDashboard(
                     val groupedProfileIds = remember(subscriptionGroups) {
                         subscriptionGroups.flatMap { it.memberTags }.toSet()
                     }
-                    // Keep every subscription server visible while its balancer card is collapsed.
-                    // Hide only the members of the currently expanded balancer to avoid duplicates.
-                    val expandedGroupMemberIds = remember(subscriptionGroups, selectedGroupTag) {
-                        subscriptionGroups.firstOrNull { it.tag == selectedGroupTag }?.memberTags.orEmpty().toSet()
-                    }
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, expandedGroupMemberIds) {
-                        filteredSourceProfiles.filterNot { it.identity in expandedGroupMemberIds }
+                    // Group members are shown only inside their group when it is expanded.
+                    // Keep ungrouped subscription servers in the regular server list.
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds) {
+                        filteredSourceProfiles.filterNot { it.identity in groupedProfileIds }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
