@@ -40,7 +40,7 @@ object SubscriptionImportPipeline {
             // installation UUID, device model, OS version or locale to them.
             // A provider receives only the selected User-Agent; normal Accept
             // is supplied by the downloader itself.
-            val providerHeaders = requestHeaders.filterKeys { it.equals("User-Agent", ignoreCase = true) }
+            val providerHeaders = safeProviderRequestHeaders(requestHeaders)
             val body = runCatching {
                 VlessSubscriptionClient().downloadWithMetadata(providerUrl.toExternalForm(), providerHeaders).payload
             }.getOrElse {
@@ -63,3 +63,8 @@ object SubscriptionImportPipeline {
         }
     }
 }
+
+
+/** Only a non-device-identifying User-Agent may be sent to external provider hosts. */
+internal fun safeProviderRequestHeaders(headers: Map<String, String>): Map<String, String> =
+    headers.filterKeys { it.equals("User-Agent", ignoreCase = true) }
