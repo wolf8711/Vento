@@ -1920,7 +1920,10 @@ fun HomeDashboard(
                 Text("Ссылка будет удалена. Также удалятся ${profilesToRemove.size} серверов, которые не используются другими подписками. Общие серверы останутся.")
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(
+                    enabled = deleteUrl !in refreshingSubscriptionUrls,
+                    onClick = {
+                    if (deleteUrl in refreshingSubscriptionUrls) return@TextButton
                     homePendingDeleteSubscription = null
                     Thread({
                         val result = runCatching {
@@ -1966,7 +1969,7 @@ fun HomeDashboard(
                             }
                         }
                     }, "Vento-home-subscription-delete").start()
-                }) { Text("Удалить", color = Color(0xFFFF9A9A)) }
+                }) { Text(if (deleteUrl in refreshingSubscriptionUrls) "Обновление…" else "Удалить", color = Color(0xFFFF9A9A)) }
             },
             dismissButton = {
                 TextButton(onClick = { homePendingDeleteSubscription = null }) { Text("Отмена") }
@@ -2338,7 +2341,8 @@ private data class ImportResult(
     val subscriptions: List<String>,
     val count: Int,
     val profiles: List<VpnProfile>,
-    val selectedKey: String?
+    val selectedKey: String?,
+    val normalizedSource: String
 )
 
 @Composable
@@ -2710,7 +2714,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, normalizedSource, fetched?.updateIntervalHours)
                                 }
                                 val currentProfiles = if (isRemoteSubscription || isGroupedLocalConfig) store.profiles() else savedProfiles
-                                ImportResult(next, entries.size, currentProfiles, store.selected()?.identity)
+                                ImportResult(next, entries.size, currentProfiles, store.selected()?.identity, normalizedSource)
                             }
                             Handler(Looper.getMainLooper()).post {
                                 importDiagnostics.add("PROFILE_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
@@ -2722,11 +2726,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     selectedKey = imported.selectedKey
                                     input = ""
                                     message = "Добавлено профилей: ${imported.count}. Всего сохранено: ${profiles.size}"
-                                    if (source.startsWith("https://", true)) {
-                                        expandedSubscription = source
-                                        subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
+                                    if (imported.normalizedSource.startsWith("https://", true)) {
+                                        expandedSubscription = imported.normalizedSource
+                                        subscriptionPrefs.edit().putBoolean("initial_ping_pending_${imported.normalizedSource.hashCode()}", true).apply()
                                         onDismiss()
-                                    } else if (subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false)) {
+                                    } else if (subscriptionPrefs.getBoolean("local_group_${"vento-file://${imported.normalizedSource.hashCode()}".hashCode()}", false)) {
                                         onDismiss()
                                     }
                                 }.onFailure { error ->
