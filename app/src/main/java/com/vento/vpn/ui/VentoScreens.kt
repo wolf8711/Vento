@@ -1959,6 +1959,7 @@ fun HomeDashboard(
                     homePendingDeleteSubscription = null
                     Thread({
                         val result = runCatching {
+                            synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
                             store.removeAll(profilesToRemove)
                             val nextUrls = subscriptionUrls.filterNot { it == deleteUrl }
                             val editor = subscriptionPrefs.edit()
@@ -1978,8 +1979,10 @@ fun HomeDashboard(
                                 editor.remove("home_last_selected_subscription")
                             }
                             check(editor.commit())
+                            com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, deleteUrl)
                             com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, deleteUrl)
                             nextUrls to (store.profiles() to store.selected()?.identity)
+                            }
                         }
                         Handler(Looper.getMainLooper()).post {
                             result.onSuccess { updated ->
