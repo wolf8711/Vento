@@ -888,7 +888,7 @@ fun HomeDashboard(
                                                         val fetched = if (source.startsWith("https://", true)) {
                                                             val fetchStartedAt = SystemClock.elapsedRealtime()
                                                             VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
-                                                                .also { importDiagnostics.add("HOME_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${it.httpStatusCode} bytes=${it.responseBytes} format=${it.responseFormat} content_type=${it.contentType ?: "unknown"} detected_uris=${it.detectedUriCount} detected_schemes=${it.detectedUriSchemes.entries.sortedBy { entry -> entry.key }.joinToString(",") { entry -> "${entry.key}:${entry.value}" }}") }
+                                                                .also { importDiagnostics.add("HOME_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${it.httpStatusCode} bytes=${it.responseBytes} format=${it.responseFormat} content_type=${it.contentType ?: "unknown"} detected_uris=${it.detectedUriCount} detected_schemes=${VpnSubscriptionParser.diagnosticSchemeSummary(it.detectedUriSchemes)}") }
                                                         } else null
                                                         val payload = fetched?.payload ?: source
                                                         VpnSubscriptionParser.diagnosticLayers(payload).forEach { layer ->
@@ -1257,7 +1257,7 @@ fun HomeDashboard(
                                                     val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                         .also { result ->
-                                                            refreshDiagnostics.add("HOME_REFRESH fetch status=${result.httpStatusCode} bytes=${result.responseBytes} content_type=${result.contentType ?: "unknown"} detected_uris=${result.detectedUriCount} detected_schemes=${result.detectedUriSchemes.entries.sortedBy { entry -> entry.key }.joinToString(",") { entry -> "${entry.key}:${entry.value}" }}")
+                                                            refreshDiagnostics.add("HOME_REFRESH fetch status=${result.httpStatusCode} bytes=${result.responseBytes} content_type=${result.contentType ?: "unknown"} detected_uris=${result.detectedUriCount} detected_schemes=${VpnSubscriptionParser.diagnosticSchemeSummary(result.detectedUriSchemes)}")
                                                         }
                                                     VpnSubscriptionParser.diagnosticLayers(fetched.payload).forEach { layer ->
                                                         refreshDiagnostics.add("HOME_REFRESH decode $layer")
