@@ -2,6 +2,7 @@ package com.vento.vpn.core.profile
 
 import android.content.Context
 import android.util.Base64
+import com.vento.vpn.platform.SubscriptionKey
 
 /**
  * Unified store. Uses the original VLESS preference namespace and keys so
@@ -22,6 +23,11 @@ class VpnProfileStore(context: Context) {
     @Synchronized fun migrateSubscriptionReferences(
         subscriptionPrefs: android.content.SharedPreferences
     ): Int {
+        // Copy legacy hashCode-keyed preferences into collision-resistant keys first.
+        // Keep the legacy keys untouched so an older APK can still read its own schema.
+        val currentSubscriptionKeys = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+            .mapTo(mutableSetOf()) { SubscriptionKey.key(subscriptionPrefs, it) }
+        if (currentSubscriptionKeys.isEmpty()) return 0
         val currentIdentities = profiles().mapTo(mutableSetOf()) { it.identity }
         val replacements = profiles().mapNotNull { profile ->
             profile.legacyIdentity
@@ -35,7 +41,7 @@ class VpnProfileStore(context: Context) {
         var changedKeys = 0
         subscriptionPrefs.all.keys.toList().forEach { key ->
             when {
-                key.startsWith("profiles_") -> {
+                key.startsWith("profiles_") && key.removePrefix("profiles_") in currentSubscriptionKeys -> {
                     val oldIds = subscriptionPrefs.getStringSet(key, emptySet()).orEmpty()
                     val newIds = oldIds.flatMapTo(linkedSetOf()) { id ->
                         replacements[id] ?: listOf(id)
@@ -45,7 +51,7 @@ class VpnProfileStore(context: Context) {
                         changedKeys++
                     }
                 }
-                key.startsWith("groups_") -> {
+                key.startsWith("groups_") && key.removePrefix("groups_") in currentSubscriptionKeys -> {
                     val encoded = subscriptionPrefs.getString(key, null) ?: return@forEach
                     val groups = SingBoxConfigImporter.decodeGroups(encoded)
                     if (groups.isEmpty()) return@forEach
@@ -64,7 +70,7 @@ class VpnProfileStore(context: Context) {
                         changedKeys++
                     }
                 }
-                key.startsWith("selected_profile_") -> {
+                key.startsWith("selected_profile_") && key.removePrefix("selected_profile_") in currentSubscriptionKeys -> {
                     val selected = subscriptionPrefs.getString(key, null) ?: return@forEach
                     val replacement = replacements[selected]?.firstOrNull()
                     if (replacement != null) {
