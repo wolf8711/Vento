@@ -552,8 +552,8 @@ class VpnSubscriptionParserTest {
         val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
         val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 8 })
         fun link(endpoint: String, name: String): String {
-            val config = "[Interface]\\nPrivateKey = $privateKey\\nAddress = 10.0.0.2/32\\n" +
-                "[Peer]\\nPublicKey = $publicKey\\nEndpoint = $endpoint\\nAllowedIPs = 0.0.0.0/0"
+            val config = "[Interface]\nPrivateKey = $privateKey\nAddress = 10.0.0.2/32\n" +
+                "[Peer]\nPublicKey = $publicKey\nEndpoint = $endpoint\nAllowedIPs = 0.0.0.0/0"
             val encoded = Base64.getEncoder().withoutPadding().encodeToString(config.toByteArray())
             return "amneziawg://$encoded#$name"
         }
