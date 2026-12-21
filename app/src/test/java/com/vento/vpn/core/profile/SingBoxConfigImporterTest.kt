@@ -95,6 +95,42 @@ class SingBoxConfigImporterTest {
         assertFalse(result.entries.any { it.second.server == "direct" || it.second.server == "block" })
     }
 
+    @Test fun xrayBalancerKeepsAllUsersWhenSyntheticTagWouldCollide() {
+        val json = """{
+          "remarks":"AUTO",
+          "outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"multi.example","port":443,"users":[
+              {"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"},
+              {"id":"123e4567-e89b-12d3-a456-426614174001","encryption":"none"}
+            ]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"multi.example"}}},
+            {"protocol":"vless","tag":"proxy-2","settings":{"vnext":[{"address":"single.example","port":443,"users":[
+              {"id":"123e4567-e89b-12d3-a456-426614174002","encryption":"none"}
+            ]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"single.example"}}}
+          ],
+          "routing":{"balancers":[{"tag":"bal","selector":["proxy"]}]}
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        assertEquals(3, result.entries.size)
+        assertEquals(3, result.groups.single().memberTags.size)
+        assertEquals(3, result.groups.single().memberTags.distinct().size)
+    }
+
+    @Test fun preservesXrayVlessHttpTransportPathAndHost() {
+        val json = """{
+          "outbounds":[{
+            "protocol":"vless","tag":"VLESS HTTP",
+            "settings":{"vnext":[{"address":"http.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174010","encryption":"none"}]}]},
+            "streamSettings":{"network":"http","security":"tls",
+              "httpSettings":{"path":"/http-edge","host":["cdn.example"]},
+              "tlsSettings":{"serverName":"front.example"}}
+          }]
+        }"""
+        val result = SingBoxConfigImporter.parse(json)
+        val profile = result.entries.single().second as VlessVpnProfile
+        assertEquals("/http-edge", profile.value.path)
+        assertEquals("cdn.example", profile.value.hostHeader)
+    }
+
     @Test fun subscriptionParserKeepsXrayBalancerProfileNameAndMembers() {
         val json = """{
           "remarks":"⚡ Авто",
