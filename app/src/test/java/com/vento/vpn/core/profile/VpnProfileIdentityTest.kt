@@ -128,7 +128,7 @@ class VpnProfileIdentityTest {
         val secondUuid = "123e4567-e89b-12d3-a456-426614174001"
         val first = "vless://$firstUuid@edge.example:443?security=tls#LTE"
         val second = "vless://$secondUuid@edge.example:443?security=tls#LTE"
-        val entries = VpnSubscriptionParser.parseEntries("$first\\n$second")
+        val entries = VpnSubscriptionParser.parseEntries("$first\n$second")
         assertEquals(2, entries.size)
         assertEquals(setOf(firstUuid, secondUuid), entries.map { (it.second as VlessVpnProfile).value.id }.toSet())
     }
