@@ -77,6 +77,9 @@ object ClashYamlImporter {
         val proxySources = inlineProxies.map { null to it } +
             providerProxies.flatMap { (providerName, nodes) -> nodes.map { providerName to it } }
         val providerNodeTags = linkedMapOf<String, MutableList<String>>()
+        val allProxyTags = linkedSetOf<String>()
+        val proxyNamesByTag = linkedMapOf<String, String>()
+        val proxyTypesByTag = linkedMapOf<String, String>()
         val outbounds = JSONArray()
         val endpoints = JSONArray()
         val names = linkedMapOf<String, String>()
@@ -107,6 +110,9 @@ object ClashYamlImporter {
                 ?: hoppingPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
             if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; return@forEachIndexed }
             val tag = unique(name, used)
+            allProxyTags += tag
+            proxyNamesByTag[tag] = name
+            proxyTypesByTag[tag] = normalized
             val out = JSONObject().put("type", normalized).put("tag", tag).put("server", server).put("server_port", port)
             when (normalized) {
                 "vless", "vmess" -> {
@@ -271,13 +277,21 @@ object ClashYamlImporter {
                 else members += tags
             }
             if (group.bool("include-all", "include-all-proxies")) {
-                members += providerNodeTags.values.flatten()
+                members += allProxyTags
             }
             val excluded = strings(group.value("exclude"))
             if (excluded.isNotEmpty()) {
                 val excludedTags = excluded.flatMap { providerNodeTags[it].orEmpty() }.toSet()
                 members.removeAll(excludedTags)
             }
+            val excludeFilter = group.str("exclude-filter", "exclude_filter")
+            if (excludeFilter.isNotBlank()) {
+                val pattern = runCatching { Regex(excludeFilter) }.getOrNull()
+                if (pattern == null) skipped += "proxy-group-exclude-filter-invalid"
+                else members.removeAll { tag -> pattern.containsMatchIn(proxyNamesByTag[tag].orEmpty()) }
+            }
+            val excludeTypes = strings(group.value("exclude-type", "exclude_type")).map { it.lowercase() }.toSet()
+            if (excludeTypes.isNotEmpty()) members.removeAll { tag -> proxyTypesByTag[tag].orEmpty() in excludeTypes }
             resolvingGroups.remove(groupName)
             return members.toList().also { resolvedGroupMembers[groupName] = it }
         }
