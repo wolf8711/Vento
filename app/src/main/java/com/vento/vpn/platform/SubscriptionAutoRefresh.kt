@@ -16,6 +16,9 @@ import java.util.concurrent.TimeUnit
 
 /** Collision-resistant preference/WorkManager key with one-time migration from Java hashCode keys. */
 object SubscriptionKey {
+    internal fun hasLegacyKeyCollision(url: String, urls: Set<String>): Boolean =
+        urls.any { it != url && it.hashCode() == url.hashCode() }
+
     private val prefixes = setOf(
         "profiles", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
         "title", "description", "support", "webpage", "renew", "sub_expire", "sub_expire_link",
@@ -35,8 +38,12 @@ object SubscriptionKey {
             if (!prefs.getBoolean(marker, false)) {
                 val legacyKey = value.hashCode().toString()
                 val editor = prefs.edit()
+                val legacyKeyCollision = hasLegacyKeyCollision(
+                    value, prefs.getStringSet("urls", emptySet()).orEmpty()
+                )
                 prefs.all.forEach { (oldName, stored) ->
                     val prefix = prefixes.firstOrNull { oldName == "${it}_$legacyKey" } ?: return@forEach
+                    if (legacyKeyCollision && prefix in setOf("profiles", "groups", "selected_profile")) return@forEach
                     val newName = "${prefix}_$stableKey"
                     if (prefs.contains(newName)) return@forEach
                     when (stored) {
