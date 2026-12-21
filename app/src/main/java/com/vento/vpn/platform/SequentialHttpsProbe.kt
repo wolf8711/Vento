@@ -67,7 +67,7 @@ object SequentialHttpsProbe {
                         "VPN был включён во время проверки; активное соединение не трогаю"
                     }
                     publish("Сервер ${index + 1}/${candidates.size}: ${profile.name} — запуск VPN")
-                    log("Кандидат ${index + 1}/${candidates.size}: ${profile.name}, ${profile.server}:${profile.port}")
+                    log("Кандидат ${index + 1}/${candidates.size}: protocol=${profile.protocol}")
                     store.select(profile)
                     lastProbeSelection = profile.identity
                     check(store.selected()?.identity == profile.identity) { "Не удалось закрепить выбранный сервер для проверки" }
@@ -84,7 +84,7 @@ object SequentialHttpsProbe {
                     }
                     val started = observedState
                     val checkedAt = System.currentTimeMillis()
-                    log("Результат старта ${profile.name}: state=${started ?: "timeout"}, elapsed=${checkedAt - attemptStartedAt}ms")
+                    log("Результат старта ${index + 1}/${candidates.size}: protocol=${profile.protocol}, state=${started ?: "timeout"}, elapsed=${checkedAt - attemptStartedAt}ms")
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
                         "HTTPS OK · полный TUN подтверждён сервисом"
@@ -100,7 +100,7 @@ object SequentialHttpsProbe {
                         val measurement = measureDownloadMbps()
                         val speed = measurement.mbps
                         val speedAt = System.currentTimeMillis()
-                        log("Замер ${profile.name}: HTTP=${measurement.httpStatus ?: "нет"}, bytes=${measurement.bytes}, elapsed=${measurement.elapsedMs}ms, speed=${speed?.let { "%.2f".format(java.util.Locale.US, it) } ?: "не измерена"} Mbps, error=${measurement.error ?: "нет"}")
+                        log("Замер ${index + 1}/${candidates.size}: protocol=${profile.protocol}, HTTP=${measurement.httpStatus ?: "нет"}, bytes=${measurement.bytes}, elapsed=${measurement.elapsedMs}ms, speed=${speed?.let { "%.2f".format(java.util.Locale.US, it) } ?: "не измерена"} Mbps, error_present=${measurement.error != null}")
                         pingPrefs.edit()
                             .putFloat("${profile.identity}:speed_mbps", speed ?: 0f)
                             .putLong("${profile.identity}:speed_checked_at", speedAt)
@@ -120,7 +120,7 @@ object SequentialHttpsProbe {
                             .putString("${profile.identity}:speed_result", "SPEED SKIP · HTTPS не пройден")
                             .apply()
                     }
-                    log("HTTPS ${profile.name}: $label")
+                    log("HTTPS ${index + 1}/${candidates.size}: protocol=${profile.protocol}, result=$label")
                     outcomes += Outcome(profile.identity, label, checkedAt)
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
