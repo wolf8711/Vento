@@ -53,8 +53,8 @@ internal fun isPublicInternetAddress(address: InetAddress): Boolean {
     // protocol/documentation ranges excluded below.
     if ((b[0] and 0xe0) != 0x20) return false
     if (b[0] == 0x20 && b[1] == 0x01) {
-        // IETF protocol assignments: 2001:0000::/23.
-        if (b[2] == 0x00 && b[3] <= 0x01) return false
+        // IETF protocol assignments: 2001::/23 (conservative block, including nested anycast exceptions).
+        if (b[2] <= 0x01) return false
         // Benchmarking: 2001:0002::/48.
         if (b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00) return false
         // ORCHID / ORCHIDv2 special-purpose prefixes: 2001:0010::/28 and 2001:0020::/28.
