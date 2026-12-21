@@ -2893,7 +2893,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 for ((index, sourceUrl) in sources.withIndex()) {
                                     val outcome = runCatching {
                                         val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl, SubscriptionRequestIdentity.headers(context))
-                                        val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, sourceUrl, SubscriptionRequestIdentity.headers(context))
+                                        val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, fetched.effectiveUrl ?: sourceUrl, SubscriptionRequestIdentity.headers(context))
                                                          val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
                                         val key = sourceUrl.hashCode()
@@ -3137,7 +3137,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             Thread({
                                                 val result = runCatching {
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
-                                                    val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, url, SubscriptionRequestIdentity.headers(context))
+                                                    val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, fetched.effectiveUrl ?: url, SubscriptionRequestIdentity.headers(context))
                                                          val entries = parsedSubscription.entries
                                                      require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
                                                      val key = url.hashCode()
