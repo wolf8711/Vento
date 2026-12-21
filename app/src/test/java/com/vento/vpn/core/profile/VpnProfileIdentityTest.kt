@@ -395,4 +395,43 @@ class VpnProfileIdentityTest {
         assertTrue(secondPass.isEmpty())
     }
 
+
+    @Test
+    fun productionMigrationMovesRealLegacyVmessMembershipToCurrentIdentity() {
+        val profile = VmessProfile(
+            uuid = uuid,
+            server = "legacy.example",
+            port = 443,
+            name = "Legacy VMess",
+            alterId = 0,
+            cipher = "auto",
+            network = "ws",
+            tls = true,
+            serverName = null,
+            fingerprint = null,
+            path = "/edge",
+            host = "cdn.example",
+            serviceName = null,
+            alpn = listOf("h2")
+        )
+        val legacyId = profile.legacyIdentity
+        val currentId = profile.identity
+        assertNotEquals(legacyId, currentId)
+
+        val subscription = "sub-vmess"
+        val values = mapOf(
+            "profiles_$subscription" to setOf(legacyId),
+            "selected_profile_$subscription" to legacyId
+        )
+        val updates = migrateSubscriptionReferenceValues(
+            values = values,
+            subscriptionKeys = setOf(subscription),
+            currentIdentities = setOf(currentId),
+            replacements = mapOf(legacyId to listOf(currentId))
+        )
+
+        assertEquals(setOf(currentId), updates["profiles_$subscription"])
+        assertEquals(currentId, updates["selected_profile_$subscription"])
+    }
+
 }
