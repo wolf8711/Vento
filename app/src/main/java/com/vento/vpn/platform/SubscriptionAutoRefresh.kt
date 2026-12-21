@@ -164,7 +164,7 @@ class SubscriptionRefreshWorker(
                 .asSequence()
                 .filterNot { it == url }
                 .flatMap { otherUrl ->
-                    prefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence()
+                    prefs.getStringSet("profiles_${SubscriptionKey.key(prefs, otherUrl)}", emptySet()).orEmpty().asSequence()
                 }
                 .toSet()
             val obsoleteIds = previousIds - newIds - otherSubscriptionIds
