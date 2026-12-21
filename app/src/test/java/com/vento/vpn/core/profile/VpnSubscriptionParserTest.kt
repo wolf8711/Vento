@@ -1230,6 +1230,38 @@ class VpnSubscriptionParserTest {
     }
 
 
+    @Test fun subscriptionDnsRejectsPrivateAndReservedIpv4Ranges() {
+        listOf(
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.0.0.9",          // conservatively block the special-purpose /24
+            "192.0.2.1",
+            "192.88.99.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1"
+        ).forEach { host ->
+            assertFalse("$host must not be accepted", isPublicInternetAddress(java.net.InetAddress.getByName(host)))
+        }
+        listOf(
+            "1.1.1.1",
+            "8.8.8.8",
+            "192.31.196.1",       // globally reachable AS112-v4
+            "192.52.193.1",       // globally reachable AMT
+            "192.175.48.1"        // globally reachable AS112-v4
+        ).forEach { host ->
+            assertTrue("$host must remain allowed", isPublicInternetAddress(java.net.InetAddress.getByName(host)))
+        }
+    }
+
     @Test fun subscriptionDnsRejectsSpecialPurposeIpv6WithoutBlockingOrdinaryGlobalUnicast() {
         listOf(
             "2001:0000::1",       // IETF protocol assignments
