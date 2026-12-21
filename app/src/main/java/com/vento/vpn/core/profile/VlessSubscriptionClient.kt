@@ -66,7 +66,7 @@ internal fun isPublicInternetAddress(address: InetAddress): Boolean {
                 // AS112-v6: 2001:4:112::/48.
                 (b[2] == 0x00 && b[3] == 0x04 && b[4] == 0x01 && b[5] == 0x12) ||
                 // ORCHIDv2 and Drone Remote ID DETs are marked globally reachable by IANA.
-                (b[2] == 0x00 && b[3] in 0x20..0x3f)
+                (b[2] == 0x00 && ((b[3] and 0xf0) == 0x20 || (b[3] and 0xf0) == 0x30))
             if (!globalException) return false
         }
         // Documentation: 2001:db8::/32.
