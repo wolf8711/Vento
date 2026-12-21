@@ -74,6 +74,7 @@ object SubscriptionRequestIdentity {
         if (selectedAgent.startsWith("INCY/", ignoreCase = true)) {
             result["x-app-version"] = INCY_COMPAT_VERSION
             result["x-client"] = "INCY"
+            // Locale is device metadata too; honor the same opt-out as HWID/model headers.
             if (sendDeviceMetadata) {
                 val locale = Locale.getDefault().toLanguageTag().take(35)
                 result["Accept-Language"] = locale
