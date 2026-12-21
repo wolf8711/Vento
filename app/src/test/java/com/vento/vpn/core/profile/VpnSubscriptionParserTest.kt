@@ -1234,8 +1234,7 @@ class VpnSubscriptionParserTest {
         listOf(
             "2001:0000::1",       // IETF protocol assignments
             "2001:0001::1",       // IETF protocol assignments
-            "2001:0200::1",       // benchmarking
-            "2001:0201::1",       // benchmarking
+            "2001:0002::1",       // benchmarking
             "2001:0010::1",       // ORCHID
             "2001:0020::1",       // ORCHIDv2
             "2001:db8::1",        // documentation
