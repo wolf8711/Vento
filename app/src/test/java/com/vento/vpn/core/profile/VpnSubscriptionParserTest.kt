@@ -711,6 +711,7 @@ class VpnSubscriptionParserTest {
     }
 
     @Test fun diagnosticSchemeScannerDoesNotIncludeConcatenatedFragmentNames() {
+        val uuid = "123e4567-e89b-12d3-a456-426614174000"
         val payload = "vless://$uuid@one.example:443#private-name" +
             "vless://$uuid@two.example:443#Second"
         val schemes = VpnSubscriptionParser.countUriSchemes(payload)
