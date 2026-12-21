@@ -1233,21 +1233,28 @@ class VpnSubscriptionParserTest {
     @Test fun subscriptionDnsRejectsSpecialPurposeIpv6WithoutBlockingOrdinaryGlobalUnicast() {
         listOf(
             "2001:0000::1",       // IETF protocol assignments
-            "2001:0001::1",       // IETF protocol assignments
-            "2001:0100::1",       // IETF protocol assignments
+            "2001:0001::4",       // unallocated IETF protocol assignment
+            "2001:0100::1",       // unallocated IETF protocol assignment
             "2001:0002::1",       // benchmarking
-            "2001:0010::1",       // ORCHID
-            "2001:0020::1",       // ORCHIDv2
+            "2001:0010::1",       // deprecated ORCHID
             "2001:db8::1",        // documentation
             "2002:c000:0201::1",  // 6to4
-            "3fff::1"             // documentation
+            "3fff::1",            // documentation
+            "5f00::1"             // SRv6 SIDs
         ).forEach { host ->
             assertFalse("$host must not be accepted", isPublicInternetAddress(java.net.InetAddress.getByName(host)))
         }
         listOf(
             "2001:4860:4860::8888",
             "2606:4700:4700::1111",
-            "2a00:1450:4001::1"
+            "2a00:1450:4001::1",
+            "2001:1::1",          // PCP anycast
+            "2001:1::2",          // TURN anycast
+            "2001:1::3",          // DNS-SD anycast
+            "2001:3::1",          // AMT
+            "2001:4:112::1",      // AS112-v6
+            "2001:20::1",         // ORCHIDv2
+            "2001:30::1"          // Drone Remote ID DETs
         ).forEach { host ->
             assertTrue("$host must remain allowed", isPublicInternetAddress(java.net.InetAddress.getByName(host)))
         }
