@@ -878,11 +878,13 @@ fun HomeDashboard(
                                                 subscriptionImportMessage = "Импортирую профиль или подписку…"
                                                 val importStartedAt = SystemClock.elapsedRealtime()
                                                 val importDiagnostics = DiagnosticsStore(context)
+                                                var normalizedSourceForUi = ""
                                                 importDiagnostics.add("HOME_IMPORT start")
                                                 importDiagnostics.add("HOME_IMPORT request_ua=${SubscriptionRequestIdentity.userAgent(context)}")
                                                 Thread({
                                                     val result = runCatching {
                                                         val source = VpnSubscriptionParser.normalizeImportSource(rawSource)
+                                                        normalizedSourceForUi = source
                                                         val fetched = if (source.startsWith("https://", true)) {
                                                             val fetchStartedAt = SystemClock.elapsedRealtime()
                                                             VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
@@ -972,6 +974,7 @@ fun HomeDashboard(
                                                         importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                         subscriptionImportLoading = false
                                                         result.onSuccess { imported ->
+                                                            val source = normalizedSourceForUi
                                                             val expandedSource = when {
                                                                 source.startsWith("https://", true) -> source
                                                                 subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false) -> "vento-file://${source.hashCode()}"
