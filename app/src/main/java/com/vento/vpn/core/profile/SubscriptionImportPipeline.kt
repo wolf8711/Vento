@@ -40,7 +40,8 @@ object SubscriptionImportPipeline {
             // installation UUID, device model, OS version or locale to them.
             // A provider receives only the selected User-Agent; normal Accept
             // is supplied by the downloader itself.
-            val providerHeaders = safeProviderRequestHeaders(requestHeaders)
+            val configuredHeaders = ClashYamlImporter.providerHeaders(payload)[name].orEmpty()
+            val providerHeaders = safeProviderRequestHeaders(requestHeaders) + configuredHeaders
             val body = runCatching {
                 VlessSubscriptionClient().downloadWithMetadata(providerUrl.toExternalForm(), providerHeaders).payload
             }.getOrElse {
