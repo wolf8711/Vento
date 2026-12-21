@@ -121,4 +121,24 @@ class VpnProfileIdentityTest {
         assertEquals(3, entries.size)
         assertEquals(3, entries.map { it.second.identity }.toSet().size)
     }
+
+    @Test
+    fun subscriptionKeepsSameEndpointAndLabelWhenCredentialsDiffer() {
+        val firstUuid = "123e4567-e89b-12d3-a456-426614174000"
+        val secondUuid = "123e4567-e89b-12d3-a456-426614174001"
+        val first = "vless://$firstUuid@edge.example:443?security=tls#LTE"
+        val second = "vless://$secondUuid@edge.example:443?security=tls#LTE"
+        val entries = VpnSubscriptionParser.parseEntries("$first\\n$second")
+        assertEquals(2, entries.size)
+        assertEquals(setOf(firstUuid, secondUuid), entries.map { (it.second as VlessVpnProfile).value.id }.toSet())
+    }
+
+    @Test
+    fun literalAndPercentEncodedPlusRemainPlusInServerLabels() {
+        val literal = VpnShareLinkParser.parse("vless://$uuid@one.example:443?security=tls#US+LTE")
+        val encoded = VpnShareLinkParser.parse("vless://$uuid@two.example:443?security=tls#US%2BLTE")
+        assertEquals("US+LTE", literal.name)
+        assertEquals("US+LTE", encoded.name)
+    }
+
 }
