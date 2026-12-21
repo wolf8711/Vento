@@ -1257,14 +1257,16 @@ fun HomeDashboard(
                                                         refreshDiagnostics.add("HOME_REFRESH decode $layer")
                                                     }
                                                     val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
-                                                    refreshDiagnostics.add("HOME_REFRESH parse profiles=${parsedSubscription.entries.size}")
-                                                         val entries = parsedSubscription.entries
+                                                    val entries = parsedSubscription.entries
+                                                    refreshDiagnostics.add("HOME_REFRESH parse profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
+                                                    if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_types=${parsedSubscription.skippedTypes.joinToString(",")}")
                                                     require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
                                                     val saved = store.saveAllAndGetProfiles(entries)
                                                     val key = url.hashCode()
                                                     val previousSubscriptionIds = subscriptionPrefs
                                                         .getStringSet("profiles_$key", emptySet()).orEmpty()
                                                     val newSubscriptionIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                    refreshDiagnostics.add("HOME_REFRESH source_membership parsed=${entries.size} unique=${newSubscriptionIds.size} previous=${previousSubscriptionIds.size}")
                                                     val otherSubscriptionIds = subscriptionPrefs
                                                         .getStringSet("urls", emptySet()).orEmpty()
                                                         .asSequence()
@@ -1303,6 +1305,7 @@ fun HomeDashboard(
                                                         editor.putLong("interval_hours_$key", 6L)
                                                     }
                                                     check(editor.commit())
+                                                    refreshDiagnostics.add("HOME_REFRESH membership_saved source_profiles=${newSubscriptionIds.size} obsolete=${obsoleteIds.size} other_sources=${otherSubscriptionIds.size}")
                                                     if (obsoleteIds.isNotEmpty()) {
                                                         store.removeAll(saved.filter { it.identity in obsoleteIds })
                                                     }
