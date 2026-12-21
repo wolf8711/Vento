@@ -90,7 +90,6 @@ object ClashYamlImporter {
             providerProxies.flatMap { (providerName, nodes) -> nodes.map { providerName to it } }
         val providerNodeTags = linkedMapOf<String, MutableList<String>>()
         val inlineProxyTags = linkedSetOf<String>()
-        val allProxyTags = linkedSetOf<String>()
         val proxyNamesByTag = linkedMapOf<String, String>()
         val proxyTypesByTag = linkedMapOf<String, String>()
         val providerDefinitions = root["proxy-providers"] as? Map<*, *> ?: emptyMap<Any, Any>()
@@ -211,7 +210,6 @@ object ClashYamlImporter {
                 }
             }
             // Register only after the protocol-specific validation above succeeded.
-            allProxyTags += tag
             proxyNamesByTag[tag] = name
             proxyTypesByTag[tag] = normalized
             if (providerName == null) inlineProxyTags += tag
