@@ -17,9 +17,12 @@ object SubscriptionImportPipeline {
         sourceUrl: String? = null,
         requestHeaders: Map<String, String> = emptyMap()
     ): VpnSubscriptionParser.ParsedSubscription {
+        // Decode metadata/Base64 envelopes before looking for root proxy-providers.
+        val normalizedConfig = VpnSubscriptionParser.structuredImportCandidates(payload)
+            .firstOrNull(ClashYamlImporter::looksLikeConfig)
         val providerUrls = if (!sourceUrl.isNullOrBlank() && sourceUrl.startsWith("https://", true) &&
-            ClashYamlImporter.looksLikeConfig(payload)) {
-            ClashYamlImporter.providerUrls(payload)
+            normalizedConfig != null) {
+            ClashYamlImporter.providerUrls(normalizedConfig)
         } else emptyMap()
 
         if (providerUrls.isEmpty()) return VpnSubscriptionParser.parseDetailed(payload)
@@ -39,7 +42,7 @@ object SubscriptionImportPipeline {
             // Provider URLs may point to another host. Keep installation/device
             // identity out of these requests; only explicitly configured provider
             // credentials and non-identifying headers may accompany the User-Agent.
-            val configuredHeaders = ClashYamlImporter.providerHeaders(payload)[name].orEmpty()
+            val configuredHeaders = ClashYamlImporter.providerHeaders(normalizedConfig!!)[name].orEmpty()
             val providerHeaders = safeProviderRequestHeaders(requestHeaders) + configuredHeaders
             val body = runCatching {
                 VlessSubscriptionClient().downloadWithMetadata(providerUrl.toExternalForm(), providerHeaders).payload
