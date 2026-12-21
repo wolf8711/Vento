@@ -219,6 +219,35 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun ambiguousLegacyMembershipAcrossSubscriptionsRemainsStableOnRepeatedMigration() {
+        val legacy = "legacy-shared-id"
+        val currentA = "current-profile-a"
+        val currentB = "current-profile-b"
+        val current = emptySet<String>()
+        val replacements = mapOf(legacy to listOf(currentA, currentB))
+        val memberships = linkedMapOf(
+            "subscription-a" to setOf(legacy),
+            "subscription-b" to setOf(legacy)
+        )
+
+        val firstPass = memberships.mapValues { (_, ids) ->
+            ids.flatMapTo(linkedSetOf()) { id ->
+                migrateLegacyIdentityReference(id, current, replacements)
+            }
+        }
+        val secondPass = firstPass.mapValues { (_, ids) ->
+            ids.flatMapTo(linkedSetOf()) { id ->
+                migrateLegacyIdentityReference(id, current, replacements)
+            }
+        }
+
+        // Without subscription-local source evidence, never guess which node
+        // belonged to either subscription; retaining the old reference is safe.
+        assertEquals(memberships, firstPass)
+        assertEquals(firstPass, secondPass)
+    }
+
+    @Test
     fun subscriptionParserSplitsConcatenatedUrisWithoutNewlines() {
         val first = "vless://$uuid@one.example:443?type=tcp&security=tls#One"
         val second = "vless://$uuid@two.example:443?type=tcp&security=tls#Two"
