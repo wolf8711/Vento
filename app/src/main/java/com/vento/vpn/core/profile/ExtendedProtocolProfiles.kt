@@ -55,7 +55,8 @@ data class ShadowsocksProfile(
     override val identity get() = "ss:$server:$port:$method:" +
         identityDigest(listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()))
     override val legacyIdentity get() = "ss:$server:$port:$method:" +
-        secretDigest(listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()).joinToString("|"))
+        secretDigest(if (plugin.isNullOrBlank() && pluginOptions.isNullOrBlank()) password
+            else listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()).joinToString("|"))
     override val protocol get() = "Shadowsocks"
     override fun toString() = "ShadowsocksProfile(server=$server, port=$port, method=$method, plugin=$plugin)"
 }
@@ -79,9 +80,8 @@ data class HysteriaProfile(
             downMbps?.toString().orEmpty(), serverName.orEmpty(), fingerprint.orEmpty(),
             insecure.toString(), encodeIdentityParts(alpn)))
     override val legacyIdentity get() = "hysteria:$server:$port:" + secretDigest(
-        listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
-            downMbps?.toString().orEmpty(), serverName.orEmpty(), fingerprint.orEmpty(),
-            insecure.toString(), alpn.joinToString(",")).joinToString("|")
+        if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
+        else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
     )
     override val protocol get() = if (obfs.equals("xplus", ignoreCase = true)) "Hysteria+" else "Hysteria"
     override fun toString() = "HysteriaProfile(server=$server, port=$port)"
@@ -106,8 +106,10 @@ data class Hysteria2Profile(
             fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn),
             encodeIdentityParts(serverPorts), hopInterval.orEmpty()))
     override val legacyIdentity get() = "hysteria2:$server:$port:" + secretDigest(
-        listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
-            fingerprint.orEmpty(), insecure.toString(), alpn.joinToString(","),
+        if (serverPorts.isEmpty() && hopInterval.isNullOrBlank()) {
+            if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
+            else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
+        } else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(),
             serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")
     )
     override val protocol get() = "Hysteria2"
@@ -130,10 +132,7 @@ data class TuicProfile(
 ) : VpnProfile {
     override val identity get() = "tuic:$server:$port:" + identityDigest(listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
             fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn)))
-    override val legacyIdentity get() = "tuic:$server:$port:" + secretDigest(
-        listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
-            fingerprint.orEmpty(), insecure.toString(), alpn.joinToString(",")).joinToString("|")
-    )
+    override val legacyIdentity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
     override val protocol get() = "TUIC"
     override fun toString() = "TuicProfile(server=$server, port=$port)"
 }
