@@ -1084,4 +1084,42 @@ class VpnSubscriptionParserTest {
         assertTrue(parsed.skippedTypes.contains("uri:snell:1"))
     }
 
+
+    @Test
+    fun runtimePolicyIsAppliedToNonVlessProtocolConfigs() {
+        val uuid = "123e4567-e89b-12d3-a456-426614174000"
+        val profiles = listOf(
+            VmessProfile(
+                uuid, "vmess.example", 443, "VMess", 0, "auto", "tcp",
+                true, "vmess.example", null, null, null, null, emptyList()
+            ),
+            TrojanProfile(
+                "test-password", "trojan.example", 443, "Trojan",
+                "trojan.example", null, "tcp", null, null, null,
+                emptyList(), false
+            )
+        )
+        val policy = org.json.JSONObject()
+            .put("route_rules", org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("domain_suffix", org.json.JSONArray().put("policy.example"))
+                    .put("action", "route")
+                    .put("outbound", "direct")
+            )).toString()
+
+        profiles.forEach { profile ->
+            val config = org.json.JSONObject(
+                com.vento.vpn.core.protocol.ProtocolSingBoxConfig.create(profile, runtimePolicy = policy)
+            )
+            val rules = config.getJSONObject("route").getJSONArray("rules")
+            assertTrue(
+                "Runtime policy missing for ${profile.protocol}",
+                (0 until rules.length()).any { index ->
+                    rules.getJSONObject(index).optJSONArray("domain_suffix")
+                        ?.optString(0) == "policy.example"
+                }
+            )
+        }
+    }
+
 }
