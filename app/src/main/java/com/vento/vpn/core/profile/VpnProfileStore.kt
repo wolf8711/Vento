@@ -22,9 +22,10 @@ class VpnProfileStore(context: Context) {
     @Synchronized fun migrateSubscriptionReferences(
         subscriptionPrefs: android.content.SharedPreferences
     ): Int {
+        val currentIdentities = profiles().mapTo(mutableSetOf()) { it.identity }
         val replacements = profiles().mapNotNull { profile ->
             profile.legacyIdentity
-                ?.takeIf { it.isNotBlank() && it != profile.identity }
+                ?.takeIf { it.isNotBlank() && it != profile.identity && it !in currentIdentities }
                 ?.let { it to profile.identity }
         }.groupBy({ it.first }, { it.second })
             .mapValues { (_, identities) -> identities.distinct() }
