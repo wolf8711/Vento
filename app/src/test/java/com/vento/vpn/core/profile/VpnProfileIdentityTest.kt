@@ -334,4 +334,65 @@ class VpnProfileIdentityTest {
         assertEquals("US+LTE", encoded.name)
     }
 
+
+    @Test
+    fun productionSubscriptionReferenceMigrationUpdatesMembershipGroupsAndSelectionSafely() {
+        val uniqueLegacy = "legacy-unique"
+        val ambiguousLegacy = "legacy-shared"
+        val currentA = "current-a"
+        val currentB = "current-b"
+        val subscription = "sub-key-a"
+        val otherSubscription = "sub-key-b"
+        val originalGroups = listOf(
+            SingBoxConfigImporter.Group(
+                tag = "auto",
+                name = "Auto",
+                type = "selector",
+                memberTags = listOf(uniqueLegacy, ambiguousLegacy, currentA),
+                defaultTag = uniqueLegacy
+            )
+        )
+        val values = linkedMapOf<String, Any?>(
+            "profiles_$subscription" to setOf(uniqueLegacy, ambiguousLegacy, currentA),
+            "groups_$subscription" to SingBoxConfigImporter.encodeGroups(originalGroups),
+            "selected_profile_$subscription" to uniqueLegacy,
+            "profiles_$otherSubscription" to setOf(uniqueLegacy),
+            "profiles_unrelated" to setOf(uniqueLegacy)
+        )
+        val replacements = mapOf(
+            uniqueLegacy to listOf(currentB),
+            ambiguousLegacy to listOf(currentA, currentB),
+            currentA to listOf(currentB)
+        )
+
+        val updates = migrateSubscriptionReferenceValues(
+            values = values,
+            subscriptionKeys = setOf(subscription),
+            currentIdentities = setOf(currentA),
+            replacements = replacements
+        )
+
+        assertEquals(setOf(currentA, currentB), updates["profiles_$subscription"])
+        assertEquals(currentB, updates["selected_profile_$subscription"])
+        val migratedGroups = SingBoxConfigImporter.decodeGroups(
+            updates["groups_$subscription"] as String
+        )
+        assertEquals(
+            listOf(currentB, ambiguousLegacy, currentA),
+            migratedGroups.single().memberTags
+        )
+        assertEquals(currentB, migratedGroups.single().defaultTag)
+        assertFalse(updates.containsKey("profiles_$otherSubscription"))
+        assertFalse(updates.containsKey("profiles_unrelated"))
+
+        val persisted = values + updates
+        val secondPass = migrateSubscriptionReferenceValues(
+            values = persisted,
+            subscriptionKeys = setOf(subscription),
+            currentIdentities = setOf(currentA),
+            replacements = replacements
+        )
+        assertTrue(secondPass.isEmpty())
+    }
+
 }
