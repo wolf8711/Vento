@@ -116,6 +116,66 @@ class VpnProfileIdentityTest {
         assertFalse(trojan.legacyIdentity.orEmpty().contains("legacy-secret"))
     }
 
+    private fun previousDigest(value: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun extendedProtocolLegacyIdentitiesMatchPreviousDigestInputs() {
+        val ss = ShadowsocksProfile(
+            method = "aes-128-gcm", password = "ss-secret",
+            server = "legacy.example", port = 8388, name = "SS"
+        )
+        assertEquals(
+            "ss:legacy.example:8388:aes-128-gcm:" + previousDigest("ss-secret||"),
+            ss.legacyIdentity
+        )
+
+        val hysteria = HysteriaProfile(
+            auth = "hy-auth", server = "legacy.example", port = 443, name = "HY",
+            obfs = "salamander", obfsPassword = "obfs-secret", upMbps = 10, downMbps = 50,
+            serverName = "front.example", fingerprint = "chrome", insecure = true,
+            alpn = listOf("h3")
+        )
+        val hysteriaInput = listOf(
+            "hy-auth", "salamander", "obfs-secret", "10", "50",
+            "front.example", "chrome", "true", "h3"
+        ).joinToString("|")
+        assertEquals(
+            "hysteria:legacy.example:443:" + previousDigest(hysteriaInput),
+            hysteria.legacyIdentity
+        )
+
+        val hysteria2 = Hysteria2Profile(
+            password = "hy2-secret", server = "legacy.example", port = 443, name = "HY2",
+            obfs = "salamander", obfsPassword = "obfs-secret", serverName = "front.example",
+            fingerprint = "chrome", insecure = true, alpn = listOf("h3"),
+            serverPorts = listOf("2000:3000"), hopInterval = "30s"
+        )
+        val hysteria2Input = listOf(
+            "hy2-secret", "salamander", "obfs-secret", "front.example", "chrome",
+            "true", "h3", "2000:3000", "30s"
+        ).joinToString("|")
+        assertEquals(
+            "hysteria2:legacy.example:443:" + previousDigest(hysteria2Input),
+            hysteria2.legacyIdentity
+        )
+
+        val tuic = TuicProfile(
+            uuid = uuid, password = "tuic-secret", server = "legacy.example",
+            port = 443, name = "TUIC", congestionControl = "bbr", udpRelayMode = "native",
+            serverName = "front.example", fingerprint = "chrome", insecure = true,
+            alpn = listOf("h3")
+        )
+        val tuicInput = listOf(
+            uuid, "tuic-secret", "bbr", "native", "front.example", "chrome", "true", "h3"
+        ).joinToString("|")
+        assertEquals(
+            "tuic:legacy.example:443:" + previousDigest(tuicInput),
+            tuic.legacyIdentity
+        )
+    }
+
     @Test
     fun subscriptionParserSplitsConcatenatedUrisWithoutNewlines() {
         val first = "vless://$uuid@one.example:443?type=tcp&security=tls#One"
