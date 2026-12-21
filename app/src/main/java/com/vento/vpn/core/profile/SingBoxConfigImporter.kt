@@ -318,6 +318,10 @@ object SingBoxConfigImporter {
                             ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { params["host"] = it }
                         }
                         "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")?.takeIf(String::isNotBlank)?.let { params["serviceName"] = it }
+                        "http", "h2" -> stream.optJSONObject("httpSettings")?.let { http ->
+                            http.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                            http.optJSONArray("host")?.optString(0)?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                        }
                         "xhttp" -> stream.optJSONObject("xhttpSettings")?.let { xhttp ->
                             xhttp.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
                             xhttp.optString("mode").takeIf(String::isNotBlank)?.let { params["mode"] = it }
