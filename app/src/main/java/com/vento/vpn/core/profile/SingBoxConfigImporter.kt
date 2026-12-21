@@ -499,7 +499,9 @@ object SingBoxConfigImporter {
         val network = transport?.optString("type").orEmpty()
         val path = transport?.optString("path").orEmpty()
         val headers = transport?.optJSONObject("headers")
-        val hostHeader = headers?.optString("Host").orEmpty()
+        val hostHeader = headers?.optString("Host").orEmpty().ifBlank {
+            transport?.optJSONArray("host")?.optString(0).orEmpty()
+        }
         val service = transport?.optString("service_name").orEmpty()
         val mode = transport?.optString("mode").orEmpty()
         val extra = transport?.opt("extra")?.takeIf { it != JSONObject.NULL }?.let {
