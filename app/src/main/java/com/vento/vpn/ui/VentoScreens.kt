@@ -1964,8 +1964,18 @@ fun HomeDashboard(
                     Thread({
                         val result = runCatching {
                             synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
-                            store.removeAll(profilesToRemove)
-                            val nextUrls = subscriptionUrls.filterNot { it == deleteUrl }
+                            // Re-read ownership under the same lock used by refresh commits.
+                            // The dialog snapshot may be stale if another subscription refreshed meanwhile.
+                            val currentUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                            val currentDeleteKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, deleteUrl)
+                            val currentLinkedIds = subscriptionPrefs.getStringSet("profiles_$currentDeleteKey", emptySet()).orEmpty()
+                            val currentOtherIds = currentUrls.asSequence().filterNot { it == deleteUrl }
+                                .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
+                                .toSet()
+                            val currentProfiles = store.profiles()
+                            val currentProfilesToRemove = currentProfiles.filter { it.identity in currentLinkedIds && it.identity !in currentOtherIds }
+                            store.removeAll(currentProfilesToRemove)
+                            val nextUrls = currentUrls.filterNot { it == deleteUrl }
                             val editor = subscriptionPrefs.edit()
                                 .putStringSet("urls", nextUrls.toSet())
                             listOf(
@@ -3449,9 +3459,17 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     Thread({
                         val result = runCatching {
                             synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                                // The displayed ownership set can become stale while this dialog is open.
+                                val currentUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
                                 val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
-                                store.removeAll(linked)
-                                val next = subscriptions.filterNot { it == url }
+                                val currentLinkedIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                val currentOtherIds = currentUrls.asSequence().filterNot { it == url }
+                                    .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
+                                    .toSet()
+                                val currentProfiles = store.profiles()
+                                val currentLinked = currentProfiles.filter { it.identity in currentLinkedIds && it.identity !in currentOtherIds }
+                                store.removeAll(currentLinked)
+                                val next = currentUrls.filterNot { it == url }
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
                                     "profiles_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
