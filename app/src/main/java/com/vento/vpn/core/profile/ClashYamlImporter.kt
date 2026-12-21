@@ -340,9 +340,7 @@ object ClashYamlImporter {
             val groupExcludeTypes = splitTypes(group.value("exclude-type", "exclude_type"))
             fun includedByGroupFilters(tag: String): Boolean {
                 val name = proxyNamesByTag[tag].orEmpty()
-                if (groupFilter.isNotBlank() && !matchesClashFilter(name, groupFilter)) return false
-                if (groupExcludeFilter.isNotBlank() && matchesClashFilter(name, groupExcludeFilter)) return false
-                return true
+                return groupFilter.isBlank() || matchesClashFilter(name, groupFilter)
             }
             fun addProviderNodes(providerName: String) {
                 val tags = providerNodeTags[providerName]
@@ -372,6 +370,12 @@ object ClashYamlImporter {
                 providerNodeTags.keys.forEach(::addProviderNodes)
             }
             members += includedTags
+            // Exclude-filter applies to the final group membership, including explicit proxy entries.
+            if (groupExcludeFilter.isNotBlank()) {
+                members.removeAll { tag ->
+                    matchesClashFilter(proxyNamesByTag[tag].orEmpty(), groupExcludeFilter)
+                }
+            }
 
             // Mihomo exclude-type applies only to automatically included outbound proxies.
             if (groupExcludeTypes.isNotEmpty()) {
