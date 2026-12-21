@@ -112,6 +112,22 @@ class VpnSubscriptionParserTest {
         assertEquals("aes-128-gcm", vmess.cipher)
     }
 
+    @Test fun preservesWireGuardCommentLabelDuringSubscriptionEnvelopeNormalization() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val payload = """
+            [Interface]
+            # Paid Amnezia LTE
+            PrivateKey = $key
+            Address = 10.0.0.2/32
+            [Peer]
+            PublicKey = $key
+            Endpoint = wg.example:51820
+            AllowedIPs = 0.0.0.0/0
+        """.trimIndent()
+        val profile = VpnSubscriptionParser.parseDetailed(payload).entries.single().second as WireGuardProfile
+        assertEquals("Paid Amnezia LTE", profile.name)
+    }
+
     @Test fun importsStandardWireGuardFromClashYaml() {
         val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         val payload = """
