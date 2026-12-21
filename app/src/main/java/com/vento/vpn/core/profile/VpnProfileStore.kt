@@ -5,6 +5,22 @@ import android.util.Base64
 import com.vento.vpn.platform.SubscriptionKey
 
 /**
+ * Migrate only unambiguous legacy references. A legacy ID may now describe
+ * multiple profiles because newer identity fields distinguish nodes that the
+ * previous app merged. Without subscription-local evidence, assigning all of
+ * them would silently transfer unrelated standalone nodes into a subscription.
+ */
+internal fun migrateLegacyIdentityReference(
+    storedId: String,
+    currentIdentities: Set<String>,
+    replacements: Map<String, List<String>>
+): List<String> {
+    if (storedId in currentIdentities) return listOf(storedId)
+    val candidates = replacements[storedId].orEmpty().distinct()
+    return if (candidates.size == 1) candidates else listOf(storedId)
+}
+
+/**
  * Unified store. Uses the original VLESS preference namespace and keys so
  * previously saved VLESS profiles remain readable without migration loss.
  */
@@ -44,10 +60,7 @@ class VpnProfileStore(context: Context) {
                 key.startsWith("profiles_") && key.removePrefix("profiles_") in currentSubscriptionKeys -> {
                     val oldIds = subscriptionPrefs.getStringSet(key, emptySet()).orEmpty()
                     val newIds = oldIds.flatMapTo(linkedSetOf()) { id ->
-                        val mapped = replacements[id] ?: return@flatMapTo listOf(id)
-                        // If the legacy value is also a valid current identity, keep it
-                        // and add the other migrated identities: ownership is ambiguous.
-                        if (id in currentIdentities) listOf(id) + mapped else mapped
+                        migrateLegacyIdentityReference(id, currentIdentities, replacements)
                     }
                     if (newIds != oldIds) {
                         editor.putStringSet(key, newIds)
@@ -60,11 +73,10 @@ class VpnProfileStore(context: Context) {
                     if (groups.isEmpty()) return@forEach
                     val migrated = groups.map { group ->
                         val members = group.memberTags.flatMap { id ->
-                            val mapped = replacements[id] ?: return@flatMap listOf(id)
-                            if (id in currentIdentities) listOf(id) + mapped else mapped
+                            migrateLegacyIdentityReference(id, currentIdentities, replacements)
                         }.distinct()
                         val default = group.defaultTag?.let { id ->
-                            if (id in currentIdentities) id else replacements[id]?.firstOrNull() ?: id
+                            migrateLegacyIdentityReference(id, currentIdentities, replacements).first()
                         }
                         group.copy(memberTags = members, defaultTag = default)
                     }
