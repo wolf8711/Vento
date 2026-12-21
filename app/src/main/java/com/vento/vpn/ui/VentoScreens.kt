@@ -1254,6 +1254,7 @@ fun HomeDashboard(
                                                 val result = runCatching {
                                                     val refreshDiagnostics = DiagnosticsStore(context)
                                                     refreshDiagnostics.add("HOME_REFRESH start request_ua=${SubscriptionRequestIdentity.userAgent(context)}")
+                                                    val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                         .also { result ->
                                                             refreshDiagnostics.add("HOME_REFRESH fetch status=${result.httpStatusCode} bytes=${result.responseBytes} content_type=${result.contentType ?: "unknown"} detected_uris=${result.detectedUriCount} detected_schemes=${result.detectedUriSchemes.entries.sortedBy { entry -> entry.key }.joinToString(",") { entry -> "${entry.key}:${entry.value}" }}")
@@ -1262,6 +1263,7 @@ fun HomeDashboard(
                                                         refreshDiagnostics.add("HOME_REFRESH decode $layer")
                                                     }
                                                     val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, fetched.effectiveUrl ?: url, SubscriptionRequestIdentity.headers(context))
+                                                    val refreshedCount = com.vento.vpn.platform.SubscriptionMutationLock.withCurrent(subscriptionPrefs, url, generation) {
                                                     val entries = parsedSubscription.entries
                                                     refreshDiagnostics.add("HOME_REFRESH parse profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
                                                     if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_types=${parsedSubscription.skippedTypes.map { it.substringBefore(':') }.groupingBy { it }.eachCount().entries.joinToString(",") { "${it.key}:${it.value}" }}")
@@ -1316,6 +1318,8 @@ fun HomeDashboard(
                                                     }
                                                     com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
                                                     newSubscriptionIds.size
+                                                    }
+                                                    refreshedCount
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     refreshingSubscriptionUrls = refreshingSubscriptionUrls - url
@@ -2898,9 +2902,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 var latestProfiles = store.profiles()
                                 for ((index, sourceUrl) in sources.withIndex()) {
                                     val outcome = runCatching {
+                                        val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, sourceUrl)
                                         val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl, SubscriptionRequestIdentity.headers(context))
                                         val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, fetched.effectiveUrl ?: sourceUrl, SubscriptionRequestIdentity.headers(context))
-                                                         val entries = parsedSubscription.entries
+                                                         val outcomeText = com.vento.vpn.platform.SubscriptionMutationLock.withCurrent(subscriptionPrefs, sourceUrl, generation) {
+                                        val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
                                         val key = sourceUrl.hashCode()
                                         val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
@@ -2945,6 +2951,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         }
                                         com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, sourceUrl, fetched.updateIntervalHours)
                                         "${sourceUrl.substringAfter("://").take(32)}: обновлено, ${entries.size} серверов"
+                                        }
+                                        outcomeText
                                     }.getOrElse { error ->
                                         "${sourceUrl.substringAfter("://").take(32)}: ошибка — ${error.message ?: "неизвестная ошибка"}"
                                     }
@@ -3142,8 +3150,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             message = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
+                                                    val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                     val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, fetched.effectiveUrl ?: url, SubscriptionRequestIdentity.headers(context))
+                                                    val refreshResult = com.vento.vpn.platform.SubscriptionMutationLock.withCurrent(subscriptionPrefs, url, generation) {
                                                          val entries = parsedSubscription.entries
                                                      require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
                                                      val key = url.hashCode()
@@ -3193,6 +3203,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                      } else savedProfiles
                                                      com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
                                                      ImportResult(subscriptions, entries.size, refreshedProfiles, store.selected()?.identity, url)
+                                                    }
+                                                    refreshResult
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     loading = false
