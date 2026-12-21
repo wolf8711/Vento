@@ -891,7 +891,7 @@ fun HomeDashboard(
                                                             importDiagnostics.add("HOME_IMPORT decode $layer")
                                                         }
                                                         val parseStartedAt = SystemClock.elapsedRealtime()
-                                                        val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
+                                                        val parsedSubscription = SubscriptionImportPipeline.parseDetailed(payload, source, SubscriptionRequestIdentity.headers(context))
                                                         val entries = parsedSubscription.entries
                                                         importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
                                                         if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_types=${parsedSubscription.skippedTypes.joinToString(",")}")
@@ -1256,7 +1256,7 @@ fun HomeDashboard(
                                                     VpnSubscriptionParser.diagnosticLayers(fetched.payload).forEach { layer ->
                                                         refreshDiagnostics.add("HOME_REFRESH decode $layer")
                                                     }
-                                                    val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                    val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, url, SubscriptionRequestIdentity.headers(context))
                                                     val entries = parsedSubscription.entries
                                                     refreshDiagnostics.add("HOME_REFRESH parse profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
                                                     if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_types=${parsedSubscription.skippedTypes.joinToString(",")}")
@@ -2679,7 +2679,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val payload = fetched?.payload ?: normalizedSource
                                 if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
                                 val parseStartedAt = SystemClock.elapsedRealtime()
-                                val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
+                                val parsedSubscription = SubscriptionImportPipeline.parseDetailed(payload, normalizedSource, SubscriptionRequestIdentity.headers(context))
                                 val entries = parsedSubscription.entries
                                 importDiagnostics.add("PROFILE_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} new_profiles=${entries.size}")
                                 val saveStartedAt = SystemClock.elapsedRealtime()
@@ -2891,7 +2891,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 for ((index, sourceUrl) in sources.withIndex()) {
                                     val outcome = runCatching {
                                         val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl, SubscriptionRequestIdentity.headers(context))
-                                        val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                        val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, sourceUrl, SubscriptionRequestIdentity.headers(context))
                                                          val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
                                         val key = sourceUrl.hashCode()
@@ -3135,7 +3135,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             Thread({
                                                 val result = runCatching {
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
-                                                    val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                    val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, url, SubscriptionRequestIdentity.headers(context))
                                                          val entries = parsedSubscription.entries
                                                      require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
                                                      val key = url.hashCode()
