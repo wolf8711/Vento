@@ -199,6 +199,15 @@ class VpnSubscriptionParserTest {
         assertEquals("front.example", profile.host)
     }
 
+    @Test fun importsShadowsocksSchemeAlias() {
+        val profile = VpnShareLinkParser.parse(
+            "shadowsocks://aes-128-gcm:secret@ss.example:8388#Alias"
+        ) as ShadowsocksProfile
+        assertEquals("ss.example", profile.server)
+        assertEquals(8388, profile.port)
+        assertEquals("Alias", profile.name)
+    }
+
     @Test fun importsShadowsocksSip003PluginFromClashYaml() {
         val payload = """
             proxies:
