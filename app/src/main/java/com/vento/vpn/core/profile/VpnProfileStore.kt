@@ -14,6 +14,69 @@ class VpnProfileStore(context: Context) {
         runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
     }.distinctBy { it.identity }
 
+    /**
+     * Migrate subscription-owned profile IDs after identity rules become more
+     * precise. Without this, saved subscriptions render their former nodes as
+     * standalone profiles after an app update.
+     */
+    @Synchronized fun migrateSubscriptionReferences(
+        subscriptionPrefs: android.content.SharedPreferences
+    ): Int {
+        val replacements = profiles().mapNotNull { profile ->
+            profile.legacyIdentity
+                ?.takeIf { it.isNotBlank() && it != profile.identity }
+                ?.let { it to profile.identity }
+        }.groupBy({ it.first }, { it.second })
+            .mapValues { (_, identities) -> identities.distinct() }
+        if (replacements.isEmpty()) return 0
+
+        val editor = subscriptionPrefs.edit()
+        var changedKeys = 0
+        subscriptionPrefs.all.keys.toList().forEach { key ->
+            when {
+                key.startsWith("profiles_") -> {
+                    val oldIds = subscriptionPrefs.getStringSet(key, emptySet()).orEmpty()
+                    val newIds = oldIds.flatMapTo(linkedSetOf()) { id ->
+                        replacements[id] ?: listOf(id)
+                    }
+                    if (newIds != oldIds) {
+                        editor.putStringSet(key, newIds)
+                        changedKeys++
+                    }
+                }
+                key.startsWith("groups_") -> {
+                    val encoded = subscriptionPrefs.getString(key, null) ?: return@forEach
+                    val groups = SingBoxConfigImporter.decodeGroups(encoded)
+                    if (groups.isEmpty()) return@forEach
+                    val migrated = groups.map { group ->
+                        val members = group.memberTags.flatMap { id ->
+                            replacements[id] ?: listOf(id)
+                        }.distinct()
+                        val default = group.defaultTag?.let { id ->
+                            replacements[id]?.firstOrNull() ?: id
+                        }
+                        group.copy(memberTags = members, defaultTag = default)
+                    }
+                    val updated = SingBoxConfigImporter.encodeGroups(migrated)
+                    if (updated != encoded) {
+                        editor.putString(key, updated)
+                        changedKeys++
+                    }
+                }
+                key.startsWith("selected_profile_") -> {
+                    val selected = subscriptionPrefs.getString(key, null) ?: return@forEach
+                    val replacement = replacements[selected]?.firstOrNull()
+                    if (replacement != null) {
+                        editor.putString(key, replacement)
+                        changedKeys++
+                    }
+                }
+            }
+        }
+        if (changedKeys > 0) check(editor.commit()) { "Не удалось обновить привязки серверов к подпискам" }
+        return changedKeys
+    }
+
     @Synchronized fun selected(): VpnProfile? {
         val saved = prefs.getString("selected", null)
         val selected = saved?.let { raw ->
