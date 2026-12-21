@@ -187,6 +187,9 @@ val uriStart = Regex(
 
         for (layer in 0 until 4) {
             val payloadLines = mutableListOf<String>()
+            val firstConfigLine = current.lineSequence().map(String::trim)
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
+            val isWireGuardConfig = firstConfigLine.equals("[Interface]", ignoreCase = true)
             current.lineSequence().forEach { rawLine ->
                 val line = rawLine.trim()
                 if (line.isEmpty()) return@forEach
@@ -194,7 +197,7 @@ val uriStart = Regex(
                 when {
                     directive != null -> metadata[directive.groupValues[1].lowercase()] = decodeMetaValue(directive.groupValues[2].trim())
                     line.startsWith("happ://routing/", ignoreCase = true) -> routing += line
-                    line.startsWith("#") -> Unit
+                    line.startsWith("#") -> if (isWireGuardConfig) payloadLines += rawLine else Unit
                     else -> payloadLines += rawLine
                 }
             }
