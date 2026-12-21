@@ -64,7 +64,7 @@ object SingBoxConfigImporter {
         }
         val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
         val endpoints = root.optJSONArray("endpoints") ?: JSONArray()
-        if (outbounds.length() > 0 && outbounds.optJSONObject(0)?.has("protocol") == true) {
+        if ((0 until outbounds.length()).any { outbounds.optJSONObject(it)?.has("protocol") == true }) {
             return parseXray(root)
         }
         if (outbounds.length() == 0 && endpoints.length() == 0) {
