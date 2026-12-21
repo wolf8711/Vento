@@ -896,7 +896,7 @@ fun HomeDashboard(
                                                         val parsedSubscription = SubscriptionImportPipeline.parseDetailed(payload, fetched?.effectiveUrl ?: source, SubscriptionRequestIdentity.headers(context))
                                                         val entries = parsedSubscription.entries
                                                         importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
-                                                        if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_types=${parsedSubscription.skippedTypes.joinToString(",")}")
+                                                        if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_types=${parsedSubscription.skippedTypes.map { it.substringBefore(':') }.groupingBy { it }.eachCount().entries.joinToString(",") { "${it.key}:${it.value}" }}")
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                         val isRemoteSubscription = fetched != null
