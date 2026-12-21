@@ -307,6 +307,28 @@ class VpnSubscriptionParserTest {
         assertEquals("VLESS", parsed.entries.single().second.protocol)
     }
 
+    @Test fun expandsAllXrayVnextServersAndUsersIntoProfiles() {
+        val payload = """{
+          "outbounds": [
+            {"tag":"multi-vless","protocol":"vless","settings":{"vnext":[
+              {"address":"first-xray.example","port":443,"users":[
+                {"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"},
+                {"id":"123e4567-e89b-12d3-a456-426614174001","encryption":"none"}
+              ]},
+              {"address":"second-xray.example","port":8443,"users":[
+                {"id":"123e4567-e89b-12d3-a456-426614174002","encryption":"none"}
+              ]}
+            ]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"xray.example"}}}
+          ]
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(3, parsed.entries.size)
+        assertEquals(
+            setOf("multi-vless-1-1", "multi-vless-1-2", "multi-vless-2-1"),
+            parsed.entries.map { it.second.name }.toSet()
+        )
+    }
+
     @Test fun importsXrayOutboundJsonArray() {
         val payload = """[
           {"protocol":"vless","tag":"Xray Array","settings":{"vnext":[{"address":"xray.example","port":443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"xray.example"}}}
