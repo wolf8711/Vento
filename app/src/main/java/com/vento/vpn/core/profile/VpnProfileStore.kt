@@ -21,6 +21,64 @@ internal fun migrateLegacyIdentityReference(
 }
 
 /**
+ * Pure transformation of the persisted subscription references. Kept separate
+ * from Android SharedPreferences so the exact production migration can be
+ * covered by JVM tests, including encoded sing-box group membership.
+ */
+internal fun migrateSubscriptionReferenceValues(
+    values: Map<String, Any?>,
+    subscriptionKeys: Set<String>,
+    currentIdentities: Set<String>,
+    replacements: Map<String, List<String>>
+): Map<String, Any> {
+    if (subscriptionKeys.isEmpty() || replacements.isEmpty()) return emptyMap()
+    val updates = linkedMapOf<String, Any>()
+    values.forEach { (key, value) ->
+        val subscriptionKey = when {
+            key.startsWith("profiles_") -> key.removePrefix("profiles_")
+            key.startsWith("groups_") -> key.removePrefix("groups_")
+            key.startsWith("selected_profile_") -> key.removePrefix("selected_profile_")
+            else -> return@forEach
+        }
+        if (subscriptionKey !in subscriptionKeys) return@forEach
+
+        when {
+            key.startsWith("profiles_") -> {
+                val oldIds = (value as? Set<*>)?.filterIsInstance<String>()?.toSet() ?: return@forEach
+                val migrated = oldIds.flatMapTo(linkedSetOf()) { id ->
+                    migrateLegacyIdentityReference(id, currentIdentities, replacements)
+                }
+                if (migrated != oldIds) updates[key] = migrated
+            }
+            key.startsWith("groups_") -> {
+                val encoded = value as? String ?: return@forEach
+                val groups = SingBoxConfigImporter.decodeGroups(encoded)
+                if (groups.isEmpty()) return@forEach
+                val migrated = groups.map { group ->
+                    val members = group.memberTags.flatMap { id ->
+                        migrateLegacyIdentityReference(id, currentIdentities, replacements)
+                    }.distinct()
+                    val default = group.defaultTag?.let { id ->
+                        migrateLegacyIdentityReference(id, currentIdentities, replacements).first()
+                    }
+                    group.copy(memberTags = members, defaultTag = default)
+                }
+                val updated = SingBoxConfigImporter.encodeGroups(migrated)
+                if (updated != encoded) updates[key] = updated
+            }
+            key.startsWith("selected_profile_") -> {
+                val selected = value as? String ?: return@forEach
+                val replacement = migrateLegacyIdentityReference(
+                    selected, currentIdentities, replacements
+                ).first().takeIf { it != selected }
+                if (replacement != null) updates[key] = replacement
+            }
+        }
+    }
+    return updates
+}
+
+/**
  * Unified store. Uses the original VLESS preference namespace and keys so
  * previously saved VLESS profiles remain readable without migration loss.
  */
@@ -53,55 +111,23 @@ class VpnProfileStore(context: Context) {
             .mapValues { (_, identities) -> identities.distinct() }
         if (replacements.isEmpty()) return 0
 
-        val editor = subscriptionPrefs.edit()
-        var changedKeys = 0
-        subscriptionPrefs.all.keys.toList().forEach { key ->
-            when {
-                key.startsWith("profiles_") && key.removePrefix("profiles_") in currentSubscriptionKeys -> {
-                    val oldIds = subscriptionPrefs.getStringSet(key, emptySet()).orEmpty()
-                    val newIds = oldIds.flatMapTo(linkedSetOf()) { id ->
-                        migrateLegacyIdentityReference(id, currentIdentities, replacements)
-                    }
-                    if (newIds != oldIds) {
-                        editor.putStringSet(key, newIds)
-                        changedKeys++
-                    }
-                }
-                key.startsWith("groups_") && key.removePrefix("groups_") in currentSubscriptionKeys -> {
-                    val encoded = subscriptionPrefs.getString(key, null) ?: return@forEach
-                    val groups = SingBoxConfigImporter.decodeGroups(encoded)
-                    if (groups.isEmpty()) return@forEach
-                    val migrated = groups.map { group ->
-                        val members = group.memberTags.flatMap { id ->
-                            migrateLegacyIdentityReference(id, currentIdentities, replacements)
-                        }.distinct()
-                        val default = group.defaultTag?.let { id ->
-                            migrateLegacyIdentityReference(id, currentIdentities, replacements).first()
-                        }
-                        group.copy(memberTags = members, defaultTag = default)
-                    }
-                    val updated = SingBoxConfigImporter.encodeGroups(migrated)
-                    if (updated != encoded) {
-                        editor.putString(key, updated)
-                        changedKeys++
-                    }
-                }
-                key.startsWith("selected_profile_") && key.removePrefix("selected_profile_") in currentSubscriptionKeys -> {
-                    val selected = subscriptionPrefs.getString(key, null) ?: return@forEach
-                    // A selected ID that is already current must never be redirected
-                    // to another profile merely because it is also a legacy alias.
-                    val replacement = migrateLegacyIdentityReference(
-                        selected, currentIdentities, replacements
-                    ).first().takeIf { it != selected }
-                    if (replacement != null) {
-                        editor.putString(key, replacement)
-                        changedKeys++
-                    }
+        val updates = migrateSubscriptionReferenceValues(
+            values = subscriptionPrefs.all,
+            subscriptionKeys = currentSubscriptionKeys,
+            currentIdentities = currentIdentities,
+            replacements = replacements
+        )
+        if (updates.isNotEmpty()) {
+            val editor = subscriptionPrefs.edit()
+            updates.forEach { (key, value) ->
+                when (value) {
+                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                    is String -> editor.putString(key, value)
                 }
             }
+            check(editor.commit()) { "Не удалось обновить привязки серверов к подпискам" }
         }
-        if (changedKeys > 0) check(editor.commit()) { "Не удалось обновить привязки серверов к подпискам" }
-        return changedKeys
+        return updates.size
     }
 
     @Synchronized fun selected(): VpnProfile? {
