@@ -105,7 +105,7 @@ data class VmessProfile(
         appendIdentityPart(this, "svc", serviceName)
         appendIdentityPart(this, "sni", serverName)
         appendIdentityPart(this, "fp", fingerprint)
-        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+        if (alpn.isNotEmpty()) appendIdentityPart(this, "alpn", encodeIdentityParts(alpn))
     }
     override val legacyIdentity get() = buildString {
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
@@ -115,7 +115,7 @@ data class VmessProfile(
         appendPart(this, "svc", serviceName)
         appendPart(this, "sni", serverName)
         appendPart(this, "fp", fingerprint)
-        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+        if (alpn.isNotEmpty()) appendIdentityPart(this, "alpn", encodeIdentityParts(alpn))
     }
     override val protocol get() = "VMess"
     override fun toString() = "VmessProfile(server=$server, port=$port, name=$name, network=$network, tls=$tls)"
@@ -146,7 +146,7 @@ data class TrojanProfile(
         appendIdentityPart(this, "sni", serverName)
         appendIdentityPart(this, "fp", fingerprint)
         if (allowInsecure) append("|insecure=true")
-        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+        if (alpn.isNotEmpty()) appendIdentityPart(this, "alpn", encodeIdentityParts(alpn))
     }
     override val legacyIdentity get() = buildString {
         append("trojan:").append(server).append(':').append(port).append(':')
