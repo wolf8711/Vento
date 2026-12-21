@@ -36,8 +36,13 @@ object SubscriptionImportPipeline {
                 providerUrl.toURI().userInfo != null) {
                 throw VpnShareLinkParseException("Для Clash/Mihomo proxy-providers разрешены только HTTPS-адреса без встроенных учётных данных")
             }
+            // Provider URLs may point to a different host. Never forward the
+            // installation UUID, device model, OS version or locale to them.
+            // A provider receives only the selected User-Agent; normal Accept
+            // is supplied by the downloader itself.
+            val providerHeaders = requestHeaders.filterKeys { it.equals("User-Agent", ignoreCase = true) }
             val body = runCatching {
-                VlessSubscriptionClient().downloadWithMetadata(providerUrl.toExternalForm(), requestHeaders).payload
+                VlessSubscriptionClient().downloadWithMetadata(providerUrl.toExternalForm(), providerHeaders).payload
             }.getOrElse {
                 throw VpnShareLinkParseException(
                     "Не удалось загрузить Clash/Mihomo proxy-provider. Предыдущий список серверов сохранён; повторите обновление."
