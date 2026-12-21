@@ -104,7 +104,7 @@ object VpnSubscriptionParser {
 // The generic scheme regex then consumes "Namevless" as one scheme.
 // Match known import protocols even when glued to the previous fragment.
 val uriStart = Regex(
-    "(?i)(?=(?:vless|vmess|trojan|(?<!vle)(?<!vme)ss|shadowsocks|hysteria2|hysteria|hy2|tuic|wireguard|amneziawg|awg|(?<!a)wg|vpn)://)"
+    "(?i)(?=(?:vless|vmess|trojan|(?<!vle)(?<!vme)ss|shadowsocks|hysteria2|hysteria|hy2|tuic|wireguard|amneziawg|(?<!amnezia)awg|(?<!a)wg|vpn)://)"
 )
         for (candidateText in candidates) {
             // Some providers serialize line breaks as the two-character sequences
