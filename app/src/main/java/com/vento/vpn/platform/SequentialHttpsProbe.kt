@@ -89,6 +89,12 @@ object SequentialHttpsProbe {
                         .putExtra(VentoVpnService.EXTRA_PROBE_COMMAND_GENERATION, probeCommandGeneration)
                     if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(startIntent) else app.startService(startIntent)
                     val observedState = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
+                    if (statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration) {
+                        ownsTunnel = false
+                        lastProbeSelection = null
+                        cancel.set(true)
+                        break
+                    }
                     if (statusPrefs.getString(VentoVpnService.KEY_PROBE_CANCELLED_SESSION_ID, null) == probeSessionId) {
                         ownsTunnel = false
                         lastProbeSelection = null
