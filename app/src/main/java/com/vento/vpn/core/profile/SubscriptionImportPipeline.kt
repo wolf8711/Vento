@@ -36,10 +36,9 @@ object SubscriptionImportPipeline {
                 providerUrl.toURI().userInfo != null) {
                 throw VpnShareLinkParseException("Для Clash/Mihomo proxy-providers разрешены только HTTPS-адреса без встроенных учётных данных")
             }
-            // Provider URLs may point to a different host. Never forward the
-            // installation UUID, device model, OS version or locale to them.
-            // A provider receives only the selected User-Agent; normal Accept
-            // is supplied by the downloader itself.
+            // Provider URLs may point to another host. Keep installation/device
+            // identity out of these requests; only explicitly configured provider
+            // credentials and non-identifying headers may accompany the User-Agent.
             val configuredHeaders = ClashYamlImporter.providerHeaders(payload)[name].orEmpty()
             val providerHeaders = safeProviderRequestHeaders(requestHeaders) + configuredHeaders
             val body = runCatching {
