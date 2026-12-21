@@ -4,6 +4,7 @@ import com.vento.vpn.BuildConfig
 import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.InetAddress
@@ -116,7 +117,7 @@ class VlessSubscriptionClient {
     fun download(address: String): String = downloadWithMetadata(address).payload
 
     fun downloadWithMetadata(address: String, requestHeaders: Map<String, String> = emptyMap()): SubscriptionFetchResult {
-        var current = runCatching { HttpUrl.get(address) }.getOrElse {
+        var current = runCatching { address.toHttpUrl() }.getOrElse {
             throw IllegalArgumentException("Некорректный адрес подписки")
         }
         require(current.scheme == "https" && current.host.isNotBlank() &&
