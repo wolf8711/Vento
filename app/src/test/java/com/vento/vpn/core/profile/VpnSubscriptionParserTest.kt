@@ -112,6 +112,31 @@ class VpnSubscriptionParserTest {
         assertEquals("aes-128-gcm", vmess.cipher)
     }
 
+    @Test fun rejectsMalformedProxyProviderDeclarationsInsteadOfSilentlyDroppingThem() {
+        val malformedSections = listOf(
+            """
+            proxy-providers:
+              mobile: invalid
+            """.trimIndent(),
+            """
+            proxy-providers:
+              mobile:
+                type: http
+            """.trimIndent(),
+            """
+            proxy-providers:
+              mobile:
+                type: file
+                path: ./mobile.yaml
+            """.trimIndent()
+        )
+        malformedSections.forEach { yaml ->
+            assertThrows(VpnShareLinkParseException::class.java) {
+                ClashYamlImporter.providerUrls(yaml)
+            }
+        }
+    }
+
     @Test fun importsHttpClashProxyProviderAndResolvesGroupUse() {
         val root = """
             proxy-providers:
