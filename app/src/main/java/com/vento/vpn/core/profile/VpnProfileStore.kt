@@ -31,7 +31,7 @@ class VpnProfileStore(context: Context) {
         val currentIdentities = profiles().mapTo(mutableSetOf()) { it.identity }
         val replacements = profiles().mapNotNull { profile ->
             profile.legacyIdentity
-                ?.takeIf { it.isNotBlank() && it != profile.identity && it !in currentIdentities }
+                ?.takeIf { it.isNotBlank() && it != profile.identity }
                 ?.let { it to profile.identity }
         }.groupBy({ it.first }, { it.second })
             .mapValues { (_, identities) -> identities.distinct() }
@@ -44,7 +44,10 @@ class VpnProfileStore(context: Context) {
                 key.startsWith("profiles_") && key.removePrefix("profiles_") in currentSubscriptionKeys -> {
                     val oldIds = subscriptionPrefs.getStringSet(key, emptySet()).orEmpty()
                     val newIds = oldIds.flatMapTo(linkedSetOf()) { id ->
-                        replacements[id] ?: listOf(id)
+                        val mapped = replacements[id] ?: return@flatMap listOf(id)
+                        // If the legacy value is also a valid current identity, keep it
+                        // and add the other migrated identities: ownership is ambiguous.
+                        if (id in currentIdentities) listOf(id) + mapped else mapped
                     }
                     if (newIds != oldIds) {
                         editor.putStringSet(key, newIds)
@@ -57,10 +60,11 @@ class VpnProfileStore(context: Context) {
                     if (groups.isEmpty()) return@forEach
                     val migrated = groups.map { group ->
                         val members = group.memberTags.flatMap { id ->
-                            replacements[id] ?: listOf(id)
+                            val mapped = replacements[id] ?: return@flatMap listOf(id)
+                            if (id in currentIdentities) listOf(id) + mapped else mapped
                         }.distinct()
                         val default = group.defaultTag?.let { id ->
-                            replacements[id]?.firstOrNull() ?: id
+                            if (id in currentIdentities) id else replacements[id]?.firstOrNull() ?: id
                         }
                         group.copy(memberTags = members, defaultTag = default)
                     }
@@ -72,7 +76,9 @@ class VpnProfileStore(context: Context) {
                 }
                 key.startsWith("selected_profile_") && key.removePrefix("selected_profile_") in currentSubscriptionKeys -> {
                     val selected = subscriptionPrefs.getString(key, null) ?: return@forEach
-                    val replacement = replacements[selected]?.firstOrNull()
+                    // A selected ID that is already current must never be redirected
+                    // to another profile merely because it is also a legacy alias.
+                    val replacement = if (selected in currentIdentities) null else replacements[selected]?.firstOrNull()
                     if (replacement != null) {
                         editor.putString(key, replacement)
                         changedKeys++
