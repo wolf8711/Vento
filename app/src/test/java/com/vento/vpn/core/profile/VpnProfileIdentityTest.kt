@@ -96,6 +96,21 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun vlessIdentityCannotCollideWhenPathContainsAnotherFieldSeparator() {
+        val embedded = VpnShareLinkParser.parse(
+            "vless://$uuid@cdn.example:443?type=ws&security=tls&path=a%7Chost%3Db#Embedded"
+        )
+        val separate = VpnShareLinkParser.parse(
+            "vless://$uuid@cdn.example:443?type=ws&security=tls&path=a&host=b#Separate"
+        )
+        assertNotEquals(embedded.identity, separate.identity)
+        assertEquals(2, VpnSubscriptionParser.parseEntries(
+            "vless://$uuid@cdn.example:443?type=ws&security=tls&path=a%7Chost%3Db#Embedded\n" +
+            "vless://$uuid@cdn.example:443?type=ws&security=tls&path=a&host=b#Separate"
+        ).size)
+    }
+
+    @Test
     fun subscriptionParserKeepsDistinctVlessPaths() {
         val payload = """
             vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fa&host=a.example#A
