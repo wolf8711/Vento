@@ -116,6 +116,24 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private fun readProfileImportFile(context: Context, uri: android.net.Uri): String {
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw IllegalArgumentException("Не удалось открыть файл")
+    val output = java.io.ByteArrayOutputStream()
+    input.use { stream ->
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= 10 * 1024 * 1024) { "Файл подписки больше 10 МБ" }
+            output.write(buffer, 0, count)
+        }
+    }
+    return output.toString(Charsets.UTF_8.name())
+}
+
 
 @Composable
 private fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -352,16 +370,18 @@ fun HomeDashboard(
     val homeFileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             Thread({
-                val content = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(4 * 1024 * 1024) }
-                }.getOrNull()
+                val result = runCatching { readProfileImportFile(context, uri) }
                 Handler(Looper.getMainLooper()).post {
-                    if (!content.isNullOrBlank()) {
-                        subscriptionLinkInput = content
-                        subscriptionImportMessage = null
-                        showSubscriptionLinkDialog = true
-                    } else {
-                        Toast.makeText(context, "Не удалось прочитать файл или он пуст", Toast.LENGTH_LONG).show()
+                    result.onSuccess { content ->
+                        if (content.isNotBlank()) {
+                            subscriptionLinkInput = content
+                            subscriptionImportMessage = null
+                            showSubscriptionLinkDialog = true
+                        } else {
+                            Toast.makeText(context, "Файл пуст", Toast.LENGTH_LONG).show()
+                        }
+                    }.onFailure { error ->
+                        Toast.makeText(context, error.message ?: "Не удалось прочитать файл", Toast.LENGTH_LONG).show()
                     }
                 }
             }, "Vento-home-import-file").apply { isDaemon = true }.start()
@@ -2451,16 +2471,18 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     val fileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             importScope.launch {
-                val content = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(4 * 1024 * 1024) }
-                    }.getOrNull()
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { readProfileImportFile(context, uri) }
                 }
-                if (!content.isNullOrBlank()) {
-                    input = content
-                    message = "Файл загружен. Нажмите «Импортировать», чтобы добавить профили."
-                } else {
-                    Toast.makeText(context, "Не удалось прочитать файл или он пуст", Toast.LENGTH_LONG).show()
+                result.onSuccess { content ->
+                    if (content.isNotBlank()) {
+                        input = content
+                        message = "Файл загружен. Нажмите «Импортировать», чтобы добавить профили."
+                    } else {
+                        Toast.makeText(context, "Файл пуст", Toast.LENGTH_LONG).show()
+                    }
+                }.onFailure { error ->
+                    Toast.makeText(context, error.message ?: "Не удалось прочитать файл", Toast.LENGTH_LONG).show()
                 }
             }
         }
