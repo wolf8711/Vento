@@ -68,13 +68,13 @@ class VpnSubscriptionParserTest {
             [Interface]
             PrivateKey = $key
             Address = 10.0.0.2/32
-            # first peer label
             [Peer]
+            # first peer label
             PublicKey = $key
             Endpoint = one.example:51820
             AllowedIPs = 0.0.0.0/0
-            # second peer label
             [Peer]
+            # second peer label
             PublicKey = $key
             Endpoint = two.example:51820
             AllowedIPs = 0.0.0.0/0
