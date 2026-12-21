@@ -127,6 +127,13 @@ object SequentialHttpsProbe {
                     if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get() && measureSpeed) {
                         publish("Сервер ${index + 1}/${candidates.size}: HTTPS OK · измеряю скорость загрузки…")
                         val measurement = measureDownloadMbps()
+                        if (statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration ||
+                            statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null) != probeSessionId) {
+                            ownsTunnel = false
+                            lastProbeSelection = null
+                            cancel.set(true)
+                            break
+                        }
                         val speed = measurement.mbps
                         val speedAt = System.currentTimeMillis()
                         log("Замер ${index + 1}/${candidates.size}: protocol=${profile.protocol}, HTTP=${measurement.httpStatus ?: "нет"}, bytes=${measurement.bytes}, elapsed=${measurement.elapsedMs}ms, speed=${speed?.let { "%.2f".format(java.util.Locale.US, it) } ?: "не измерена"} Mbps, error_present=${measurement.error != null}")
