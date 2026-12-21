@@ -144,7 +144,8 @@ class VlessSubscriptionClient {
             "Разрешены только HTTPS-адреса без встроенных учётных данных"
         }
         var activeRequestHeaders = requestHeaders
-        repeat(4) {
+        // Four redirects require a fifth request for the final destination.
+        repeat(5) {
             require(current.scheme == "https") { "Разрешены только HTTPS-переадресации" }
             val requestBuilder = Request.Builder()
                 .url(current)
