@@ -112,6 +112,39 @@ class VpnSubscriptionParserTest {
         assertEquals("aes-128-gcm", vmess.cipher)
     }
 
+    @Test fun importsHttpClashProxyProviderAndResolvesGroupUse() {
+        val root = """
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile.yaml
+                path: ./mobile.yaml
+                interval: 3600
+            proxy-groups:
+              - name: AUTO
+                type: url-test
+                use:
+                  - mobile
+                url: https://www.gstatic.com/generate_204
+        """.trimIndent()
+        val provider = """
+            proxies:
+              - name: LTE Fast
+                type: vless
+                server: lte.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174099
+                tls: true
+        """.trimIndent()
+
+        assertEquals("https://provider.example/mobile.yaml", ClashYamlImporter.providerUrls(root)["mobile"])
+        val parsed = VpnSubscriptionParser.parseDetailed(root, mapOf("mobile" to provider))
+        assertEquals(1, parsed.entries.size)
+        assertEquals("LTE Fast", parsed.entries.single().second.name)
+        assertEquals("VLESS", parsed.entries.single().second.protocol)
+        assertEquals(1, parsed.groups.single().memberTags.size)
+    }
+
     @Test fun preservesWireGuardCommentLabelDuringSubscriptionEnvelopeNormalization() {
         val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         val payload = """
