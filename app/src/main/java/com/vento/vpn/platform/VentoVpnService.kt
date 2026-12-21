@@ -51,6 +51,10 @@ class VentoVpnService : VpnService() {
                     DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
                     return START_NOT_STICKY
                 }
+                if (stopProbeSessionId == null && activeProbeSessionId != null) {
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId).apply()
+                }
                 if (stopProbeSessionId == null || stopProbeSessionId == activeProbeSessionId) {
                     activeProbeSessionId = null
                 }
@@ -97,6 +101,8 @@ class VentoVpnService : VpnService() {
                     reconnectAttempts = 0
                     getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
                     cancelReconnect()
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId).apply()
                     startGeneration++
                     starting = false
                     restartAfterStop = true
@@ -525,6 +531,7 @@ class VentoVpnService : VpnService() {
         const val KEY_MESSAGE = "message"
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         const val KEY_ACTIVE_PROBE_SESSION_ID = "active_probe_session_id"
+        const val KEY_PROBE_CANCELLED_SESSION_ID = "probe_cancelled_session_id"
         const val EXTRA_PROBE_SESSION_ID = "probe_session_id"
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
