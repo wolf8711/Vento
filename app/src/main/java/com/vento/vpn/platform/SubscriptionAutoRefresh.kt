@@ -14,6 +14,34 @@ import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import java.util.concurrent.TimeUnit
 
+/** Serializes refresh commits with subscription deletion and rejects stale downloads. */
+object SubscriptionMutationLock {
+    val lock = Any()
+
+    fun generation(prefs: android.content.SharedPreferences, url: String): Long =
+        prefs.getLong("refresh_generation_${url.hashCode()}", 0L)
+
+    fun <T> withCurrent(
+        prefs: android.content.SharedPreferences,
+        url: String,
+        expectedGeneration: Long,
+        action: () -> T
+    ): T = synchronized(lock) {
+        val exists = url in prefs.getStringSet("urls", emptySet()).orEmpty()
+        check(exists && generation(prefs, url) == expectedGeneration) {
+            "Подписка была удалена или заменена во время обновления"
+        }
+        action()
+    }
+
+    fun invalidate(prefs: android.content.SharedPreferences, url: String) = synchronized(lock) {
+        val key = "refresh_generation_${url.hashCode()}"
+        check(prefs.edit().putLong(key, generation(prefs, url) + 1L).commit()) {
+            "Не удалось отменить устаревшее обновление подписки"
+        }
+    }
+}
+
 object SubscriptionAutoRefresh {
     private const val PREFS = "vento_subscriptions"
     private const val DEFAULT_INTERVAL_HOURS = 6L
@@ -72,16 +100,18 @@ class SubscriptionRefreshWorker(
         val url = inputData.getString(KEY_URL)?.takeIf { it.startsWith("https://", true) }
             ?: return Result.failure()
         return runCatching {
+            val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+            val generation = SubscriptionMutationLock.generation(prefs, url)
             val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(applicationContext))
             val parsed = SubscriptionImportPipeline.parseDetailed(
                 fetched.payload,
                 sourceUrl = fetched.effectiveUrl ?: url,
                 requestHeaders = SubscriptionRequestIdentity.headers(applicationContext)
             )
+            SubscriptionMutationLock.withCurrent(prefs, url, generation) {
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
             val key = url.hashCode()
-            val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
             val store = VpnProfileStore(applicationContext)
             val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
             val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
@@ -134,6 +164,7 @@ class SubscriptionRefreshWorker(
             }
             SubscriptionAutoRefresh.schedule(applicationContext, url)
             Result.success()
+            }
         }.getOrElse {
             if (runAttemptCount < 5) Result.retry() else Result.failure()
         }
