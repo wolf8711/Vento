@@ -199,6 +199,62 @@ class VpnSubscriptionParserTest {
         assertEquals(1, parsed.groups.single().memberTags.size)
     }
 
+    @Test fun importsInlineMihomoProxyProviderAndResolvesUse() {
+        val root = """
+            proxy-providers:
+              built-in:
+                type: inline
+                payload:
+                  - name: Inline Provider VLESS
+                    type: vless
+                    server: inline-provider.example
+                    port: 443
+                    uuid: 123e4567-e89b-12d3-a456-426614174095
+            proxy-groups:
+              - name: INLINE AUTO
+                type: url-test
+                use:
+                  - built-in
+        """.trimIndent()
+
+        assertTrue(ClashYamlImporter.providerUrls(root).isEmpty())
+        val parsed = VpnSubscriptionParser.parseDetailed(root)
+        assertEquals(listOf("Inline Provider VLESS"), parsed.entries.map { it.second.name })
+        assertEquals(1, parsed.groups.single().memberTags.size)
+    }
+
+    @Test fun providerAuthHeadersAreSupportedWithoutForwardingDeviceMetadata() {
+        val root = """
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile.yaml
+                header:
+                  Authorization:
+                    - "Bearer provider-token"
+                  User-Agent:
+                    - "Mihomo/1.0"
+                  x-hwid:
+                    - "must-not-forward"
+                  x-device-model:
+                    - "must-not-forward"
+                  x-ver-os:
+                    - "must-not-forward"
+                  x-device-locale:
+                    - "must-not-forward"
+                  Accept-Language:
+                    - "must-not-forward"
+        """.trimIndent()
+
+        assertEquals(
+            mapOf(
+                "Authorization" to "Bearer provider-token",
+                "User-Agent" to "Mihomo/1.0"
+            ),
+            ClashYamlImporter.providerHeaders(root)["mobile"]
+        )
+    }
+
     @Test fun mihomoGroupFiltersApplyToIncludedProviderAndInlineNodes() {
         val root = """
             proxies:
