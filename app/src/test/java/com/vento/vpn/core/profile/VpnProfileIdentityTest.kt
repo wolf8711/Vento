@@ -110,9 +110,11 @@ class VpnProfileIdentityTest {
             alpn = listOf("h2", "http/1.1"),
             allowInsecure = true
         )
-        assertTrue(trojan.legacyIdentity.orEmpty().endsWith(
-            "|path=/edge|host=cdn.example"
-        ))
+        val trojanPasswordDigest = previousDigest("legacy-secret")
+        assertEquals(
+            "trojan:legacy.example:443:$trojanPasswordDigest|ws|tls|path=/edge|host=cdn.example",
+            trojan.legacyIdentity
+        )
         assertFalse(trojan.legacyIdentity.orEmpty().contains("legacy-secret"))
     }
 
@@ -181,15 +183,33 @@ class VpnProfileIdentityTest {
             hysteria2.legacyIdentity
         )
 
+        val basicHysteria = HysteriaProfile(
+            auth = "basic-hy", server = "legacy.example", port = 443, name = "HY",
+            obfs = null, obfsPassword = null, upMbps = null, downMbps = null,
+            serverName = "ignored.example", fingerprint = "ignored", insecure = true,
+            alpn = listOf("h3")
+        )
+        assertEquals(
+            "hysteria:legacy.example:443:" + previousDigest("basic-hy"),
+            basicHysteria.legacyIdentity
+        )
+
+        val basicHysteria2 = Hysteria2Profile(
+            password = "basic-hy2", server = "legacy.example", port = 443, name = "HY2",
+            obfs = null, obfsPassword = null, serverName = "ignored.example",
+            fingerprint = "ignored", insecure = true, alpn = listOf("h3")
+        )
+        assertEquals(
+            "hysteria2:legacy.example:443:" + previousDigest("basic-hy2"),
+            basicHysteria2.legacyIdentity
+        )
+
         val tuic = TuicProfile(
             uuid = uuid, password = "tuic-secret", server = "legacy.example",
             port = 443, name = "TUIC", congestionControl = "bbr", udpRelayMode = "native",
             serverName = "front.example", fingerprint = "chrome", insecure = true,
             alpn = listOf("h3")
         )
-        val tuicInput = listOf(
-            uuid, "tuic-secret", "bbr", "native", "front.example", "chrome", "true", "h3"
-        ).joinToString("|")
         assertEquals(
             "tuic:legacy.example:443:$uuid:" + previousDigest("tuic-secret"),
             tuic.legacyIdentity
