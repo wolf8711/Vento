@@ -1264,7 +1264,7 @@ fun HomeDashboard(
                                                     val parsedSubscription = SubscriptionImportPipeline.parseDetailed(fetched.payload, fetched.effectiveUrl ?: url, SubscriptionRequestIdentity.headers(context))
                                                     val entries = parsedSubscription.entries
                                                     refreshDiagnostics.add("HOME_REFRESH parse profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
-                                                    if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_types=${parsedSubscription.skippedTypes.joinToString(",")}")
+                                                    if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_types=${parsedSubscription.skippedTypes.map { it.substringBefore(':') }.groupingBy { it }.eachCount().entries.joinToString(",") { "${it.key}:${it.value}" }}")
                                                     require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
                                                     val saved = store.saveAllAndGetProfiles(entries)
                                                     val key = url.hashCode()
