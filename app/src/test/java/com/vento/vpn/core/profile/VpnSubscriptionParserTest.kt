@@ -199,6 +199,97 @@ class VpnSubscriptionParserTest {
         assertEquals(1, parsed.groups.single().memberTags.size)
     }
 
+    @Test fun mihomoGroupFiltersApplyToIncludedProviderAndInlineNodes() {
+        val root = """
+            proxies:
+              - name: Inline Fast VLESS
+                type: vless
+                server: inline-fast.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174091
+              - name: Inline Slow Trojan
+                type: trojan
+                server: inline-slow.example
+                port: 443
+                password: inline-password
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile.yaml
+                filter: Mobile
+            proxy-groups:
+              - name: AUTO
+                type: url-test
+                include-all: true
+                filter: 'Fast```Mobile'
+                exclude-filter: Slow
+                exclude-type: trojan
+        """.trimIndent()
+        val provider = """
+            proxies:
+              - name: Mobile Fast VLESS
+                type: vless
+                server: mobile-fast.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174092
+              - name: Mobile Slow Trojan
+                type: trojan
+                server: mobile-slow.example
+                port: 443
+                password: mobile-password
+        """.trimIndent()
+
+        val parsed = VpnSubscriptionParser.parseDetailed(root, mapOf("mobile" to provider))
+        assertEquals(
+            setOf("Inline Fast VLESS", "Inline Slow Trojan", "Mobile Fast VLESS", "Mobile Slow Trojan"),
+            parsed.entries.map { it.second.name }.toSet()
+        )
+        val members = parsed.groups.single().memberTags.toSet()
+        val namesByTag = parsed.entries.associate { it.second.identity to it.second.name }
+        assertEquals(
+            setOf("Inline Fast VLESS", "Mobile Fast VLESS"),
+            parsed.entries.filter { it.second.identity in members }.map { it.second.name }.toSet()
+        )
+    }
+
+    @Test fun includeAllProxyAndProviderFlagsSelectTheirOwnSources() {
+        val root = """
+            proxies:
+              - name: Inline Node
+                type: vless
+                server: inline.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174093
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile.yaml
+            proxy-groups:
+              - name: INLINE
+                type: select
+                include-all-proxies: true
+              - name: PROVIDERS
+                type: select
+                include-all-providers: true
+        """.trimIndent()
+        val provider = """
+            proxies:
+              - name: Provider Node
+                type: vless
+                server: provider.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174094
+        """.trimIndent()
+
+        val parsed = VpnSubscriptionParser.parseDetailed(root, mapOf("mobile" to provider))
+        assertEquals(2, parsed.groups.size)
+        val byGroup = parsed.groups.associate { group ->
+            group.name to parsed.entries.filter { it.second.identity in group.memberTags }.map { it.second.name }.toSet()
+        }
+        assertEquals(setOf("Inline Node"), byGroup["INLINE"])
+        assertEquals(setOf("Provider Node"), byGroup["PROVIDERS"])
+    }
+
     @Test fun externalProviderHeadersNeverContainDeviceMetadata() {
         val headers = mapOf(
             "User-Agent" to "INCY/3.3.1",
