@@ -123,7 +123,7 @@ object VpnSubscriptionParser {
         return result
     }
 
-    fun parseDetailed(payload: String): ParsedSubscription {
+    fun parseDetailed(payload: String, clashProviderPayloads: Map<String, String> = emptyMap()): ParsedSubscription {
         val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
@@ -133,7 +133,7 @@ object VpnSubscriptionParser {
         val envelope = normalizeSubscriptionBody(raw)
         val candidates = envelope.payloadCandidates
         envelope.structuredCandidates.forEach { candidate ->
-            parseStructuredDocument(candidate)?.let { parsed ->
+            parseStructuredDocument(candidate, clashProviderPayloads)?.let { parsed ->
                 return parsed.copy(metadata = envelope.metadata, routingLinks = envelope.routingLinks)
             }
         }
@@ -268,7 +268,7 @@ val uriStart = Regex(
      * envelope: plain/Base64 URI lists, WireGuard INI, Clash YAML, JSON objects
      * and arrays of sing-box/Xray outbounds all enter the same import path.
      */
-    private fun parseStructuredDocument(candidate: String): ParsedSubscription? {
+    private fun parseStructuredDocument(candidate: String, clashProviderPayloads: Map<String, String>): ParsedSubscription? {
         val original = candidate.trim().removePrefix("\uFEFF").trimStart()
         if (original.isEmpty()) return null
         // WireGuard INI also starts with '['; do not run the JSONC comment
@@ -302,7 +302,7 @@ val uriStart = Regex(
         }
 
         if (ClashYamlImporter.looksLikeConfig(raw)) {
-            val imported = ClashYamlImporter.parse(raw)
+            val imported = ClashYamlImporter.parse(raw, clashProviderPayloads)
             if (imported.entries.isNotEmpty()) {
                 return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes)
             }
