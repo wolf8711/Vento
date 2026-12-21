@@ -177,17 +177,21 @@ object SingBoxConfigImporter {
                 skipped += protocol.ifBlank { "unknown" }
                 continue
             }
-            val link = runCatching { xrayOutboundToShareLink(outbound, protocol, tag) }.getOrNull()
-            if (link == null) {
+            val links = runCatching { xrayOutboundToShareLinks(outbound, protocol, tag) }.getOrNull().orEmpty()
+            if (links.isEmpty()) {
                 skipped += protocol
                 continue
             }
-            runCatching { VpnShareLinkParser.parse(link) }
-                .onSuccess { profile ->
-                    entries[profile.identity] = link to profile
-                    identityByTag[tag] = profile.identity
-                }
-                .onFailure { skipped += protocol }
+            links.forEachIndexed { linkIndex, link ->
+                runCatching { VpnShareLinkParser.parse(link) }
+                    .onSuccess { profile ->
+                        entries[profile.identity] = link to profile
+                        val importedTag = if (links.size == 1) tag else "$tag-${linkIndex + 1}"
+                        identityByTag[importedTag] = profile.identity
+                        if (linkIndex == 0) identityByTag[tag] = profile.identity
+                    }
+                    .onFailure { skipped += protocol }
+            }
         }
 
         val routing = root.optJSONObject("routing")
@@ -222,7 +226,51 @@ object SingBoxConfigImporter {
         val runtimePolicy = JSONObject()
             .put("dns", policy.dns)
             .put("route_rules", policy.routeRules)
-            .put("route_rule_sets", policy.ruleSets)
+            .put(    /**
+     * Xray permits several destinations and users inside one outbound. Expand them
+     * into individual profiles so one outbound cannot silently hide its extra nodes.
+     */
+    private fun xrayOutboundToShareLinks(o: JSONObject, protocol: String, tag: String): List<String> {
+        val settings = o.optJSONObject("settings") ?: JSONObject()
+        val variants = mutableListOf<JSONObject>()
+        when (protocol) {
+            "vless", "vmess" -> {
+                val servers = settings.optJSONArray("vnext") ?: return emptyList()
+                for (serverIndex in 0 until servers.length()) {
+                    val server = servers.optJSONObject(serverIndex) ?: continue
+                    val users = server.optJSONArray("users") ?: continue
+                    for (userIndex in 0 until users.length()) {
+                        val user = users.optJSONObject(userIndex) ?: continue
+                        val cloned = JSONObject(o.toString())
+                        val clonedSettings = cloned.optJSONObject("settings") ?: continue
+                        val clonedServer = JSONObject(server.toString())
+                            .put("users", JSONArray().put(JSONObject(user.toString())))
+                        clonedSettings.put("vnext", JSONArray().put(clonedServer))
+                        val suffix = if (servers.length() == 1 && users.length() == 1) "" else "-${serverIndex + 1}-${userIndex + 1}"
+                        cloned.put("tag", tag + suffix)
+                        variants += cloned
+                    }
+                }
+            }
+            "trojan", "shadowsocks" -> {
+                val servers = settings.optJSONArray("servers") ?: return emptyList()
+                for (index in 0 until servers.length()) {
+                    val server = servers.optJSONObject(index) ?: continue
+                    val cloned = JSONObject(o.toString())
+                    (cloned.optJSONObject("settings") ?: continue)
+                        .put("servers", JSONArray().put(JSONObject(server.toString())))
+                    cloned.put("tag", if (servers.length() == 1) tag else "$tag-${index + 1}")
+                    variants += cloned
+                }
+            }
+            else -> variants += JSONObject(o.toString())
+        }
+        return variants.mapNotNull { variant ->
+            xrayOutboundToShareLink(variant, protocol, variant.optString("tag").ifBlank { tag })
+        }
+    }
+
+"route_rule_sets", policy.ruleSets)
             .put("warnings", JSONArray(policy.skipped))
             .toString()
             .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
