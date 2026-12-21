@@ -271,8 +271,11 @@ val uriStart = Regex(
     private fun parseStructuredDocument(candidate: String): ParsedSubscription? {
         val original = candidate.trim().removePrefix("\uFEFF").trimStart()
         if (original.isEmpty()) return null
-        val raw = if (original.startsWith("{") || original.startsWith("[") ||
-            original.startsWith("//") || original.startsWith("/*") || original.startsWith("#")) {
+        // WireGuard INI also starts with '['; do not run the JSONC comment
+        // stripper on it because subscription labels are ordinary '#' comments.
+        val isWireGuardIni = original.startsWith("[Interface]", ignoreCase = true)
+        val raw = if (!isWireGuardIni && (original.startsWith("{") || original.startsWith("[") ||
+            original.startsWith("//") || original.startsWith("/*") || original.startsWith("#"))) {
             stripJsonComments(original).trimStart()
         } else original
         if (raw.isEmpty()) return null
