@@ -34,6 +34,7 @@ class VentoVpnService : VpnService() {
     @Volatile private var userRequestedStop = false
     @Volatile private var stopping = false
     @Volatile private var restartAfterStop = false
+    @Volatile private var activeProbeSessionId: String? = null
     private var reconnectAttempts = 0
     private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
@@ -45,6 +46,14 @@ class VentoVpnService : VpnService() {
         ) ACTION_RECONNECT else null
         when (requestedAction) {
             ACTION_STOP -> {
+                val stopProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
+                if (stopProbeSessionId != null && stopProbeSessionId != activeProbeSessionId) {
+                    DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
+                    return START_NOT_STICKY
+                }
+                if (stopProbeSessionId == null || stopProbeSessionId == activeProbeSessionId) {
+                    activeProbeSessionId = null
+                }
                 userRequestedStop = true
                 // Invalidate any in-flight connect attempt immediately, before native shutdown starts.
                 // This prevents a late startup exception from overwriting the user's OFF request.
@@ -80,7 +89,53 @@ class VentoVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_RECONNECT -> {
+                val requestedProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
+                if (requestedAction == ACTION_START && requestedProbeSessionId == null && activeProbeSessionId != null) {
+                    // A real user connect takes ownership from a temporary HTTPS probe.
+                    // Invalidate its generation, release its TUN, then restart as a manual session.
+                    userRequestedStop = false
+                    reconnectAttempts = 0
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
+                    cancelReconnect()
+                    startGeneration++
+                    starting = false
+                    restartAfterStop = true
+                    if (!stopping) {
+                        stopping = true
+                        publishStatus(STATUS_STOPPING, "Переключение с проверки на ручное подключение…")
+                        Thread({
+                            try {
+                                stopEngine()
+                                activeProbeSessionId = null
+                                publishStatus(STATUS_DISCONNECTED, "Подготовка ручного подключения…")
+                                removeForegroundNotification()
+                            } finally {
+                                stopping = false
+                                val restart = restartAfterStop && !userRequestedStop
+                                restartAfterStop = false
+                                if (restart) {
+                                    val restartIntent = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(restartIntent)
+                                    else startService(restartIntent)
+                                }
+                            }
+                        }, "Vento-probe-manual-takeover").start()
+                    }
+                    return START_STICKY
+                }
                 if (requestedAction == ACTION_START) {
+                    if (requestedProbeSessionId != null) {
+                        if (activeProbeSessionId != null && activeProbeSessionId != requestedProbeSessionId) {
+                            return START_NOT_STICKY
+                        }
+                        val currentState = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                            .getString(KEY_STATE, STATUS_DISCONNECTED)
+                        if (stopping || starting || engine != null ||
+                            currentState !in setOf(STATUS_DISCONNECTED, STATUS_FAILED)) {
+                            return START_NOT_STICKY
+                        }
+                        activeProbeSessionId = requestedProbeSessionId
+                    }
                     userRequestedStop = false
                     reconnectAttempts = 0
                     getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
@@ -332,6 +387,8 @@ class VentoVpnService : VpnService() {
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
         when (state) {
             STATUS_CONNECTED -> {
+                if (activeProbeSessionId != null) editor.putString(KEY_ACTIVE_PROBE_SESSION_ID, activeProbeSessionId)
+                else editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
                 // Persist the exact profile that passed the final tunnel/HTTPS check.
                 (activeProfile ?: VpnProfileStore(this).selected())?.let { profile ->
                     editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
@@ -343,6 +400,7 @@ class VentoVpnService : VpnService() {
                 }
             }
             STATUS_STOPPING, STATUS_DISCONNECTED, STATUS_FAILED -> {
+                editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
                 editor.remove(KEY_CONNECTED_AT)
                 editor.remove(KEY_ACTIVE_PROFILE_ID)
                 editor.remove(KEY_ACTIVE_PROFILE_NAME)
@@ -466,6 +524,8 @@ class VentoVpnService : VpnService() {
         const val KEY_STATE = "state"
         const val KEY_MESSAGE = "message"
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
+        const val KEY_ACTIVE_PROBE_SESSION_ID = "active_probe_session_id"
+        const val EXTRA_PROBE_SESSION_ID = "probe_session_id"
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
         const val KEY_CONNECTED_AT = "connected_at"
