@@ -710,6 +710,15 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("one.example", "two.example"), entries.map { it.second.server }.toSet())
     }
 
+    @Test fun diagnosticSchemeScannerDoesNotIncludeConcatenatedFragmentNames() {
+        val payload = "vless://$uuid@one.example:443#private-name" +
+            "vless://$uuid@two.example:443#Second"
+        val schemes = VpnSubscriptionParser.countUriSchemes(payload)
+        assertEquals(2, schemes["vless"])
+        assertFalse(schemes.keys.any { it.contains("private-name") })
+        assertEquals(1, VpnSubscriptionParser.countUriSchemes("snell://node.example:443").getValue("snell"))
+    }
+
     @Test fun reportsUnknownShareUriSchemesWithoutDiscardingSupportedNodes() {
         val supported = "vless://123e4567-e89b-12d3-a456-426614174000@node.example:443?security=tls#Node"
         val payload = supported + "\\n" + "snell://secret@unknown.example:443#Unknown"
