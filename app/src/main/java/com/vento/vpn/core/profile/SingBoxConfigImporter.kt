@@ -226,7 +226,14 @@ object SingBoxConfigImporter {
         val runtimePolicy = JSONObject()
             .put("dns", policy.dns)
             .put("route_rules", policy.routeRules)
-            .put(    /**
+            .put("route_rule_sets", policy.ruleSets)
+            .put("warnings", JSONArray(policy.skipped))
+            .toString()
+            .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
+        return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
+    }
+
+    /**
      * Xray permits several destinations and users inside one outbound. Expand them
      * into individual profiles so one outbound cannot silently hide its extra nodes.
      */
@@ -270,12 +277,6 @@ object SingBoxConfigImporter {
         }
     }
 
-"route_rule_sets", policy.ruleSets)
-            .put("warnings", JSONArray(policy.skipped))
-            .toString()
-            .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
-        return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
-    }
 
     private fun xrayOutboundToShareLink(o: JSONObject, protocol: String, tag: String): String? {
         val settings = o.optJSONObject("settings") ?: JSONObject()
