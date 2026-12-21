@@ -75,7 +75,7 @@ class SubscriptionRefreshWorker(
             val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(applicationContext))
             val parsed = SubscriptionImportPipeline.parseDetailed(
                 fetched.payload,
-                sourceUrl = url,
+                sourceUrl = fetched.effectiveUrl ?: url,
                 requestHeaders = SubscriptionRequestIdentity.headers(applicationContext)
             )
             val entries = parsed.entries
