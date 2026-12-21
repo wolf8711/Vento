@@ -570,6 +570,16 @@ class VpnSubscriptionParserTest {
         assertEquals("LTE", profile.description)
     }
 
+    @Test fun preservesEscapedQueryValuesInsideRawIncyWrappedUris() {
+        val raw = "vless://123e4567-e89b-12d3-a456-426614174000@node.example:443?type=ws&path=%2Fa%3Fb%3D1%26c%3D2#Node"
+        assertEquals(raw, VpnSubscriptionParser.normalizeImportSource("incy://add/$raw"))
+        val encoded = "https%3A%2F%2Fsub.example%2Flist%3Ftoken%3Da%252Bb%2526c"
+        assertEquals(
+            "https://sub.example/list?token=a%2Bb%26c",
+            VpnSubscriptionParser.normalizeImportSource("incy://add/$encoded")
+        )
+    }
+
     @Test fun resolvesPublicHappAndIncyImportWrappers() {
         assertEquals(
             "https://sub.example/path?a=one+two",
