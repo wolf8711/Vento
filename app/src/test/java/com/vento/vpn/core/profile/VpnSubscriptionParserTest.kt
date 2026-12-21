@@ -62,6 +62,29 @@ class VpnSubscriptionParserTest {
             }
     }
 
+    @Test fun keepsDifferentWireGuardPeerLabels() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        val payload = """
+            [Interface]
+            PrivateKey = $key
+            Address = 10.0.0.2/32
+            # first peer label
+            [Peer]
+            PublicKey = $key
+            Endpoint = one.example:51820
+            AllowedIPs = 0.0.0.0/0
+            # second peer label
+            [Peer]
+            PublicKey = $key
+            Endpoint = two.example:51820
+            AllowedIPs = 0.0.0.0/0
+        """.trimIndent()
+        val profiles = VpnSubscriptionParser.parseEntries(payload).map { it.second as WireGuardProfile }
+        assertEquals(2, profiles.size)
+        assertEquals("first peer label", profiles.single { it.server == "one.example" }.name)
+        assertEquals("second peer label", profiles.single { it.server == "two.example" }.name)
+    }
+
     @Test fun importsBase64Subscription() {
         val text = "trojan://pw@trojan.example:443#node"
         val payload = Base64.getEncoder().encodeToString(text.toByteArray())
