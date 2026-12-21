@@ -14,8 +14,8 @@ class VpnProfileIdentityTest {
         val a = VpnShareLinkParser.parse("vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fa&host=a.example&sni=a.example#NodeA")
         val b = VpnShareLinkParser.parse("vless://$uuid@cdn.example:443?type=ws&security=tls&path=%2Fb&host=b.example&sni=b.example#NodeB")
         assertNotEquals(a.identity, b.identity)
-        assertTrue(a.identity.contains("path=/a"))
-        assertTrue(b.identity.contains("path=/b"))
+        assertTrue(a.identity.contains("path#2:/a"))
+        assertTrue(b.identity.contains("path#2:/b"))
     }
 
     @Test
