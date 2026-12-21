@@ -8,6 +8,7 @@ import java.util.Base64
 class VpnSubscriptionParserTest {
     @Test fun subscriptionStorageKeysAvoidJavaHashCollisions() {
         assertEquals("Aa".hashCode(), "BB".hashCode())
+        assertEquals(32, SubscriptionKey.stable("Aa").length)
         assertNotEquals(SubscriptionKey.stable("Aa"), SubscriptionKey.stable("BB"))
     }
 
