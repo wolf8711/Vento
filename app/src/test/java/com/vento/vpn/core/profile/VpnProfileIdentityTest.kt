@@ -54,6 +54,26 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun keepsAmpersandsAndQuestionMarksInServerLabelsWithoutMetadata() {
+        val ampersand = VpnShareLinkParser.parse("vless://$uuid@one.example:443?security=tls#US&LTE")
+        val question = VpnShareLinkParser.parse("trojan://secret@two.example:443#US?LTE")
+        assertEquals("US&LTE", ampersand.name)
+        assertEquals("US?LTE", question.name)
+    }
+
+    @Test
+    fun exposesLegacyIdentityForSubscriptionMembershipMigration() {
+        val vless = VpnShareLinkParser.parse(
+            "vless://$uuid@legacy.example:443?security=tls&alpn=h2#Legacy"
+        ) as VlessVpnProfile
+        assertEquals(
+            "vless:$uuid@legacy.example:443|tcp|tls",
+            vless.legacyIdentity
+        )
+        assertNotEquals(vless.legacyIdentity, vless.identity)
+    }
+
+    @Test
     fun subscriptionParserSplitsConcatenatedUrisWithoutNewlines() {
         val first = "vless://$uuid@one.example:443?type=tcp&security=tls#One"
         val second = "vless://$uuid@two.example:443?type=tcp&security=tls#Two"
