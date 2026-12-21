@@ -215,6 +215,10 @@ class VentoVpnService : VpnService() {
                             }
                             val fullProbe = FullRouteConnectivityCheck.run()
                             fullEngine.assertUpstreamSocketsProtected()
+                            if (!isCurrentStart(requestGeneration)) {
+                                fullEngine.stop()
+                                return@Thread
+                            }
                             diagnostics.add(
                                 "${selectedProfile.protocol} полный TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}"
                             )
@@ -361,6 +365,12 @@ class VentoVpnService : VpnService() {
 
     private fun handleUnexpectedEngineStop() {
         if (userRequestedStop) return
+        if (activeProbeSessionId != null) {
+            DiagnosticsStore(this).add("HTTPS probe: временный туннель неожиданно остановился; переподключение не запускаю")
+            stopEngine()
+            publishStatus(STATUS_FAILED, "Временная HTTPS-проверка остановлена")
+            return
+        }
         DiagnosticsStore(this).add("sing-box: неожиданная остановка ядра; запускаю автоматическое переподключение")
         stopEngine()
         val attempt = ++reconnectAttempts
