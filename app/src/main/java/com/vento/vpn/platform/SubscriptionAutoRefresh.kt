@@ -92,6 +92,12 @@ object SubscriptionAutoRefresh {
     fun schedule(context: Context, url: String, intervalHours: Long? = null) {
         if (!url.startsWith("https://", true)) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        synchronized(SubscriptionMutationLock.lock) {
+            if (url !in prefs.getStringSet("urls", emptySet()).orEmpty()) {
+                WorkManager.getInstance(context).cancelUniqueWork(uniqueName(url))
+                WorkManager.getInstance(context).cancelUniqueWork(SubscriptionKey.legacyUniqueName(url))
+                return@synchronized
+            }
         val key = SubscriptionKey.key(prefs, url)
         WorkManager.getInstance(context).cancelUniqueWork(SubscriptionKey.legacyUniqueName(url))
         val enabled = prefs.getBoolean("auto_refresh_$key", true)
@@ -120,6 +126,7 @@ object SubscriptionAutoRefresh {
             ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
+        }
     }
 
     fun syncAll(context: Context) {
