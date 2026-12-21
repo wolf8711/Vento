@@ -5,6 +5,13 @@ import org.junit.Test
 import java.util.Base64
 
 class VpnSubscriptionParserTest {
+    @Test fun normalizesHappAddHttpsWrapperBeforeHomeFetch() {
+        assertEquals(
+            "https://sub.example/list",
+            VpnSubscriptionParser.normalizeImportSource("happ://add/https://sub.example/list")
+        )
+    }
+
     @Test fun importsMixedPlainTextSubscription() {
         val vmess = "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(
             """{"ps":"v","add":"v.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp"}""".toByteArray()
