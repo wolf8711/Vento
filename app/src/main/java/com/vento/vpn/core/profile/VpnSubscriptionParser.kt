@@ -326,15 +326,132 @@ val uriStart = Regex(
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val skipped = linkedSetOf<String>()
         val groups = mutableListOf<SingBoxConfigImporter.Group>()
-        var runtimePolicy: String? = null
+        val runtimePolicies = mutableListOf<String?>()
         documents.forEach { document ->
             val imported = SingBoxConfigImporter.parse(document.toString())
             imported.entries.forEach { entries[it.second.identity] = it }
             skipped += imported.skippedTypes
             groups += imported.groups
-            if (runtimePolicy == null) runtimePolicy = imported.runtimePolicy
+            // A subscription may contain several independent JSON documents.
+            // Keep every document's DNS and route policy instead of silently
+            // retaining only the first non-null policy.
+            runtimePolicies += imported.runtimePolicy
         }
-        return SingBoxConfigImporter.Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
+        return SingBoxConfigImporter.Result(
+            entries.values.toList(), skipped.toList(), groups,
+            mergeRuntimePolicies(runtimePolicies)
+        )
+    }
+
+    /**
+     * Merge policy fragments from independent JSON documents. Generated DNS
+     * and rule-set tags are often document-local (for example xray-dns-0), so
+     * collisions are renamed and all references are updated before appending.
+     */
+    private fun mergeRuntimePolicies(policies: List<String?>): String? {
+        val documents = policies.filterNot { it.isNullOrBlank() }
+            .mapNotNull { runCatching { JSONObject(it!!) }.getOrNull() }
+        if (documents.isEmpty()) return null
+
+        val merged = JSONObject()
+        val mergedDns = JSONObject()
+        val dnsServers = JSONArray()
+        val dnsRules = JSONArray()
+        val routeRules = JSONArray()
+        val ruleSets = JSONArray()
+        val usedDnsTags = linkedMapOf<String, String>()
+        val usedRuleSetTags = linkedMapOf<String, String>()
+        var defaultDnsTag: String? = null
+        var dnsStrategy: String? = null
+        var reverseMapping = false
+
+        fun uniqueTag(original: String, used: MutableMap<String, String>, serialized: String): String {
+            val existing = used[original]
+            if (existing == null) {
+                used[original] = serialized
+                return original
+            }
+            if (existing == serialized) return original
+            var suffix = 2
+            var candidate = original + "-" + suffix
+            while (used.containsKey(candidate)) {
+                if (used[candidate] == serialized) return candidate
+                suffix++
+                candidate = original + "-" + suffix
+            }
+            used[candidate] = serialized
+            return candidate
+        }
+
+        documents.forEach { document ->
+            val dnsTagMap = linkedMapOf<String, String>()
+            val ruleSetTagMap = linkedMapOf<String, String>()
+            val dns = document.optJSONObject("dns")
+            val sourceServers = dns?.optJSONArray("servers") ?: JSONArray()
+            for (i in 0 until sourceServers.length()) {
+                val source = sourceServers.optJSONObject(i) ?: continue
+                val server = JSONObject(source.toString())
+                val originalTag = server.optString("tag").ifBlank { "imported-dns-" + (i + 1) }
+                val tag = uniqueTag(originalTag, usedDnsTags, server.toString())
+                server.put("tag", tag)
+                dnsTagMap[originalTag] = tag
+                if ((0 until dnsServers.length()).none { dnsServers.optJSONObject(it)?.optString("tag") == tag }) {
+                    dnsServers.put(server)
+                }
+            }
+            val sourceDnsRules = dns?.optJSONArray("rules") ?: JSONArray()
+            for (i in 0 until sourceDnsRules.length()) {
+                val source = sourceDnsRules.optJSONObject(i) ?: continue
+                val rule = JSONObject(source.toString())
+                rule.optString("server").takeIf(String::isNotBlank)?.let { original ->
+                    dnsTagMap[original]?.let { rule.put("server", it) }
+                }
+                dnsRules.put(rule)
+            }
+            if (defaultDnsTag == null) {
+                val original = dns?.optString("final").orEmpty()
+                defaultDnsTag = dnsTagMap[original] ?: original.takeIf(String::isNotBlank)
+            }
+            if (dnsStrategy == null) dnsStrategy = dns?.optString("strategy")?.takeIf(String::isNotBlank)
+            reverseMapping = reverseMapping || (dns?.optBoolean("reverse_mapping") == true)
+
+            val sourceRuleSets = document.optJSONArray("route_rule_sets") ?: JSONArray()
+            for (i in 0 until sourceRuleSets.length()) {
+                val source = sourceRuleSets.optJSONObject(i) ?: continue
+                val item = JSONObject(source.toString())
+                val originalTag = item.optString("tag").ifBlank { "imported-rule-set-" + (i + 1) }
+                val tag = uniqueTag(originalTag, usedRuleSetTags, item.toString())
+                item.put("tag", tag)
+                ruleSetTagMap[originalTag] = tag
+                if ((0 until ruleSets.length()).none { ruleSets.optJSONObject(it)?.optString("tag") == tag }) {
+                    ruleSets.put(item)
+                }
+            }
+            val sourceRouteRules = document.optJSONArray("route_rules") ?: JSONArray()
+            for (i in 0 until sourceRouteRules.length()) {
+                val source = sourceRouteRules.optJSONObject(i) ?: continue
+                val rule = JSONObject(source.toString())
+                rule.optJSONArray("rule_set")?.let { tags ->
+                    val remapped = JSONArray()
+                    for (j in 0 until tags.length()) {
+                        val original = tags.optString(j)
+                        remapped.put(ruleSetTagMap[original] ?: original)
+                    }
+                    rule.put("rule_set", remapped)
+                }
+                routeRules.put(rule)
+            }
+        }
+
+        if (dnsServers.length() > 0) mergedDns.put("servers", dnsServers)
+        if (dnsRules.length() > 0) mergedDns.put("rules", dnsRules)
+        defaultDnsTag?.let { mergedDns.put("final", it) }
+        dnsStrategy?.let { mergedDns.put("strategy", it) }
+        if (reverseMapping) mergedDns.put("reverse_mapping", true)
+        if (mergedDns.length() > 0) merged.put("dns", mergedDns)
+        if (routeRules.length() > 0) merged.put("route_rules", routeRules)
+        if (ruleSets.length() > 0) merged.put("route_rule_sets", ruleSets)
+        return merged.toString().takeIf { merged.length() > 0 }
     }
 
     /**
