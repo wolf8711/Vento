@@ -59,8 +59,9 @@ object SubscriptionRequestIdentity {
         val selectedAgent = userAgent(context)
         val result = linkedMapOf("User-Agent" to selectedAgent)
         // Device metadata is opt-out and uses only a random install UUID plus
-        // non-unique Android model/version fields.
-        if (prefs.getBoolean("send_hwid", true)) {
+        // non-unique Android model/version fields. Locale is device metadata too.
+        val sendDeviceMetadata = prefs.getBoolean("send_hwid", true)
+        if (sendDeviceMetadata) {
             result["x-hwid"] = hwid
             result["x-device-os"] = "android"
             result["x-ver-os"] = Build.VERSION.RELEASE.orEmpty().take(100)
@@ -71,11 +72,13 @@ object SubscriptionRequestIdentity {
             }
         }
         if (selectedAgent.startsWith("INCY/", ignoreCase = true)) {
-            val locale = Locale.getDefault().toLanguageTag().take(35)
-            result["Accept-Language"] = locale
             result["x-app-version"] = INCY_COMPAT_VERSION
-            result["x-device-locale"] = locale
             result["x-client"] = "INCY"
+            if (sendDeviceMetadata) {
+                val locale = Locale.getDefault().toLanguageTag().take(35)
+                result["Accept-Language"] = locale
+                result["x-device-locale"] = locale
+            }
         }
         return result
     }
