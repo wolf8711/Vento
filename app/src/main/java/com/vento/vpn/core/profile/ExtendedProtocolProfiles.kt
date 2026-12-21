@@ -32,6 +32,12 @@ data class WireGuardProfile(
             encodeIdentityParts(addresses), encodeIdentityParts(allowedIps),
             encodeIdentityParts(dns), mtu?.toString().orEmpty(),
             persistentKeepalive.orEmpty(), encodeIdentityParts(amneziaOptions.toSortedMap().flatMap { listOf(it.key, it.value) })))
+    override val legacyIdentity get() = "wireguard:$server:$port:" + secretDigest(
+        listOf(privateKey, peerPublicKey, presharedKey.orEmpty(),
+            addresses.joinToString(","), allowedIps.joinToString(","),
+            dns.joinToString(","), mtu?.toString().orEmpty(),
+            persistentKeepalive.orEmpty(), amneziaOptions.toSortedMap().toString()).joinToString("|")
+    )
     override val protocol get() = "WireGuard"
     override fun toString() = "WireGuardProfile(server=$server, port=$port, name=$name)"
 }
