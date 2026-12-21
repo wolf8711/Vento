@@ -79,6 +79,39 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("Hysteria", "Hysteria+", "Hysteria2"), entries.map { it.second.protocol }.toSet())
     }
 
+    @Test fun importsClashH2VlessAndPreservesVmessCipher() {
+        val yaml = """
+            proxies:
+              - name: VLESS H2 LTE
+                type: vless
+                server: vless-h2.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                tls: true
+                network: h2
+                h2-opts:
+                  path: /h2
+                  host:
+                    - cdn.example
+              - name: VMess AES
+                type: vmess
+                server: vmess.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174001
+                cipher: aes-128-gcm
+                alterId: 0
+                tls: true
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(yaml)
+        assertEquals(2, parsed.entries.size)
+        val vless = parsed.entries.single { it.second is VlessVpnProfile }.second as VlessVpnProfile
+        assertEquals("http", vless.value.network)
+        assertEquals("/h2", vless.value.path)
+        assertEquals("cdn.example", vless.value.hostHeader)
+        val vmess = parsed.entries.single { it.second is VmessProfile }.second as VmessProfile
+        assertEquals("aes-128-gcm", vmess.cipher)
+    }
+
     @Test fun importsStandardWireGuardFromClashYaml() {
         val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         val payload = """
