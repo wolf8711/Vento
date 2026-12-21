@@ -29,7 +29,8 @@ data class SubscriptionFetchResult(
     val responseFormat: String = "unknown",
     val detectedUriCount: Int = 0,
     val detectedUriSchemes: Map<String, Int> = emptyMap(),
-    val fetchedAtEpochMillis: Long = System.currentTimeMillis()
+    val fetchedAtEpochMillis: Long = System.currentTimeMillis(),
+    val effectiveUrl: String? = null
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
 }
@@ -87,7 +88,11 @@ class VlessSubscriptionClient {
                     if (code !in 200..299) {
                         val providerNotice = firstHeader(connection, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
                         val errorBody = runCatching {
-                            connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(1200) }
+                            connection.errorStream?.use { stream ->
+                                val prefix = ByteArray(1200)
+                                val count = stream.read(prefix)
+                                if (count > 0) String(prefix, 0, count, Charsets.UTF_8) else ""
+                            }
                         }.getOrNull().orEmpty()
                         val bodyNotice = extractPayloadMetadata(errorBody)["device-limit-message"]
                             ?: extractPayloadMetadata(errorBody)["announce"]
@@ -149,7 +154,8 @@ class VlessSubscriptionClient {
                         responseBytes = bytes.size,
                         responseFormat = classifyResponseFormat(payload),
                         detectedUriCount = countShareUriSchemes(payload).values.sum(),
-                        detectedUriSchemes = countShareUriSchemes(payload)
+                        detectedUriSchemes = countShareUriSchemes(payload),
+                        effectiveUrl = current.toExternalForm()
                     )
                 }
             } finally { connection.disconnect() }
