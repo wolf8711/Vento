@@ -245,7 +245,6 @@ class VpnSubscriptionParserTest {
             parsed.entries.map { it.second.name }.toSet()
         )
         val members = parsed.groups.single().memberTags.toSet()
-        val namesByTag = parsed.entries.associate { it.second.identity to it.second.name }
         assertEquals(
             setOf("Inline Fast VLESS", "Mobile Fast VLESS"),
             parsed.entries.filter { it.second.identity in members }.map { it.second.name }.toSet()
