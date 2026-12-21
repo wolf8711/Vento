@@ -51,9 +51,12 @@ class VentoVpnService : VpnService() {
                     DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
                     return START_NOT_STICKY
                 }
-                if (stopProbeSessionId == null && activeProbeSessionId != null) {
-                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
-                        .putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId).apply()
+                if (stopProbeSessionId == null) {
+                    val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                    val editor = prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
+                        prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L)
+                    if (activeProbeSessionId != null) editor.putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId)
+                    editor.apply()
                 }
                 if (stopProbeSessionId == null || stopProbeSessionId == activeProbeSessionId) {
                     activeProbeSessionId = null
@@ -94,6 +97,17 @@ class VentoVpnService : VpnService() {
             }
             ACTION_START, ACTION_RECONNECT -> {
                 val requestedProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
+                if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
+                    val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                    prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
+                        prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L).apply()
+                }
+                if (requestedAction == ACTION_START && requestedProbeSessionId != null) {
+                    val requestedGeneration = intent?.getLongExtra(EXTRA_PROBE_COMMAND_GENERATION, -1L) ?: -1L
+                    val currentGeneration = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                        .getLong(KEY_MANUAL_COMMAND_GENERATION, 0L)
+                    if (requestedGeneration != currentGeneration) return START_NOT_STICKY
+                }
                 if (requestedAction == ACTION_START && requestedProbeSessionId == null && activeProbeSessionId != null) {
                     // A real user connect takes ownership from a temporary HTTPS probe.
                     // Invalidate its generation, release its TUN, then restart as a manual session.
@@ -543,6 +557,8 @@ class VentoVpnService : VpnService() {
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         const val KEY_ACTIVE_PROBE_SESSION_ID = "active_probe_session_id"
         const val KEY_PROBE_CANCELLED_SESSION_ID = "probe_cancelled_session_id"
+        const val KEY_MANUAL_COMMAND_GENERATION = "manual_command_generation"
+        const val EXTRA_PROBE_COMMAND_GENERATION = "probe_command_generation"
         const val EXTRA_PROBE_SESSION_ID = "probe_session_id"
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
