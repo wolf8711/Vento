@@ -150,7 +150,7 @@ class VlessSubscriptionClient {
                         subInfoButtonLink = safeWebUrl(firstHeader(connection, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
                         deviceLimitMessage = firstHeader(connection, "device-limit-message", "device-limit", "hwid-message") ?: metadata["device-limit-message"] ?: metadata["device-limit"],
                         httpStatusCode = code,
-                        contentType = connection.contentType?.substringBefore(';')?.take(100),
+                        contentType = normalizeContentType(connection.contentType),
                         responseBytes = bytes.size,
                         responseFormat = classifyResponseFormat(payload),
                         detectedUriCount = countShareUriSchemes(payload).values.sum(),
@@ -175,6 +175,18 @@ class VlessSubscriptionClient {
             "too many devices" to ""
         ).any { (first, second) ->
             normalized.contains(first) && (second.isEmpty() || normalized.contains(second))
+        }
+    }
+
+    /** Keep server-controlled Content-Type values out of persistent diagnostics. */
+    private fun normalizeContentType(raw: String?): String? {
+        val mime = raw?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        return when (mime) {
+            "text/plain", "text/html", "application/json", "text/json",
+            "application/yaml", "text/yaml", "application/x-yaml", "text/x-yaml",
+            "application/octet-stream" -> mime
+            else -> "other"
         }
     }
 
