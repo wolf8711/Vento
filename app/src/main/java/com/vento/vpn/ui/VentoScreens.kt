@@ -96,6 +96,7 @@ import com.vento.vpn.core.profile.Hysteria2Profile
 import com.vento.vpn.core.profile.TuicProfile
 import com.vento.vpn.core.profile.WireGuardProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
+import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.platform.SubscriptionRequestIdentity
