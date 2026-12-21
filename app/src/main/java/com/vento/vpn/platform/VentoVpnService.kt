@@ -14,6 +14,7 @@ import com.vento.vpn.MainActivity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.core.protocol.vless.VlessWsHostMode
@@ -163,7 +164,7 @@ class VentoVpnService : VpnService() {
                                 stopSelf(startId)
                             } else {
                                 diagnostics.add("${selectedProfile.protocol}: реальный HTTPS-трафик через полный TUN подтверждён")
-                                publishStatus(STATUS_CONNECTED, "${selectedProfile.protocol} подключён · HTTPS проверен")
+                                publishStatus(STATUS_CONNECTED, "${selectedProfile.protocol} подключён · HTTPS проверен", selectedProfile)
                                 updateNotification("VPN подключён")
                             }
                             if (isCurrentStart(requestGeneration)) starting = false
@@ -323,7 +324,7 @@ class VentoVpnService : VpnService() {
         reconnectRunnable = null
     }
 
-    private fun publishStatus(state: String, message: String) {
+    private fun publishStatus(state: String, message: String, activeProfile: VpnProfile? = null) {
         val statusPrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
         val editor = statusPrefs.edit()
             .putString(KEY_STATE, state)
@@ -332,7 +333,7 @@ class VentoVpnService : VpnService() {
         when (state) {
             STATUS_CONNECTED -> {
                 // Persist the exact profile that passed the final tunnel/HTTPS check.
-                VpnProfileStore(this).selected()?.let { profile ->
+                (activeProfile ?: VpnProfileStore(this).selected())?.let { profile ->
                     editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
                     editor.putString(KEY_ACTIVE_PROFILE_NAME, profile.name)
                 }
