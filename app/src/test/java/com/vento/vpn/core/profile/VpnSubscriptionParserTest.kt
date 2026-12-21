@@ -288,6 +288,29 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("mobile.example", "backup.example"), byGroup["ALL PROVIDERS"])
     }
 
+    @Test fun cyclicProxyGroupsAreRejectedWithoutDroppingStandaloneNodes() {
+        val root = """
+            proxies:
+              - name: Standalone Node
+                type: vless
+                server: standalone.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174096
+            proxy-groups:
+              - name: CYCLE A
+                type: select
+                proxies: [CYCLE B]
+              - name: CYCLE B
+                type: select
+                proxies: [CYCLE A]
+        """.trimIndent()
+
+        val parsed = VpnSubscriptionParser.parseDetailed(root)
+        assertEquals(listOf("Standalone Node"), parsed.entries.map { it.second.name })
+        assertTrue(parsed.groups.isEmpty())
+        assertTrue(parsed.skippedTypes.any { it.startsWith("proxy-group-cycle:") })
+    }
+
     @Test fun overlappingNestedGroupsKeepUniqueMembershipAndAllExpectedNodes() {
         val root = """
             proxies:
