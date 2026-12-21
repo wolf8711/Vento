@@ -137,6 +137,21 @@ class VpnSubscriptionParserTest {
         }
     }
 
+    @Test fun discoversHttpProvidersInsideBase64AndMetadataEnvelope() {
+        val yaml = """
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile.yaml
+        """.trimIndent()
+        val encoded = Base64.getEncoder().encodeToString(yaml.toByteArray())
+        val payload = "#profile-title: Encoded Mihomo\n$encoded"
+        val normalized = VpnSubscriptionParser.structuredImportCandidates(payload)
+            .firstOrNull(ClashYamlImporter::looksLikeConfig)
+        assertNotNull(normalized)
+        assertEquals("https://provider.example/mobile.yaml", ClashYamlImporter.providerUrls(normalized!!)["mobile"])
+    }
+
     @Test fun importsHttpClashProxyProviderAndResolvesGroupUse() {
         val root = """
             proxy-providers:
