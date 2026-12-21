@@ -276,6 +276,8 @@ class VpnSubscriptionParserTest {
             proxy-groups:
               - name: AUTO
                 type: url-test
+                proxies:
+                  - Inline Slow Trojan
                 include-all: true
                 filter: 'Fast```Mobile'
                 exclude-filter: Slow
