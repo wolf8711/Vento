@@ -99,7 +99,13 @@ class VentoVpnService : VpnService() {
                         if (!isCurrentStart(requestGeneration)) return@Thread
                         // Release the headless probe's process-global command.sock before production VPN startup.
                         VentoProbeSession.stop()
-                        val selectedProfile = VpnProfileStore(this).selected()
+                        val profileStore = VpnProfileStore(this)
+                        // Service startup can precede Home composition. Migrate subscription
+                        // ownership before looking up the selected profile's routing/DNS policy.
+                        profileStore.migrateSubscriptionReferences(
+                            getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                        )
+                        val selectedProfile = profileStore.selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
                         val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile)
                         if (!runtimePolicy.isNullOrBlank()) {
