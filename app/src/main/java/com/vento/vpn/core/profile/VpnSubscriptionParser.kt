@@ -313,7 +313,7 @@ val uriStart = Regex(
                     value.has("outbounds") || value.has("endpoints") -> documents += value
                     value.has("type") || value.has("protocol") ->
                         documents += JSONObject().put("outbounds", JSONArray().put(value))
-                    else -> Unit
+                    else -> value.keys().forEach { key -> collect(value.opt(key)) }
                 }
             }
         }
