@@ -62,15 +62,58 @@ class VpnProfileIdentityTest {
     }
 
     @Test
-    fun exposesLegacyIdentityForSubscriptionMembershipMigration() {
+    fun legacyIdentityExactlyPreservesPreviousVlessFieldsForMigration() {
         val vless = VpnShareLinkParser.parse(
-            "vless://$uuid@legacy.example:443?security=tls&alpn=h2#Legacy"
+            "vless://$uuid@legacy.example:443?type=ws&security=tls&pbk=old-public-key&sid=abcd&spx=%2Fedge&alpn=h2%2Chttp%2F1.1&allowInsecure=1#Legacy"
         ) as VlessVpnProfile
         assertEquals(
-            "vless:$uuid@legacy.example:443|tcp|tls",
+            "vless:$uuid@legacy.example:443|ws|tls|pbk=old-public-key|sid=abcd|spx=/edge|alpn=h2,http/1.1|insecure=true",
             vless.legacyIdentity
         )
         assertNotEquals(vless.legacyIdentity, vless.identity)
+    }
+
+    @Test
+    fun legacyIdentityPreservesPreviousVmessAndTrojanAlpnAndInsecureFields() {
+        val vmess = VmessProfile(
+            uuid = uuid,
+            server = "legacy.example",
+            port = 443,
+            name = "Legacy",
+            alterId = 0,
+            cipher = "auto",
+            network = "ws",
+            tls = true,
+            serverName = null,
+            fingerprint = null,
+            path = "/edge",
+            host = "cdn.example",
+            serviceName = null,
+            alpn = listOf("h2", "http/1.1")
+        )
+        assertEquals(
+            "vmess:$uuid@legacy.example:443|ws|tls|path=/edge|host=cdn.example|alpn=h2,http/1.1",
+            vmess.legacyIdentity
+        )
+
+        val trojan = TrojanProfile(
+            password = "legacy-secret",
+            server = "legacy.example",
+            port = 443,
+            name = "Legacy",
+            serverName = null,
+            fingerprint = null,
+            network = "ws",
+            path = "/edge",
+            host = "cdn.example",
+            serviceName = null,
+            alpn = listOf("h2", "http/1.1"),
+            allowInsecure = true
+        )
+        assertTrue(trojan.legacyIdentity.orEmpty().endsWith(
+            "|path=/edge|host=cdn.example|insecure=true|alpn=h2,http/1.1"
+        ))
+        assertFalse(trojan.legacyIdentity.orEmpty().contains("legacy-secret"))
     }
 
     @Test
