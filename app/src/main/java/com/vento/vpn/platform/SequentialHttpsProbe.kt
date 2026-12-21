@@ -35,6 +35,7 @@ object SequentialHttpsProbe {
             val pingPrefs = app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
             val original = runCatching { store.selected() }.getOrNull()
             val probeSessionId = UUID.randomUUID().toString()
+            var probeCommandGeneration = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
             var lastProbeSelection: String? = null
             val outcomes = mutableListOf<Outcome>()
             // Cleanup may stop only a tunnel started by this probe. A rejected
@@ -45,6 +46,7 @@ object SequentialHttpsProbe {
             fun send(action: String) {
                 val intent = Intent(app, VentoVpnService::class.java).setAction(action)
                     .putExtra(VentoVpnService.EXTRA_PROBE_SESSION_ID, probeSessionId)
+                    .putExtra(VentoVpnService.EXTRA_PROBE_COMMAND_GENERATION, probeCommandGeneration)
                 if (Build.VERSION.SDK_INT >= 26 && action == VentoVpnService.ACTION_START) app.startForegroundService(intent)
                 else app.startService(intent)
             }
@@ -75,8 +77,13 @@ object SequentialHttpsProbe {
                     lastProbeSelection = profile.identity
                     check(store.selected()?.identity == profile.identity) { "Не удалось закрепить выбранный сервер для проверки" }
                     val attemptStartedAt = System.currentTimeMillis()
+                    probeCommandGeneration = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
                     ownsTunnel = true
-                    send(VentoVpnService.ACTION_START)
+                    val startIntent = Intent(app, VentoVpnService::class.java)
+                        .setAction(VentoVpnService.ACTION_START)
+                        .putExtra(VentoVpnService.EXTRA_PROBE_SESSION_ID, probeSessionId)
+                        .putExtra(VentoVpnService.EXTRA_PROBE_COMMAND_GENERATION, probeCommandGeneration)
+                    if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(startIntent) else app.startService(startIntent)
                     val observedState = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
                     if (statusPrefs.getString(VentoVpnService.KEY_PROBE_CANCELLED_SESSION_ID, null) == probeSessionId) {
                         ownsTunnel = false
