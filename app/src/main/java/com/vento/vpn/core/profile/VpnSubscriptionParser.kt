@@ -103,6 +103,16 @@ object VpnSubscriptionParser {
         return counts
     }
 
+    /** Reduce untrusted/unknown scheme tokens to a fixed category before logging. */
+    fun diagnosticSchemeSummary(schemes: Map<String, Int>): String {
+        val known = knownUriSchemes.toSet()
+        val safe = schemes.filterKeys { it in known }
+        val otherCount = schemes.filterKeys { it !in known }.values.sum()
+        return (safe.entries.sortedBy { it.key }.map { "${it.key}:${it.value}" } +
+            listOfNotNull("other:$otherCount".takeIf { otherCount > 0 }))
+            .joinToString(",").ifBlank { "none" }
+    }
+
     /**
      * Safe import diagnostics: report only decoding layer sizes and URI scheme
      * counts. Never include node addresses, credentials, names, or share links.
@@ -112,9 +122,7 @@ object VpnSubscriptionParser {
         var candidate = payload.trim().removePrefix("\uFEFF").trimStart()
         for (index in 0 until 4) {
             val schemes = countUriSchemes(candidate)
-            val summary = schemes.entries.sortedBy { it.key }
-                .joinToString(",") { "${it.key}:${it.value}" }
-                .ifBlank { "none" }
+            val summary = diagnosticSchemeSummary(schemes)
             result += "layer=${index + 1} chars=${candidate.length} schemes=$summary"
             val decoded = decodeBase64(candidate) ?: break
             if (decoded == candidate) break
