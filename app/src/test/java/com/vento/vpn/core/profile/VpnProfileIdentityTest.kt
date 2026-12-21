@@ -408,6 +408,26 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun ambiguousLegacyHashMigrationStaysBlockedAfterCollidingUrlIsRemoved() {
+        val first = "https://Aa.example/sub"
+        val second = "https://BB.example/sub"
+        assertEquals(first.hashCode(), second.hashCode())
+        val urlsWithCollision = setOf(first, second)
+
+        assertFalse(com.vento.vpn.platform.SubscriptionKey.shouldMigrateLegacyKey(
+            markerSet = false, url = first, urls = urlsWithCollision
+        ))
+        // The collision marker is persisted on first encounter, so deleting the
+        // other URL must not make shared legacy ownership look unambiguous.
+        assertFalse(com.vento.vpn.platform.SubscriptionKey.shouldMigrateLegacyKey(
+            markerSet = true, url = first, urls = setOf(first)
+        ))
+        assertTrue(com.vento.vpn.platform.SubscriptionKey.shouldMigrateLegacyKey(
+            markerSet = false, url = first, urls = setOf(first)
+        ))
+    }
+
+    @Test
     fun productionMigrationMovesRealLegacyVmessMembershipToCurrentIdentity() {
         val profile = VmessProfile(
             uuid = uuid,
