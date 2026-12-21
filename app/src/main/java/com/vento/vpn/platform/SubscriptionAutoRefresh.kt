@@ -14,6 +14,49 @@ import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import java.util.concurrent.TimeUnit
 
+/** Collision-resistant preference/WorkManager key with one-time migration from Java hashCode keys. */
+object SubscriptionKey {
+    private val prefixes = setOf(
+        "profiles", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
+        "title", "description", "support", "webpage", "renew", "sub_expire", "sub_expire_link",
+        "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link",
+        "device_limit_message", "provider_interval_hours", "interval_hours", "auto_refresh",
+        "custom_interval_hours", "local_group", "initial_ping_pending", "custom_title",
+        "selected_profile", "refresh_generation"
+    )
+
+    fun stable(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(32)
+
+    fun key(prefs: android.content.SharedPreferences, value: String): String {
+        val stableKey = stable(value)
+        val marker = "subscription_key_migrated_$stableKey"
+        synchronized(this) {
+            if (!prefs.getBoolean(marker, false)) {
+                val legacyKey = value.hashCode().toString()
+                val editor = prefs.edit()
+                prefs.all.forEach { (oldName, stored) ->
+                    val prefix = prefixes.firstOrNull { oldName == "${it}_$legacyKey" } ?: return@forEach
+                    val newName = "${prefix}_$stableKey"
+                    if (prefs.contains(newName)) return@forEach
+                    when (stored) {
+                        is String -> editor.putString(newName, stored)
+                        is Boolean -> editor.putBoolean(newName, stored)
+                        is Int -> editor.putInt(newName, stored)
+                        is Long -> editor.putLong(newName, stored)
+                        is Float -> editor.putFloat(newName, stored)
+                        is Set<*> -> editor.putStringSet(newName, stored.filterIsInstance<String>().toSet())
+                    }
+                }
+                check(editor.putBoolean(marker, true).commit()) { "Не удалось обновить ключи подписки" }
+            }
+        }
+        return stableKey
+    }
+
+    fun legacyUniqueName(value: String): String = "vento-subscription-${value.hashCode()}"
+}
+
 internal class StaleSubscriptionRefreshException : IllegalStateException("Подписка была удалена или заменена во время обновления")
 
 /** Serializes refresh commits with subscription deletion and rejects stale downloads. */
@@ -21,7 +64,7 @@ object SubscriptionMutationLock {
     val lock = Any()
 
     fun generation(prefs: android.content.SharedPreferences, url: String): Long =
-        prefs.getLong("refresh_generation_${url.hashCode()}", 0L)
+        prefs.getLong("refresh_generation_${SubscriptionKey.key(prefs, url)}", 0L)
 
     fun <T> withCurrent(
         prefs: android.content.SharedPreferences,
@@ -35,7 +78,7 @@ object SubscriptionMutationLock {
     }
 
     fun invalidate(prefs: android.content.SharedPreferences, url: String) = synchronized(lock) {
-        val key = "refresh_generation_${url.hashCode()}"
+        val key = "refresh_generation_${SubscriptionKey.key(prefs, url)}"
         check(prefs.edit().putLong(key, generation(prefs, url) + 1L).commit()) {
             "Не удалось отменить устаревшее обновление подписки"
         }
@@ -48,8 +91,9 @@ object SubscriptionAutoRefresh {
 
     fun schedule(context: Context, url: String, intervalHours: Long? = null) {
         if (!url.startsWith("https://", true)) return
-        val key = url.hashCode()
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = SubscriptionKey.key(prefs, url)
+        WorkManager.getInstance(context).cancelUniqueWork(SubscriptionKey.legacyUniqueName(url))
         val enabled = prefs.getBoolean("auto_refresh_$key", true)
         val uniqueName = uniqueName(url)
         if (!enabled) {
@@ -87,9 +131,10 @@ object SubscriptionAutoRefresh {
 
     fun cancel(context: Context, url: String) {
         WorkManager.getInstance(context).cancelUniqueWork(uniqueName(url))
+        WorkManager.getInstance(context).cancelUniqueWork(SubscriptionKey.legacyUniqueName(url))
     }
 
-    fun uniqueName(url: String): String = "vento-subscription-${url.hashCode()}"
+    fun uniqueName(url: String): String = "vento-subscription-${SubscriptionKey.stable(url)}"
 }
 
 class SubscriptionRefreshWorker(
@@ -111,7 +156,7 @@ class SubscriptionRefreshWorker(
             SubscriptionMutationLock.withCurrent(prefs, url, generation) {
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
-            val key = url.hashCode()
+            val key = SubscriptionKey.key(prefs, url)
             val store = VpnProfileStore(applicationContext)
             val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
             val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
