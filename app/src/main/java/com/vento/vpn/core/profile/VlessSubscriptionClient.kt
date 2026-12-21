@@ -10,6 +10,56 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
+/**
+ * Resolves once per OkHttp connection attempt and returns only globally routable
+ * addresses. OkHttp connects to these exact returned addresses, avoiding a second
+ * DNS lookup between validation and socket creation.
+ */
+internal object PublicOnlySubscriptionDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val resolved = Dns.SYSTEM.lookup(hostname)
+        if (resolved.isEmpty() || resolved.any { !isPublicInternetAddress(it) }) {
+            throw UnknownHostException("Subscription host resolves to a non-public address")
+        }
+        return resolved
+    }
+}
+
+internal fun isPublicInternetAddress(address: InetAddress): Boolean {
+    if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+        address.isLinkLocalAddress || address.isSiteLocalAddress ||
+        address.isMulticastAddress) return false
+    val b = address.address.map { it.toInt() and 0xff }
+    if (b.size == 4) {
+        val a = b[0]; val second = b[1]; val third = b[2]
+        return when {
+            a == 0 || a == 10 || a == 127 || a >= 224 -> false
+            a == 100 && second in 64..127 -> false // shared address space
+            a == 169 && second == 254 -> false
+            a == 172 && second in 16..31 -> false
+            a == 192 && second == 0 && third == 0 -> false
+            a == 192 && second == 0 && third == 2 -> false
+            a == 192 && second == 88 && third == 99 -> false
+            a == 192 && second == 168 -> false
+            a == 198 && second in 18..19 -> false
+            a == 198 && second == 51 && third == 100 -> false
+            a == 203 && second == 0 && third == 113 -> false
+            else -> true
+        }
+    }
+    if (b.size != 16) return false
+    // Accept only IPv6 global-unicast space (2000::/3), with special-use
+    // protocol/documentation ranges excluded below.
+    if ((b[0] and 0xe0) != 0x20) return false
+    if (b[0] == 0x20 && b[1] == 0x01) {
+        val third = b[2]
+        if (third == 0x00 || (third == 0x01 && b[3] <= 0xff) ||
+            (third == 0x02 && b[3] == 0x00) ||
+            (third == 0x0d && b[3] == 0xb8)) return false
+    }
+    return true
+}
+
 data class SubscriptionFetchResult(
     val payload: String,
     val uploadBytes: Long?,
