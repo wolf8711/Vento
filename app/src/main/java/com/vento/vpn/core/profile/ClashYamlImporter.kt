@@ -291,7 +291,7 @@ object ClashYamlImporter {
                         ?.takeIf(String::isNotBlank)
                         ?: strings(opts.value("host")).firstOrNull()
                     headerHost?.takeIf(String::isNotBlank)?.let { host ->
-                        if (network == "ws") transport.put("headers", JSONObject().put("Host", host))
+                        if (network == "ws" || network == "xhttp") transport.put("headers", JSONObject().put("Host", host))
                         else if (network == "http") transport.put("host", JSONArray().put(host))
                     }
                     opts.str("grpc-service-name","service-name","service_name").takeIf(String::isNotBlank)?.let { transport.put("service_name",it) }
