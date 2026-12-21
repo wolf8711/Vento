@@ -26,7 +26,7 @@ object SubscriptionKey {
     )
 
     fun stable(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(32)
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(32)
 
     fun key(prefs: android.content.SharedPreferences, value: String): String {
         val stableKey = stable(value)
