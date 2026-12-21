@@ -21,7 +21,7 @@ object VpnShareLinkParser {
             "vless" -> VlessVpnProfile(VlessUriParser.parse(value))
             "vmess" -> parseVmess(value)
             "trojan" -> parseTrojan(value)
-            "ss" -> parseShadowsocks(value)
+            "ss", "shadowsocks" -> parseShadowsocks(value)
             "hysteria" -> parseHysteria(value)
             "hysteria2", "hy2" -> parseHysteria2(value)
             "tuic" -> parseTuic(value)
