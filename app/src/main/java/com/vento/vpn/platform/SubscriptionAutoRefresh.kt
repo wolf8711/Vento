@@ -43,7 +43,7 @@ object SubscriptionKey {
                 )
                 prefs.all.forEach { (oldName, stored) ->
                     val prefix = prefixes.firstOrNull { oldName == "${it}_$legacyKey" } ?: return@forEach
-                    if (legacyKeyCollision && prefix in setOf("profiles", "groups", "selected_profile")) return@forEach
+                    if (legacyKeyCollision) return@forEach
                     val newName = "${prefix}_$stableKey"
                     if (prefs.contains(newName)) return@forEach
                     when (stored) {
