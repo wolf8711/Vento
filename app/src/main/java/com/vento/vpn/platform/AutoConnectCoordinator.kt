@@ -124,6 +124,8 @@ class AutoConnectCoordinator private constructor(
 
                 var winner: VpnProfile? = null
                 var lastFailure = "Подключение не удалось"
+                var budgetExpired = false
+                val autoDeadline = SystemClock.elapsedRealtime() + AUTO_TOTAL_BUDGET_MS
                 fun restoreOriginalSelectionIfUnchanged() {
                     val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
                     if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
@@ -134,6 +136,12 @@ class AutoConnectCoordinator private constructor(
                 }
                 for ((index, profile) in ranked.withIndex()) {
                     if (cancelled.get()) break
+                    val remainingBudget = autoDeadline - SystemClock.elapsedRealtime()
+                    if (remainingBudget <= 0L) {
+                        budgetExpired = true
+                        lastFailure = "Истёк общий лимит быстрого AUTO"
+                        break
+                    }
                     val ping = pingPrefs.getString(profile.identity, "").orEmpty()
                     onProgress("Auto: подключаю сервер ${index + 1}/${ranked.size} — ${profile.name}" +
                         if (ping.isNotBlank()) " · $ping" else "")
@@ -148,9 +156,11 @@ class AutoConnectCoordinator private constructor(
                     val httpsAt = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
                     val httpsOk = httpsAt >= now - PING_FRESHNESS_MS &&
                         pingPrefs.getString("${profile.identity}:https_result", "").orEmpty().startsWith("HTTPS OK")
-                    val attemptTimeout = if (proxyOk || httpsOk) VERIFIED_ATTEMPT_TIMEOUT_MS else UNVERIFIED_ATTEMPT_TIMEOUT_MS
-                    log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk")
+                    val configuredTimeout = if (proxyOk || httpsOk) VERIFIED_ATTEMPT_TIMEOUT_MS else UNVERIFIED_ATTEMPT_TIMEOUT_MS
+                    val attemptTimeout = minOf(configuredTimeout, remainingBudget)
+                    log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk; общий лимит=${AUTO_TOTAL_BUDGET_MS / 1000} с")
                     val result = awaitAttempt(attemptTimeout)
+                    if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
                     if (cancelled.get()) {
                         log("Отмена получена во время попытки ${profile.name}; останавливаю туннель")
@@ -165,6 +175,10 @@ class AutoConnectCoordinator private constructor(
                         ?: "Сервер не подключился"
                     if (!stopAndWait()) {
                         lastFailure = "$lastFailure; остановка предыдущей попытки не подтверждена"
+                        break
+                    }
+                    if (budgetExpired) {
+                        lastFailure = "Общий лимит быстрого AUTO исчерпан; $lastFailure"
                         break
                     }
                 }
@@ -183,6 +197,7 @@ class AutoConnectCoordinator private constructor(
                     }
                     restoreOriginalSelectionIfUnchanged()
                     finish(false, if (cancelled.get()) "Автоподключение отменено."
+                        else if (budgetExpired) "Быстрый AUTO завершил поиск за ${AUTO_TOTAL_BUDGET_MS / 60_000} мин. Рабочий сервер не найден. Последняя ошибка: $lastFailure"
                         else "Не удалось подключиться к лучшим серверам по сохранённым результатам Ping. Последняя ошибка: $lastFailure")
                 }
             } catch (error: Throwable) {
@@ -273,6 +288,8 @@ class AutoConnectCoordinator private constructor(
 
     companion object {
         private const val MAX_AUTO_ATTEMPTS = 32
+        // Rank the whole subscription, but bound sequential full-tunnel attempts.
+        private const val AUTO_TOTAL_BUDGET_MS = 180_000L
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
         private const val TCP_SCAN_WORKERS = 32
         private const val TCP_CONNECT_TIMEOUT_MS = 850
