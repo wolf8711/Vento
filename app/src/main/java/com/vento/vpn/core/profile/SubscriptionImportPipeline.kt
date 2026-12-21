@@ -1,0 +1,54 @@
+package com.vento.vpn.core.profile
+
+import java.net.URL
+
+/**
+ * Shared remote-subscription import stage. Clash/Mihomo HTTP proxy-providers
+ * are resolved before parsing so Home, Profiles and every refresh path see the
+ * same complete node set. A provider failure aborts the refresh before storage
+ * is touched, preserving the previous subscription contents.
+ */
+object SubscriptionImportPipeline {
+    private const val MAX_PROVIDERS = 32
+
+    fun parseDetailed(
+        payload: String,
+        sourceUrl: String? = null,
+        requestHeaders: Map<String, String> = emptyMap()
+    ): VpnSubscriptionParser.ParsedSubscription {
+        val providerUrls = if (!sourceUrl.isNullOrBlank() && sourceUrl.startsWith("https://", true) &&
+            ClashYamlImporter.looksLikeConfig(payload)) {
+            ClashYamlImporter.providerUrls(payload)
+        } else emptyMap()
+
+        if (providerUrls.isEmpty()) return VpnSubscriptionParser.parseDetailed(payload)
+        require(providerUrls.size <= MAX_PROVIDERS) {
+            "В Clash/Mihomo YAML слишком много proxy-providers (максимум $MAX_PROVIDERS)"
+        }
+
+        val providerPayloads = linkedMapOf<String, String>()
+        providerUrls.forEach { (name, rawUrl) ->
+            val providerUrl = runCatching { URL(URL(sourceUrl), rawUrl) }.getOrNull()
+                ?: throw VpnShareLinkParseException("Некорректный адрес Clash/Mihomo proxy-provider")
+            if (!providerUrl.protocol.equals("https", true) || providerUrl.host.isBlank() ||
+                providerUrl.userInfo != null) {
+                throw VpnShareLinkParseException("Для Clash/Mihomo proxy-providers разрешены только HTTPS-адреса без встроенных учётных данных")
+            }
+            val body = runCatching {
+                VlessSubscriptionClient().downloadWithMetadata(providerUrl.toExternalForm(), requestHeaders).payload
+            }.getOrElse {
+                throw VpnShareLinkParseException(
+                    "Не удалось загрузить Clash/Mihomo proxy-provider. Предыдущий список серверов сохранён; повторите обновление."
+                )
+            }
+            providerPayloads[name] = body
+        }
+        return try {
+            VpnSubscriptionParser.parseDetailed(payload, providerPayloads)
+        } catch (error: VpnShareLinkParseException) {
+            throw error
+        } catch (_: Exception) {
+            throw VpnShareLinkParseException("Не удалось обработать Clash/Mihomo proxy-providers")
+        }
+    }
+}
