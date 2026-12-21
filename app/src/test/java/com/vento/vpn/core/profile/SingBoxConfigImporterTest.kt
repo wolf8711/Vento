@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SingBoxConfigImporterTest {
+    @Test fun importsOutboundsInsideNestedJsonSubscriptionEnvelope() {
+        val json = """{
+          "data": {
+            "config": {
+              "outbounds": [
+                {"type":"vless","tag":"nested-vless","server":"nested.example","server_port":443,
+                 "uuid":"123e4567-e89b-12d3-a456-426614174000"}
+              ]
+            }
+          }
+        }"""
+        val parsed = VpnSubscriptionParser.parseDetailed(json)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("nested.example", parsed.entries.single().second.server)
+    }
+
     @Test fun importsSupportedOutboundsAndSkipsRoutingOutbounds() {
         val json = """{
           "outbounds": [
