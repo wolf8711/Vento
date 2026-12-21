@@ -142,6 +142,27 @@ class VpnSubscriptionParserTest {
         assertEquals("aes-128-gcm", vmess.cipher)
     }
 
+    @Test fun importsClashXhttpHostHeader() {
+        val yaml = """
+            proxies:
+              - name: XHTTP node
+                type: vless
+                server: xhttp.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174020
+                tls: true
+                network: xhttp
+                xhttp-opts:
+                  path: /xhttp-edge
+                  headers:
+                    Host: cdn.example
+        """.trimIndent()
+        val profile = VpnSubscriptionParser.parseDetailed(yaml).entries.single().second as VlessVpnProfile
+        assertEquals("xhttp", profile.value.network)
+        assertEquals("/xhttp-edge", profile.value.path)
+        assertEquals("cdn.example", profile.value.hostHeader)
+    }
+
     @Test fun rejectsMalformedProxyProviderDeclarationsInsteadOfSilentlyDroppingThem() {
         val malformedSections = listOf(
             """
