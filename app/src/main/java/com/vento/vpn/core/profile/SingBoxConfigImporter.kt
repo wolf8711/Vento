@@ -165,7 +165,7 @@ object SingBoxConfigImporter {
         val outbounds = root.optJSONArray("outbounds")
             ?: throw VpnShareLinkParseException("В Xray JSON отсутствует массив outbounds")
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
-        val identityByTag = LinkedHashMap<String, String>()
+        val identityByTag = LinkedHashMap<String, MutableList<String>>()
         val skipped = linkedSetOf<String>()
 
         for (i in 0 until outbounds.length()) {
@@ -186,9 +186,7 @@ object SingBoxConfigImporter {
                 runCatching { VpnShareLinkParser.parse(link) }
                     .onSuccess { profile ->
                         entries[profile.identity] = link to profile
-                        val importedTag = if (links.size == 1) tag else "$tag-${linkIndex + 1}"
-                        identityByTag[importedTag] = profile.identity
-                        if (linkIndex == 0) identityByTag[tag] = profile.identity
+                        identityByTag.getOrPut(tag) { mutableListOf() }.add(profile.identity)
                     }
                     .onFailure { skipped += protocol }
             }
@@ -207,7 +205,7 @@ object SingBoxConfigImporter {
             val selectedTags = identityByTag.keys.filter { tag ->
                 selectors.any { selector -> tag.startsWith(selector) }
             }
-            val members = selectedTags.mapNotNull(identityByTag::get).distinct()
+            val members = selectedTags.flatMap { tag -> identityByTag[tag].orEmpty() }.distinct()
             if (members.isEmpty()) continue
             val strategy = balancer.optJSONObject("strategy")?.optString("type").orEmpty()
             val balancerTag = balancer.optString("tag").ifBlank { "balancer-${i + 1}" }
@@ -218,7 +216,7 @@ object SingBoxConfigImporter {
                 type = "xray-balancer:${strategy.ifBlank { "default" }}",
                 memberTags = members,
                 defaultTag = balancer.optString("fallbackTag").takeIf(String::isNotBlank)
-                    ?.let(identityByTag::get)
+                    ?.let { identityByTag[it]?.firstOrNull() }
             )
         }
         val policy = XrayRuntimePolicy.parse(root)
