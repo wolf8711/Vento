@@ -420,6 +420,7 @@ val uriStart = Regex(
         var defaultDnsTag: String? = null
         var dnsStrategy: String? = null
         var reverseMapping = false
+        val warnings = linkedSetOf<String>()
 
         fun uniqueTag(original: String, used: MutableMap<String, String>, serialized: String): String {
             val existing = used[original]
@@ -440,6 +441,11 @@ val uriStart = Regex(
         }
 
         documents.forEach { document ->
+            document.optJSONArray("warnings")?.let { sourceWarnings ->
+                for (i in 0 until sourceWarnings.length()) {
+                    sourceWarnings.optString(i).takeIf(String::isNotBlank)?.let(warnings::add)
+                }
+            }
             val dnsTagMap = linkedMapOf<String, String>()
             val ruleSetTagMap = linkedMapOf<String, String>()
             val dns = document.optJSONObject("dns")
@@ -507,6 +513,7 @@ val uriStart = Regex(
         if (mergedDns.length() > 0) merged.put("dns", mergedDns)
         if (routeRules.length() > 0) merged.put("route_rules", routeRules)
         if (ruleSets.length() > 0) merged.put("route_rule_sets", ruleSets)
+        if (warnings.isNotEmpty()) merged.put("warnings", JSONArray(warnings))
         return merged.toString().takeIf { merged.length() > 0 }
     }
 
