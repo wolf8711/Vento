@@ -872,7 +872,7 @@ fun HomeDashboard(
                                     }
                                     Button(
                                         onClick = {
-                                            val source = subscriptionLinkInput.trim()
+                                            val source = VpnSubscriptionParser.normalizeImportSource(subscriptionLinkInput.trim())
                                             if (source.isNotBlank() && !subscriptionImportLoading) {
                                                 subscriptionImportLoading = true
                                                 subscriptionImportMessage = "Импортирую профиль или подписку…"
