@@ -26,6 +26,17 @@ private fun appendPart(target: StringBuilder, key: String, value: String?) {
     if (trimmed.isNotEmpty()) target.append('|').append(key).append('=').append(trimmed)
 }
 
+/** Length-prefix arbitrary identity fields so embedded separators cannot collide. */
+private fun appendIdentityPart(target: StringBuilder, key: String, value: String?) {
+    val normalized = value?.trim().orEmpty()
+    if (normalized.isNotEmpty()) {
+        target.append('|').append(key).append('#').append(normalized.length).append(':').append(normalized)
+    }
+}
+
+private fun encodeIdentityParts(values: List<String>): String =
+    buildString { values.forEach { append(it.length).append(':').append(it) } }
+
 private fun digest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
@@ -38,17 +49,17 @@ data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
     override val identity get() = buildString {
         append("vless:").append(value.id).append('@').append(value.server).append(':').append(value.port)
         append('|').append(value.network).append('|').append(value.security)
-        appendPart(this, "flow", value.flow)
-        appendPart(this, "path", value.path)
-        appendPart(this, "host", value.hostHeader)
-        appendPart(this, "svc", value.serviceName)
-        appendPart(this, "sni", value.serverName)
-        appendPart(this, "fp", value.fingerprint)
-        appendPart(this, "pbk", value.publicKey)
-        appendPart(this, "sid", value.shortId)
-        appendPart(this, "spx", value.spiderX)
-        appendPart(this, "mode", value.transportMode)
-        if (value.alpn.isNotEmpty()) append("|alpn=").append(value.alpn.joinToString(","))
+        appendIdentityPart(this, "flow", value.flow)
+        appendIdentityPart(this, "path", value.path)
+        appendIdentityPart(this, "host", value.hostHeader)
+        appendIdentityPart(this, "svc", value.serviceName)
+        appendIdentityPart(this, "sni", value.serverName)
+        appendIdentityPart(this, "fp", value.fingerprint)
+        appendIdentityPart(this, "pbk", value.publicKey)
+        appendIdentityPart(this, "sid", value.shortId)
+        appendIdentityPart(this, "spx", value.spiderX)
+        appendIdentityPart(this, "mode", value.transportMode)
+        if (value.alpn.isNotEmpty()) appendIdentityPart(this, "alpn", encodeIdentityParts(value.alpn))
         if (value.allowInsecure) append("|insecure=true")
         if (!value.xhttpExtra.isNullOrBlank()) append("|xhttp=").append(digest(value.xhttpExtra!!))
     }
@@ -89,11 +100,11 @@ data class VmessProfile(
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
         append('|').append(network).append('|').append(if (tls) "tls" else "none")
         append("|aid=").append(alterId).append("|cipher=").append(cipher)
-        appendPart(this, "path", path)
-        appendPart(this, "host", host)
-        appendPart(this, "svc", serviceName)
-        appendPart(this, "sni", serverName)
-        appendPart(this, "fp", fingerprint)
+        appendIdentityPart(this, "path", path)
+        appendIdentityPart(this, "host", host)
+        appendIdentityPart(this, "svc", serviceName)
+        appendIdentityPart(this, "sni", serverName)
+        appendIdentityPart(this, "fp", fingerprint)
         if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
     }
     override val legacyIdentity get() = buildString {
@@ -129,11 +140,11 @@ data class TrojanProfile(
     override val identity get() = buildString {
         append("trojan:").append(server).append(':').append(port).append(':').append(digest(password))
         append('|').append(network).append('|').append(if (tlsEnabled) "tls" else "none")
-        appendPart(this, "path", path)
-        appendPart(this, "host", host)
-        appendPart(this, "svc", serviceName)
-        appendPart(this, "sni", serverName)
-        appendPart(this, "fp", fingerprint)
+        appendIdentityPart(this, "path", path)
+        appendIdentityPart(this, "host", host)
+        appendIdentityPart(this, "svc", serviceName)
+        appendIdentityPart(this, "sni", serverName)
+        appendIdentityPart(this, "fp", fingerprint)
         if (allowInsecure) append("|insecure=true")
         if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
     }
