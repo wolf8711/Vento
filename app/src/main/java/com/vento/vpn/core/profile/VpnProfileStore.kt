@@ -3,6 +3,7 @@ package com.vento.vpn.core.profile
 import android.content.Context
 import android.util.Base64
 import org.json.JSONObject
+import org.json.JSONArray
 import com.vento.vpn.platform.SubscriptionKey
 import com.vento.vpn.platform.SubscriptionMutationLock
 
@@ -41,6 +42,7 @@ internal fun migrateSubscriptionReferenceValues(
             key.startsWith("groups_") -> key.removePrefix("groups_")
             key.startsWith("selected_profile_") -> key.removePrefix("selected_profile_")
             key.startsWith("profile_names_") -> key.removePrefix("profile_names_")
+            key.startsWith("provider_order_") -> key.removePrefix("provider_order_")
             else -> return@forEach
         }
         if (subscriptionKey !in subscriptionKeys) return@forEach
@@ -66,23 +68,29 @@ internal fun migrateSubscriptionReferenceValues(
                     }
                     group.copy(memberTags = members, defaultTag = default)
                 }
-                val updated = SingBoxConfigImporter.encodeGroups(migrated)
-                if (updated != encoded) updates[key] = updated
+                if (migrated != groups) updates[key] = SingBoxConfigImporter.encodeGroups(migrated)
             }
             key.startsWith("profile_names_") -> {
                 val encoded = value as? String ?: return@forEach
                 val names = runCatching { JSONObject(encoded) }.getOrNull() ?: return@forEach
                 val migrated = JSONObject()
-                val keys = names.keys()
-                while (keys.hasNext()) {
-                    val oldIdentity = keys.next()
-                    val displayName = names.optString(oldIdentity).takeIf(String::isNotBlank) ?: continue
+                val keys = names.keys().asSequence().toList()
+                // If both old and current IDs exist, retain the current source-local label.
+                keys.sortedBy { it in currentIdentities }.forEach label@{ oldIdentity ->
+                    val displayName = names.optString(oldIdentity).takeIf(String::isNotBlank) ?: return@label
                     migrateLegacyIdentityReference(oldIdentity, currentIdentities, replacements)
                         .forEach { newIdentity -> migrated.put(newIdentity, displayName) }
                 }
                 if (decodeSubscriptionProfileNames(migrated.toString()) != decodeSubscriptionProfileNames(encoded)) {
                     updates[key] = migrated.toString()
                 }
+            }
+            key.startsWith("provider_order_") -> {
+                val encoded = value as? String ?: return@forEach
+                val array = runCatching { JSONArray(encoded) }.getOrNull() ?: return@forEach
+                val oldOrder = (0 until array.length()).map { array.optString(it) }
+                val newOrder = oldOrder.flatMap { migrateLegacyIdentityReference(it, currentIdentities, replacements) }.distinct()
+                if (newOrder != oldOrder) updates[key] = JSONArray(newOrder).toString()
             }
             key.startsWith("selected_profile_") -> {
                 val selected = value as? String ?: return@forEach
@@ -125,8 +133,17 @@ internal fun decodeSubscriptionProfileNames(encoded: String?): Map<String, Strin
  */
 class VpnProfileStore(context: Context) {
     private val prefs = context.getSharedPreferences("vento_profiles", Context.MODE_PRIVATE)
+    private val subscriptionPrefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
 
-    @Synchronized fun profiles(): List<VpnProfile> = rawLinks().mapNotNull { raw ->
+    // All profile mutations and subscription commits share the same lock. This avoids
+    // an upgrade racing an import or a refresh that has already captured old IDs.
+    fun profiles(): List<VpnProfile> = synchronized(SubscriptionMutationLock.lock) {
+        val snapshot = readProfiles()
+        migrateSubscriptionReferencesLocked(subscriptionPrefs, snapshot)
+        snapshot
+    }
+
+    private fun readProfiles(): List<VpnProfile> = rawLinks().mapNotNull { raw ->
         runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
     }.distinctBy { it.identity }
 
@@ -138,66 +155,78 @@ class VpnProfileStore(context: Context) {
     fun migrateSubscriptionReferences(
         subscriptionPrefs: android.content.SharedPreferences
     ): Int = synchronized(SubscriptionMutationLock.lock) {
-        // Copy legacy hashCode-keyed preferences into collision-resistant keys first.
-        // Keep the legacy keys untouched so an older APK can still read its own schema.
+        if (subscriptionPrefs.getBoolean(REFERENCE_SCHEMA, false)) 0
+        else migrateSubscriptionReferencesLocked(subscriptionPrefs, readProfiles())
+    }
+
+    private fun migrateSubscriptionReferencesLocked(
+        subscriptionPrefs: android.content.SharedPreferences,
+        snapshot: List<VpnProfile>
+    ): Int {
+        if (subscriptionPrefs.getBoolean(REFERENCE_SCHEMA, false)) return 0
         val currentSubscriptionKeys = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
             .mapTo(mutableSetOf()) { SubscriptionKey.key(subscriptionPrefs, it) }
-        if (currentSubscriptionKeys.isEmpty()) return 0
-        val snapshot = profiles()
         val currentIdentities = snapshot.mapTo(mutableSetOf()) { it.identity }
-        val replacements = snapshot.mapNotNull { profile ->
-            profile.legacyIdentity
-                ?.takeIf { it.isNotBlank() && it != profile.identity }
-                ?.let { it to profile.identity }
-        }.groupBy({ it.first }, { it.second })
-            .mapValues { (_, identities) -> identities.distinct() }
-        if (replacements.isEmpty()) return 0
-
+        val replacements = priorIdentityReplacements(snapshot)
         val updates = migrateSubscriptionReferenceValues(
             values = subscriptionPrefs.all,
             subscriptionKeys = currentSubscriptionKeys,
             currentIdentities = currentIdentities,
             replacements = replacements
         )
-        if (updates.isNotEmpty()) {
-            val editor = subscriptionPrefs.edit()
-            updates.forEach { (key, value) ->
-                when (value) {
-                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
-                    is String -> editor.putString(key, value)
-                }
+        val editor = subscriptionPrefs.edit()
+        updates.forEach { (key, value) ->
+            when (value) {
+                is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                is String -> editor.putString(key, value)
+                else -> error("Unexpected migration value")
             }
-            check(editor.commit()) { "Не удалось обновить привязки серверов к подпискам" }
         }
-        updates.size
-    }
-
-    @Synchronized fun selected(): VpnProfile? {
-        val saved = prefs.getString("selected", null)
-        val selected = saved?.let { raw ->
-            runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
+        check(editor.putBoolean(REFERENCE_SCHEMA, true).commit()) {
+            "Не удалось обновить привязки серверов к подпискам"
         }
-        if (selected != null) return selected
-        val fallback = rawLinks().firstNotNullOfOrNull { raw ->
-            runCatching { raw to VpnShareLinkParser.parse(raw) }.getOrNull()
-        } ?: return null
-        prefs.edit().putString("selected", fallback.first).apply()
-        return fallback.second
+        return updates.size
     }
 
-    @Synchronized fun save(link: String): VpnProfile {
-        val parsed = VpnShareLinkParser.parse(link)
-        val links = rawLinks().filterNot { raw ->
-            runCatching { VpnShareLinkParser.parse(raw).identity == parsed.identity }.getOrDefault(false)
-        } + link.trim()
-        persist(links)
-        check(prefs.edit().putString("selected", link.trim()).commit()) { "Не удалось выбрать профиль" }
-        return parsed
+    private companion object {
+        const val REFERENCE_SCHEMA = "profile_reference_migration_v3"
     }
 
-    @Synchronized fun saveAll(items: List<Pair<String, VpnProfile>>): Int {
-        saveAllInternal(items)
-        return items.size
+    fun selected(): VpnProfile? {
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            val saved = prefs.getString("selected", null)
+            val selected = saved?.let { raw ->
+                runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
+            }
+            if (selected != null) return selected
+            val fallback = rawLinks().firstNotNullOfOrNull { raw ->
+                runCatching { raw to VpnShareLinkParser.parse(raw) }.getOrNull()
+            } ?: return null
+            prefs.edit().putString("selected", fallback.first).apply()
+            return fallback.second
+        }
+    }
+
+    fun save(link: String): VpnProfile {
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            val parsed = VpnShareLinkParser.parse(link)
+            val links = rawLinks().filterNot { raw ->
+                runCatching { VpnShareLinkParser.parse(raw).identity == parsed.identity }.getOrDefault(false)
+            } + link.trim()
+            persist(links)
+            check(prefs.edit().putString("selected", link.trim()).commit()) { "Не удалось выбрать профиль" }
+            return parsed
+        }
+    }
+
+    fun saveAll(items: List<Pair<String, VpnProfile>>): Int {
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            saveAllInternal(items)
+            return items.size
+        }
     }
 
     /**
@@ -205,8 +234,11 @@ class VpnProfileStore(context: Context) {
      * This avoids parsing every stored share link a second time immediately
      * after importing a large subscription.
      */
-    @Synchronized fun saveAllAndGetProfiles(items: List<Pair<String, VpnProfile>>): List<VpnProfile> =
-        saveAllInternal(items)
+    fun saveAllAndGetProfiles(items: List<Pair<String, VpnProfile>>): List<VpnProfile> =
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            saveAllInternal(items)
+        }
 
     private fun saveAllInternal(items: List<Pair<String, VpnProfile>>): List<VpnProfile> {
         require(items.isNotEmpty()) { "Подписка не содержит поддерживаемых профилей" }
@@ -235,39 +267,48 @@ class VpnProfileStore(context: Context) {
         return byIdentity.values.map { it.second }
     }
 
-    @Synchronized fun select(profile: VpnProfile) {
-        val raw = rawLinks().firstOrNull { raw ->
-            runCatching { VpnShareLinkParser.parse(raw).identity == profile.identity }.getOrDefault(false)
-        } ?: return
-        check(prefs.edit().putString("selected", raw).commit()) { "Не удалось выбрать профиль" }
-    }
-
-    @Synchronized fun remove(profile: VpnProfile) {
-        val remaining = rawLinks().filterNot { raw ->
-            runCatching { VpnShareLinkParser.parse(raw).identity == profile.identity }.getOrDefault(false)
-        }
-        persist(remaining)
-        val selected = prefs.getString("selected", null)
-        if (selected != null && runCatching {
-                VpnShareLinkParser.parse(selected).identity == profile.identity
-            }.getOrDefault(false)) {
-            prefs.edit().putString("selected", remaining.firstOrNull()).commit()
+    fun select(profile: VpnProfile) {
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            val raw = rawLinks().firstOrNull { raw ->
+                runCatching { VpnShareLinkParser.parse(raw).identity == profile.identity }.getOrDefault(false)
+            } ?: return
+            check(prefs.edit().putString("selected", raw).commit()) { "Не удалось выбрать профиль" }
         }
     }
 
-    @Synchronized fun removeAll(profiles: Collection<VpnProfile>) {
-        if (profiles.isEmpty()) return
-        val identities = profiles.map { it.identity }.toSet()
-        val remaining = rawLinks().filterNot { raw ->
-            runCatching { VpnShareLinkParser.parse(raw).identity in identities }.getOrDefault(false)
+    fun remove(profile: VpnProfile) {
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            val remaining = rawLinks().filterNot { raw ->
+                runCatching { VpnShareLinkParser.parse(raw).identity == profile.identity }.getOrDefault(false)
+            }
+            persist(remaining)
+            val selected = prefs.getString("selected", null)
+            if (selected != null && runCatching {
+                    VpnShareLinkParser.parse(selected).identity == profile.identity
+                }.getOrDefault(false)) {
+                prefs.edit().putString("selected", remaining.firstOrNull()).commit()
+            }
         }
-        persist(remaining)
-        val selected = prefs.getString("selected", null)
-        if (selected != null && runCatching {
-                VpnShareLinkParser.parse(selected).identity in identities
-            }.getOrDefault(false)) {
-            check(prefs.edit().putString("selected", remaining.firstOrNull()).commit()) {
-                "Не удалось обновить выбранный профиль"
+    }
+
+    fun removeAll(profiles: Collection<VpnProfile>) {
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            if (profiles.isEmpty()) return
+            val identities = profiles.map { it.identity }.toSet()
+            val remaining = rawLinks().filterNot { raw ->
+                runCatching { VpnShareLinkParser.parse(raw).identity in identities }.getOrDefault(false)
+            }
+            persist(remaining)
+            val selected = prefs.getString("selected", null)
+            if (selected != null && runCatching {
+                    VpnShareLinkParser.parse(selected).identity in identities
+                }.getOrDefault(false)) {
+                check(prefs.edit().putString("selected", remaining.firstOrNull()).commit()) {
+                    "Не удалось обновить выбранный профиль"
+                }
             }
         }
     }

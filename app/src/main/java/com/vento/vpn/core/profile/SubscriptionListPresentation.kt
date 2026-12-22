@@ -1,0 +1,71 @@
+package com.vento.vpn.core.profile
+
+/** Both the main release and the test build can have persisted older identities. */
+internal fun priorIdentityReplacements(profiles: List<VpnProfile>): Map<String, List<String>> =
+    profiles.flatMap { profile ->
+        listOfNotNull(profile.legacyIdentity, profile.previewIdentity)
+            .distinct().filter { it.isNotBlank() && it != profile.identity }
+            .map { it to profile.identity }
+    }.groupBy({ it.first }, { it.second }).mapValues { (_, ids) -> ids.distinct() }
+
+private fun resolvedIds(
+    storedIds: Collection<String>,
+    profiles: List<VpnProfile>,
+    currentIdentities: Set<String>
+): Set<String> {
+    if (storedIds.all { it in currentIdentities }) return storedIds.toSet()
+    val replacements = priorIdentityReplacements(profiles)
+    return storedIds.flatMapTo(linkedSetOf()) {
+        migrateLegacyIdentityReference(it, currentIdentities, replacements)
+    }
+}
+
+/** Resolve one source's membership and labels before applying presentation sorting. */
+internal fun profilesForSubscription(
+    profiles: List<VpnProfile>,
+    storedIds: Set<String>,
+    encodedNames: String?,
+    encodedOrder: String?,
+    currentIdentities: Set<String> = profiles.mapTo(hashSetOf()) { it.identity }
+): List<VpnProfile> {
+    val ids = resolvedIds(storedIds, profiles, currentIdentities)
+    val names = decodeSubscriptionProfileNames(encodedNames)
+    val members = profiles.filter { it.identity in ids }
+    return inProviderOrder(members, encodedOrder).map { profile ->
+        profile.withDisplayName(names[profile.identity] ?: profile.name)
+    }
+}
+
+internal data class PresentedSubscriptionGroup(
+    val group: SingBoxConfigImporter.Group,
+    val members: List<VpnProfile>
+)
+
+internal data class SubscriptionListPresentation(
+    val rootProfiles: List<VpnProfile>,
+    val groups: List<PresentedSubscriptionGroup>
+)
+
+/** Group members occur only inside their group in grouped mode; other nodes stay visible. */
+internal fun subscriptionListPresentation(
+    profiles: List<VpnProfile>,
+    groups: List<SingBoxConfigImporter.Group>,
+    grouped: Boolean,
+    currentIdentities: Set<String> = profiles.mapTo(hashSetOf()) { it.identity }
+): SubscriptionListPresentation {
+    if (!grouped) return SubscriptionListPresentation(profiles, emptyList())
+    val presentedGroups = groups.distinctBy { it.tag }.map { group ->
+        val ids = resolvedIds(group.memberTags, profiles, currentIdentities)
+        PresentedSubscriptionGroup(group, profiles.filter { it.identity in ids })
+    }
+    val memberIds = presentedGroups.flatMapTo(hashSetOf()) { row -> row.members.map { it.identity } }
+    return SubscriptionListPresentation(profiles.filterNot { it.identity in memberIds }, presentedGroups)
+}
+
+/** A stable sort: failed/unmeasured rows retain provider order and ties do not reshuffle. */
+internal fun profilesByPing(
+    profiles: List<VpnProfile>,
+    results: Map<String, String>
+): List<VpnProfile> = profiles.sortedBy { profile ->
+    results[profile.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+}

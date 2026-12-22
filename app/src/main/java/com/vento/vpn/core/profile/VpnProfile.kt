@@ -18,6 +18,7 @@ sealed interface VpnProfile {
     val identity: String
     /** Identity produced by the previous app version, used to migrate saved subscription membership. */
     val legacyIdentity: String? get() = null
+    val previewIdentity: String? get() = null
     val protocol: String
 }
 
@@ -124,6 +125,30 @@ data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
         if (value.allowInsecure) append("|insecure=true")
         if (!value.xhttpExtra.isNullOrBlank()) append("|xhttp=").append(digest(value.xhttpExtra!!))
     }
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("vless:").append(value.id)
+        append('@').append(value.server).append(':').append(value.port)
+        append('|').append(value.network)
+        append('|').append(value.security)
+        appendPart(this, "flow", value.flow)
+        appendPart(this, "path", value.path)
+        appendPart(this, "host", value.hostHeader)
+        appendPart(this, "svc", value.serviceName)
+        appendPart(this, "sni", value.serverName)
+        appendPart(this, "fp", value.fingerprint)
+        appendPart(this, "sid", value.shortId)
+        appendPart(this, "mode", value.transportMode)
+        appendPart(this, "pbk", value.publicKey)
+        appendPart(this, "spx", value.spiderX)
+        if (value.alpn.isNotEmpty()) append("|alpn=").append(value.alpn.joinToString(","))
+        append("|insecure=").append(value.allowInsecure)
+        if (!value.xhttpExtra.isNullOrBlank()) {
+            append("|xhttp=").append(value.xhttpExtra)
+        }
+    }
+
     override val legacyIdentity get() = buildString {
         append("vless:").append(value.id).append('@').append(value.server).append(':').append(value.port)
         append('|').append(value.network).append('|').append(value.security)
@@ -168,6 +193,22 @@ data class VmessProfile(
         appendIdentityPart(this, "fp", fingerprint)
         if (alpn.isNotEmpty()) appendIdentityPart(this, "alpn", encodeIdentityParts(alpn))
     }
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
+        append('|').append(network)
+        append('|').append(if (tls) "tls" else "none")
+        append("|aid=").append(alterId)
+        appendPart(this, "cipher", cipher)
+        appendPart(this, "path", path)
+        appendPart(this, "host", host)
+        appendPart(this, "svc", serviceName)
+        appendPart(this, "sni", serverName)
+        appendPart(this, "fp", fingerprint)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
     override val legacyIdentity get() = buildString {
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
         append('|').append(network).append('|').append(if (tls) "tls" else "none")
@@ -209,6 +250,26 @@ data class TrojanProfile(
         if (allowInsecure) append("|insecure=true")
         if (alpn.isNotEmpty()) appendIdentityPart(this, "alpn", encodeIdentityParts(alpn))
     }
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("trojan:").append(server).append(':').append(port).append(':')
+        append(
+            MessageDigest.getInstance("SHA-256")
+                .digest(password.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        )
+        append('|').append(network)
+        append('|').append(if (tlsEnabled) "tls" else "none")
+        appendPart(this, "path", path)
+        appendPart(this, "host", host)
+        appendPart(this, "svc", serviceName)
+        appendPart(this, "sni", serverName)
+        appendPart(this, "fp", fingerprint)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+        append("|insecure=").append(allowInsecure)
+    }
+
     override val legacyIdentity get() = buildString {
         append("trojan:").append(server).append(':').append(port).append(':')
         append(MessageDigest.getInstance("SHA-256").digest(password.toByteArray(Charsets.UTF_8))

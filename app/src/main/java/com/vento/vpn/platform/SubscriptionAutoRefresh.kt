@@ -22,7 +22,7 @@ object SubscriptionKey {
         !markerSet && !hasLegacyKeyCollision(url, urls)
 
     private val prefixes = setOf(
-        "profiles", "profile_names", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
+        "profiles", "profile_names", "provider_order", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
         "title", "description", "support", "webpage", "renew", "sub_expire", "sub_expire_link",
         "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link",
         "device_limit_message", "provider_interval_hours", "interval_hours", "auto_refresh",
@@ -179,6 +179,7 @@ class SubscriptionRefreshWorker(
             // A manual refresh may have found a larger response while this worker waited.
             if (prefs.getLong("updated_$key", 0L) != previousUpdate) return@withCurrent Result.success()
             val store = VpnProfileStore(applicationContext)
+            store.migrateSubscriptionReferences(prefs)
             val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
             val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
             val otherSubscriptionIds = prefs.getStringSet("urls", emptySet()).orEmpty()

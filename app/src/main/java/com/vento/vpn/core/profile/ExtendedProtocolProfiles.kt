@@ -2,6 +2,10 @@ package com.vento.vpn.core.profile
 
 import java.security.MessageDigest
 
+private fun appendPreviewPart(target: StringBuilder, key: String, value: String?) {
+    value?.trim()?.takeIf(String::isNotEmpty)?.let { target.append('|').append(key).append('=').append(it) }
+}
+
 private fun secretDigest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
@@ -81,6 +85,17 @@ data class HysteriaProfile(
     override val identity get() = "hysteria:$server:$port:" + identityDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
             downMbps?.toString().orEmpty(), serverName.orEmpty(), fingerprint.orEmpty(),
             insecure.toString(), encodeIdentityParts(alpn)))
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("hysteria:$server:$port:").append(secretDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")))
+        appendPreviewPart(this, "sni", serverName)
+        appendPreviewPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        append("|up=").append(upMbps).append("|down=").append(downMbps)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
     override val legacyIdentity get() = "hysteria:$server:$port:" + secretDigest(
         if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
         else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
@@ -107,6 +122,16 @@ data class Hysteria2Profile(
     override val identity get() = "hysteria2:$server:$port:" + identityDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
             fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn),
             encodeIdentityParts(serverPorts), hopInterval.orEmpty()))
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("hysteria2:$server:$port:").append(secretDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")))
+        appendPreviewPart(this, "sni", serverName)
+        appendPreviewPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
     override val legacyIdentity get() = "hysteria2:$server:$port:" + secretDigest(
         if (serverPorts.isEmpty() && hopInterval.isNullOrBlank()) {
             if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
@@ -134,6 +159,18 @@ data class TuicProfile(
 ) : VpnProfile {
     override val identity get() = "tuic:$server:$port:" + identityDigest(listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
             fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn)))
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("tuic:$server:$port:$uuid:").append(secretDigest(password))
+        appendPreviewPart(this, "cc", congestionControl)
+        appendPreviewPart(this, "relay", udpRelayMode)
+        appendPreviewPart(this, "sni", serverName)
+        appendPreviewPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
     override val legacyIdentity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
     override val protocol get() = "TUIC"
     override fun toString() = "TuicProfile(server=$server, port=$port)"

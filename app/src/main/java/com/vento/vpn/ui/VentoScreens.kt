@@ -89,10 +89,11 @@ import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.encodeSubscriptionProfileNames
-import com.vento.vpn.core.profile.decodeSubscriptionProfileNames
-import com.vento.vpn.core.profile.withDisplayName
 import com.vento.vpn.core.profile.matchesAnyStoredIdentity
 import com.vento.vpn.core.profile.matchesStoredIdentity
+import com.vento.vpn.core.profile.profilesForSubscription
+import com.vento.vpn.core.profile.subscriptionListPresentation
+import com.vento.vpn.core.profile.profilesByPing
 import com.vento.vpn.core.profile.profilesToRemoveAfterSubscriptionRefresh
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.profile.VmessProfile
@@ -412,7 +413,7 @@ fun HomeDashboard(
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSort by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var groupedHomeUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var flatHomeUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionGroupSelection by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
@@ -645,11 +646,10 @@ fun HomeDashboard(
         subscriptionUrls.associateWith { url ->
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-            val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
-            val members = profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }
-            com.vento.vpn.core.profile.inProviderOrder(members, subscriptionPrefs.getString("provider_order_$key", null)).map { profile ->
-                profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
-            }
+            profilesForSubscription(
+                profiles, ids, subscriptionPrefs.getString("profile_names_$key", null),
+                subscriptionPrefs.getString("provider_order_$key", null), currentProfileIdentities
+            )
         }
     }
     val homeLinkedProfileIds = remember(homeSubscriptionProfiles) {
@@ -1284,11 +1284,7 @@ fun HomeDashboard(
                             // Do not reshuffle server cards while ping results arrive one by one.
                             // Apply latency sorting only after the current batch has completed.
                             pingingKey != null -> sourceProfiles
-                            else -> sourceProfiles.sortedWith(
-                                compareBy<com.vento.vpn.core.profile.VpnProfile> {
-                                    pingResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
-                                }.thenBy { it.name.lowercase() }
-                            )
+                            else -> profilesByPing(sourceProfiles, pingResults)
                         }
                     }
                     val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
@@ -1300,13 +1296,11 @@ fun HomeDashboard(
                                 profile.protocol.contains(query, ignoreCase = true)
                         }
                     }
-                    val groupedProfileIds = remember(subscriptionGroups) {
-                        subscriptionGroups.flatMap { it.memberTags }.toSet()
+                    val showGroups = subscriptionGroups.isNotEmpty() && url !in flatHomeUrls && subscriptionSearchQuery.isBlank()
+                    val presentation = remember(filteredSourceProfiles, subscriptionGroups, showGroups, currentProfileIdentities) {
+                        subscriptionListPresentation(filteredSourceProfiles, subscriptionGroups, showGroups, currentProfileIdentities)
                     }
-                    val showGroups = url in groupedHomeUrls && subscriptionSearchQuery.isBlank()
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds, showGroups, currentProfileIdentities) {
-                        if (!showGroups) filteredSourceProfiles else filteredSourceProfiles.filterNot { it.matchesAnyStoredIdentity(groupedProfileIds, currentProfileIdentities) }
-                    }
+                    val displayedSourceProfiles = presentation.rootProfiles
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(13.dp),
@@ -1698,7 +1692,7 @@ fun HomeDashboard(
                                     displayedSourceProfiles.take(2).forEach { preview ->
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                                                Text(preview.name, color = Color.White, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                Text(preview.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.labelSmall)
                                                 Text("${preview.server}:${preview.port} · ${preview.protocol}", color = Muted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                             }
                                             Text(pingDisplayLabel(pingResults[preview.identity]), color = Muted, style = MaterialTheme.typography.labelSmall)
@@ -1762,17 +1756,15 @@ fun HomeDashboard(
                                     }
                                     if (subscriptionGroups.isNotEmpty() && subscriptionSearchQuery.isBlank()) {
                                         TextButton(onClick = {
-                                            groupedHomeUrls = if (showGroups) groupedHomeUrls - url else groupedHomeUrls + url
+                                            flatHomeUrls = if (showGroups) flatHomeUrls + url else flatHomeUrls - url
                                         }) { Text(if (showGroups) "Все серверы" else "По группам (${subscriptionGroups.size})") }
                                     }
                                     if (showGroups && subscriptionGroups.isNotEmpty()) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            subscriptionGroups.forEach { group ->
+                                            presentation.groups.forEach { row ->
+                                                val group = row.group
+                                                val members = row.members
                                                 val groupExpanded = selectedGroupTag == group.tag
-                                                val members = remember(filteredSourceProfiles, group.memberTags, currentProfileIdentities) {
-                                                    val memberIds = group.memberTags.toSet()
-                                                    filteredSourceProfiles.filter { it.matchesAnyStoredIdentity(memberIds, currentProfileIdentities) }
-                                                }
                                                 Card(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     shape = RoundedCornerShape(12.dp),
@@ -1851,7 +1843,7 @@ fun HomeDashboard(
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                            Text(member.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
+                                                                            Text(member.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
                                                                             member.description?.takeIf { it.isNotBlank() && it != member.name }?.let {
                                                                                 Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
@@ -1923,7 +1915,7 @@ fun HomeDashboard(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
                                                 profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
                                                     Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
@@ -2183,6 +2175,7 @@ fun ServersHub(
                 (selectedProtocolFilter == "Все" || profile.protocolDisplayName() == selectedProtocolFilter)
         }
     }
+    val orderedProfiles = remember(filteredProfiles, results) { profilesByPing(filteredProfiles, results) }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) {
@@ -2321,7 +2314,7 @@ fun ServersHub(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                items(filteredProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
+                items(orderedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                     val key = profile.identity
                     // Cache display strings per immutable profile; selection/ping updates
                     // otherwise rebuild transport and server-detail text for visible rows.
@@ -2367,8 +2360,7 @@ fun ServersHub(
                                     modifier = Modifier.fillMaxWidth(),
                                     color = Color.White,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 CompactServerMeta(profile, modifier = Modifier.fillMaxWidth())
                                 Row(
@@ -2494,7 +2486,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
-    var groupedProfileUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var flatProfileUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedBalancerGroups by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var intervalMenuFor by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
@@ -2520,11 +2512,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         subscriptions.associateWith { url ->
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionProfileIds(url)
-            val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
-            val members = profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }
-            com.vento.vpn.core.profile.inProviderOrder(members, subscriptionPrefs.getString("provider_order_$key", null)).map { profile ->
-                profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
-            }
+            profilesForSubscription(
+                profiles, ids, subscriptionPrefs.getString("profile_names_$key", null),
+                subscriptionPrefs.getString("provider_order_$key", null), currentProfileIdentities
+            )
         }
     }
     val linkedProfileIds = remember(subscriptionProfiles) {
@@ -3106,11 +3097,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     val linkedGroups = remember(url, profiles, sourceRefreshRequest) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                     }
-                    val groupedMemberIds = remember(linkedGroups) { linkedGroups.flatMap { it.memberTags }.toSet() }
-                    val showLinkedGroups = url in groupedProfileUrls
-                    val visibleLinkedProfiles = remember(linkedProfiles, groupedMemberIds, showLinkedGroups, currentProfileIdentities) {
-                        if (!showLinkedGroups) linkedProfiles else linkedProfiles.filterNot { it.matchesAnyStoredIdentity(groupedMemberIds, currentProfileIdentities) }
+                    val showLinkedGroups = linkedGroups.isNotEmpty() && url !in flatProfileUrls
+                    val presentation = remember(linkedProfiles, linkedGroups, showLinkedGroups, currentProfileIdentities) {
+                        subscriptionListPresentation(linkedProfiles, linkedGroups, showLinkedGroups, currentProfileIdentities)
                     }
+                    val visibleLinkedProfiles = presentation.rootProfiles
                     val expandedGroupTag = expandedBalancerGroups[url]
                     val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
                     val upload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
@@ -3354,15 +3345,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     HorizontalDivider(color = Color(0xFF30415D))
                                     if (linkedGroups.isNotEmpty()) {
                                         TextButton(onClick = {
-                                            groupedProfileUrls = if (showLinkedGroups) groupedProfileUrls - url else groupedProfileUrls + url
+                                            flatProfileUrls = if (showLinkedGroups) flatProfileUrls + url else flatProfileUrls - url
                                         }) { Text(if (showLinkedGroups) "Все серверы" else "По группам (${linkedGroups.size})") }
                                     }
-                                    if (showLinkedGroups) linkedGroups.forEach { group ->
+                                    if (showLinkedGroups) presentation.groups.forEach { row ->
+                                        val group = row.group
+                                        val members = row.members
                                         val groupExpanded = expandedGroupTag == group.tag
-                                        val members = remember(linkedProfiles, group.memberTags, currentProfileIdentities) {
-                                            val memberIds = group.memberTags.toSet()
-                                            linkedProfiles.filter { it.matchesAnyStoredIdentity(memberIds, currentProfileIdentities) }
-                                        }
                                         Card(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(12.dp),
@@ -3410,7 +3399,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                                 verticalAlignment = Alignment.CenterVertically
                                                             ) {
                                                                 Column(Modifier.weight(1f)) {
-                                                                    Text(member.name, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                                                                    Text(member.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.bodySmall)
                                                                     Text("${member.server}:${member.port} · ${member.protocol}", color = Muted, style = MaterialTheme.typography.labelSmall)
                                                                 }
                                                                 Text(pingDisplayLabel(memberPing), color = if (memberPing == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
@@ -3451,7 +3440,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             ) {
                                                 Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Text(profile.name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                                        Text(profile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold)
                                                         Text("${profile.server}:${profile.port} · ${profile.protocol} · $transport", color = Muted, style = MaterialTheme.typography.labelSmall)
                                                         Text(details, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
                                                     }
@@ -3523,7 +3512,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 CompactServerMeta(profile)
                                 profile.description?.takeIf { it.isNotBlank() }?.let {
                                     Text(it, color = Accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -3699,7 +3688,7 @@ private fun VpnProfile.compactServerMeta(): String {
     return parts.distinctBy { it.lowercase() }.joinToString(" · ")
 }
 
-private fun VpnProfile.displayServerTitle(): String = name.trim()
+private fun VpnProfile.displayServerTitle(): String = name.trim().ifBlank { server }
 
 private fun VpnProfile.transportLabel(): String = when (this) {
     is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"
