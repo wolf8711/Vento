@@ -73,8 +73,13 @@ internal fun safeProviderRequestHeaders(headers: Map<String, String>): Map<Strin
  * without a source URL are rejected so a mixed import cannot silently lose nodes.
  */
 internal fun resolveSubscriptionProviderUrl(sourceUrl: String?, rawUrl: String): URL {
-    val providerUrl = runCatching {
-        if (sourceUrl.isNullOrBlank()) URL(rawUrl) else URL(URL(sourceUrl), rawUrl)
+    // Absolute provider URLs do not need a document base (file/pasted YAML
+    // passes its text as sourceUrl in some UI paths). Only relative references
+    // depend on the effective URL of the fetched subscription document.
+    val absoluteUrl = runCatching { URL(rawUrl) }.getOrNull()
+    val providerUrl = absoluteUrl ?: runCatching {
+        if (sourceUrl.isNullOrBlank()) throw IllegalArgumentException("Missing provider URL base")
+        URL(URL(sourceUrl), rawUrl)
     }.getOrElse {
         throw VpnShareLinkParseException("Некорректный адрес Clash/Mihomo proxy-provider")
     }
