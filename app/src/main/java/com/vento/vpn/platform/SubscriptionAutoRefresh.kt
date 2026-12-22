@@ -30,13 +30,16 @@ object SubscriptionKey {
         "selected_profile", "refresh_generation"
     )
 
-    fun stable(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(32)
+    fun stable(value: String): String = com.vento.vpn.core.profile.sha256ProfileHex(value).take(32)
 
     fun key(prefs: android.content.SharedPreferences, value: String): String {
         val stableKey = stable(value)
         val marker = "subscription_key_migrated_$stableKey"
+        // Most UI lookups are already migrated. Do not wait on a migration/commit
+        // performed by another thread on every ordinary key lookup.
+        if (prefs.getBoolean(marker, false)) return stableKey
         synchronized(this) {
+            if (prefs.getBoolean(marker, false)) return stableKey
             val urls = prefs.getStringSet("urls", emptySet()).orEmpty()
             if (shouldMigrateLegacyKey(prefs.getBoolean(marker, false), value, urls)) {
                 val legacyKey = value.hashCode().toString()

@@ -120,4 +120,30 @@ class GlobalAutoScopeTest {
         assertEquals("provider-b", scope.candidatesFor(AutoUpstream.CELLULAR)[second.last().identity]?.sourceUrl)
         assertNull(scope.candidatesFor(AutoUpstream.CELLULAR)[standalone.identity]?.sourceUrl)
     }
+
+    @Test fun mainAutoOnlyRanksTheCurrentlyOpenedSubscriptionAndRetainsNetworkFiltering() {
+        val aNormal = server("a-normal.example").withDisplayName("Германия")
+        val aMobile = server("a-mobile.example").withDisplayName("Обход LTE · Германия")
+        val bMobile = server("b-mobile.example").withDisplayName("Обход LTE · Финляндия")
+        val local = server("local.example").withDisplayName("LTE запасной")
+        val aRows = listOf(SubscriptionServerRow.Node(aNormal), SubscriptionServerRow.Node(aMobile))
+        val bRows = listOf(SubscriptionServerRow.Node(bMobile))
+        val a = openedHomeAutoScope("a", aRows, true, listOf(local))!!
+        assertEquals("a", a.subscriptionUrl)
+        assertTrue(a.filterByUpstream)
+        assertEquals(setOf(aNormal.identity), a.candidatesFor(AutoUpstream.WIFI).keys)
+        assertEquals(setOf(aMobile.identity), a.candidatesFor(AutoUpstream.CELLULAR).keys)
+        assertFalse(bMobile.identity in a.identities)
+        assertFalse(local.identity in a.identities)
+        val b = openedHomeAutoScope("b", bRows, true, listOf(local))!!
+        assertEquals(setOf(bMobile.identity), b.candidatesFor(AutoUpstream.CELLULAR).keys)
+        assertTrue(b.candidatesFor(AutoUpstream.WIFI).isEmpty())
+    }
+
+    @Test fun collapsedSubscriptionsNeverBecomeGlobalAutoAndStandaloneOnlyStillWorks() {
+        val local = server("local.example").withDisplayName("Обход LTE")
+        assertNull(openedHomeAutoScope(null, null, true, listOf(local)))
+        val standalone = openedHomeAutoScope(null, null, false, listOf(local))!!
+        assertEquals(setOf(local.identity), standalone.candidatesFor(AutoUpstream.CELLULAR).keys)
+    }
 }

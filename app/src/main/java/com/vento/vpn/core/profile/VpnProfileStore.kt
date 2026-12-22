@@ -130,6 +130,18 @@ internal fun decodeSubscriptionProfileNames(encoded: String?): Map<String, Strin
     return result
 }
 
+/** Exact persisted payload is the version, including writes through a legacy store. */
+internal class ProfileSnapshotCache<T> {
+    private var cached: Pair<String, T>? = null
+
+    fun peek(encoded: String): T? = cached?.takeIf { it.first == encoded }?.second
+
+    fun getOrRead(encoded: String, read: () -> T): T {
+        cached?.let { if (it.first == encoded) return it.second }
+        return read().also { cached = encoded to it }
+    }
+}
+
 /**
  * Unified store. Uses the original VLESS preference namespace and keys so
  * previously saved VLESS profiles remain readable without migration loss.
@@ -143,12 +155,32 @@ class VpnProfileStore(context: Context) {
     fun profiles(): List<VpnProfile> = synchronized(SubscriptionMutationLock.lock) {
         val snapshot = readProfiles()
         migrateSubscriptionReferencesLocked(subscriptionPrefs, snapshot)
-        snapshot
+        snapshot.toList()
     }
 
-    private fun readProfiles(): List<VpnProfile> = rawLinks().mapNotNull { raw ->
-        runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
-    }.distinctBy { it.identity }
+    private data class ParsedEntry(val raw: String, val profile: VpnProfile?)
+    private data class ParsedSnapshot(val entries: List<ParsedEntry>, val profiles: List<VpnProfile>)
+
+    // Call only under SubscriptionMutationLock. Reuse an immutable parsed snapshot
+    // across screens and selection operations until the exact persisted payload changes.
+    private fun readSnapshot(): ParsedSnapshot {
+        val encoded = prefs.getString("profiles", "").orEmpty()
+        return profileSnapshots.getOrRead(encoded) {
+            val entries = rawLinks(encoded).map { raw ->
+                ParsedEntry(raw, runCatching { VpnShareLinkParser.parse(raw) }.getOrNull())
+            }
+            ParsedSnapshot(entries, entries.mapNotNull { it.profile }.distinctBy { it.identity })
+        }
+    }
+
+    private fun readProfiles(): List<VpnProfile> = readSnapshot().profiles
+
+    private fun selectedProfile(raw: String): VpnProfile? {
+        // A cold service startup needs only the selected share link, not every saved profile.
+        val encoded = prefs.getString("profiles", "").orEmpty()
+        return profileSnapshots.peek(encoded)?.entries?.firstOrNull { it.raw == raw }?.profile
+            ?: runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
+    }
 
     /**
      * Migrate subscription-owned profile IDs after identity rules become more
@@ -193,18 +225,17 @@ class VpnProfileStore(context: Context) {
 
     private companion object {
         const val REFERENCE_SCHEMA = "profile_reference_migration_v3"
+        private val profileSnapshots = ProfileSnapshotCache<ParsedSnapshot>()
     }
 
     fun selected(): VpnProfile? {
         synchronized(SubscriptionMutationLock.lock) {
             migrateSubscriptionReferences(subscriptionPrefs)
             val saved = prefs.getString("selected", null)
-            val selected = saved?.let { raw ->
-                runCatching { VpnShareLinkParser.parse(raw) }.getOrNull()
-            }
+            val selected = saved?.let(::selectedProfile)
             if (selected != null) return selected
-            val fallback = rawLinks().firstNotNullOfOrNull { raw ->
-                runCatching { raw to VpnShareLinkParser.parse(raw) }.getOrNull()
+            val fallback = readSnapshot().entries.firstNotNullOfOrNull { entry ->
+                entry.profile?.let { entry.raw to it }
             } ?: return null
             prefs.edit().putString("selected", fallback.first).apply()
             return fallback.second
@@ -215,9 +246,8 @@ class VpnProfileStore(context: Context) {
         synchronized(SubscriptionMutationLock.lock) {
             migrateSubscriptionReferences(subscriptionPrefs)
             val parsed = VpnShareLinkParser.parse(link)
-            val links = rawLinks().filterNot { raw ->
-                runCatching { VpnShareLinkParser.parse(raw).identity == parsed.identity }.getOrDefault(false)
-            } + link.trim()
+            val links = readSnapshot().entries.filterNot { it.profile?.identity == parsed.identity }
+                .map { it.raw } + link.trim()
             persist(links)
             check(prefs.edit().putString("selected", link.trim()).commit()) { "Не удалось выбрать профиль" }
             return parsed
@@ -246,12 +276,8 @@ class VpnProfileStore(context: Context) {
     private fun saveAllInternal(items: List<Pair<String, VpnProfile>>): List<VpnProfile> {
         require(items.isNotEmpty()) { "Подписка не содержит поддерживаемых профилей" }
         val byIdentity = LinkedHashMap<String, Pair<String, VpnProfile>>()
-        rawLinks().forEach { raw ->
-            runCatching {
-                VpnShareLinkParser.parse(raw).let { profile ->
-                    byIdentity[profile.identity] = raw to profile
-                }
-            }
+        readSnapshot().entries.forEach { entry ->
+            entry.profile?.let { profile -> byIdentity[profile.identity] = entry.raw to profile }
         }
         items.forEach { (raw, profile) ->
             byIdentity[profile.identity] = raw.trim() to profile
@@ -260,7 +286,9 @@ class VpnProfileStore(context: Context) {
         persist(byIdentity.values.map { it.first })
         val currentSelected = prefs.getString("selected", null)
         val selectedIdentity = currentSelected?.let { selectedRaw ->
-            runCatching { VpnShareLinkParser.parse(selectedRaw).identity }.getOrNull()
+            // The import has just replaced the payload; use its already-parsed entries.
+            byIdentity.values.firstOrNull { it.first == selectedRaw }?.second?.identity
+                ?: runCatching { VpnShareLinkParser.parse(selectedRaw).identity }.getOrNull()
         }
         if (selectedIdentity == null || selectedIdentity !in byIdentity.keys) {
             check(prefs.edit().putString("selected", items.first().first.trim()).commit()) {
@@ -273,9 +301,9 @@ class VpnProfileStore(context: Context) {
     fun select(profile: VpnProfile) {
         synchronized(SubscriptionMutationLock.lock) {
             migrateSubscriptionReferences(subscriptionPrefs)
-            val raw = rawLinks().firstOrNull { raw ->
-                runCatching { VpnShareLinkParser.parse(raw).identity == profile.identity }.getOrDefault(false)
-            } ?: return
+            val raw = readSnapshot().entries.firstOrNull {
+                it.profile?.identity == profile.identity
+            }?.raw ?: return
             check(prefs.edit().putString("selected", raw).commit()) { "Не удалось выбрать профиль" }
         }
     }
@@ -283,9 +311,7 @@ class VpnProfileStore(context: Context) {
     fun remove(profile: VpnProfile) {
         synchronized(SubscriptionMutationLock.lock) {
             migrateSubscriptionReferences(subscriptionPrefs)
-            val remaining = rawLinks().filterNot { raw ->
-                runCatching { VpnShareLinkParser.parse(raw).identity == profile.identity }.getOrDefault(false)
-            }
+            val remaining = readSnapshot().entries.filterNot { it.profile?.identity == profile.identity }.map { it.raw }
             persist(remaining)
             val selected = prefs.getString("selected", null)
             if (selected != null && runCatching {
@@ -301,9 +327,7 @@ class VpnProfileStore(context: Context) {
             migrateSubscriptionReferences(subscriptionPrefs)
             if (profiles.isEmpty()) return
             val identities = profiles.map { it.identity }.toSet()
-            val remaining = rawLinks().filterNot { raw ->
-                runCatching { VpnShareLinkParser.parse(raw).identity in identities }.getOrDefault(false)
-            }
+            val remaining = readSnapshot().entries.filterNot { entry -> entry.profile?.identity?.let { it in identities } == true }.map { it.raw }
             persist(remaining)
             val selected = prefs.getString("selected", null)
             if (selected != null && runCatching {
@@ -316,7 +340,7 @@ class VpnProfileStore(context: Context) {
         }
     }
 
-    private fun rawLinks(): List<String> = prefs.getString("profiles", "").orEmpty()
+    private fun rawLinks(encoded: String): List<String> = encoded
         .lines().filter(String::isNotBlank).mapNotNull { encoded ->
             runCatching { String(Base64.decode(encoded, Base64.NO_WRAP), Charsets.UTF_8) }.getOrNull()
         }

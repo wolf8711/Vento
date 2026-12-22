@@ -345,14 +345,14 @@ internal class SingBoxEngine(
         override fun writeDebugMessage(message: String) {
             if (message.isBlank()) return
             val safeMessage = message
-                .replace(Regex("(?i)vless://[^\\s]+"), "vless://[скрыто]")
+                .replace(NATIVE_VLESS_PATTERN, "vless://[скрыто]")
                 .replace(
-                    Regex("(?i)(uuid|password|token|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie)([\\s:=]+)([^\\s,;\\\"}]+)"),
+                    NATIVE_SECRET_PATTERN,
                     "$1$2<скрыто>"
                 )
                 .take(500)
             Log.d(TAG, safeMessage)
-            runCatching { DiagnosticsStore(vpnService).add("sing-box: $safeMessage") }
+            runCatching { DiagnosticsStore(vpnService).addNative("sing-box: $safeMessage") }
         }
     }
 
@@ -619,5 +619,7 @@ internal class SingBoxEngine(
 
     companion object {
         private const val TAG = "VentoSingBox"
+        private val NATIVE_VLESS_PATTERN = Regex("(?i)vless://[^\\s]+")
+        private val NATIVE_SECRET_PATTERN = Regex("(?i)(uuid|password|token|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie)([\\s:=]+)([^\\s,;\\\"}]+)")
     }
 }

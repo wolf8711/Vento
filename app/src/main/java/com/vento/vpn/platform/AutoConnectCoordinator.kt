@@ -65,9 +65,13 @@ class AutoConnectCoordinator private constructor(
 
                 fun missingPoolMessage(upstream: AutoUpstream): String = when {
                     upstream == AutoUpstream.UNAVAILABLE -> "Нет физической сети Wi-Fi или мобильной связи."
-                    scope.subscriptionUrl != null -> "Нет сохранённых серверов в выбранной группе AUTO."
-                    upstream == AutoUpstream.CELLULAR -> "Нет LTE-серверов в добавленных подписках. AUTO не будет проверять обычные серверы."
-                    else -> "Нет обычных серверов для Wi-Fi. AUTO не будет проверять LTE-группу."
+                    !scope.filterByUpstream -> "Нет сохранённых серверов в выбранной группе AUTO."
+                    upstream == AutoUpstream.CELLULAR ->
+                        if (scope.subscriptionUrl != null) "Нет LTE-серверов в открытой подписке. AUTO не перейдёт к другим подпискам."
+                        else "Нет LTE-серверов среди отдельных профилей."
+                    else ->
+                        if (scope.subscriptionUrl != null) "Нет обычных серверов для Wi-Fi в открытой подписке."
+                        else "Нет обычных серверов для Wi-Fi среди отдельных профилей."
                 }
 
                 // Determine the actual upstream before stopping an existing connection so
@@ -126,7 +130,7 @@ class AutoConnectCoordinator private constructor(
                     AutoUpstream.UNAVAILABLE -> "Нет сети"
                 }
                 val poolLabel = when {
-                    scope.subscriptionUrl != null -> "выбранная группа"
+                    !scope.filterByUpstream -> "выбранная группа"
                     upstream == AutoUpstream.CELLULAR -> "LTE-серверы"
                     else -> "обычные серверы"
                 }

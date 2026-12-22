@@ -21,13 +21,14 @@ data class AutoCandidateScope(
     val candidates: Map<String, AutoCandidateChoice>,
     val subscriptionUrl: String? = null,
     val ordinaryCandidates: Map<String, AutoCandidateChoice> = candidates,
-    val cellularCandidates: Map<String, AutoCandidateChoice> = emptyMap()
+    val cellularCandidates: Map<String, AutoCandidateChoice> = emptyMap(),
+    val filterByUpstream: Boolean = subscriptionUrl == null
 ) {
     val identities: Set<String> get() = candidates.keys
 
     fun candidatesFor(upstream: AutoUpstream): Map<String, AutoCandidateChoice> = when {
         upstream == AutoUpstream.UNAVAILABLE -> emptyMap()
-        subscriptionUrl != null -> candidates
+        !filterByUpstream -> candidates
         upstream == AutoUpstream.CELLULAR -> cellularCandidates
         else -> ordinaryCandidates
     }
@@ -146,3 +147,17 @@ internal fun globalAutoScope(
 
 internal fun subscriptionAutoScope(url: String, identities: Set<String>): AutoCandidateScope =
     AutoCandidateScope(identities.associateWith { AutoCandidateChoice(url, null) }, subscriptionUrl = url)
+
+/** The main button follows the currently opened subscription, never a previously selected source. */
+internal fun openedHomeAutoScope(
+    openedUrl: String?,
+    openedRows: List<SubscriptionServerRow>?,
+    hasSubscriptions: Boolean,
+    standalone: List<VpnProfile>
+): AutoCandidateScope? = when {
+    openedUrl != null && openedRows != null ->
+        globalAutoScope(mapOf(openedUrl to openedRows), emptyList())
+            .copy(subscriptionUrl = openedUrl, filterByUpstream = true)
+    !hasSubscriptions -> globalAutoScope(emptyMap(), standalone)
+    else -> null // A collapsed subscription list is not permission to search other providers.
+}

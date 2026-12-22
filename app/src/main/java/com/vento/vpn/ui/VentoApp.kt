@@ -284,7 +284,10 @@ fun VentoApp() {
     }
 
     BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) {
-        if (showProfilesOverlay) showProfilesOverlay = false else tab = VentoTab.HOME
+        if (showProfilesOverlay) {
+            showProfilesOverlay = false
+            homeRefreshToken++
+        } else tab = VentoTab.HOME
     }
     val homeVisibility by animateFloatAsState(
         targetValue = if (tab == VentoTab.HOME) 1f else 0f,
@@ -394,8 +397,8 @@ fun VentoApp() {
                         )
                     }
                 }
-                if (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
-                    tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES
+                if (!showProfilesOverlay && (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
+                    tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES)
                 ) {
                     Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-secondary-tab-transition") { currentTab ->
                         saveableStateHolder.SaveableStateProvider(currentTab.name) {

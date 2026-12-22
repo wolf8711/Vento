@@ -10,6 +10,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import java.util.concurrent.atomic.AtomicLong
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
@@ -30,7 +31,8 @@ import com.vento.vpn.platform.VlessConnectivityCheck
 class VentoVpnService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
     @Volatile private var starting = false
-    @Volatile private var startGeneration = 0L
+    private val startGeneration = AtomicLong(0L)
+    @Volatile private var destroyed = false
     @Volatile private var userRequestedStop = false
     @Volatile private var stopping = false
     @Volatile private var restartAfterStop = false
@@ -64,7 +66,7 @@ class VentoVpnService : VpnService() {
                 userRequestedStop = true
                 // Invalidate any in-flight connect attempt immediately, before native shutdown starts.
                 // This prevents a late startup exception from overwriting the user's OFF request.
-                startGeneration++
+                startGeneration.incrementAndGet()
                 starting = false
                 getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
                 cancelReconnect()
@@ -117,7 +119,7 @@ class VentoVpnService : VpnService() {
                     cancelReconnect()
                     getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
                         .putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId).apply()
-                    startGeneration++
+                    startGeneration.incrementAndGet()
                     starting = false
                     restartAfterStop = true
                     if (!stopping) {
@@ -169,7 +171,7 @@ class VentoVpnService : VpnService() {
                 if (userRequestedStop || starting || engine != null) return START_STICKY
                 cancelReconnect()
                 starting = true
-                val requestGeneration = ++startGeneration
+                val requestGeneration = startGeneration.incrementAndGet()
                 publishStatus(STATUS_CONNECTING, "Запуск VPN…")
                 startForeground(NOTIFICATION_ID, buildNotification("Проверка VLESS/Reality"))
                 Thread({
@@ -217,8 +219,9 @@ class VentoVpnService : VpnService() {
                             diagnostics.add(
                                 "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; запускаю полный TUN без промежуточного probe"
                             )
-                            val fullEngine = SingBoxEngine(this) {
-                                runOnUiThread { handleUnexpectedEngineStop() }
+                            lateinit var fullEngine: SingBoxEngine
+                            fullEngine = SingBoxEngine(this) {
+                                runOnUiThread { handleUnexpectedEngineStop(requestGeneration, fullEngine) }
                             }
                             synchronized(lifecycleLock) {
                                 if (!isCurrentStart(requestGeneration)) return@Thread
@@ -230,10 +233,7 @@ class VentoVpnService : VpnService() {
                             }
                             val fullProbe = FullRouteConnectivityCheck.run()
                             fullEngine.assertUpstreamSocketsProtected()
-                            if (!isCurrentStart(requestGeneration)) {
-                                fullEngine.stop()
-                                return@Thread
-                            }
+                            if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
                             diagnostics.add(
                                 "${selectedProfile.protocol} полный TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}"
                             )
@@ -278,8 +278,9 @@ class VentoVpnService : VpnService() {
                                 VlessWsHostMode.SNI_FALLBACK -> "B: Host из TLS SNI"
                                 VlessWsHostMode.PROFILE -> "профильный Host"
                             }
-                            val candidateEngine = SingBoxEngine(this) {
-                                runOnUiThread { handleUnexpectedEngineStop() }
+                            lateinit var candidateEngine: SingBoxEngine
+                            candidateEngine = SingBoxEngine(this) {
+                                runOnUiThread { handleUnexpectedEngineStop(requestGeneration, candidateEngine) }
                             }
                             try {
                                 diagnostics.add("VLESS: запуск полного TUN, режим $modeLabel")
@@ -294,19 +295,13 @@ class VentoVpnService : VpnService() {
                                         runtimePolicy = runtimePolicy
                                     )
                                 }
-                                if (!isCurrentStart(requestGeneration)) {
-                                    candidateEngine.stop()
-                                    return@Thread
-                                }
+                                if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
                                 if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
                                     throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
                                 }
                                 val fullProbe = FullRouteConnectivityCheck.run()
                                 candidateEngine.assertUpstreamSocketsProtected()
-                                if (!isCurrentStart(requestGeneration)) {
-                                    candidateEngine.stop()
-                                    return@Thread
-                                }
+                                if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
                                 diagnostics.add(
                                     "VLESS полный TUN ($modeLabel): DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, " +
                                         "TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}, bytes=${fullProbe.responseBytes}"
@@ -325,9 +320,14 @@ class VentoVpnService : VpnService() {
                                 diagnostics.add("VLESS режим $modeLabel не прошёл: ${error.javaClass.simpleName}: ${error.message ?: "без описания"}")
                             }
                             if (acceptedEngine !== candidateEngine) {
-                                runCatching { candidateEngine.stop() }
+                                // Serialize disposal with STOP/START. A cancelled worker
+                                // must never close the new engine's network monitor.
                                 synchronized(lifecycleLock) {
-                                    if (engine === candidateEngine) engine = null
+                                    if (!isCurrentStart(requestGeneration)) return@Thread
+                                    if (engine === candidateEngine) {
+                                        engine = null
+                                        runCatching { candidateEngine.stop() }
+                                    }
                                 }
                             }
                         }
@@ -335,10 +335,7 @@ class VentoVpnService : VpnService() {
                             ?: throw IllegalStateException("VLESS не прошёл проверку полного TUN и HTTPS")
                         val verifiedProbe = acceptedProbe
                             ?: throw IllegalStateException("Нет результата проверки полного TUN")
-                        if (!isCurrentStart(requestGeneration)) {
-                            activeEngine.stop()
-                            return@Thread
-                        }
+                        if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
                         diagnostics.add("VLESS: выбран режим $selectedWsHostMode; полный маршрут подтверждён")
                         val tunCounters = TunTrafficStats.read()
                         if (tunCounters != null) {
@@ -352,7 +349,8 @@ class VentoVpnService : VpnService() {
                         publishStatus(
                             STATUS_CONNECTED,
                             if (tunCounters != null) "VPN подключён · HTTPS проверен"
-                            else "VPN подключён · HTTPS проверен; счётчики TUN недоступны"
+                            else "VPN подключён · HTTPS проверен; счётчики TUN недоступны",
+                            selectedProfile
                         )
                         updateNotification("VPN подключён")
                         if (isCurrentStart(requestGeneration)) starting = false
@@ -378,31 +376,68 @@ class VentoVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun handleUnexpectedEngineStop() {
-        if (userRequestedStop) return
-        if (activeProbeSessionId != null) {
-            DiagnosticsStore(this).add("HTTPS probe: временный туннель неожиданно остановился; переподключение не запускаю")
-            stopEngine()
-            publishStatus(STATUS_FAILED, "Временная HTTPS-проверка остановлена")
-            return
-        }
-        DiagnosticsStore(this).add("sing-box: неожиданная остановка ядра; запускаю автоматическое переподключение")
-        stopEngine()
-        val attempt = ++reconnectAttempts
-        val delayMillis = (2_000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(30_000L)
-        val delaySeconds = delayMillis / 1_000L
-        publishStatus(STATUS_CONNECTING, "Соединение потеряно · переподключение через ${delaySeconds} с")
-        updateNotification("Переподключение через ${delaySeconds} с")
-        DiagnosticsStore(this).add("Автопереподключение: попытка $attempt через ${delaySeconds} с")
+    private fun handleUnexpectedEngineStop(generation: Long, stoppedEngine: SingBoxEngine) {
+        // Stale libbox callbacks from a previous candidate must not stop a newer tunnel.
+        if (destroyed || userRequestedStop || stopping || !isCurrentStart(generation) || engine !== stoppedEngine) return
+        val wasProbe = activeProbeSessionId != null
+        startGeneration.incrementAndGet()
+        starting = false
+        stopping = true
+        restartAfterStop = false
         cancelReconnect()
-        val task = Runnable {
-            reconnectRunnable = null
-            if (!userRequestedStop) {
-                onStartCommand(Intent(this, VentoVpnService::class.java).setAction(ACTION_RECONNECT), 0, 0)
+        publishStatus(STATUS_STOPPING, "Соединение потеряно · освобождаю туннель…")
+        // Native startup/shutdown owns lifecycleLock and may wait on JNI. Never wait here
+        // on the service Main thread; the UI and subsequent STOP/START commands must respond.
+        Thread({
+            DiagnosticsStore(this).add("sing-box: неожиданная остановка ядра; освобождение на рабочем потоке")
+            stopEngine()
+            serviceHandler.post { finishUnexpectedCleanup(wasProbe, revoked = false) }
+        }, "Vento-unexpected-stop").start()
+    }
+
+    private fun finishUnexpectedCleanup(wasProbe: Boolean, revoked: Boolean) {
+        if (destroyed) return
+        stopping = false
+        val next = nativeStopNext(userRequestedStop, restartAfterStop, wasProbe || revoked)
+        restartAfterStop = false
+        when (next) {
+            NativeStopNext.STOP -> {
+                publishStatus(STATUS_DISCONNECTED, if (revoked) "VPN разрешение отозвано системой" else "VPN остановлен")
+                removeForegroundNotification()
+                stopSelf()
+            }
+            NativeStopNext.RESTART_MANUAL -> {
+                // A manual START received during native shutdown takes precedence over reconnect.
+                activeProbeSessionId = null
+                publishStatus(STATUS_DISCONNECTED, "Подготовка ручного подключения…")
+                removeForegroundNotification()
+                val intent = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+                else startService(intent)
+            }
+            NativeStopNext.PROBE_FAILED -> {
+                DiagnosticsStore(this).add("HTTPS probe: временный туннель остановился; переподключение не запускаю")
+                publishStatus(STATUS_FAILED, "Временная HTTPS-проверка остановлена")
+            }
+            NativeStopNext.RECONNECT -> {
+                val attempt = ++reconnectAttempts
+                val delayMillis = (2_000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(30_000L)
+                val delaySeconds = delayMillis / 1_000L
+                val reconnectGeneration = startGeneration.get()
+                publishStatus(STATUS_CONNECTING, "Соединение потеряно · переподключение через ${delaySeconds} с")
+                updateNotification("Переподключение через ${delaySeconds} с")
+                DiagnosticsStore(this).add("Автопереподключение: попытка $attempt через ${delaySeconds} с")
+                cancelReconnect()
+                val task = Runnable {
+                    reconnectRunnable = null
+                    if (!destroyed && !userRequestedStop && !stopping && isCurrentStart(reconnectGeneration)) {
+                        onStartCommand(Intent(this, VentoVpnService::class.java).setAction(ACTION_RECONNECT), 0, 0)
+                    }
+                }
+                reconnectRunnable = task
+                serviceHandler.postDelayed(task, delayMillis)
             }
         }
-        reconnectRunnable = task
-        serviceHandler.postDelayed(task, delayMillis)
     }
 
     private fun cancelReconnect() {
@@ -450,11 +485,11 @@ class VentoVpnService : VpnService() {
         android.os.Handler(mainLooper).post(action)
     }
 
-    private fun isCurrentStart(generation: Long): Boolean = startGeneration == generation
+    private fun isCurrentStart(generation: Long): Boolean = startGeneration.get() == generation
 
     private fun stopEngine() {
         synchronized(lifecycleLock) {
-            startGeneration++
+            startGeneration.incrementAndGet()
             starting = false
             val current = engine
             engine = null
@@ -479,18 +514,36 @@ class VentoVpnService : VpnService() {
     override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
 
     override fun onRevoke() {
+        // Android has already deactivated the interface. Invalidate the current
+        // generation immediately, then serialize flags with onStartCommand.
         userRequestedStop = true
-        getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
-        cancelReconnect()
-        stopEngine()
-        publishStatus(STATUS_DISCONNECTED, "VPN разрешение отозвано системой")
-        removeForegroundNotification()
-        stopSelf()
-        super.onRevoke()
+        startGeneration.incrementAndGet()
+        runOnUiThread {
+            if (destroyed) return@runOnUiThread
+            userRequestedStop = true
+            starting = false
+            restartAfterStop = false
+            getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
+            cancelReconnect()
+            if (!stopping) {
+                stopping = true
+                publishStatus(STATUS_STOPPING, "VPN разрешение отозвано системой")
+                Thread({
+                    stopEngine()
+                    serviceHandler.post { finishUnexpectedCleanup(wasProbe = false, revoked = true) }
+                }, "Vento-vpn-revoke").start()
+            }
+            // The default onRevoke only calls stopSelf(). Our cleanup completion does
+            // that after releasing the native engine, not before.
+        }
     }
 
     override fun onDestroy() {
-        stopEngine()
+        destroyed = true
+        cancelReconnect()
+        // Normal stop/revoke/reconnect workers have already released the engine;
+        // avoid acquiring its potentially contended lock on the ordinary destroy path.
+        if (engine != null || starting || stopping) stopEngine()
         super.onDestroy()
     }
 

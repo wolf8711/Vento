@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,7 +108,7 @@ import com.vento.vpn.core.profile.isAutomatic
 import com.vento.vpn.core.profile.primaryMember
 import com.vento.vpn.core.profile.selectableSubscriptionProfiles
 import com.vento.vpn.core.profile.AutoCandidateScope
-import com.vento.vpn.core.profile.globalAutoScope
+import com.vento.vpn.core.profile.openedHomeAutoScope
 import com.vento.vpn.core.profile.subscriptionAutoScope
 import com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
 import com.vento.vpn.core.profile.withDisplayName
@@ -462,16 +463,22 @@ fun HomeDashboard(
     // Observe only source membership/profile-id changes so Home reloads immediately,
     // including while it stays composed behind another tab.
     DisposableEffect(subscriptionPrefs) {
+        val handler = Handler(Looper.getMainLooper())
+        val pendingReload = Runnable { refreshProfilesRequest++ }
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "urls" || key == null ||
                 key.startsWith("profiles_") || key.startsWith("profile_names_") ||
                 key.startsWith("provider_order_") || key.startsWith("provider_sort_") || key.startsWith("groups_") || key.startsWith("client_counts_")
             ) {
-                Handler(Looper.getMainLooper()).post { refreshProfilesRequest++ }
+                handler.removeCallbacks(pendingReload)
+                handler.postDelayed(pendingReload, 120L)
             }
         }
         subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        onDispose {
+            handler.removeCallbacks(pendingReload)
+            subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
     }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) {
@@ -498,7 +505,7 @@ fun HomeDashboard(
             subscriptionUrls, savedExpandedSubscription, lastSelectedSubscription ?: selectedSubscription,
             subscriptionPrefs.getBoolean("home_all_subscriptions_collapsed", false)
         )
-        com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context)
+        withContext(Dispatchers.IO) { com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context.applicationContext) }
     }
     LaunchedEffect(selectionRevision) {
         if (selectionRevision > 0) {
@@ -710,8 +717,8 @@ fun HomeDashboard(
         profiles.filterNot { it.matchesAnyStoredIdentity(homeLinkedProfileIds, currentProfileIdentities) }
     }
 
-    // Main AUTO searches every eligible published server, regardless of which folder is open.
-    // Header/service-only nodes remain excluded; provider AUTO rows retain their own candidates.
+    // Main AUTO follows the currently open subscription, including its provider-defined
+    // normal/LTE rows. Do not select candidates from other sources or the last manual choice.
     val sourcePresentations = remember(homeSubscriptionProfiles, refreshProfilesRequest) {
         homeSubscriptionProfiles.mapValues { (url, sourceProfiles) ->
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
@@ -719,13 +726,17 @@ fun HomeDashboard(
                 SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null)), true, currentProfileIdentities)
         }
     }
-    val globalAutoCandidates = remember(sourcePresentations, homeSubscriptionProfiles, standaloneHomeProfiles, refreshProfilesRequest) {
-        val rowsBySource = sourcePresentations.mapValues { (url, presentation) ->
-            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
-            logicalSubscriptionRows(homeSubscriptionProfiles[url].orEmpty(), presentation,
-                encodedProviderOrder = subscriptionPrefs.getString("provider_order_$key", null))
+    val mainAutoCandidates = remember(expandedHomeSubscription, sourcePresentations, homeSubscriptionProfiles,
+        standaloneHomeProfiles, subscriptionUrls, refreshProfilesRequest) {
+        val url = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
+        val openedRows = url?.let { selectedUrl ->
+            sourcePresentations[selectedUrl]?.let { presentation ->
+                val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, selectedUrl)
+                logicalSubscriptionRows(homeSubscriptionProfiles[selectedUrl].orEmpty(), presentation,
+                    encodedProviderOrder = subscriptionPrefs.getString("provider_order_$key", null))
+            }
         }
-        globalAutoScope(rowsBySource, standaloneHomeProfiles)
+        openedHomeAutoScope(url, openedRows, subscriptionUrls.isNotEmpty(), standaloneHomeProfiles)
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
@@ -1030,6 +1041,11 @@ fun HomeDashboard(
         refreshHomeSubscription(url)
     }
 
+    // Retain controller/effects and saveable scroll state, but do not compose or measure
+    // the whole Home list behind Settings, Profiles, or diagnostics.
+    val visibleHomeState = rememberSaveableStateHolder()
+    if (homeVisible) {
+        visibleHomeState.SaveableStateProvider("home-visible-content") {
     val homeTop: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
@@ -1143,14 +1159,25 @@ fun HomeDashboard(
                 )
                 Button(
                     onClick = {
-                        onAutoConnect(AutoConnectMode.FAST, globalAutoCandidates)
+                        val scope = mainAutoCandidates
+                        when {
+                            autoConnectRunning -> onAutoConnect(AutoConnectMode.FAST, scope ?: AutoCandidateScope(emptyMap()))
+                            scope == null -> pingStatus = "Откройте нужную подписку для AUTO"
+                            scope.identities.isEmpty() -> pingStatus = "В открытой подписке нет серверов для AUTO"
+                            else -> onAutoConnect(AutoConnectMode.FAST, scope)
+                        }
                     },
-                    enabled = autoConnectRunning || (globalAutoCandidates.identities.isNotEmpty() && !isConnecting && !isStopping),
+                    enabled = autoConnectRunning || (profiles.isNotEmpty() && !isConnecting && !isStopping),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · WI-FI / LTE", fontSize = 12.sp)
+                    Text(when {
+                        autoConnectRunning -> "ОТМЕНИТЬ АВТО"
+                        expandedHomeSubscription != null -> "АВТО · ЭТА ПОДПИСКА"
+                        subscriptionUrls.isNotEmpty() -> "АВТО · ВЫБЕРИТЕ ПОДПИСКУ"
+                        else -> "АВТО · WI-FI / LTE"
+                    }, fontSize = 12.sp)
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
@@ -1729,6 +1756,9 @@ fun HomeDashboard(
         subscriptions = sections,
         standalone = standaloneSection
     )
+
+        }
+    }
 
                 if (showSubscriptionLinkDialog) {
                     androidx.compose.ui.window.Dialog(
@@ -2641,6 +2671,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     onAutoGroupSelected: (String, Set<String>) -> Unit
 ) {
     val context = LocalContext.current
+    val profileUiScope = rememberCoroutineScope()
+    var profileSettingsRevision by remember { mutableStateOf(0) }
     var pendingAlertText by remember { mutableStateOf("") }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && pendingAlertText.isNotBlank()) {
@@ -2665,15 +2697,21 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     // Observe source changes and reload the screen state off the main thread.
     var sourceRefreshRequest by remember { mutableStateOf(0) }
     DisposableEffect(subscriptionPrefs) {
+        val handler = Handler(Looper.getMainLooper())
+        val pendingReload = Runnable { sourceRefreshRequest++ }
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "urls" || key == null || key.startsWith("profiles_") ||
                 key.startsWith("profile_names_") || key.startsWith("provider_order_") || key.startsWith("provider_sort_") || key.startsWith("groups_") || key.startsWith("client_counts_")
             ) {
-                Handler(Looper.getMainLooper()).post { sourceRefreshRequest++ }
+                handler.removeCallbacks(pendingReload)
+                handler.postDelayed(pendingReload, 120L)
             }
         }
         subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        onDispose {
+            handler.removeCallbacks(pendingReload)
+            subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
     }
     LaunchedEffect(sourceRefreshRequest) {
         if (sourceRefreshRequest > 0) {
@@ -3405,8 +3443,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 deviceLimitMessage?.let { Text(it, color = Color(0xFFFF9A9A), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall) }
                                 providerDescription?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
                             }
-                            val autoRefreshEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
-                            val refreshIntervalHours = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
+                            val autoRefreshEnabled = remember(url, profileSettingsRevision, sourceRefreshRequest) {
+                                subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
+                            }
+                            val refreshIntervalHours = remember(url, profileSettingsRevision, sourceRefreshRequest) {
+                                subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
+                            }
                             val providerIntervalHours = if (subscriptionPrefs.contains("provider_interval_hours_$subscriptionKey")) {
                                 subscriptionPrefs.getLong("provider_interval_hours_$subscriptionKey", 6L)
                             } else null
@@ -3442,7 +3484,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                         .putBoolean("custom_interval_hours_$subscriptionKey", true)
                                                         .putLong("interval_hours_$subscriptionKey", hours)
                                                         .apply()
-                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, hours)
+                                                    profileSettingsRevision++
+                                                    profileUiScope.launch(Dispatchers.IO) {
+                                                        com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, hours)
+                                                    }
                                                     intervalMenuFor = null
                                                 }
                                             )
@@ -3454,7 +3499,10 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     checked = autoRefreshEnabled,
                                     onCheckedChange = { enabled ->
                                         subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", enabled).apply()
-                                        com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, refreshIntervalHours)
+                                        profileSettingsRevision++
+                                        profileUiScope.launch(Dispatchers.IO) {
+                                            com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, refreshIntervalHours)
+                                        }
                                     }
                                 )
                             }
@@ -4162,8 +4210,8 @@ fun SettingsHub(
         mutableStateOf(connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4")
     }
     var showDnsIpChoices by remember { mutableStateOf(false) }
-    var selectedSettingsTab by remember { mutableStateOf("home") }
-    var selectedConnectionSection by remember { mutableStateOf("general") }
+    var selectedSettingsTab by rememberSaveable { mutableStateOf("home") }
+    var selectedConnectionSection by rememberSaveable { mutableStateOf("general") }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
