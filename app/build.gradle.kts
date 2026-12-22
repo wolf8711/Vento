@@ -20,6 +20,8 @@ android {
             (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         }
         versionName = releaseVersion
+        val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+        buildConfigField("int", "CI_RUN_NUMBER", ciRunNumber.toString())
     }
 
     // Publish a single ARM64 APK. The supported Samsung SM-A325F uses arm64-v8a.
@@ -89,6 +91,8 @@ dependencies {
     implementation(files("libs/libbox-1.14.7-lx.48.aar"))
     // Safe YAML parsing for Clash/Mihomo profile imports.
     implementation("org.yaml:snakeyaml:2.4")
+    // DNS-pinned HTTPS subscription fetching; every resolved address is checked before connect.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.activity:activity-compose:1.12.0")
     implementation("androidx.compose.ui:ui")

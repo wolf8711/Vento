@@ -5,49 +5,289 @@ import org.json.JSONObject
 
 /** Plain-text, Base64, sing-box and legacy Xray JSON subscription parser. */
 object VpnSubscriptionParser {
+    data class LinkStats(val rejected: Int, val duplicates: Int)
+
     data class ParsedSubscription(
         val entries: List<Pair<String, VpnProfile>>,
         val groups: List<SingBoxConfigImporter.Group>,
-        val runtimePolicy: String? = null
+        val runtimePolicy: String? = null,
+        val metadata: Map<String, String> = emptyMap(),
+        val routingLinks: List<String> = emptyList(),
+        /** Unsupported or malformed entries summarized without exposing credentials or hosts. */
+        val skippedTypes: List<String> = emptyList(),
+        val linkStats: LinkStats? = null
     )
+
+    /** Log only fixed categories; provider labels and arbitrary type names can contain secrets. */
+    fun diagnosticSkippedSummary(types: List<String>): String {
+        val safeTokens = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2",
+            "tuic", "wireguard", "awg", "socks", "socks5", "http", "snell", "ssr", "ssh", "naive",
+            "wireguard:reserved", "socks-tls", "http-tls", "shadowsocks-plugin-options",
+            "proxy-group", "proxy-group-cycle", "proxy-group-member", "proxy-group-member-unresolved",
+            "proxy-group-provider-unresolved", "proxy-group-empty", "proxy-entry", "clash-dns", "clash-rule",
+            "xray-dns", "xray-rule", "dns", "routing", "shadowsocks-plugin", "endpoint", "share-link", "uri")
+        return types.map { value ->
+            when {
+                value in safeTokens -> value
+                value.substringBefore(':') in safeTokens -> value.substringBefore(':')
+                else -> "other"
+            }
+        }.groupingBy { it }.eachCount().entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
+    }
 
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
 
-    fun parseDetailed(payload: String): ParsedSubscription {
+    /**
+     * Resolve public import deeplinks without decrypting provider-protected crypt links.
+     * INCY documents add/import as URL or raw configuration wrappers; Happ add is a URL wrapper.
+     */
+    fun normalizeImportSource(input: String): String {
+        val raw = input.trim().removePrefix("\uFEFF").trimStart()
+        require(raw.isNotEmpty()) { "Пустая ссылка импорта" }
+        val lower = raw.lowercase()
+        if (lower.startsWith("happ://crypt") || lower.startsWith("v2raytun://crypt") ||
+            lower.startsWith("incy://crypt1/")) {
+            throw VpnShareLinkParseException(
+                "Зашифрованная ссылка провайдера не поддерживается напрямую. Добавьте открытую HTTPS-ссылку подписки от провайдера."
+            )
+        }
+        val wrapper = when {
+            lower.startsWith("happ://add/") -> raw.substring(11)
+            lower.startsWith("incy://add/") -> raw.substring(11)
+            lower.startsWith("incy://import/") -> raw.substring(14)
+            else -> return raw
+        }
+        val rawWrapper = wrapper.trim()
+        // Already-recognizable URLs and share links are the inner payload, not
+        // an encoded outer wrapper. Decoding them would corrupt %2F/%26 inside
+        // paths and query values before the protocol parser sees the URI.
+        if (Regex("(?i)^(?:https?|vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|wg|socks5?|awg|amneziawg|vpn)://")
+                .containsMatchIn(rawWrapper) ||
+            rawWrapper.startsWith("[Interface]", true) ||
+            rawWrapper.startsWith("{") || rawWrapper.startsWith("[")) {
+            return rawWrapper
+        }
+        val decoded = java.net.URLDecoder.decode(
+            rawWrapper.replace("+", "%2B"), Charsets.UTF_8.name()
+        ).trim()
+        require(decoded.isNotBlank()) { "В ссылке импорта нет данных" }
+        if (decoded.startsWith("https://", true) || decoded.startsWith("http://", true) ||
+            decoded.startsWith("vless://", true) || decoded.startsWith("vmess://", true) ||
+            decoded.startsWith("trojan://", true) || decoded.startsWith("ss://", true) ||
+            decoded.startsWith("hysteria://", true) || decoded.startsWith("hysteria2://", true) ||
+            decoded.startsWith("hy2://", true) || decoded.startsWith("tuic://", true) ||
+            decoded.startsWith("wireguard://", true) || decoded.startsWith("awg://", true) ||
+            decoded.startsWith("vpn://", true) || decoded.startsWith("[Interface]", true) ||
+            decoded.startsWith("{") || decoded.startsWith("[") || decoded.startsWith("proxies:")) {
+            return decoded
+        }
+        val base64Decoded = decodeBase64(decoded)
+        if (!base64Decoded.isNullOrBlank()) return base64Decoded.trim()
+        return decoded
+    }
+
+    private val knownUriSchemes = listOf(
+        "amneziawg", "shadowsocks", "hysteria2", "wireguard", "vless", "vmess",
+        "trojan", "hysteria", "tuic", "socks5", "https", "http", "socks",
+        "snell", "ssr", "awg", "hy2", "vpn", "happ", "incy", "wg", "ss"
+    )
+
+    /**
+     * Linear-time scheme scanner. Known protocols are matched as suffixes so
+     * concatenated links after a #label are recognized without logging the
+     * label as part of a fabricated scheme. Unknown schemes are counted only
+     * at clear token boundaries.
+     */
+    fun countUriSchemes(value: String): Map<String, Int> {
+        val counts = linkedMapOf<String, Int>()
+        var cursor = 0
+        while (true) {
+            val separator = value.indexOf("://", cursor)
+            if (separator < 0) break
+            val known = knownUriSchemes.firstOrNull { scheme ->
+                separator >= scheme.length &&
+                    value.regionMatches(separator - scheme.length, scheme, 0, scheme.length, ignoreCase = true)
+            }
+            val scheme = known ?: run {
+                var start = separator - 1
+                while (start >= 0 && (value[start].isLetterOrDigit() || value[start] in "+.-")) start--
+                val candidate = value.substring(start + 1, separator)
+                val hasBoundary = start < 0 || value[start].isWhitespace() || value[start] == ',' || value[start] == ';'
+                candidate.takeIf {
+                    hasBoundary && it.matches(Regex("(?i)[a-z][a-z0-9+.-]*"))
+                }?.lowercase()
+            }
+            if (scheme != null) counts[scheme] = (counts[scheme] ?: 0) + 1
+            cursor = separator + 3
+        }
+        return counts
+    }
+
+    /** Reduce untrusted/unknown scheme tokens to a fixed category before logging. */
+    fun diagnosticSchemeSummary(schemes: Map<String, Int>): String {
+        val known = knownUriSchemes.toSet()
+        val safe = schemes.filterKeys { it in known }
+        val otherCount = schemes.filterKeys { it !in known }.values.sum()
+        return (safe.entries.sortedBy { it.key }.map { "${it.key}:${it.value}" } +
+            listOfNotNull("other:$otherCount".takeIf { otherCount > 0 }))
+            .joinToString(",").ifBlank { "none" }
+    }
+
+    /**
+     * Safe import diagnostics: report only decoding layer sizes and URI scheme
+     * counts. Never include node addresses, credentials, names, or share links.
+     */
+    fun diagnosticLayers(payload: String): List<String> {
+        val result = mutableListOf<String>()
+        var candidate = payload.trim().removePrefix("\uFEFF").trimStart()
+        for (index in 0 until 4) {
+            val schemes = countUriSchemes(candidate)
+            val summary = diagnosticSchemeSummary(schemes)
+            result += "layer=${index + 1} chars=${candidate.length} schemes=$summary"
+            val decoded = decodeBase64(candidate) ?: break
+            if (decoded == candidate) break
+            candidate = decoded
+        }
+        return result
+    }
+
+    /** Returns decoded document candidates for stages that inspect structured imports before parsing. */
+    fun structuredImportCandidates(payload: String): List<String> =
+        normalizeSubscriptionBody(payload.trim().removePrefix("\uFEFF").trimStart()).structuredCandidates
+
+    fun parseDetailed(payload: String, clashProviderPayloads: Map<String, String> = emptyMap()): ParsedSubscription {
         val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
 
-        parseStructuredDocument(raw)?.let { return it }
-
-        val candidates = listOfNotNull(raw, decodeBase64(raw)).distinct()
+        // Happ-compatible envelope handling: extract metadata/routing directives
+        // before attempting whole-body Base64 decoding. This is essential when
+        // providers prepend #key: value lines to an otherwise Base64 payload.
+        val envelope = normalizeSubscriptionBody(raw)
+        val candidates = envelope.payloadCandidates
+        envelope.structuredCandidates.forEach { candidate ->
+            parseStructuredDocument(candidate, clashProviderPayloads)?.let { parsed ->
+                return parsed.copy(metadata = envelope.metadata, routingLinks = envelope.routingLinks)
+            }
+        }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
-        for (candidate in candidates) {
-            if (candidate != raw) {
-                parseStructuredDocument(candidate)?.let { return it }
-            }
-            candidate.lineSequence().map(String::trim)
-                .filter { it.contains("://") }
-                .forEach { link ->
-                    try {
-                        if (link.startsWith("vpn://", ignoreCase = true)) {
-                            AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
-                                accepted[entry.second.identity] = entry
-                            }
-                        } else {
-                            val profile = VpnShareLinkParser.parse(link)
-                            accepted[profile.identity] = link to profile
-                        }
-                    } catch (error: Exception) {
-                        lastError = error
-                    }
+        val skippedUris = linkedMapOf<String, Int>()
+        var duplicates = 0
+        // Consume each scheme so suffixes such as "socks" in "shadowsocks" cannot match twice.
+        val uriStart = Regex("(?i)(?:vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|amneziawg|awg|wg|socks5?|http|vpn)://")
+        for (candidateText in candidates) {
+            // Some providers serialize line breaks as the two-character sequences
+            // "\\n"/"\\r" instead of real newlines. Normalize those before
+            // splitting; otherwise an unsupported URI can poison the preceding
+            // supported link when both are treated as one URI.
+            val normalizedText = candidateText
+                .replace(Regex("""\\r\\n|\\n|\\r"""), "\n")
+            val links = normalizedText.lineSequence().flatMap { rawLine ->
+                val line = rawLine.trim()
+                if (line.isEmpty()) return@flatMap emptySequence()
+                val starts = uriStart.findAll(line).map { it.range.first }.toList()
+                if (starts.isEmpty()) {
+                    // Preserve unknown schemes as independent skipped entries when
+                    // they occupy a complete line, rather than silently ignoring them.
+                    return@flatMap if (Regex("(?i)^[a-z][a-z0-9+.-]*://").containsMatchIn(line)) {
+                        sequenceOf(line)
+                    } else emptySequence()
                 }
+                starts.mapIndexed { index, start ->
+                    val end = starts.getOrNull(index + 1) ?: line.length
+                    line.substring(start, end).trim()
+                }.asSequence()
+            }.filter { it.contains("://") }
+            links.forEach { link ->
+                try {
+                    if (link.startsWith("vpn://", ignoreCase = true)) {
+                        AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
+                            if (accepted.put(entry.second.identity, entry) != null) duplicates++
+                        }
+                    } else {
+                        val profile = VpnShareLinkParser.parse(link)
+                        if (accepted.put(profile.identity, link to profile) != null) duplicates++
+                    }
+                } catch (error: Exception) {
+                    lastError = error
+                    val scheme = link.substringBefore("://").lowercase().takeIf { it.matches(Regex("[a-z][a-z0-9+.-]*")) } ?: "unknown"
+                    skippedUris["uri:$scheme"] = (skippedUris["uri:$scheme"] ?: 0) + 1
+                }
+            }
         }
         val entries = accepted.values.toList().takeIf { it.isNotEmpty() }
             ?: throw VpnShareLinkParseException(
                 lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
-        return ParsedSubscription(entries, emptyList())
+        val skipped = skippedUris.entries.map { (type, count) -> "$type:$count" }
+        return ParsedSubscription(entries, emptyList(), metadata = envelope.metadata, routingLinks = envelope.routingLinks,
+            skippedTypes = skipped, linkStats = LinkStats(skippedUris.values.sum(), duplicates))
+    }
+
+    private data class NormalizedEnvelope(
+        val payloadCandidates: List<String>,
+        val structuredCandidates: List<String>,
+        val metadata: Map<String, String>,
+        val routingLinks: List<String>
+    )
+
+    /**
+     * Happ-compatible subscription envelope:
+     * - #key: value lines are metadata, not proxy links;
+     * - other full-line # comments are ignored;
+     * - happ://routing/ lines are kept separately from server nodes;
+     * - one outer Base64 layer is decoded after directive extraction.
+     */
+    private fun normalizeSubscriptionBody(source: String): NormalizedEnvelope {
+        val metadata = linkedMapOf<String, String>()
+        val routing = mutableListOf<String>()
+        val candidates = mutableListOf<String>()
+        val structured = mutableListOf<String>()
+        var current = source.trim().removePrefix("\uFEFF").trimStart()
+
+        for (layer in 0 until 4) {
+            val payloadLines = mutableListOf<String>()
+            val firstConfigLine = current.lineSequence().map(String::trim)
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
+            val isWireGuardConfig = firstConfigLine.equals("[Interface]", ignoreCase = true)
+            current.lineSequence().forEach { rawLine ->
+                val line = rawLine.trim()
+                if (line.isEmpty()) return@forEach
+                val directive = Regex("^#([a-z0-9-]+)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE).matchEntire(line)
+                when {
+                    directive != null -> metadata[directive.groupValues[1].lowercase()] = decodeMetaValue(directive.groupValues[2].trim())
+                    line.startsWith("happ://routing/", ignoreCase = true) -> routing += line
+                    line.startsWith("#") -> if (isWireGuardConfig) payloadLines += rawLine else Unit
+                    else -> payloadLines += rawLine
+                }
+            }
+            val cleaned = payloadLines.joinToString("\n").trim()
+            if (cleaned.isEmpty()) break
+            if (candidates.none { it == cleaned }) candidates += cleaned
+            structured += cleaned
+
+            val decoded = decodeBase64(cleaned) ?: break
+            if (decoded == cleaned || candidates.contains(decoded)) break
+            current = decoded.trim().removePrefix("\uFEFF").trimStart()
+        }
+        // Keep all payload stages for diagnostics and fallback, but try the
+        // deepest successfully decoded body first.
+        return NormalizedEnvelope(
+            payloadCandidates = candidates.asReversed(),
+            structuredCandidates = structured.asReversed(),
+            metadata = metadata,
+            routingLinks = routing
+        )
+    }
+
+    private fun decodeMetaValue(raw: String): String {
+        if (!raw.startsWith("base64:", ignoreCase = true)) return raw
+        val encoded = raw.substringAfter(':').trim()
+        return runCatching {
+            val normalized = encoded.replace('-', '+').replace('_', '/')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+        }.getOrDefault(raw)
     }
 
     /**
@@ -55,11 +295,14 @@ object VpnSubscriptionParser {
      * envelope: plain/Base64 URI lists, WireGuard INI, Clash YAML, JSON objects
      * and arrays of sing-box/Xray outbounds all enter the same import path.
      */
-    private fun parseStructuredDocument(candidate: String): ParsedSubscription? {
+    private fun parseStructuredDocument(candidate: String, clashProviderPayloads: Map<String, String>): ParsedSubscription? {
         val original = candidate.trim().removePrefix("\uFEFF").trimStart()
         if (original.isEmpty()) return null
-        val raw = if (original.startsWith("{") || original.startsWith("[") ||
-            original.startsWith("//") || original.startsWith("/*") || original.startsWith("#")) {
+        // WireGuard INI also starts with '['; do not run the JSONC comment
+        // stripper on it because subscription labels are ordinary '#' comments.
+        val isWireGuardIni = original.startsWith("[Interface]", ignoreCase = true)
+        val raw = if (!isWireGuardIni && (original.startsWith("{") || original.startsWith("[") ||
+            original.startsWith("//") || original.startsWith("/*") || original.startsWith("#"))) {
             stripJsonComments(original).trimStart()
         } else original
         if (raw.isEmpty()) return null
@@ -69,16 +312,19 @@ object VpnSubscriptionParser {
         if (firstConfigLine.equals("[Interface]", ignoreCase = true)) {
             val peerConfigs = splitWireGuardPeers(raw)
             val entries = peerConfigs.mapNotNull { config ->
-                runCatching { VpnShareLinkParser.parse(config) }.getOrNull()?.let { it.identity to (config to it) }
+                runCatching {
+                    val profile = VpnShareLinkParser.parse(config)
+                    profile.identity to (config to profile)
+                }.getOrNull()
             }.distinctBy { it.first }.map { it.second }
             if (entries.isEmpty()) throw VpnShareLinkParseException("В WireGuard конфигурации не найдено ни одного корректного [Peer]")
             return ParsedSubscription(entries, emptyList())
         }
 
         if (ClashYamlImporter.looksLikeConfig(raw)) {
-            val imported = ClashYamlImporter.parse(raw)
+            val imported = ClashYamlImporter.parse(raw, clashProviderPayloads)
             if (imported.entries.isNotEmpty()) {
-                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes)
             }
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В Clash/Mihomo YAML не найдены поддерживаемые прокси"
@@ -89,7 +335,7 @@ object VpnSubscriptionParser {
         if (raw.startsWith("{") || raw.startsWith("[")) {
             val imported = parseJsonSubscription(raw)
             if (imported.entries.isNotEmpty()) {
-                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy)
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes)
             }
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В JSON не найдены поддерживаемые outbound-профили"
@@ -132,42 +378,213 @@ object VpnSubscriptionParser {
      * valid siblings when one element is unsupported.
      */
     private fun parseJsonSubscription(raw: String): SingBoxConfigImporter.Result {
-        val root: Any = try {
-            if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw)
+        val root = JSONArray()
+        try {
+            val tokens = org.json.JSONTokener(raw)
+            while (tokens.nextClean() != '\u0000') {
+                tokens.back()
+                val item = tokens.nextValue()
+                require(item is JSONObject || item is JSONArray)
+                root.put(item)
+            }
         } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный JSON подписки")
         }
 
         val documents = mutableListOf<JSONObject>()
-        fun collect(value: Any?) {
+        val shareLinks = linkedSetOf<String>()
+        val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "socks", "socks5", "http", "vpn")
+        fun addLink(rawLink: String) {
+            val link = rawLink.trim()
+            if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) shareLinks += link
+        }
+        fun collect(value: Any?, depth: Int = 0, linksAllowed: Boolean = true) {
+            if (depth > 64) throw VpnShareLinkParseException("Слишком глубокая вложенность JSON")
             when (value) {
-                is JSONArray -> for (i in 0 until value.length()) collect(value.opt(i))
-                is JSONObject -> when {
-                    value.has("outbounds") || value.has("endpoints") -> documents += value
-                    value.has("type") || value.has("protocol") ->
-                        documents += JSONObject().put("outbounds", JSONArray().put(value))
-                    else -> Unit
+                is JSONArray -> for (i in 0 until value.length()) {
+                    val child = value.opt(i)
+                    if (child is String && linksAllowed) addLink(child) else collect(child, depth + 1, linksAllowed)
+                }
+                is JSONObject -> {
+                    when {
+                        value.has("outbounds") || value.has("endpoints") -> documents += value
+                        linksAllowed && !value.has("type") && !value.has("protocol") &&
+                            value.has("server") && value.has("server_port") && value.has("method") && value.has("password") -> {
+                            // SIP008 uses the same server and plugin fields as a sing-box Shadowsocks outbound.
+                            val outbound = JSONObject(value.toString()).put("type", "shadowsocks")
+                            val label = (value.opt("remarks") as? String)?.trim().orEmpty()
+                            if (label.isNotBlank()) outbound.put("tag", label)
+                            documents += JSONObject().put("outbounds", JSONArray().put(outbound))
+                        }
+                        linksAllowed && (value.has("link") || value.has("url")) -> {
+                            addLink(value.optString("link").ifBlank { value.optString("url") })
+                            value.optJSONArray("servers")?.let { collect(it, depth + 1) }
+                        }
+                        value.has("type") || value.has("protocol") ->
+                            documents += JSONObject().put("outbounds", JSONArray().put(value))
+                        else -> value.keys().asSequence().forEach { key -> collect(value.opt(key), depth + 1, key in setOf("servers", "links", "proxies", "nodes")) }
+                    }
                 }
             }
         }
         collect(root)
 
-        if (documents.isEmpty()) {
-            throw VpnShareLinkParseException("В JSON не найдены конфигурации или outbound-узлы")
+        if (documents.isEmpty() && shareLinks.isEmpty()) {
+            throw VpnShareLinkParseException("В JSON не найдены конфигурации, outbound-узлы или share-ссылки")
         }
 
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val skipped = linkedSetOf<String>()
         val groups = mutableListOf<SingBoxConfigImporter.Group>()
-        var runtimePolicy: String? = null
+        val runtimePolicies = mutableListOf<String?>()
+        val groupTags = mutableSetOf<String>()
         documents.forEach { document ->
             val imported = SingBoxConfigImporter.parse(document.toString())
-            imported.entries.forEach { entries[it.second.identity] = it }
+            val title = listOf("remarks", "name", "title").mapNotNull { document.opt(it) as? String }
+                .map(String::trim).firstOrNull { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+            imported.entries.forEachIndexed { index, (rawLink, profile) ->
+                val named = if (title != null && profile.name.matches(Regex("(?i)proxy(?:[ #_-]*[0-9]+)*"))) {
+                    profile.withDisplayName(if (imported.entries.size == 1) title else "$title · ${index + 1}")
+                } else profile
+                entries.putIfAbsent(named.identity, rawLink to named)
+            }
             skipped += imported.skippedTypes
-            groups += imported.groups
-            if (runtimePolicy == null) runtimePolicy = imported.runtimePolicy
+            imported.groups.forEach { group ->
+                var tag = group.tag
+                var suffix = 2
+                while (!groupTags.add(tag)) tag = "${group.tag}#${suffix++}"
+                groups += group.copy(tag = tag)
+            }
+            runtimePolicies += imported.runtimePolicy
         }
-        return SingBoxConfigImporter.Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
+        shareLinks.forEach { link ->
+            runCatching {
+                if (link.startsWith("vpn://", true)) AmneziaVpnLinkImporter.parseAll(link)
+                else listOf(link to VpnShareLinkParser.parse(link))
+            }.onSuccess { items -> items.forEach { entries.putIfAbsent(it.second.identity, it) } }
+                .onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
+        }
+        return SingBoxConfigImporter.Result(
+            entries.values.toList(), skipped.toList(), groups,
+            mergeRuntimePolicies(runtimePolicies)
+        )
+    }
+    /**
+     * Merge policy fragments from independent JSON documents. Generated DNS
+     * and rule-set tags are often document-local (for example xray-dns-0), so
+     * collisions are renamed and all references are updated before appending.
+     */
+    private fun mergeRuntimePolicies(policies: List<String?>): String? {
+        val documents = policies.filterNot { it.isNullOrBlank() }
+            .mapNotNull { runCatching { JSONObject(it!!) }.getOrNull() }
+        if (documents.isEmpty()) return null
+
+        val merged = JSONObject()
+        val mergedDns = JSONObject()
+        val dnsServers = JSONArray()
+        val dnsRules = JSONArray()
+        val routeRules = JSONArray()
+        val ruleSets = JSONArray()
+        val usedDnsTags = linkedMapOf<String, String>()
+        val usedRuleSetTags = linkedMapOf<String, String>()
+        var defaultDnsTag: String? = null
+        var dnsStrategy: String? = null
+        var reverseMapping = false
+        val warnings = linkedSetOf<String>()
+
+        fun uniqueTag(original: String, used: MutableMap<String, String>, serialized: String): String {
+            val existing = used[original]
+            if (existing == null) {
+                used[original] = serialized
+                return original
+            }
+            if (existing == serialized) return original
+            var suffix = 2
+            var candidate = original + "-" + suffix
+            while (used.containsKey(candidate)) {
+                if (used[candidate] == serialized) return candidate
+                suffix++
+                candidate = original + "-" + suffix
+            }
+            used[candidate] = serialized
+            return candidate
+        }
+
+        documents.forEach { document ->
+            document.optJSONArray("warnings")?.let { sourceWarnings ->
+                for (i in 0 until sourceWarnings.length()) {
+                    sourceWarnings.optString(i).takeIf(String::isNotBlank)?.let(warnings::add)
+                }
+            }
+            val dnsTagMap = linkedMapOf<String, String>()
+            val ruleSetTagMap = linkedMapOf<String, String>()
+            val dns = document.optJSONObject("dns")
+            val sourceServers = dns?.optJSONArray("servers") ?: JSONArray()
+            for (i in 0 until sourceServers.length()) {
+                val source = sourceServers.optJSONObject(i) ?: continue
+                val server = JSONObject(source.toString())
+                val originalTag = server.optString("tag").ifBlank { "imported-dns-" + (i + 1) }
+                val tag = uniqueTag(originalTag, usedDnsTags, server.toString())
+                server.put("tag", tag)
+                dnsTagMap[originalTag] = tag
+                if ((0 until dnsServers.length()).none { dnsServers.optJSONObject(it)?.optString("tag") == tag }) {
+                    dnsServers.put(server)
+                }
+            }
+            val sourceDnsRules = dns?.optJSONArray("rules") ?: JSONArray()
+            for (i in 0 until sourceDnsRules.length()) {
+                val source = sourceDnsRules.optJSONObject(i) ?: continue
+                val rule = JSONObject(source.toString())
+                rule.optString("server").takeIf(String::isNotBlank)?.let { original ->
+                    dnsTagMap[original]?.let { rule.put("server", it) }
+                }
+                dnsRules.put(rule)
+            }
+            if (defaultDnsTag == null) {
+                val original = dns?.optString("final").orEmpty()
+                defaultDnsTag = dnsTagMap[original] ?: original.takeIf(String::isNotBlank)
+            }
+            if (dnsStrategy == null) dnsStrategy = dns?.optString("strategy")?.takeIf(String::isNotBlank)
+            reverseMapping = reverseMapping || (dns?.optBoolean("reverse_mapping") == true)
+
+            val sourceRuleSets = document.optJSONArray("route_rule_sets") ?: JSONArray()
+            for (i in 0 until sourceRuleSets.length()) {
+                val source = sourceRuleSets.optJSONObject(i) ?: continue
+                val item = JSONObject(source.toString())
+                val originalTag = item.optString("tag").ifBlank { "imported-rule-set-" + (i + 1) }
+                val tag = uniqueTag(originalTag, usedRuleSetTags, item.toString())
+                item.put("tag", tag)
+                ruleSetTagMap[originalTag] = tag
+                if ((0 until ruleSets.length()).none { ruleSets.optJSONObject(it)?.optString("tag") == tag }) {
+                    ruleSets.put(item)
+                }
+            }
+            val sourceRouteRules = document.optJSONArray("route_rules") ?: JSONArray()
+            for (i in 0 until sourceRouteRules.length()) {
+                val source = sourceRouteRules.optJSONObject(i) ?: continue
+                val rule = JSONObject(source.toString())
+                rule.optJSONArray("rule_set")?.let { tags ->
+                    val remapped = JSONArray()
+                    for (j in 0 until tags.length()) {
+                        val original = tags.optString(j)
+                        remapped.put(ruleSetTagMap[original] ?: original)
+                    }
+                    rule.put("rule_set", remapped)
+                }
+                routeRules.put(rule)
+            }
+        }
+
+        if (dnsServers.length() > 0) mergedDns.put("servers", dnsServers)
+        if (dnsRules.length() > 0) mergedDns.put("rules", dnsRules)
+        defaultDnsTag?.let { mergedDns.put("final", it) }
+        dnsStrategy?.let { mergedDns.put("strategy", it) }
+        if (reverseMapping) mergedDns.put("reverse_mapping", true)
+        if (mergedDns.length() > 0) merged.put("dns", mergedDns)
+        if (routeRules.length() > 0) merged.put("route_rules", routeRules)
+        if (ruleSets.length() > 0) merged.put("route_rule_sets", ruleSets)
+        if (warnings.isNotEmpty()) merged.put("warnings", JSONArray(warnings))
+        return merged.toString().takeIf { merged.length() > 0 }
     }
 
     /**

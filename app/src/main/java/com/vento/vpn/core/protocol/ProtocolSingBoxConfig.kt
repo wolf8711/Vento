@@ -32,6 +32,7 @@ object ProtocolSingBoxConfig {
             is HysteriaProfile -> hysteria(profile)
             is Hysteria2Profile -> hysteria2(profile)
             is TuicProfile -> tuic(profile)
+            is SimpleProxyProfile -> simpleProxy(profile)
             else -> error("Протокол ${profile.protocol} пока не поддерживается ядром Vento")
         }
         val tun = JSONObject()
@@ -173,6 +174,14 @@ object ProtocolSingBoxConfig {
             .put("route", route).toString()
         return XrayRuntimePolicy.apply(config, runtimePolicy)
     }
+
+    private fun simpleProxy(p: SimpleProxyProfile): JSONObject =
+        JSONObject().put("type", p.proxyType).put("tag", "proxy")
+            .put("server", p.server).put("server_port", p.port).apply {
+                if (p.proxyType == "socks") put("version", "5")
+                p.username?.let { put("username", it) }
+                p.password?.let { put("password", it) }
+            }
 
     private fun vmess(p: VmessProfile): JSONObject {
         val outbound = JSONObject().put("type", "vmess").put("tag", "proxy")

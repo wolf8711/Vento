@@ -1,5 +1,6 @@
 package com.vento.vpn.platform
 
+import android.content.Context
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,6 +14,7 @@ import com.vento.vpn.MainActivity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.routing.AppRoutingStore
 import com.vento.vpn.core.protocol.vless.VlessWsHostMode
@@ -32,6 +34,7 @@ class VentoVpnService : VpnService() {
     @Volatile private var userRequestedStop = false
     @Volatile private var stopping = false
     @Volatile private var restartAfterStop = false
+    @Volatile private var activeProbeSessionId: String? = null
     private var reconnectAttempts = 0
     private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
@@ -43,6 +46,21 @@ class VentoVpnService : VpnService() {
         ) ACTION_RECONNECT else null
         when (requestedAction) {
             ACTION_STOP -> {
+                val stopProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
+                if (stopProbeSessionId != null && stopProbeSessionId != activeProbeSessionId) {
+                    DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
+                    return START_NOT_STICKY
+                }
+                if (stopProbeSessionId == null) {
+                    val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                    val editor = prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
+                        prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L)
+                    if (activeProbeSessionId != null) editor.putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId)
+                    editor.apply()
+                }
+                if (stopProbeSessionId == null || stopProbeSessionId == activeProbeSessionId) {
+                    activeProbeSessionId = null
+                }
                 userRequestedStop = true
                 // Invalidate any in-flight connect attempt immediately, before native shutdown starts.
                 // This prevents a late startup exception from overwriting the user's OFF request.
@@ -78,10 +96,70 @@ class VentoVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_RECONNECT -> {
-                if (requestedAction == ACTION_START) {
+                val requestedProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
+                if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
+                    val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                    prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
+                        prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L).apply()
+                }
+                if (requestedAction == ACTION_START && requestedProbeSessionId != null) {
+                    val requestedGeneration = intent?.getLongExtra(EXTRA_PROBE_COMMAND_GENERATION, -1L) ?: -1L
+                    val currentGeneration = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                        .getLong(KEY_MANUAL_COMMAND_GENERATION, 0L)
+                    if (requestedGeneration != currentGeneration) return START_NOT_STICKY
+                }
+                if (requestedAction == ACTION_START && requestedProbeSessionId == null && activeProbeSessionId != null) {
+                    // A real user connect takes ownership from a temporary HTTPS probe.
+                    // Invalidate its generation, release its TUN, then restart as a manual session.
                     userRequestedStop = false
                     reconnectAttempts = 0
                     getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, true).apply()
+                    cancelReconnect()
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId).apply()
+                    startGeneration++
+                    starting = false
+                    restartAfterStop = true
+                    if (!stopping) {
+                        stopping = true
+                        publishStatus(STATUS_STOPPING, "Переключение с проверки на ручное подключение…")
+                        Thread({
+                            try {
+                                stopEngine()
+                                activeProbeSessionId = null
+                                publishStatus(STATUS_DISCONNECTED, "Подготовка ручного подключения…")
+                                removeForegroundNotification()
+                            } finally {
+                                stopping = false
+                                val restart = restartAfterStop && !userRequestedStop
+                                restartAfterStop = false
+                                if (restart) {
+                                    val restartIntent = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(restartIntent)
+                                    else startService(restartIntent)
+                                }
+                            }
+                        }, "Vento-probe-manual-takeover").start()
+                    }
+                    return START_STICKY
+                }
+                if (requestedAction == ACTION_START) {
+                    if (requestedProbeSessionId != null) {
+                        if (activeProbeSessionId != null && activeProbeSessionId != requestedProbeSessionId) {
+                            return START_NOT_STICKY
+                        }
+                        val currentState = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                            .getString(KEY_STATE, STATUS_DISCONNECTED)
+                        if (stopping || starting || engine != null ||
+                            currentState !in setOf(STATUS_DISCONNECTED, STATUS_FAILED)) {
+                            return START_NOT_STICKY
+                        }
+                        activeProbeSessionId = requestedProbeSessionId
+                    }
+                    userRequestedStop = false
+                    reconnectAttempts = 0
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(KEY_DESIRED, requestedProbeSessionId == null).apply()
                 }
                 if (stopping) {
                     // Preserve a fast OFF→ON tap without starting a second libbox/TUN instance.
@@ -99,7 +177,13 @@ class VentoVpnService : VpnService() {
                         if (!isCurrentStart(requestGeneration)) return@Thread
                         // Release the headless probe's process-global command.sock before production VPN startup.
                         VentoProbeSession.stop()
-                        val selectedProfile = VpnProfileStore(this).selected()
+                        val profileStore = VpnProfileStore(this)
+                        // Service startup can precede Home composition. Migrate subscription
+                        // ownership before looking up the selected profile's routing/DNS policy.
+                        profileStore.migrateSubscriptionReferences(
+                            getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                        )
+                        val selectedProfile = profileStore.selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
                         val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile)
                         if (!runtimePolicy.isNullOrBlank()) {
@@ -146,6 +230,10 @@ class VentoVpnService : VpnService() {
                             }
                             val fullProbe = FullRouteConnectivityCheck.run()
                             fullEngine.assertUpstreamSocketsProtected()
+                            if (!isCurrentStart(requestGeneration)) {
+                                fullEngine.stop()
+                                return@Thread
+                            }
                             diagnostics.add(
                                 "${selectedProfile.protocol} полный TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}"
                             )
@@ -156,7 +244,7 @@ class VentoVpnService : VpnService() {
                                 stopSelf(startId)
                             } else {
                                 diagnostics.add("${selectedProfile.protocol}: реальный HTTPS-трафик через полный TUN подтверждён")
-                                publishStatus(STATUS_CONNECTED, "${selectedProfile.protocol} подключён · HTTPS проверен")
+                                publishStatus(STATUS_CONNECTED, "${selectedProfile.protocol} подключён · HTTPS проверен", selectedProfile)
                                 updateNotification("VPN подключён")
                             }
                             if (isCurrentStart(requestGeneration)) starting = false
@@ -292,6 +380,12 @@ class VentoVpnService : VpnService() {
 
     private fun handleUnexpectedEngineStop() {
         if (userRequestedStop) return
+        if (activeProbeSessionId != null) {
+            DiagnosticsStore(this).add("HTTPS probe: временный туннель неожиданно остановился; переподключение не запускаю")
+            stopEngine()
+            publishStatus(STATUS_FAILED, "Временная HTTPS-проверка остановлена")
+            return
+        }
         DiagnosticsStore(this).add("sing-box: неожиданная остановка ядра; запускаю автоматическое переподключение")
         stopEngine()
         val attempt = ++reconnectAttempts
@@ -316,7 +410,7 @@ class VentoVpnService : VpnService() {
         reconnectRunnable = null
     }
 
-    private fun publishStatus(state: String, message: String) {
+    private fun publishStatus(state: String, message: String, activeProfile: VpnProfile? = null) {
         val statusPrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
         val editor = statusPrefs.edit()
             .putString(KEY_STATE, state)
@@ -324,8 +418,10 @@ class VentoVpnService : VpnService() {
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
         when (state) {
             STATUS_CONNECTED -> {
+                if (activeProbeSessionId != null) editor.putString(KEY_ACTIVE_PROBE_SESSION_ID, activeProbeSessionId)
+                else editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
                 // Persist the exact profile that passed the final tunnel/HTTPS check.
-                VpnProfileStore(this).selected()?.let { profile ->
+                (activeProfile ?: VpnProfileStore(this).selected())?.let { profile ->
                     editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
                     editor.putString(KEY_ACTIVE_PROFILE_NAME, profile.name)
                 }
@@ -335,6 +431,7 @@ class VentoVpnService : VpnService() {
                 }
             }
             STATUS_STOPPING, STATUS_DISCONNECTED, STATUS_FAILED -> {
+                editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
                 editor.remove(KEY_CONNECTED_AT)
                 editor.remove(KEY_ACTIVE_PROFILE_ID)
                 editor.remove(KEY_ACTIVE_PROFILE_NAME)
@@ -458,6 +555,11 @@ class VentoVpnService : VpnService() {
         const val KEY_STATE = "state"
         const val KEY_MESSAGE = "message"
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
+        const val KEY_ACTIVE_PROBE_SESSION_ID = "active_probe_session_id"
+        const val KEY_PROBE_CANCELLED_SESSION_ID = "probe_cancelled_session_id"
+        const val KEY_MANUAL_COMMAND_GENERATION = "manual_command_generation"
+        const val EXTRA_PROBE_COMMAND_GENERATION = "probe_command_generation"
+        const val EXTRA_PROBE_SESSION_ID = "probe_session_id"
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
         const val KEY_CONNECTED_AT = "connected_at"

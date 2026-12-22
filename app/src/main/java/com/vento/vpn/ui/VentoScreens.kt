@@ -39,6 +39,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
@@ -82,10 +83,17 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import com.vento.vpn.core.profile.VlessProfile
+import com.vento.vpn.BuildConfig
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.VpnProfile
+import com.vento.vpn.core.profile.encodeSubscriptionProfileNames
+import com.vento.vpn.core.profile.decodeSubscriptionProfileNames
+import com.vento.vpn.core.profile.withDisplayName
+import com.vento.vpn.core.profile.matchesAnyStoredIdentity
+import com.vento.vpn.core.profile.matchesStoredIdentity
+import com.vento.vpn.core.profile.profilesToRemoveAfterSubscriptionRefresh
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.profile.VmessProfile
 import com.vento.vpn.core.profile.TrojanProfile
@@ -94,9 +102,10 @@ import com.vento.vpn.core.profile.HysteriaProfile
 import com.vento.vpn.core.profile.Hysteria2Profile
 import com.vento.vpn.core.profile.TuicProfile
 import com.vento.vpn.core.profile.WireGuardProfile
+import com.vento.vpn.core.profile.SimpleProxyProfile
 import com.vento.vpn.core.profile.VpnSubscriptionParser
+import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.SingBoxConfigImporter
-import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.platform.SubscriptionRequestIdentity
 import com.vento.vpn.core.profile.VlessSubscriptionParser
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
@@ -113,6 +122,24 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+private fun readProfileImportFile(context: Context, uri: android.net.Uri): String {
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw IllegalArgumentException("Не удалось открыть файл")
+    val output = java.io.ByteArrayOutputStream()
+    input.use { stream ->
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= 10 * 1024 * 1024) { "Файл подписки больше 10 МБ" }
+            output.write(buffer, 0, count)
+        }
+    }
+    return output.toString(Charsets.UTF_8.name())
 }
 
 
@@ -351,16 +378,18 @@ fun HomeDashboard(
     val homeFileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             Thread({
-                val content = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(4 * 1024 * 1024) }
-                }.getOrNull()
+                val result = runCatching { readProfileImportFile(context, uri) }
                 Handler(Looper.getMainLooper()).post {
-                    if (!content.isNullOrBlank()) {
-                        subscriptionLinkInput = content
-                        subscriptionImportMessage = null
-                        showSubscriptionLinkDialog = true
-                    } else {
-                        Toast.makeText(context, "Не удалось прочитать файл или он пуст", Toast.LENGTH_LONG).show()
+                    result.onSuccess { content ->
+                        if (content.isNotBlank()) {
+                            subscriptionLinkInput = content
+                            subscriptionImportMessage = null
+                            showSubscriptionLinkDialog = true
+                        } else {
+                            Toast.makeText(context, "Файл пуст", Toast.LENGTH_LONG).show()
+                        }
+                    }.onFailure { error ->
+                        Toast.makeText(context, error.message ?: "Не удалось прочитать файл", Toast.LENGTH_LONG).show()
                     }
                 }
             }, "Vento-home-import-file").apply { isDaemon = true }.start()
@@ -382,11 +411,14 @@ fun HomeDashboard(
     var expandedHomeSubscription by rememberSaveable { mutableStateOf<String?>(null) }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var homeSubscriptionSort by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var groupedHomeUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionGroupSelection by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
     var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
+    var homePendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
+    var clientDialogUrl by remember { mutableStateOf<String?>(null) }
     var refreshingSubscriptionUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var subscriptionSettingsRevision by remember { mutableStateOf(0) }
     var httpGetTestingFor by remember { mutableStateOf<String?>(null) }
@@ -395,7 +427,10 @@ fun HomeDashboard(
     // including while it stays composed behind another tab.
     DisposableEffect(subscriptionPrefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "urls" || key?.startsWith("profiles_") == true) {
+            if (key == "urls" || key == null ||
+                key.startsWith("profiles_") || key.startsWith("profile_names_") ||
+                key.startsWith("provider_order_") || key.startsWith("groups_") || key.startsWith("client_counts_")
+            ) {
                 Handler(Looper.getMainLooper()).post { refreshProfilesRequest++ }
             }
         }
@@ -403,26 +438,28 @@ fun HomeDashboard(
         onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     LaunchedEffect(Unit) {
-        val initial = withContext(Dispatchers.IO) { store.profiles() to store.selected()?.identity }
+        val initial = withContext(Dispatchers.IO) {
+            store.migrateSubscriptionReferences(subscriptionPrefs)
+            store.profiles() to store.selected()?.identity
+        }
         profiles = initial.first
         selectedKey = initial.second
         subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
-        val selectedSubscription = subscriptionUrls.firstOrNull { url ->
-            val ids = subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
-            initial.second != null && initial.second in ids
+        val initialProfile = initial.second?.let { id -> initial.first.firstOrNull { it.identity == id } }
+        val initialProfileIdentities = initial.first.mapTo(mutableSetOf()) { it.identity }
+        fun isInitialProfileIn(url: String): Boolean {
+            val ids = subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
+            return initialProfile?.matchesAnyStoredIdentity(ids, initialProfileIdentities) == true
         }
+        val selectedSubscription = subscriptionUrls.firstOrNull(::isInitialProfileIn)
         val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
             ?.takeIf { it in subscriptionUrls }
         // Keep the subscription from which the current server was last selected.
         // A profile may exist in several sources, so first-match lookup is not reliable.
         val lastSelectedSubscription = subscriptionPrefs.getString("home_last_selected_subscription", null)
-            ?.takeIf { url ->
-                url in subscriptionUrls && initial.second != null &&
-                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(initial.second)
-            }
+            ?.takeIf { url -> url in subscriptionUrls && isInitialProfileIn(url) }
         val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
-            initial.second == null ||
-                subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(initial.second)
+            initialProfile == null || isInitialProfileIn(url)
         }
         expandedHomeSubscription = lastSelectedSubscription
             ?: savedSelectedSubscription
@@ -442,20 +479,19 @@ fun HomeDashboard(
             profiles = refreshed.first
             selectedKey = refreshed.second
             subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
-            val selectedSubscription = subscriptionUrls.firstOrNull { url ->
-                val ids = subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
-                refreshed.second != null && refreshed.second in ids
+            val refreshedProfile = refreshed.second?.let { id -> refreshed.first.firstOrNull { it.identity == id } }
+            val refreshedProfileIdentities = refreshed.first.mapTo(mutableSetOf()) { it.identity }
+            fun isRefreshedProfileIn(url: String): Boolean {
+                val ids = subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
+                return refreshedProfile?.matchesAnyStoredIdentity(ids, refreshedProfileIdentities) == true
             }
+            val selectedSubscription = subscriptionUrls.firstOrNull(::isRefreshedProfileIn)
             val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
                 ?.takeIf { it in subscriptionUrls }
             val lastSelectedSubscription = subscriptionPrefs.getString("home_last_selected_subscription", null)
-                ?.takeIf { url ->
-                    url in subscriptionUrls && refreshed.second != null &&
-                        subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(refreshed.second)
-                }
+                ?.takeIf { url -> url in subscriptionUrls && isRefreshedProfileIn(url) }
             val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
-                refreshed.second == null ||
-                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().contains(refreshed.second)
+                refreshedProfile == null || isRefreshedProfileIn(url)
             }
             expandedHomeSubscription = lastSelectedSubscription
                 ?: savedSelectedSubscription
@@ -528,8 +564,8 @@ fun HomeDashboard(
         // after its profile identities are available in the local store.
         if (profiles.isNotEmpty()) {
             val pendingUrls = subscriptionUrls.filter { url ->
-                subscriptionPrefs.getBoolean("initial_ping_pending_${url.hashCode()}", false) &&
-                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty().any { id ->
+                subscriptionPrefs.getBoolean("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", false) &&
+                    subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty().any { id ->
                         profiles.any { it.identity == id }
                     }
             }
@@ -538,14 +574,14 @@ fun HomeDashboard(
                 expandedHomeSubscription = targetUrl
                 subscriptionPrefs.edit().putString("home_expanded_subscription", targetUrl).apply()
                 val ids = pendingUrls.flatMapTo(mutableSetOf()) { url ->
-                    subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
+                    subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
                 }
                 if (ids.isNotEmpty()) {
                     pingTargetIdentities = ids
                     manualPingRequest++
                 }
                 subscriptionPrefs.edit().also { editor ->
-                    pendingUrls.forEach { url -> editor.remove("initial_ping_pending_${url.hashCode()}") }
+                    pendingUrls.forEach { url -> editor.remove("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}") }
                 }.apply()
             }
         }
@@ -604,17 +640,23 @@ fun HomeDashboard(
         label = "vento-vpn-pulse-scale"
     )
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
-    val homeSubscriptionProfiles = remember(profiles, subscriptionUrls) {
+    val currentProfileIdentities = remember(profiles) { profiles.mapTo(mutableSetOf()) { it.identity } }
+    val homeSubscriptionProfiles = remember(profiles, subscriptionUrls, refreshProfilesRequest) {
         subscriptionUrls.associateWith { url ->
-            val ids = subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
-            profiles.filter { it.identity in ids }
+            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+            val ids = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+            val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
+            val members = profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }
+            com.vento.vpn.core.profile.inProviderOrder(members, subscriptionPrefs.getString("provider_order_$key", null)).map { profile ->
+                profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
+            }
         }
     }
     val homeLinkedProfileIds = remember(homeSubscriptionProfiles) {
         homeSubscriptionProfiles.values.flatten().mapTo(mutableSetOf()) { it.identity }
     }
     val standaloneHomeProfiles = remember(profiles, homeLinkedProfileIds) {
-        profiles.filterNot { it.identity in homeLinkedProfileIds }
+        profiles.filterNot { it.matchesAnyStoredIdentity(homeLinkedProfileIds, currentProfileIdentities) }
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
@@ -717,6 +759,107 @@ fun HomeDashboard(
             // so the replacement effect can resume the requested batch.
             pingActiveIdentities = emptySet()
             pingingKey = null
+        }
+    }
+
+    fun refreshHomeSubscription(url: String, requestedMode: String? = null) {
+        if (url !in refreshingSubscriptionUrls) {
+            refreshingSubscriptionUrls = refreshingSubscriptionUrls + url
+            pingStatus = "Обновляю подписку…"
+            Thread({
+                val result = runCatching {
+                    val refreshDiagnostics = DiagnosticsStore(context)
+                    refreshDiagnostics.add("HOME_REFRESH start build=${BuildConfig.CI_RUN_NUMBER}")
+                    val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
+                    val download = SubscriptionRequestIdentity.load(context, url, requestedMode = requestedMode)
+                    refreshDiagnostics.add("HOME_REFRESH formats=${download.counts}")
+                    val fetched = download.fetched
+                    refreshDiagnostics.add("HOME_REFRESH fetch status=${fetched.httpStatusCode} bytes=${fetched.responseBytes} format=${fetched.responseFormat} detected_uris=${fetched.detectedUriCount}")
+                    VpnSubscriptionParser.diagnosticLayers(fetched.payload).forEach { layer ->
+                        refreshDiagnostics.add("HOME_REFRESH decode $layer")
+                    }
+                    val parsedSubscription = download.parsed
+                    com.vento.vpn.platform.SubscriptionMutationLock.withCurrent(subscriptionPrefs, url, generation) {
+                        val entries = parsedSubscription.entries
+                        refreshDiagnostics.add("HOME_REFRESH parse profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
+                        if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_categories=${parsedSubscription.skippedTypes.size} types=${VpnSubscriptionParser.diagnosticSkippedSummary(parsedSubscription.skippedTypes)}")
+                        require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
+                        val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+                        val previousSubscriptionIds = subscriptionPrefs
+                            .getStringSet("profiles_$key", emptySet()).orEmpty()
+                        SubscriptionRequestIdentity.checkReplacement(
+                            previousSubscriptionIds.size, subscriptionPrefs.getString("client_winner_$key", null),
+                            requestedMode != null && requestedMode != SubscriptionRequestIdentity.sourceMode(context, url), download
+                        )
+                        val saved = store.saveAllAndGetProfiles(entries)
+                        val newSubscriptionIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                        refreshDiagnostics.add("HOME_REFRESH source_membership parsed=${entries.size} unique=${newSubscriptionIds.size} previous=${previousSubscriptionIds.size}")
+                        val otherSubscriptionIds = subscriptionPrefs
+                            .getStringSet("urls", emptySet()).orEmpty()
+                            .asSequence()
+                            .filter { it != url }
+                            .flatMap { otherUrl ->
+                                subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence()
+                            }
+                            .toSet()
+                        val obsoleteIds = previousSubscriptionIds - newSubscriptionIds - otherSubscriptionIds
+                        val editor = subscriptionPrefs.edit()
+                            .putStringSet("profiles_$key", newSubscriptionIds)
+                            .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
+                            .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
+                            .putString("client_counts_$key", download.counts)
+                            .putString("client_winner_$key", download.winner)
+                            .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                            .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
+                            .putLong("updated_$key", fetched.fetchedAtEpochMillis)
+                        fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
+                        fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
+                        fetched.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
+                        fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
+                        fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
+                        fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
+                        fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                        fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                        fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
+                        fetched.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
+                        fetched.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
+                        fetched.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
+                        fetched.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
+                        fetched.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
+                        fetched.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
+                        fetched.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
+                        if (fetched.updateIntervalHours != null) {
+                            editor.putLong("provider_interval_hours_$key", fetched.updateIntervalHours)
+                            if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", fetched.updateIntervalHours)
+                        } else if (!subscriptionPrefs.contains("custom_interval_hours_$key")) {
+                            editor.remove("provider_interval_hours_$key")
+                            editor.putLong("interval_hours_$key", 6L)
+                        }
+                        if (requestedMode != null) {
+                            editor.putString("client_mode_$key", SubscriptionRequestIdentity.storedMode(requestedMode))
+                        }
+                        editor.putLong("refresh_generation_$key", generation + 1L)
+                        check(editor.commit())
+                        refreshDiagnostics.add("HOME_REFRESH membership_saved source_profiles=${newSubscriptionIds.size} obsolete=${obsoleteIds.size} other_sources=${otherSubscriptionIds.size}")
+                        if (obsoleteIds.isNotEmpty()) {
+                            store.removeAll(profilesToRemoveAfterSubscriptionRefresh(saved, obsoleteIds, newSubscriptionIds, otherSubscriptionIds))
+                        }
+                        com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
+                        newSubscriptionIds.size
+                    }
+                }
+                Handler(Looper.getMainLooper()).post {
+                    refreshingSubscriptionUrls = refreshingSubscriptionUrls - url
+                    result.onSuccess { count ->
+                        refreshProfilesRequest++
+                        pingStatus = "Подписка обновлена: $count серверов"
+                    }.onFailure { error ->
+                        val reason = if (error is SubscriptionRequestIdentity.SmallerSubscriptionException) "smaller_response_preserved" else "update_failed"
+                        DiagnosticsStore(context).add("HOME_REFRESH failed reason=$reason")
+                        pingStatus = "Ошибка обновления: ${error.message ?: "неизвестная ошибка"}"
+                    }
+                }
+            }, "Vento-home-subscription-refresh").start()
         }
     }
 
@@ -845,112 +988,137 @@ fun HomeDashboard(
                                     }
                                     Button(
                                         onClick = {
-                                            val source = subscriptionLinkInput.trim()
-                                            if (source.isNotBlank() && !subscriptionImportLoading) {
+                                            val rawSource = subscriptionLinkInput.trim()
+                                            if (rawSource.isNotBlank() && !subscriptionImportLoading) {
                                                 subscriptionImportLoading = true
                                                 subscriptionImportMessage = "Импортирую профиль или подписку…"
                                                 val importStartedAt = SystemClock.elapsedRealtime()
                                                 val importDiagnostics = DiagnosticsStore(context)
-                                                importDiagnostics.add("HOME_IMPORT start")
+                                                var normalizedSourceForUi = ""
+                                                importDiagnostics.add("HOME_IMPORT start build=${BuildConfig.CI_RUN_NUMBER}")
+
                                                 Thread({
                                                     val result = runCatching {
-                                                        val fetched = if (source.startsWith("https://", true)) {
-                                                            val fetchStartedAt = SystemClock.elapsedRealtime()
-                                                            VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context))
-                                                                .also { importDiagnostics.add("HOME_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${it.httpStatusCode} bytes=${it.responseBytes} format=${it.responseFormat}") }
+                                                        val source = VpnSubscriptionParser.normalizeImportSource(rawSource)
+                                                        val importGeneration = if (source.startsWith("https://", true)) com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, source) else null
+                                                        normalizedSourceForUi = source
+                                                        val loadStartedAt = SystemClock.elapsedRealtime()
+                                                        val download = if (source.startsWith("https://", true)) {
+                                                            SubscriptionRequestIdentity.load(context, source)
                                                         } else null
+                                                        val fetched = download?.fetched
+                                                        if (download != null) {
+                                                            importDiagnostics.add("HOME_IMPORT formats=${download.counts}")
+                                                            importDiagnostics.add("HOME_IMPORT fetch status=${download.fetched.httpStatusCode} bytes=${download.fetched.responseBytes} format=${download.fetched.responseFormat} detected_uris=${download.fetched.detectedUriCount}")
+                                                        }
                                                         val payload = fetched?.payload ?: source
-                                                        val parseStartedAt = SystemClock.elapsedRealtime()
-                                                        val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
+                                                        VpnSubscriptionParser.diagnosticLayers(payload).forEach { layer ->
+                                                            importDiagnostics.add("HOME_IMPORT decode $layer")
+                                                        }
+                                                        val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, source, SubscriptionRequestIdentity.headers(context))
                                                         val entries = parsedSubscription.entries
-                                                        importDiagnostics.add("HOME_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} profiles=${entries.size}")
+                                                        importDiagnostics.add("HOME_IMPORT load_parse_ms=${SystemClock.elapsedRealtime() - loadStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
+                                                        if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_categories=${parsedSubscription.skippedTypes.size} types=${VpnSubscriptionParser.diagnosticSkippedSummary(parsedSubscription.skippedTypes)}")
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
-                                                    val savedProfiles = store.saveAllAndGetProfiles(entries)
-                                                        val isRemoteSubscription = fetched != null
-                                                        val localGroupSource = "vento-file://${source.hashCode()}"
-                                                        val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
-                                                        val storedSource = when {
-                                                            isRemoteSubscription -> source
-                                                            isGroupedLocalConfig -> localGroupSource
-                                                            else -> null
-                                                        }
-                                                        val nextSubscriptions = when {
-                                                            isRemoteSubscription -> (subscriptionUrls + source).distinct().sorted()
-                                                            isGroupedLocalConfig -> (subscriptionUrls + localGroupSource).distinct().sorted()
-                                                            else -> subscriptionUrls
-                                                        }
-                                                        if (storedSource != null) {
-                                                            val key = storedSource.hashCode()
-                                                            val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-                                                            val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
-                                                            val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
-                                                                .asSequence().filterNot { it == storedSource }
-                                                                .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
-                                                                .toSet()
-                                                            val obsoleteIds = previousIds - newIds - otherIds
-                                                            val editor = subscriptionPrefs.edit()
-                                                                .putStringSet("profiles_$key", newIds)
-                                                                .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
-                                                                .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
-                                                                .putStringSet("urls", nextSubscriptions.toSet())
-                                                                .putLong("updated_$key", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
-                                                            if (isGroupedLocalConfig) {
-                                                                editor.putString("title_$key", parsedSubscription.groups.first().name)
-                                                                    .putBoolean("local_group_$key", true)
-                                                                    .putBoolean("auto_refresh_$key", false)
+                                                    synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                                                        check(importGeneration == null || importGeneration == com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, source)) { "Подписка удалена во время импорта" }
+                                                        val liveUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().sorted()
+                                                        val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                                            val isRemoteSubscription = fetched != null
+                                                            val localGroupSource = "vento-file://${source.hashCode()}"
+                                                            val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
+                                                            val storedSource = when {
+                                                                isRemoteSubscription -> source
+                                                                isGroupedLocalConfig -> localGroupSource
+                                                                else -> null
                                                             }
-                                                            fetched?.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
-                                                            fetched?.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
-                                                            fetched?.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
-                                                            fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
-                                                            fetched?.title?.let { editor.putString("title_$key", it) }
-                                                            fetched?.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
-                                                            fetched?.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
-                                                            fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
-                                                            fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
-                                                            fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
-                                                            fetched?.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
-                                                            fetched?.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
-                                                            fetched?.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
-                                                            fetched?.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
-                                                            fetched?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
-                                                            fetched?.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
-                                                            if (isRemoteSubscription) {
-                                                                editor.putBoolean("auto_refresh_$key", true)
-                                                                val providerInterval = fetched?.updateIntervalHours
-                                                                if (providerInterval != null) {
-                                                                    editor.putLong("provider_interval_hours_$key", providerInterval)
-                                                                    if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", providerInterval)
-                                                                } else if (!subscriptionPrefs.contains("interval_hours_$key")) {
-                                                                    editor.putLong("interval_hours_$key", 6L)
+                                                            val nextSubscriptions = when {
+                                                                isRemoteSubscription -> (liveUrls + source).distinct().sorted()
+                                                                isGroupedLocalConfig -> (liveUrls + localGroupSource).distinct().sorted()
+                                                                else -> liveUrls
+                                                            }
+                                                            if (storedSource != null) {
+                                                                val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, storedSource)
+                                                                val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                                                val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                                importDiagnostics.add("HOME_IMPORT source_membership parsed=${entries.size} unique=${newIds.size} previous=${previousIds.size}")
+                                                                val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                                                    .asSequence().filterNot { it == storedSource }
+                                                                    .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
+                                                                    .toSet()
+                                                                val obsoleteIds = previousIds - newIds - otherIds
+                                                                val editor = subscriptionPrefs.edit()
+                                                                    .putStringSet("profiles_$key", newIds)
+                                                            .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
+                                                            .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
+                                                            .putString("client_counts_$key", download?.counts)
+                                                            .putString("client_winner_$key", download?.winner)
+                                                                    .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                                                                    .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
+                                                                    .putStringSet("urls", nextSubscriptions.toSet())
+                                                                    .putLong("updated_$key", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
+                                                                if (isGroupedLocalConfig) {
+                                                                    editor.putString("title_$key", parsedSubscription.groups.first().name)
+                                                                        .putBoolean("local_group_$key", true)
+                                                                        .putBoolean("auto_refresh_$key", false)
                                                                 }
+                                                                fetched?.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
+                                                                fetched?.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
+                                                                fetched?.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
+                                                                fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
+                                                                fetched?.title?.let { editor.putString("title_$key", it) }
+                                                                fetched?.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
+                                                                fetched?.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                                fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                                                fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
+                                                                fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
+                                                                fetched?.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
+                                                                fetched?.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
+                                                                fetched?.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
+                                                                fetched?.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
+                                                                fetched?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
+                                                                fetched?.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
+                                                                if (isRemoteSubscription) {
+                                                                    editor.putBoolean("auto_refresh_$key", true)
+                                                                    val providerInterval = fetched?.updateIntervalHours
+                                                                    if (providerInterval != null) {
+                                                                        editor.putLong("provider_interval_hours_$key", providerInterval)
+                                                                        if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", providerInterval)
+                                                                    } else if (!subscriptionPrefs.contains("interval_hours_$key")) {
+                                                                        editor.putLong("interval_hours_$key", 6L)
+                                                                    }
+                                                                }
+                                                                check(editor.commit()) { "Не удалось сохранить источник профилей" }
+                                                                if (obsoleteIds.isNotEmpty()) {
+                                                                    store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, newIds, otherIds))
+                                                                }
+                                                                if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                                             }
-                                                            check(editor.commit()) { "Не удалось сохранить источник профилей" }
-                                                            if (obsoleteIds.isNotEmpty()) {
-                                                                store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
-                                                            }
-                                                            if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
-                                                        }
-                                                        val currentProfiles = if (storedSource != null) store.profiles() else savedProfiles
-                                                        Triple(nextSubscriptions, currentProfiles, store.selected()?.identity)
+                                                            val currentProfiles = if (storedSource != null) store.profiles() else savedProfiles
+                                                            Triple(nextSubscriptions, currentProfiles, store.selected()?.identity)
+                                                    }
                                                     }
                                                     Handler(Looper.getMainLooper()).post {
                                                         importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
                                                         subscriptionImportLoading = false
                                                         result.onSuccess { imported ->
-                                                            importDiagnostics.add("HOME_IMPORT ui_applied profiles=${imported.second.size}")
+                                                            val source = normalizedSourceForUi
+                                                            val expandedSource = when {
+                                                                source.startsWith("https://", true) -> source
+                                                                subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${source.hashCode()}")}", false) -> "vento-file://${source.hashCode()}"
+                                                                else -> null
+                                                            }
+                                                            val importedSourceCount = expandedSource?.let { importedUrl ->
+                                                                subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, importedUrl)}", emptySet()).orEmpty().size
+                                                            } ?: imported.second.size
+                                                            importDiagnostics.add("HOME_IMPORT ui_applied total_store_profiles=${imported.second.size} source_profiles=${importedSourceCount}")
                                                             subscriptionUrls = imported.first
                                                             profiles = imported.second
                                                             selectedKey = imported.third
-                                                            pingStatus = "Импортировано профилей: ${imported.second.size}"
-                                                            val expandedSource = when {
-                                                                source.startsWith("https://", true) -> source
-                                                                subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false) -> "vento-file://${source.hashCode()}"
-                                                                else -> null
-                                                            }
+                                                            pingStatus = "Импортировано серверов: ${importedSourceCount}"
                                                             if (expandedSource != null) expandedHomeSubscription = expandedSource
                                                             if (source.startsWith("https://", true)) {
-                                                                subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
+                                                                subscriptionPrefs.edit().putBoolean("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, source)}", true).apply()
                                                             }
                                                             subscriptionLinkInput = ""
                                                             subscriptionImportMessage = null
@@ -1018,7 +1186,7 @@ fun HomeDashboard(
                         // Never reuse a stale subscription target after switching cards.
                         val openUrl = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
                         val effectiveAllowed = if (openUrl != null) {
-                            val key = openUrl.hashCode()
+                            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, openUrl)
                             val selectedTag = homeSubscriptionGroupSelection[openUrl]
                             val selectedBalancer = SingBoxConfigImporter.decodeGroups(
                                 subscriptionPrefs.getString("groups_$key", null)
@@ -1080,8 +1248,8 @@ fun HomeDashboard(
                     androidx.compose.runtime.key(url) {
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
-                    val subscriptionKey = url.hashCode()
-                    val subscriptionGroups = remember(url, profiles) {
+                    val subscriptionKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+                    val subscriptionGroups = remember(url, profiles, refreshProfilesRequest) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                             
                     }
@@ -1108,10 +1276,11 @@ fun HomeDashboard(
                     val subscriptionDownload = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
                     val subscriptionTotal = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
                     val subscriptionExpiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
-                    val sortByName = homeSubscriptionSortByName[url] == true
-                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortByName, pingingKey) {
+                    val sortMode = homeSubscriptionSort[url] ?: 0
+                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortMode, pingingKey) {
                         when {
-                            sortByName -> sourceProfiles.sortedBy { it.name.lowercase() }
+                            sortMode == 0 -> sourceProfiles
+                            sortMode == 1 -> sourceProfiles.sortedBy { it.name.lowercase() }
                             // Do not reshuffle server cards while ping results arrive one by one.
                             // Apply latency sorting only after the current batch has completed.
                             pingingKey != null -> sourceProfiles
@@ -1134,13 +1303,9 @@ fun HomeDashboard(
                     val groupedProfileIds = remember(subscriptionGroups) {
                         subscriptionGroups.flatMap { it.memberTags }.toSet()
                     }
-                    // Keep every subscription server visible while its balancer card is collapsed.
-                    // Hide only the members of the currently expanded balancer to avoid duplicates.
-                    val expandedGroupMemberIds = remember(subscriptionGroups, selectedGroupTag) {
-                        subscriptionGroups.firstOrNull { it.tag == selectedGroupTag }?.memberTags.orEmpty().toSet()
-                    }
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, expandedGroupMemberIds) {
-                        filteredSourceProfiles.filterNot { it.identity in expandedGroupMemberIds }
+                    val showGroups = url in groupedHomeUrls && subscriptionSearchQuery.isBlank()
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds, showGroups, currentProfileIdentities) {
+                        if (!showGroups) filteredSourceProfiles else filteredSourceProfiles.filterNot { it.matchesAnyStoredIdentity(groupedProfileIds, currentProfileIdentities) }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1150,13 +1315,14 @@ fun HomeDashboard(
                     ) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().clickable {
+                                modifier = Modifier.fillMaxWidth().combinedClickable(
+                                    onClick = {
                                     val shouldExpand = expandedHomeSubscription != url
                                     expandedHomeSubscription = if (shouldExpand) url else null
                                     subscriptionPrefs.edit().putString("home_expanded_subscription", if (shouldExpand) url else null).apply()
                                     if (shouldExpand) {
-                                        val rememberedIdentity = subscriptionPrefs.getString("selected_profile_${url.hashCode()}", null)
-                                        val target = sourceProfiles.firstOrNull { it.identity == rememberedIdentity }
+                                        val rememberedIdentity = subscriptionPrefs.getString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", null)
+                                        val target = sourceProfiles.firstOrNull { it.matchesStoredIdentity(rememberedIdentity, currentProfileIdentities) }
                                             ?: sourceProfiles.firstOrNull()
                                         if (target != null) {
                                             subscriptionSelectionExecutor.execute {                                                val saved = runCatching { store.select(target) }
@@ -1164,7 +1330,7 @@ fun HomeDashboard(
                                                     saved.onSuccess {
                                                         selectedKey = target.identity
                                                         subscriptionPrefs.edit()
-                                                            .putString("selected_profile_${url.hashCode()}", target.identity)
+                                                            .putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", target.identity)
                                                             .putString("home_last_selected_subscription", url)
                                                             .apply()
                                                         pingStatus = "Открыта подписка: ${displaySubscriptionTitle}. Сервер выбран без подключения."
@@ -1176,7 +1342,9 @@ fun HomeDashboard(
                                             }
                                         }
                                     }
-                                },
+                                    },
+                                    onLongClick = { homePendingDeleteSubscription = url }
+                                ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(17.dp))
@@ -1204,73 +1372,7 @@ fun HomeDashboard(
                                 }
                                 IconButton(
                                     onClick = {
-                                        if (url !in refreshingSubscriptionUrls) {
-                                            refreshingSubscriptionUrls = refreshingSubscriptionUrls + url
-                                            pingStatus = "Обновляю подписку…"
-                                            Thread({
-                                                val result = runCatching {
-                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
-                                                    val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
-                                                         val entries = parsedSubscription.entries
-                                                    require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
-                                                    val saved = store.saveAllAndGetProfiles(entries)
-                                                    val key = url.hashCode()
-                                                    val previousSubscriptionIds = subscriptionPrefs
-                                                        .getStringSet("profiles_$key", emptySet()).orEmpty()
-                                                    val newSubscriptionIds = entries.mapTo(mutableSetOf()) { it.second.identity }
-                                                    val otherSubscriptionIds = subscriptionPrefs
-                                                        .getStringSet("urls", emptySet()).orEmpty()
-                                                        .asSequence()
-                                                        .filter { it != url }
-                                                        .flatMap { otherUrl ->
-                                                            subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence()
-                                                        }
-                                                        .toSet()
-                                                    val obsoleteIds = previousSubscriptionIds - newSubscriptionIds - otherSubscriptionIds
-                                                    val editor = subscriptionPrefs.edit()
-                                                        .putStringSet("profiles_$key", newSubscriptionIds)
-                                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
-                                             .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
-                                                        .putLong("updated_$key", fetched.fetchedAtEpochMillis)
-                                                    fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
-                                                    fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
-                                                    fetched.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
-                                                    fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
-                                                    fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
-                                                    fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
-                                                    fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
-                                                    fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
-                                                    fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
-                                                    fetched.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
-                                                    fetched.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
-                                                    fetched.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
-                                                    fetched.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
-                                                    fetched.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
-                                                    fetched.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
-                                                    fetched.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
-                                                    if (fetched.updateIntervalHours != null) {
-                                                        editor.putLong("provider_interval_hours_$key", fetched.updateIntervalHours)
-                                                        if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", fetched.updateIntervalHours)
-                                                    } else if (!subscriptionPrefs.contains("custom_interval_hours_$key")) {
-                                                        editor.remove("provider_interval_hours_$key")
-                                                        editor.putLong("interval_hours_$key", 6L)
-                                                    }
-                                                    check(editor.commit())
-                                                    if (obsoleteIds.isNotEmpty()) {
-                                                        store.removeAll(saved.filter { it.identity in obsoleteIds })
-                                                    }
-                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
-                                                    saved.size
-                                                }
-                                                Handler(Looper.getMainLooper()).post {
-                                                    refreshingSubscriptionUrls = refreshingSubscriptionUrls - url
-                                                    result.onSuccess { count ->
-                                                        refreshProfilesRequest++
-                                                        pingStatus = "Подписка обновлена: $count серверов"
-                                                    }.onFailure { pingStatus = "Ошибка обновления: ${it.message ?: "неизвестная ошибка"}" }
-                                                }
-                                            }, "Vento-home-subscription-refresh").start()
-                                        }
+                                        refreshHomeSubscription(url)
                                     },
                                     enabled = url !in refreshingSubscriptionUrls,
                                     modifier = Modifier.size(30.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
@@ -1445,6 +1547,23 @@ fun HomeDashboard(
                                             }
                                         )
                                         DropdownMenuItem(
+                                            text = { Text("Формат подписки") },
+                                            enabled = url.startsWith("https://", true) && url !in refreshingSubscriptionUrls,
+                                            leadingIcon = { Icon(Icons.Default.Language, null) },
+                                            onClick = {
+                                                clientDialogUrl = url
+                                                subscriptionMenuFor = null
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Удалить подписку") },
+                                            leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF9A9A)) },
+                                            onClick = {
+                                                homePendingDeleteSubscription = url
+                                                subscriptionMenuFor = null
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Хранилище приложения") },
                                             leadingIcon = { Icon(Icons.Default.Storage, null) },
                                             onClick = {
@@ -1475,6 +1594,15 @@ fun HomeDashboard(
                                     Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 1.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
+                                subscriptionPrefs.getString("client_counts_$subscriptionKey", null)?.let { summary ->
+                                    Text(summary, color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (url.startsWith("https://", true)) {
+                                    TextButton(
+                                        enabled = url !in refreshingSubscriptionUrls,
+                                        onClick = { refreshHomeSubscription(url, SubscriptionRequestIdentity.COMPARE) }
+                                    ) { Text("Сравнить форматы · Vento, sing-box, Happ, INCY") }
+                                }
                                 val usedBytes = (subscriptionUpload ?: 0L) + (subscriptionDownload ?: 0L)
                                 val updatedLabel = if (subscriptionUpdatedAt > 0L) {
                                     java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
@@ -1618,26 +1746,32 @@ fun HomeDashboard(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "Отдельных серверов: ${displayedSourceProfiles.size} · всего: ${sourceProfiles.size}",
+                                            if (showGroups) "Вне групп: ${displayedSourceProfiles.size} · всего: ${sourceProfiles.size}" else "Серверов: ${displayedSourceProfiles.size} из ${sourceProfiles.size}",
                                             color = Muted,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.weight(1f)
                                         )
                                         TextButton(
                                             onClick = {
-                                                homeSubscriptionSortByName = homeSubscriptionSortByName + (url to !sortByName)
+                                                homeSubscriptionSort = homeSubscriptionSort + (url to ((sortMode + 1) % 3))
                                             },
                                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                                         ) {
-                                            Text(if (sortByName) "По имени" else "По пингу", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                            Text(when (sortMode) { 0 -> "Как у провайдера"; 1 -> "По имени"; else -> "По пингу" }, color = Accent, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
-                                    if (subscriptionGroups.isNotEmpty()) {
+                                    if (subscriptionGroups.isNotEmpty() && subscriptionSearchQuery.isBlank()) {
+                                        TextButton(onClick = {
+                                            groupedHomeUrls = if (showGroups) groupedHomeUrls - url else groupedHomeUrls + url
+                                        }) { Text(if (showGroups) "Все серверы" else "По группам (${subscriptionGroups.size})") }
+                                    }
+                                    if (showGroups && subscriptionGroups.isNotEmpty()) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             subscriptionGroups.forEach { group ->
                                                 val groupExpanded = selectedGroupTag == group.tag
-                                                val members = remember(filteredSourceProfiles, group.memberTags) {
-                                                    filteredSourceProfiles.filter { it.identity in group.memberTags }
+                                                val members = remember(filteredSourceProfiles, group.memberTags, currentProfileIdentities) {
+                                                    val memberIds = group.memberTags.toSet()
+                                                    filteredSourceProfiles.filter { it.matchesAnyStoredIdentity(memberIds, currentProfileIdentities) }
                                                 }
                                                 Card(
                                                     modifier = Modifier.fillMaxWidth(),
@@ -1696,10 +1830,10 @@ fun HomeDashboard(
                                                                                 Handler(Looper.getMainLooper()).post {
                                                                                     saved.onSuccess {
                                                                                         selectedKey = member.identity
-                                                                                        subscriptionPrefs.edit().putString("selected_profile_${url.hashCode()}", member.identity).apply()
+                                                                                        subscriptionPrefs.edit().putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", member.identity).apply()
                                                                                         expandedHomeSubscription = url
                                                                                         subscriptionPrefs.edit()
-                                                                                            .putString("selected_profile_${url.hashCode()}", member.identity)
+                                                                                            .putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", member.identity)
                                                                                             .putString("home_expanded_subscription", url)
                                                                                             .putString("home_last_selected_subscription", url)
                                                                                             .apply()
@@ -1719,6 +1853,9 @@ fun HomeDashboard(
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                                             Text(member.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
+                                                                            member.description?.takeIf { it.isNotBlank() && it != member.name }?.let {
+                                                                                Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                                            }
                                                                         }
                                                                         if (isConnected && member.identity == connectedProfileIdentity) {
                                                                             Text(
@@ -1762,10 +1899,10 @@ fun HomeDashboard(
                                                         Handler(Looper.getMainLooper()).post {
                                                             saved.onSuccess {
                                                                 selectedKey = profile.identity
-                                                                subscriptionPrefs.edit().putString("selected_profile_${url.hashCode()}", profile.identity).apply()
+                                                                subscriptionPrefs.edit().putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", profile.identity).apply()
                                                                 expandedHomeSubscription = url
                                                                 subscriptionPrefs.edit()
-                                                                    .putString("selected_profile_${url.hashCode()}", profile.identity)
+                                                                    .putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", profile.identity)
                                                                     .putString("home_expanded_subscription", url)
                                                                     .putString("home_last_selected_subscription", url)
                                                                     .apply()
@@ -1788,6 +1925,9 @@ fun HomeDashboard(
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
+                                                profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
+                                                    Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                }
                                                 if (isConnected && profile.identity == connectedProfileIdentity) {
                                                     Text(
                                                         "ПОДКЛЮЧЕНО",
@@ -1818,6 +1958,127 @@ fun HomeDashboard(
         }
 
 
+    clientDialogUrl?.let { url ->
+        val options = SubscriptionRequestIdentity.sourceOptions()
+        val mode = SubscriptionRequestIdentity.sourceMode(context, url)
+        AlertDialog(
+            onDismissRequest = { clientDialogUrl = null },
+            title = { Text("Формат подписки") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Авто сравнивает два ответа провайдера и сохраняет список с большим числом серверов. Расширенное сравнение делает до четырёх запросов по той же ссылке. Выбор действует только для этой подписки.",
+                        color = Muted, style = MaterialTheme.typography.bodySmall
+                    )
+                    options.forEach { option ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                clientDialogUrl = null
+                                refreshHomeSubscription(url, option.value)
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = mode == option.value, onClick = null)
+                            Spacer(Modifier.width(10.dp))
+                            Text(option.label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { clientDialogUrl = null }) { Text("Закрыть") }
+            }
+        )
+    }
+
+    homePendingDeleteSubscription?.let { deleteUrl ->
+        val deleteKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, deleteUrl)
+        val linkedIds = subscriptionPrefs.getStringSet("profiles_$deleteKey", emptySet()).orEmpty()
+        val idsUsedElsewhere = subscriptionUrls.asSequence()
+            .filterNot { it == deleteUrl }
+            .flatMap { otherUrl ->
+                subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence()
+            }.toSet()
+        val profilesToRemove = profilesToRemoveAfterSubscriptionRefresh(profiles, linkedIds, emptySet(), idsUsedElsewhere)
+        AlertDialog(
+            onDismissRequest = { homePendingDeleteSubscription = null },
+            title = { Text("Удалить подписку?") },
+            text = {
+                Text("Ссылка будет удалена. Также удалятся ${profilesToRemove.size} серверов, которые не используются другими подписками. Общие серверы останутся.")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = deleteUrl !in refreshingSubscriptionUrls,
+                    onClick = {
+                    if (deleteUrl in refreshingSubscriptionUrls) return@TextButton
+                    homePendingDeleteSubscription = null
+                    Thread({
+                        val result = runCatching {
+                            synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                            // Re-read ownership under the same lock used by refresh commits.
+                            // The dialog snapshot may be stale if another subscription refreshed meanwhile.
+                            val currentUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                            val currentDeleteKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, deleteUrl)
+                            val currentLinkedIds = subscriptionPrefs.getStringSet("profiles_$currentDeleteKey", emptySet()).orEmpty()
+                            val currentOtherIds = currentUrls.asSequence().filterNot { it == deleteUrl }
+                                .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
+                                .toSet()
+                            val currentProfiles = store.profiles()
+                            val currentProfilesToRemove = profilesToRemoveAfterSubscriptionRefresh(
+                                currentProfiles, currentLinkedIds, emptySet(), currentOtherIds
+                            )
+                            val nextUrls = currentUrls.filterNot { it == deleteUrl }
+                            val editor = subscriptionPrefs.edit()
+                                .putStringSet("urls", nextUrls.toSet())
+                            listOf(
+                                "profiles_", "provider_order_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
+                                "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
+                                "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
+                                "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
+                                "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
+                            ).forEach { prefix -> editor.remove(prefix + currentDeleteKey) }
+                            if (subscriptionPrefs.getString("home_expanded_subscription", null) == deleteUrl) {
+                                editor.putString("home_expanded_subscription", nextUrls.firstOrNull())
+                            }
+                            if (subscriptionPrefs.getString("home_last_selected_subscription", null) == deleteUrl) {
+                                editor.remove("home_last_selected_subscription")
+                            }
+                            check(editor.commit())
+                            com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, deleteUrl)
+                            store.removeAll(currentProfilesToRemove)
+                            com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, deleteUrl)
+                            nextUrls to (store.profiles() to store.selected()?.identity)
+                            }
+                        }
+                        Handler(Looper.getMainLooper()).post {
+                            result.onSuccess { updated ->
+                                subscriptionUrls = updated.first
+                                profiles = updated.second.first
+                                selectedKey = updated.second.second
+                                val currentExpanded = expandedHomeSubscription
+                                expandedHomeSubscription = if (currentExpanded == deleteUrl || currentExpanded !in updated.first) {
+                                    updated.first.firstOrNull()
+                                } else currentExpanded
+                                homeSubscriptionSearch = homeSubscriptionSearch - deleteUrl
+                                homeSubscriptionSearchOpen = homeSubscriptionSearchOpen - deleteUrl
+                                homeSubscriptionSort = homeSubscriptionSort - deleteUrl
+                                homeSubscriptionGroupSelection = homeSubscriptionGroupSelection - deleteUrl
+                                refreshProfilesRequest++
+                                pingStatus = "Подписка удалена"
+                            }.onFailure { error ->
+                                pingStatus = "Не удалось удалить подписку: ${error.message}"
+                            }
+                        }
+                    }, "Vento-home-subscription-delete").start()
+                }) { Text(if (deleteUrl in refreshingSubscriptionUrls) "Обновление…" else "Удалить", color = Color(0xFFFF9A9A)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { homePendingDeleteSubscription = null }) { Text("Отмена") }
+            }
+        )
+    }
+
     editingSubscriptionUrl?.let { editUrl ->
         AlertDialog(
             onDismissRequest = { editingSubscriptionUrl = null },
@@ -1833,7 +2094,7 @@ fun HomeDashboard(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val key = editUrl.hashCode()
+                    val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, editUrl)
                     val value = editingSubscriptionTitle.trim()
                     if (value.isBlank()) subscriptionPrefs.edit().remove("custom_title_$key").apply()
                     else subscriptionPrefs.edit().putString("custom_title_$key", value).apply()
@@ -2182,7 +2443,8 @@ private data class ImportResult(
     val subscriptions: List<String>,
     val count: Int,
     val profiles: List<VpnProfile>,
-    val selectedKey: String?
+    val selectedKey: String?,
+    val normalizedSource: String
 )
 
 @Composable
@@ -2208,12 +2470,36 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     var subscriptions by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
+    // Background refresh workers update SharedPreferences without a screen callback.
+    // Observe source changes and reload the screen state off the main thread.
+    var sourceRefreshRequest by remember { mutableStateOf(0) }
+    DisposableEffect(subscriptionPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "urls" || key == null || key.startsWith("profiles_") ||
+                key.startsWith("profile_names_") || key.startsWith("provider_order_") || key.startsWith("groups_") || key.startsWith("client_counts_")
+            ) {
+                Handler(Looper.getMainLooper()).post { sourceRefreshRequest++ }
+            }
+        }
+        subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    LaunchedEffect(sourceRefreshRequest) {
+        if (sourceRefreshRequest > 0) {
+            val refreshed = withContext(Dispatchers.IO) {
+                store.profiles() to subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
+            }
+            profiles = refreshed.first
+            subscriptions = refreshed.second
+        }
+    }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
+    var groupedProfileUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedBalancerGroups by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var intervalMenuFor by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     fun subscriptionProfileIds(url: String): Set<String> =
-        subscriptionPrefs.getStringSet("profiles_${url.hashCode()}", emptySet()).orEmpty()
+        subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
     var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var subscriptionPingRunning by remember { mutableStateOf(false) }
@@ -2229,10 +2515,16 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
     // Cache subscription-to-profile grouping; avoid rescanning hundreds of profiles on every recomposition.
-    val subscriptionProfiles = remember(profiles, subscriptions) {
+    val currentProfileIdentities = remember(profiles) { profiles.mapTo(mutableSetOf()) { it.identity } }
+    val subscriptionProfiles = remember(profiles, subscriptions, sourceRefreshRequest) {
         subscriptions.associateWith { url ->
+            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionProfileIds(url)
-            profiles.filter { it.identity in ids }
+            val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
+            val members = profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }
+            com.vento.vpn.core.profile.inProviderOrder(members, subscriptionPrefs.getString("provider_order_$key", null)).map { profile ->
+                profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
+            }
         }
     }
     val linkedProfileIds = remember(subscriptionProfiles) {
@@ -2242,7 +2534,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         subscriptionProfiles.values.sumOf { it.size }
     }
     val subscriptionWarnings = subscriptions.mapNotNull { url ->
-        val key = url.hashCode()
+        val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
         val expires = if (subscriptionPrefs.contains("expire_$key")) subscriptionPrefs.getLong("expire_$key", 0L) else 0L
         val total = if (subscriptionPrefs.contains("total_$key")) subscriptionPrefs.getLong("total_$key", 0L) else 0L
         val used = (subscriptionPrefs.getLong("upload_$key", 0L) + subscriptionPrefs.getLong("download_$key", 0L))
@@ -2291,16 +2583,18 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     val fileImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             importScope.launch {
-                val content = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(4 * 1024 * 1024) }
-                    }.getOrNull()
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { readProfileImportFile(context, uri) }
                 }
-                if (!content.isNullOrBlank()) {
-                    input = content
-                    message = "Файл загружен. Нажмите «Импортировать», чтобы добавить профили."
-                } else {
-                    Toast.makeText(context, "Не удалось прочитать файл или он пуст", Toast.LENGTH_LONG).show()
+                result.onSuccess { content ->
+                    if (content.isNotBlank()) {
+                        input = content
+                        message = "Файл загружен. Нажмите «Импортировать», чтобы добавить профили."
+                    } else {
+                        Toast.makeText(context, "Файл пуст", Toast.LENGTH_LONG).show()
+                    }
+                }.onFailure { error ->
+                    Toast.makeText(context, error.message ?: "Не удалось прочитать файл", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -2481,79 +2775,90 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                         message = "Загружаю источник и добавляю найденные профили…"
                         val importStartedAt = SystemClock.elapsedRealtime()
                         val importDiagnostics = DiagnosticsStore(context)
-                        importDiagnostics.add("PROFILE_IMPORT start")
+                        importDiagnostics.add("PROFILE_IMPORT start build=${BuildConfig.CI_RUN_NUMBER}")
                         Thread({
                             val result = runCatching {
+                                val normalizedSource = VpnSubscriptionParser.normalizeImportSource(source)
+                                val importGeneration = if (normalizedSource.startsWith("https://", true)) com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, normalizedSource) else null
                                 val fetchStartedAt = SystemClock.elapsedRealtime()
-                                val fetched = if (source.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(source, SubscriptionRequestIdentity.headers(context)) else null
-                                val payload = fetched?.payload ?: source
-                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
-                                val parseStartedAt = SystemClock.elapsedRealtime()
-                                val parsedSubscription = VpnSubscriptionParser.parseDetailed(payload)
+                                val download = if (normalizedSource.startsWith("https://", true)) SubscriptionRequestIdentity.load(context, normalizedSource) else null
+                                val fetched = download?.fetched
+                                if (download != null) importDiagnostics.add("PROFILE_IMPORT formats=${download.counts}")
+                                val payload = fetched?.payload ?: normalizedSource
+                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_parse_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type_present=${fetched.contentType != null} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
+                                val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, normalizedSource, SubscriptionRequestIdentity.headers(context))
                                 val entries = parsedSubscription.entries
-                                importDiagnostics.add("PROFILE_IMPORT parse_ms=${SystemClock.elapsedRealtime() - parseStartedAt} new_profiles=${entries.size}")
+                                importDiagnostics.add("PROFILE_IMPORT load_parse_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} new_profiles=${entries.size}")
                                 val saveStartedAt = SystemClock.elapsedRealtime()
-                                val savedProfiles = store.saveAllAndGetProfiles(entries)
-                                importDiagnostics.add("PROFILE_IMPORT store_ms=${SystemClock.elapsedRealtime() - saveStartedAt} total_profiles=${savedProfiles.size}")
-                                val isRemoteSubscription = source.startsWith("https://", true)
-                                val localProfileSource = "vento-file://${source.hashCode()}"
-                                val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
-                                val next = when {
-                                    isRemoteSubscription -> (subscriptions + source).distinct().sorted()
-                                    isGroupedLocalConfig -> (subscriptions + localProfileSource).distinct().sorted()
-                                    else -> subscriptions
-                                }
-                                if (isRemoteSubscription || isGroupedLocalConfig) {
-                                    val storedSource = if (isRemoteSubscription) source else localProfileSource
-                                    val storedKey = storedSource.hashCode()
-                                    val previousIds = subscriptionPrefs.getStringSet("profiles_$storedKey", emptySet()).orEmpty()
-                                    val ids = entries.mapTo(mutableSetOf()) { it.second.identity }
-                                    val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
-                                        .asSequence().filterNot { it == storedSource }
-                                        .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
-                                        .toSet()
-                                    val obsoleteIds = previousIds - ids - otherIds
-                                    val editor = subscriptionPrefs.edit()
-                                        .putStringSet("profiles_$storedKey", ids)
-                                        .putString("groups_$storedKey", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
-                                        .putString("runtime_policy_$storedKey", parsedSubscription.runtimePolicy ?: "")
-                                        .putStringSet("urls", next.toSet())
-                                        .putLong("updated_$storedKey", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
-                                    if (isGroupedLocalConfig) {
-                                        editor.putString("title_$storedKey", parsedSubscription.groups.first().name)
-                                        editor.putBoolean("local_group_$storedKey", true)
-                                        editor.putBoolean("auto_refresh_$storedKey", false)
+                                synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                                    check(importGeneration == null || importGeneration == com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, normalizedSource)) { "Подписка удалена во время импорта" }
+                                    val liveUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().sorted()
+                                    val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                    importDiagnostics.add("PROFILE_IMPORT store_ms=${SystemClock.elapsedRealtime() - saveStartedAt} total_profiles=${savedProfiles.size}")
+                                    val isRemoteSubscription = normalizedSource.startsWith("https://", true)
+                                    val localProfileSource = "vento-file://${normalizedSource.hashCode()}"
+                                    val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
+                                    val next = when {
+                                        isRemoteSubscription -> (liveUrls + normalizedSource).distinct().sorted()
+                                        isGroupedLocalConfig -> (liveUrls + localProfileSource).distinct().sorted()
+                                        else -> liveUrls
                                     }
-                                    fetched?.uploadBytes?.let { editor.putLong("upload_$storedKey", it) } ?: editor.remove("upload_$storedKey")
-                                    fetched?.downloadBytes?.let { editor.putLong("download_$storedKey", it) } ?: editor.remove("download_$storedKey")
-                                    fetched?.totalBytes?.let { editor.putLong("total_$storedKey", it) } ?: editor.remove("total_$storedKey")
-                                    fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$storedKey", it) } ?: editor.remove("expire_$storedKey")
-                                    if (fetched?.title != null) editor.putString("title_$storedKey", fetched.title) else if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
-                                    fetched?.description?.let { editor.putString("description_$storedKey", it) } ?: editor.remove("description_$storedKey")
-                                    fetched?.supportUrl?.let { editor.putString("support_$storedKey", it) } ?: editor.remove("support_$storedKey")
-                                    fetched?.webPageUrl?.let { editor.putString("webpage_$storedKey", it) } ?: editor.remove("webpage_$storedKey")
-                                    fetched?.renewUrl?.let { editor.putString("renew_$storedKey", it) } ?: editor.remove("renew_$storedKey")
-                                    val subscriptionKey = storedKey
-                                    if (isRemoteSubscription) editor.putBoolean("auto_refresh_$subscriptionKey", true)
-                                    val providerInterval = fetched?.updateIntervalHours
-                                    if (providerInterval != null) {
-                                        editor.putLong("provider_interval_hours_${subscriptionKey}", providerInterval)
-                                        if (!subscriptionPrefs.contains("custom_interval_hours_${subscriptionKey}")) {
-                                            editor.putLong("interval_hours_${subscriptionKey}", providerInterval)
+                                    if (isRemoteSubscription || isGroupedLocalConfig) {
+                                        val storedSource = if (isRemoteSubscription) normalizedSource else localProfileSource
+                                        val storedKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, storedSource)
+                                        val previousIds = subscriptionPrefs.getStringSet("profiles_$storedKey", emptySet()).orEmpty()
+                                        val ids = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                        val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                            .asSequence().filterNot { it == storedSource }
+                                            .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
+                                            .toSet()
+                                        val obsoleteIds = previousIds - ids - otherIds
+                                        val editor = subscriptionPrefs.edit()
+                                            .putStringSet("profiles_$storedKey", ids)
+                                            .putString("provider_order_$storedKey", com.vento.vpn.core.profile.encodeProviderOrder(entries))
+                                            .putString("profile_names_$storedKey", encodeSubscriptionProfileNames(entries))
+                                            .putString("client_counts_$storedKey", download?.counts)
+                                            .putString("client_winner_$storedKey", download?.winner)
+                                            .putString("groups_$storedKey", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                                            .putString("runtime_policy_$storedKey", parsedSubscription.runtimePolicy ?: "")
+                                            .putStringSet("urls", next.toSet())
+                                            .putLong("updated_$storedKey", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
+                                        if (isGroupedLocalConfig) {
+                                            editor.putString("title_$storedKey", parsedSubscription.groups.first().name)
+                                            editor.putBoolean("local_group_$storedKey", true)
+                                            editor.putBoolean("auto_refresh_$storedKey", false)
                                         }
-                                    } else if (!subscriptionPrefs.contains("interval_hours_${subscriptionKey}")) {
-                                        editor.putLong("interval_hours_${subscriptionKey}", 6L)
+                                        fetched?.uploadBytes?.let { editor.putLong("upload_$storedKey", it) } ?: editor.remove("upload_$storedKey")
+                                        fetched?.downloadBytes?.let { editor.putLong("download_$storedKey", it) } ?: editor.remove("download_$storedKey")
+                                        fetched?.totalBytes?.let { editor.putLong("total_$storedKey", it) } ?: editor.remove("total_$storedKey")
+                                        fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$storedKey", it) } ?: editor.remove("expire_$storedKey")
+                                        if (fetched?.title != null) editor.putString("title_$storedKey", fetched.title) else if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
+                                        fetched?.description?.let { editor.putString("description_$storedKey", it) } ?: editor.remove("description_$storedKey")
+                                        fetched?.supportUrl?.let { editor.putString("support_$storedKey", it) } ?: editor.remove("support_$storedKey")
+                                        fetched?.webPageUrl?.let { editor.putString("webpage_$storedKey", it) } ?: editor.remove("webpage_$storedKey")
+                                        fetched?.renewUrl?.let { editor.putString("renew_$storedKey", it) } ?: editor.remove("renew_$storedKey")
+                                        val subscriptionKey = storedKey
+                                        if (isRemoteSubscription) editor.putBoolean("auto_refresh_$subscriptionKey", true)
+                                        val providerInterval = fetched?.updateIntervalHours
+                                        if (providerInterval != null) {
+                                            editor.putLong("provider_interval_hours_${subscriptionKey}", providerInterval)
+                                            if (!subscriptionPrefs.contains("custom_interval_hours_${subscriptionKey}")) {
+                                                editor.putLong("interval_hours_${subscriptionKey}", providerInterval)
+                                            }
+                                        } else if (!subscriptionPrefs.contains("interval_hours_${subscriptionKey}")) {
+                                            editor.putLong("interval_hours_${subscriptionKey}", 6L)
+                                        }
+                                        val metadataSaveStartedAt = SystemClock.elapsedRealtime()
+                                        check(editor.commit()) { "Не удалось сохранить подписку" }
+                                        importDiagnostics.add("PROFILE_IMPORT metadata_ms=${SystemClock.elapsedRealtime() - metadataSaveStartedAt}")
+                                        if (obsoleteIds.isNotEmpty()) {
+                                            store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, ids, otherIds))
+                                        }
+                                        if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, normalizedSource, fetched?.updateIntervalHours)
                                     }
-                                    val metadataSaveStartedAt = SystemClock.elapsedRealtime()
-                                    check(editor.commit()) { "Не удалось сохранить подписку" }
-                                    importDiagnostics.add("PROFILE_IMPORT metadata_ms=${SystemClock.elapsedRealtime() - metadataSaveStartedAt}")
-                                    if (obsoleteIds.isNotEmpty()) {
-                                        store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
-                                    }
-                                    if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
+                                    val currentProfiles = if (isRemoteSubscription || isGroupedLocalConfig) store.profiles() else savedProfiles
+                                    ImportResult(next, entries.size, currentProfiles, store.selected()?.identity, normalizedSource)
                                 }
-                                val currentProfiles = if (isRemoteSubscription || isGroupedLocalConfig) store.profiles() else savedProfiles
-                                ImportResult(next, entries.size, currentProfiles, store.selected()?.identity)
                             }
                             Handler(Looper.getMainLooper()).post {
                                 importDiagnostics.add("PROFILE_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
@@ -2565,11 +2870,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     selectedKey = imported.selectedKey
                                     input = ""
                                     message = "Добавлено профилей: ${imported.count}. Всего сохранено: ${profiles.size}"
-                                    if (source.startsWith("https://", true)) {
-                                        expandedSubscription = source
-                                        subscriptionPrefs.edit().putBoolean("initial_ping_pending_${source.hashCode()}", true).apply()
+                                    if (imported.normalizedSource.startsWith("https://", true)) {
+                                        expandedSubscription = imported.normalizedSource
+                                        subscriptionPrefs.edit().putBoolean("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, imported.normalizedSource)}", true).apply()
                                         onDismiss()
-                                    } else if (subscriptionPrefs.getBoolean("local_group_${"vento-file://${source.hashCode()}".hashCode()}", false)) {
+                                    } else if (subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${imported.normalizedSource.hashCode()}")}", false)) {
                                         onDismiss()
                                     }
                                 }.onFailure { error ->
@@ -2700,21 +3005,28 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 var latestProfiles = store.profiles()
                                 for ((index, sourceUrl) in sources.withIndex()) {
                                     val outcome = runCatching {
-                                        val fetched = VlessSubscriptionClient().downloadWithMetadata(sourceUrl, SubscriptionRequestIdentity.headers(context))
-                                        val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
-                                                         val entries = parsedSubscription.entries
+                                        val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, sourceUrl)
+                                        val download = SubscriptionRequestIdentity.load(context, sourceUrl)
+                                        val fetched = download.fetched
+                                        val parsedSubscription = download.parsed
+                                                         val outcomeText = com.vento.vpn.platform.SubscriptionMutationLock.withCurrent(subscriptionPrefs, sourceUrl, generation) {
+                                        val entries = parsedSubscription.entries
                                         require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
-                                        val key = sourceUrl.hashCode()
+                                        val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, sourceUrl)
                                         val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
                                         val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
                                         val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
                                             .asSequence().filter { it != sourceUrl }
-                                            .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
+                                            .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
                                             .toSet()
                                         val obsoleteIds = previousIds - newIds - otherIds
                                         latestProfiles = store.saveAllAndGetProfiles(entries)
                                         val editor = subscriptionPrefs.edit()
                                             .putStringSet("profiles_$key", newIds)
+                                                        .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
+                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
+                                                        .putString("client_counts_$key", download.counts)
+                                                        .putString("client_winner_$key", download.winner)
                                              .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                              .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
@@ -2742,11 +3054,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         }
                                         check(editor.commit()) { "Не удалось сохранить метаданные подписки" }
                                         if (obsoleteIds.isNotEmpty()) {
-                                            store.removeAll(latestProfiles.filter { it.identity in obsoleteIds })
+                                            store.removeAll(profilesToRemoveAfterSubscriptionRefresh(latestProfiles, obsoleteIds, newIds, otherIds))
                                             latestProfiles = store.profiles()
                                         }
                                         com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, sourceUrl, fetched.updateIntervalHours)
                                         "${sourceUrl.substringAfter("://").take(32)}: обновлено, ${entries.size} серверов"
+                                        }
+                                        outcomeText
                                     }.getOrElse { error ->
                                         "${sourceUrl.substringAfter("://").take(32)}: ошибка — ${error.message ?: "неизвестная ошибка"}"
                                     }
@@ -2787,14 +3101,15 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                 subscriptions.forEach { url ->
                     val isExpanded = expandedSubscription == url
                     val linkedProfiles = subscriptionProfiles[url].orEmpty()
-                    val subscriptionKey = url.hashCode()
+                    val subscriptionKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
                     val isRemoteSubscription = url.startsWith("https://", true)
-                    val linkedGroups = remember(url, profiles) {
+                    val linkedGroups = remember(url, profiles, sourceRefreshRequest) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                     }
                     val groupedMemberIds = remember(linkedGroups) { linkedGroups.flatMap { it.memberTags }.toSet() }
-                    val standaloneLinkedProfiles = remember(linkedProfiles, groupedMemberIds) {
-                        linkedProfiles.filterNot { it.identity in groupedMemberIds }
+                    val showLinkedGroups = url in groupedProfileUrls
+                    val visibleLinkedProfiles = remember(linkedProfiles, groupedMemberIds, showLinkedGroups, currentProfileIdentities) {
+                        if (!showLinkedGroups) linkedProfiles else linkedProfiles.filterNot { it.matchesAnyStoredIdentity(groupedMemberIds, currentProfileIdentities) }
                     }
                     val expandedGroupTag = expandedBalancerGroups[url]
                     val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
@@ -2944,57 +3259,66 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             message = "Обновляю подписку…"
                                             Thread({
                                                 val result = runCatching {
-                                                    val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
-                                                    val parsedSubscription = VpnSubscriptionParser.parseDetailed(fetched.payload)
+                                                    val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
+                                                    val download = SubscriptionRequestIdentity.load(context, url)
+                                                    val fetched = download.fetched
+                                                    val parsedSubscription = download.parsed
+                                                    val refreshResult = com.vento.vpn.platform.SubscriptionMutationLock.withCurrent(subscriptionPrefs, url, generation) {
                                                          val entries = parsedSubscription.entries
                                                      require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
-                                                     val key = url.hashCode()
+                                                     val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
                                                      val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
                                                      val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
                                                      val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
                                                          .asSequence().filter { it != url }
-                                                         .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${otherUrl.hashCode()}", emptySet()).orEmpty().asSequence() }
+                                                         .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
                                                          .toSet()
                                                      val obsoleteIds = previousIds - newIds - otherIds
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_$key", newIds)
-                                                         .putString("groups_${url.hashCode()}", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
-                                                        .putString("runtime_policy_${url.hashCode()}", parsedSubscription.runtimePolicy ?: "")
-                                                        .putLong("updated_${url.hashCode()}", fetched.fetchedAtEpochMillis)
-                                                    fetched.uploadBytes?.let { editor.putLong("upload_${url.hashCode()}", it) } ?: editor.remove("upload_${url.hashCode()}")
-                                                    fetched.downloadBytes?.let { editor.putLong("download_${url.hashCode()}", it) } ?: editor.remove("download_${url.hashCode()}")
-                                                    fetched.totalBytes?.let { editor.putLong("total_${url.hashCode()}", it) } ?: editor.remove("total_${url.hashCode()}")
-                                                    fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_${url.hashCode()}", it) } ?: editor.remove("expire_${url.hashCode()}")
-                                                    fetched.title?.let { editor.putString("title_${url.hashCode()}", it) } ?: editor.remove("title_${url.hashCode()}")
-                                                    fetched.description?.let { editor.putString("description_${url.hashCode()}", it) } ?: editor.remove("description_${url.hashCode()}")
-                                                    fetched.supportUrl?.let { editor.putString("support_${url.hashCode()}", it) } ?: editor.remove("support_${url.hashCode()}")
-                                                    fetched?.webPageUrl?.let { editor.putString("webpage_${url.hashCode()}", it) } ?: editor.remove("webpage_${url.hashCode()}")
-                                                    fetched?.renewUrl?.let { editor.putString("renew_${url.hashCode()}", it) } ?: editor.remove("renew_${url.hashCode()}")
-                                                    fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_${url.hashCode()}", it) } ?: editor.remove("sub_expire_${url.hashCode()}")
-                                                    fetched?.subExpireButtonLink?.let { editor.putString("sub_expire_link_${url.hashCode()}", it) } ?: editor.remove("sub_expire_link_${url.hashCode()}")
-                                                    fetched?.subInfoText?.let { editor.putString("sub_info_text_${url.hashCode()}", it) } ?: editor.remove("sub_info_text_${url.hashCode()}")
-                                                    fetched?.subInfoColor?.let { editor.putString("sub_info_color_${url.hashCode()}", it) } ?: editor.remove("sub_info_color_${url.hashCode()}")
-                                                    fetched?.subInfoButtonText?.let { editor.putString("sub_info_button_text_${url.hashCode()}", it) } ?: editor.remove("sub_info_button_text_${url.hashCode()}")
-                                                    fetched?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_${url.hashCode()}", it) } ?: editor.remove("sub_info_button_link_${url.hashCode()}")
-                                                    fetched?.deviceLimitMessage?.let { editor.putString("device_limit_message_${url.hashCode()}", it) } ?: editor.remove("device_limit_message_${url.hashCode()}")
+                                                        .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
+                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
+                                                        .putString("client_counts_$key", download.counts)
+                                                        .putString("client_winner_$key", download.winner)
+                                                         .putString("groups_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                                                        .putString("runtime_policy_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", parsedSubscription.runtimePolicy ?: "")
+                                                        .putLong("updated_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", fetched.fetchedAtEpochMillis)
+                                                    fetched.uploadBytes?.let { editor.putLong("upload_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("upload_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched.downloadBytes?.let { editor.putLong("download_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("download_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched.totalBytes?.let { editor.putLong("total_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("total_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("expire_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched.title?.let { editor.putString("title_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("title_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched.description?.let { editor.putString("description_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("description_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched.supportUrl?.let { editor.putString("support_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("support_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.webPageUrl?.let { editor.putString("webpage_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("webpage_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.renewUrl?.let { editor.putString("renew_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("renew_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("sub_expire_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.subExpireButtonLink?.let { editor.putString("sub_expire_link_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("sub_expire_link_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.subInfoText?.let { editor.putString("sub_info_text_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("sub_info_text_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.subInfoColor?.let { editor.putString("sub_info_color_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("sub_info_color_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.subInfoButtonText?.let { editor.putString("sub_info_button_text_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("sub_info_button_text_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("sub_info_button_link_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                    fetched?.deviceLimitMessage?.let { editor.putString("device_limit_message_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", it) } ?: editor.remove("device_limit_message_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
                                                     val providerInterval = fetched.updateIntervalHours
                                                     if (providerInterval != null) {
-                                                        editor.putLong("provider_interval_hours_${url.hashCode()}", providerInterval)
-                                                        if (!subscriptionPrefs.contains("custom_interval_hours_${url.hashCode()}")) {
-                                                            editor.putLong("interval_hours_${url.hashCode()}", providerInterval)
+                                                        editor.putLong("provider_interval_hours_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", providerInterval)
+                                                        if (!subscriptionPrefs.contains("custom_interval_hours_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")) {
+                                                            editor.putLong("interval_hours_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", providerInterval)
                                                         }
-                                                    } else if (!subscriptionPrefs.contains("custom_interval_hours_${url.hashCode()}")) {
-                                                        editor.remove("provider_interval_hours_${url.hashCode()}")
-                                                        editor.putLong("interval_hours_${url.hashCode()}", 6L)
+                                                    } else if (!subscriptionPrefs.contains("custom_interval_hours_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")) {
+                                                        editor.remove("provider_interval_hours_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}")
+                                                        editor.putLong("interval_hours_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", 6L)
                                                     }
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
                                                      val refreshedProfiles = if (obsoleteIds.isNotEmpty()) {
-                                                         store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                                                         store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, newIds, otherIds))
                                                          store.profiles()
                                                      } else savedProfiles
                                                      com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
-                                                     ImportResult(subscriptions, entries.size, refreshedProfiles, store.selected()?.identity)
+                                                     ImportResult(subscriptions, entries.size, refreshedProfiles, store.selected()?.identity, url)
+                                                    }
+                                                    refreshResult
                                                 }
                                                 Handler(Looper.getMainLooper()).post {
                                                     loading = false
@@ -3028,10 +3352,16 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             AnimatedVisibility(visible = isExpanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                     HorizontalDivider(color = Color(0xFF30415D))
-                                    linkedGroups.forEach { group ->
+                                    if (linkedGroups.isNotEmpty()) {
+                                        TextButton(onClick = {
+                                            groupedProfileUrls = if (showLinkedGroups) groupedProfileUrls - url else groupedProfileUrls + url
+                                        }) { Text(if (showLinkedGroups) "Все серверы" else "По группам (${linkedGroups.size})") }
+                                    }
+                                    if (showLinkedGroups) linkedGroups.forEach { group ->
                                         val groupExpanded = expandedGroupTag == group.tag
-                                        val members = remember(linkedProfiles, group.memberTags) {
-                                            linkedProfiles.filter { it.identity in group.memberTags }
+                                        val members = remember(linkedProfiles, group.memberTags, currentProfileIdentities) {
+                                            val memberIds = group.memberTags.toSet()
+                                            linkedProfiles.filter { it.matchesAnyStoredIdentity(memberIds, currentProfileIdentities) }
                                         }
                                         Card(
                                             modifier = Modifier.fillMaxWidth(),
@@ -3098,7 +3428,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            standaloneLinkedProfiles.forEach { profile ->
+                                            visibleLinkedProfiles.forEach { profile ->
                                                 val transport = remember(profile) { profile.transportLabel() }
                                                 val details = remember(profile) { profile.serverDetails() }
                                             val ping = pingResults[profile.identity]
@@ -3195,6 +3525,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 CompactServerMeta(profile)
+                                profile.description?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, color = Accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
                             TextButton(onClick = {
@@ -3225,7 +3558,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         val linkedIds = subscriptionProfileIds(url)
         val alsoLinkedElsewhere = subscriptions.filterNot { it == url }
             .flatMap { subscriptionProfileIds(it) }.toSet()
-        val linked = profiles.filter { it.identity in linkedIds && it.identity !in alsoLinkedElsewhere }
+        val linked = profilesToRemoveAfterSubscriptionRefresh(profiles, linkedIds, emptySet(), alsoLinkedElsewhere)
         AlertDialog(
             onDismissRequest = { if (!loading) pendingDeleteSubscription = null },
             title = { Text("Удалить подписку?") },
@@ -3235,11 +3568,40 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     loading = true
                     Thread({
                         val result = runCatching {
-                            store.removeAll(linked)
-                            val next = subscriptions.filterNot { it == url }
-                            check(subscriptionPrefs.edit().remove("profiles_${url.hashCode()}").putStringSet("urls", next.toSet()).commit())
-                            com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, url)
-                            next to (store.profiles() to store.selected()?.identity)
+                            synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                                // The displayed ownership set can become stale while this dialog is open.
+                                val currentUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+                                val currentLinkedIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                val currentOtherIds = currentUrls.asSequence().filterNot { it == url }
+                                    .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
+                                    .toSet()
+                                val currentProfiles = store.profiles()
+                                val currentLinked = profilesToRemoveAfterSubscriptionRefresh(
+                                    currentProfiles, currentLinkedIds, emptySet(), currentOtherIds
+                                )
+                                val next = currentUrls.filterNot { it == url }
+                                val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
+                                listOf(
+                                    "profiles_", "provider_order_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                    "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
+                                    "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
+                                    "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
+                                    "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
+                                    "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
+                                ).forEach { prefix -> editor.remove(prefix + key) }
+                                if (subscriptionPrefs.getString("home_expanded_subscription", null) == url) {
+                                    editor.putString("home_expanded_subscription", next.firstOrNull())
+                                }
+                                if (subscriptionPrefs.getString("home_last_selected_subscription", null) == url) {
+                                    editor.remove("home_last_selected_subscription")
+                                }
+                                check(editor.commit())
+                                com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, url)
+                                store.removeAll(currentLinked)
+                                com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, url)
+                                next to (store.profiles() to store.selected()?.identity)
+                            }
                         }
                         Handler(Looper.getMainLooper()).post {
                             loading = false
@@ -3282,6 +3644,7 @@ private fun VpnProfile.protocolDisplayName(): String = when (this) {
     is Hysteria2Profile -> "Hysteria2"
     is TuicProfile -> "TUIC"
     is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard" else "AmneziaWG"
+    is SimpleProxyProfile -> if (proxyType == "socks") "SOCKS5" else "HTTP"
 }
 
 @Composable
@@ -3347,6 +3710,7 @@ private fun VpnProfile.transportLabel(): String = when (this) {
     is Hysteria2Profile -> "UDP · QUIC"
     is TuicProfile -> "UDP · QUIC"
     is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard · UDP" else "AmneziaWG · UDP"
+    is SimpleProxyProfile -> "TCP"
 }
 
 private fun VpnProfile.serverDetails(): String = when (this) {
@@ -3394,6 +3758,7 @@ private fun VpnProfile.serverDetails(): String = when (this) {
         add("AllowedIPs: ${allowedIps.joinToString()}")
         if (amneziaOptions.isNotEmpty()) add("Параметры AmneziaWG: ${amneziaOptions.size}")
     }.joinToString(" · ")
+    is SimpleProxyProfile -> if (username != null || password != null) "Авторизация: сохранена" else "Без авторизации"
 }
 
 private data class LaunchableApp(val packageName: String, val label: String)
@@ -4166,7 +4531,8 @@ fun DiagnosticsHub(modifier: Modifier) {
     }
 
     ScreenColumn(modifier) {
-        Header("Диагностика", "Журнал запуска VPN и ошибок sing-box")
+        val buildLabel = if (BuildConfig.CI_RUN_NUMBER > 0) "сборка №${BuildConfig.CI_RUN_NUMBER}" else "локальная сборка"
+        Header("Диагностика", "Vento ${BuildConfig.VERSION_NAME} · ${BuildConfig.BUILD_TYPE} · $buildLabel")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

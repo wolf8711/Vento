@@ -373,7 +373,14 @@ fun PingHub(
                                 executor.execute {
                                     val key = profile.identity
                                     Handler(Looper.getMainLooper()).post { activeScanKeys = activeScanKeys + key }
-                                    val attempt = runCatching {
+                                    // Hysteria, Hysteria2, TUIC and WireGuard use UDP. A TCP
+                                    // handshake cannot measure them and must not be reported as a dead server.
+                                    val tcpNotApplicable = profile.protocol.lowercase() in setOf(
+                                        "hysteria", "hysteria2", "hysteria+", "tuic", "wireguard", "amneziawg"
+                                    )
+                                    val attempt = if (tcpNotApplicable) {
+                                        Result.success("UDP · TCP не применяется")
+                                    } else runCatching {
                                         // Bounded per-server budget; the scan uses a modest pool to avoid exhausting Android sockets.
                                         val probeDeadline = android.os.SystemClock.elapsedRealtime() + 2_600L
                                         val dnsFuture = dnsExecutor.submit<java.net.InetAddress?> {
@@ -513,18 +520,51 @@ fun PingHub(
                     }) { Text("Отмена") }
                 }
                 Text("HTTPS-проверка кандидатов", fontWeight = FontWeight.SemiBold)
-                Text("До 5 лучших TCP-кандидатов по одному. Это отдельная ручная HTTPS-проверка; AUTO самостоятельно ранжирует подписку и может проверить до 32 серверов. Текущий VPN должен быть отключён. Каждый результат проверяется через тестовый туннель, который останавливается после проверки.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("До 5 кандидатов: TCP-серверы и UDP-протоколы (Hysteria, Hysteria2, TUIC, WireGuard). Проверяется реальный HTTPS через отдельный тестовый туннель; текущий VPN должен быть отключён.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (batchProgress.isNotBlank()) Text(batchProgress, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
-                        if (!batchTesting) {
-                            val candidates = profiles.mapNotNull { profile ->
-                                val checked = checkedAt[profile.identity] ?: 0L
-                                val result = directResults[profile.identity].orEmpty()
+                        if (!batchTesting && !outboundTesting) {
+                            val freshnessLimit = System.currentTimeMillis() - 900_000L
+                            val rankedCandidates = profiles.mapNotNull { profile ->
+                                val id = profile.identity
+                                val protocol = profile.protocol.lowercase()
+                                val tcpNotApplicable = protocol in setOf(
+                                    "hysteria", "hysteria2", "hysteria+", "tuic", "wireguard", "amneziawg"
+                                )
+                                val checked = checkedAt[id] ?: 0L
+                                val result = directResults[id].orEmpty()
                                 val latency = result.substringBefore(" ").toLongOrNull()
-                                if (checked >= System.currentTimeMillis() - 900000L && latency != null && (result.endsWith("1/2 TCP") || result.endsWith("TCP"))) profile to latency else null
-                            }.sortedBy { it.second }.take(5).map { it.first }
-                            if (candidates.isEmpty()) batchProgress = "Нет кандидатов: сначала выполните быстрый TCP-этап."
+                                val tcpOk = checked >= freshnessLimit && latency != null &&
+                                    (result.endsWith("1/2 TCP") || result.endsWith("TCP"))
+                                val proxyChecked = outboundCheckedAt[id] ?: 0L
+                                val proxyOk = proxyChecked >= freshnessLimit &&
+                                    outboundHistory[id].orEmpty().contains("URLTest OK")
+                                // UDP protocols cannot pass a TCP-port prefilter. Include them
+                                // in the real HTTPS-over-tunnel check instead of discarding them.
+                                if (tcpOk || (tcpNotApplicable && !(
+                                        proxyChecked >= freshnessLimit &&
+                                            !outboundHistory[id].orEmpty().contains("URLTest OK")
+                                    ))) {
+                                    profile to when {
+                                        proxyOk -> 0L
+                                        tcpOk -> latency!!
+                                        else -> Long.MAX_VALUE
+                                    }
+                                } else null
+                            }.sortedWith(compareBy<Pair<com.vento.vpn.core.profile.VpnProfile, Long>> { it.second }
+                                .thenBy { it.first.name.lowercase() })
+                            val udpProtocols = setOf("hysteria", "hysteria2", "hysteria+", "tuic", "wireguard", "amneziawg")
+                            val tcpCandidates = rankedCandidates.filterNot { it.first.protocol.lowercase() in udpProtocols }
+                            val udpCandidates = rankedCandidates.filter { it.first.protocol.lowercase() in udpProtocols }
+                            // Reserve one slot by protocol, not by score: a successful UDP URLTest
+                            // must not consume all TCP slots and starve TCP-only profiles.
+                            val reservedCandidates = tcpCandidates.take(4) + udpCandidates.take(1)
+                            val reservedIds = reservedCandidates.mapTo(mutableSetOf()) { it.first.identity }
+                            val selectedCandidates = (reservedCandidates +
+                                rankedCandidates.filterNot { it.first.identity in reservedIds }).take(5)
+                            val candidates = selectedCandidates.map { it.first }
+                            if (candidates.isEmpty()) batchProgress = "Нет кандидатов: выполните быстрый скан или прокси-проверку."
                             else {
                                 batchTesting = true
                                 batchProgress = "Подготовка кандидатов: " + candidates.size
@@ -547,7 +587,7 @@ fun PingHub(
                                     } })
                             }
                         }
-                    }, enabled = !batchTesting && !directTesting && !tunnelTesting && profiles.isNotEmpty()) {
+                    }, enabled = !batchTesting && !outboundTesting && !directTesting && !tunnelTesting && profiles.isNotEmpty()) {
                         Text(if (batchTesting) "Проверка…" else "Проверить до 5 серверов")
                     }
                     if (batchTesting) OutlinedButton(onClick = { batchCancel?.set(true) }) { Text("Отмена") }
@@ -555,7 +595,7 @@ fun PingHub(
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
                     fastestProfile?.let { "Проверенный сервер: ${it.name} · TCP ${directResults[it.identity]} · ${httpsHistory[it.identity]}" }
-                        ?: "Для допуска нужны успешный TCP-замер и успешный HTTPS через этот же профиль за последние 15 минут. HTTPS проверяется кнопкой Proxy GET на работающем выбранном туннеле.",
+                        ?: "Для TCP нужны успешные TCP и HTTPS; для UDP (Hysteria/TUIC/WireGuard) — успешный Proxy URLTest через этот профиль. Результаты действуют 15 минут.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -571,7 +611,7 @@ fun PingHub(
                                     selectingFastest = false
                                     saved.onSuccess {
                                         selectedKey = candidate.identity
-                                        status = "Выбран сервер с подтверждёнными TCP и HTTPS: ${candidate.name} (${directResults[candidate.identity]})."
+                                        status = "Выбран сервер с подтверждённой проверкой ${candidate.protocol}: ${candidate.name}."
                                         onSelectServer(candidate)
                                     }.onFailure {
                                         status = "Не удалось выбрать сервер: ${it.message}"
@@ -708,7 +748,9 @@ fun PingHub(
                                 val measuredAt = checkedAt[key] ?: 0L
                                 val isFresh = measuredAt > 0L && System.currentTimeMillis() - measuredAt <= 15L * 60L * 1000L
                                 Text(
-                                    "TCP: " + (directResults[key] ?: "нет замера"),
+                                    if (directResults[key]?.startsWith("UDP") == true)
+                                        "TCP: не применяется · UDP-протокол"
+                                    else "TCP: " + (directResults[key] ?: "нет замера"),
                                     color = if (directResults[key]?.contains("мс") == true) Color(0xFF62E0CF) else Color(0xFF9EABC2),
                                     style = MaterialTheme.typography.bodySmall
                                 )

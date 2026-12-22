@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.matchesAnyStoredIdentity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -31,7 +32,9 @@ class AutoConnectCoordinator private constructor(
     private val diagnostics = DiagnosticsStore(context)
     private val scopedProfiles: List<VpnProfile> by lazy {
         val allowed = allowedProfileIdentities
-        store.profiles().filter { it.identity in allowed }
+        val storedProfiles = store.profiles()
+        val currentIdentities = storedProfiles.mapTo(mutableSetOf()) { it.identity }
+        storedProfiles.filter { it.matchesAnyStoredIdentity(allowed, currentIdentities) }
     }
     private fun log(message: String) { diagnostics.add("AUTO: $message") }
 
@@ -45,6 +48,7 @@ class AutoConnectCoordinator private constructor(
                     finish(false, "Откройте нужную подписку: AUTO работает только с её серверами.")
                     return@Thread
                 }
+                val autoDeadline = SystemClock.elapsedRealtime() + AUTO_TOTAL_BUDGET_MS
                 val all = scopedProfiles
                 if (all.isEmpty()) {
                     finish(false, "В выбранной подписке нет сохранённых серверов.")
@@ -124,6 +128,7 @@ class AutoConnectCoordinator private constructor(
 
                 var winner: VpnProfile? = null
                 var lastFailure = "Подключение не удалось"
+                var budgetExpired = false
                 fun restoreOriginalSelectionIfUnchanged() {
                     val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
                     if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
@@ -134,12 +139,21 @@ class AutoConnectCoordinator private constructor(
                 }
                 for ((index, profile) in ranked.withIndex()) {
                     if (cancelled.get()) break
+                    val remainingBudget = autoDeadline - SystemClock.elapsedRealtime()
+                    if (remainingBudget <= 0L) {
+                        budgetExpired = true
+                        lastFailure = "Истёк общий лимит быстрого AUTO"
+                        break
+                    }
                     val ping = pingPrefs.getString(profile.identity, "").orEmpty()
                     onProgress("Auto: подключаю сервер ${index + 1}/${ranked.size} — ${profile.name}" +
                         if (ping.isNotBlank()) " · $ping" else "")
                     log("Попытка ${index + 1}/${ranked.size}: ${profile.name}, savedPing=$ping")
                     lastAttemptedIdentity = profile.identity
                     store.select(profile)
+                    // Ignore a terminal state left by the previous candidate. The service
+                    // publishes a fresh status timestamp when it accepts this start request.
+                    val statusUpdatedAtBeforeStart = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
                     val now = System.currentTimeMillis()
                     val proxyAt = pingPrefs.getLong("${profile.identity}:outbound_probe_checked_at", 0L)
@@ -148,13 +162,23 @@ class AutoConnectCoordinator private constructor(
                     val httpsAt = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
                     val httpsOk = httpsAt >= now - PING_FRESHNESS_MS &&
                         pingPrefs.getString("${profile.identity}:https_result", "").orEmpty().startsWith("HTTPS OK")
-                    val attemptTimeout = if (proxyOk || httpsOk) VERIFIED_ATTEMPT_TIMEOUT_MS else UNVERIFIED_ATTEMPT_TIMEOUT_MS
-                    log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk")
-                    val result = awaitAttempt(attemptTimeout)
+                    val configuredTimeout = if (proxyOk || httpsOk) VERIFIED_ATTEMPT_TIMEOUT_MS else UNVERIFIED_ATTEMPT_TIMEOUT_MS
+                    val attemptTimeout = minOf(configuredTimeout, remainingBudget)
+                    log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk; общий лимит=${AUTO_TOTAL_BUDGET_MS / 1000} с")
+                    val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart)
+                    if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
                     if (cancelled.get()) {
                         log("Отмена получена во время попытки ${profile.name}; останавливаю туннель")
                         if (!stopAndWait()) lastFailure = "Отмена запрошена, но остановка туннеля не подтверждена"
+                        break
+                    }
+                    if (budgetExpired) {
+                        lastFailure = "Общий лимит быстрого AUTO исчерпан; результат последней попытки не принимается"
+                        log("Общий deadline достигнут; отклоняю результат последней попытки и останавливаю туннель")
+                        if (!stopAndWait()) {
+                            lastFailure = "$lastFailure; остановка туннеля не подтверждена"
+                        }
                         break
                     }
                     if (result == VentoVpnService.STATUS_CONNECTED) {
@@ -165,6 +189,10 @@ class AutoConnectCoordinator private constructor(
                         ?: "Сервер не подключился"
                     if (!stopAndWait()) {
                         lastFailure = "$lastFailure; остановка предыдущей попытки не подтверждена"
+                        break
+                    }
+                    if (budgetExpired) {
+                        lastFailure = "Общий лимит быстрого AUTO исчерпан; $lastFailure"
                         break
                     }
                 }
@@ -183,6 +211,7 @@ class AutoConnectCoordinator private constructor(
                     }
                     restoreOriginalSelectionIfUnchanged()
                     finish(false, if (cancelled.get()) "Автоподключение отменено."
+                        else if (budgetExpired) "Быстрый AUTO завершил поиск за ${AUTO_TOTAL_BUDGET_MS / 60_000} мин. Рабочий сервер не найден. Последняя ошибка: $lastFailure"
                         else "Не удалось подключиться к лучшим серверам по сохранённым результатам Ping. Последняя ошибка: $lastFailure")
                 }
             } catch (error: Throwable) {
@@ -242,13 +271,18 @@ class AutoConnectCoordinator private constructor(
         }
     }
 
-    private fun awaitAttempt(timeoutMillis: Long): String {
+    private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long): String {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         while (SystemClock.elapsedRealtime() < deadline) {
             if (cancelled.get()) return VentoVpnService.STATUS_FAILED
             val state = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                 ?: VentoVpnService.STATUS_DISCONNECTED
-            if (state == VentoVpnService.STATUS_CONNECTED || state == VentoVpnService.STATUS_FAILED) return state
+            val statusUpdatedAt = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
+            // FAILED may belong to the previous candidate. Accept terminal states only
+            // after this start request has caused a new service status publication.
+            if (statusUpdatedAt > statusUpdatedAtBeforeStart &&
+                (state == VentoVpnService.STATUS_CONNECTED || state == VentoVpnService.STATUS_FAILED)
+            ) return state
             SystemClock.sleep(POLL_MS)
         }
         log("Таймаут подключения: сервер не завершил проверку за ${timeoutMillis / 1000} с")
@@ -273,6 +307,8 @@ class AutoConnectCoordinator private constructor(
 
     companion object {
         private const val MAX_AUTO_ATTEMPTS = 32
+        // Rank the whole subscription, but bound sequential full-tunnel attempts.
+        private const val AUTO_TOTAL_BUDGET_MS = 180_000L
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
         private const val TCP_SCAN_WORKERS = 32
         private const val TCP_CONNECT_TIMEOUT_MS = 850
