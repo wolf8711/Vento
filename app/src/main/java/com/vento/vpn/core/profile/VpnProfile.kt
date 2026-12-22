@@ -37,6 +37,27 @@ fun VpnProfile.matchesAnyStoredIdentity(
 ): Boolean = identity in storedIdentities ||
     (legacyIdentity?.let { it in storedIdentities && it !in currentIdentities } == true)
 
+/**
+ * Compute cleanup candidates after a source refresh. Keep a raw profile if another
+ * source still references either its current ID or an unambiguous legacy alias.
+ */
+fun profilesToRemoveAfterSubscriptionRefresh(
+    profiles: List<VpnProfile>,
+    obsoleteIds: Set<String>,
+    currentSubscriptionIds: Set<String>,
+    otherSubscriptionIds: Set<String>
+): List<VpnProfile> {
+    if (obsoleteIds.isEmpty()) return emptyList()
+    val currentIdentities = profiles.mapTo(mutableSetOf()) { it.identity }
+    return profiles.filter { profile ->
+        val noLongerInCurrentSource = profile.identity !in currentSubscriptionIds
+        val hasObsoleteReference = profile.identity in obsoleteIds ||
+            (noLongerInCurrentSource && profile.legacyIdentity in obsoleteIds)
+        hasObsoleteReference &&
+            !profile.matchesAnyStoredIdentity(otherSubscriptionIds, currentIdentities)
+    }
+}
+
 private fun appendPart(target: StringBuilder, key: String, value: String?) {
     val trimmed = value?.trim().orEmpty()
     if (trimmed.isNotEmpty()) target.append('|').append(key).append('=').append(trimmed)
