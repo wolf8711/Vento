@@ -571,7 +571,20 @@ fun HomeDashboard(
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pingStatus by remember { mutableStateOf("Нажмите на пинг для проверки сервера или подписки") }
+    var pingStatus by remember { mutableStateOf("") }
+    // Completed actions should not occupy a permanent row under the connected server.
+    // Keep progress and errors visible; only dismiss finished informational messages.
+    LaunchedEffect(pingStatus, pingingKey) {
+        val completed = pingStatus.startsWith("Подписка обновлена:") ||
+            pingStatus == "Подписка удалена" ||
+            pingStatus.startsWith("HTTP GET напрямую завершён:") ||
+            (pingStatus.startsWith("Проверено:") && pingStatus.contains("TCP-задержка до порта"))
+        if (completed && pingingKey == null) {
+            val displayed = pingStatus
+            delay(4500L)
+            if (pingStatus == displayed && pingingKey == null) pingStatus = ""
+        }
+    }
     fun requestHomePing(ids: Set<String>) {
         if (ids.isEmpty() || pingingKey != null || manualPingRequest != 0) return
         pingTargetIdentities = ids
@@ -591,7 +604,7 @@ fun HomeDashboard(
                         .putString("home_expanded_subscription", url)
                         .putBoolean("home_all_subscriptions_collapsed", false)
                         .putString("home_last_selected_subscription", url).apply()
-                    pingStatus = "Выбран сервер: ${profile.name}"
+                    pingStatus = ""
                     onSelectServer(profile)
                 }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
             }
@@ -1059,7 +1072,7 @@ fun HomeDashboard(
                     Spacer(Modifier.width(8.dp))
                     Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 12.sp)
                 }
-                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || vpnMessage.startsWith("Подключено:") ||
+                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
                     Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
@@ -1079,40 +1092,54 @@ fun HomeDashboard(
             }
         }
 
+        // One compact action bar; subscription cards already carry their own titles and counts.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("СЕРВЕРЫ", color = Muted, style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(
+                onClick = onOpenServers,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 3.dp)
+            ) {
+                Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Все серверы", fontSize = 12.sp, maxLines = 1)
+            }
             if (expandedHomeSubscription != null) {
-                TextButton(onClick = { setExpandedSubscription(null) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                    Text("Свернуть")
+                IconButton(
+                    onClick = { setExpandedSubscription(null) },
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(Icons.Default.ExpandLess, contentDescription = "Свернуть подписку", tint = Muted)
                 }
             }
-            TextButton(onClick = onOpenServers, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Text("Все серверы")
-                Icon(Icons.Default.ChevronRight, null, modifier = Modifier.size(16.dp))
+            TextButton(
+                onClick = { onOpenProfiles("manage") },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 3.dp)
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Управление", fontSize = 12.sp, maxLines = 1)
             }
         }
-        if (profiles.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(pingStatus, modifier = Modifier.weight(1f), color = if (pingingKey != null) Accent else Muted, style = MaterialTheme.typography.labelSmall)
-                    if (pingActiveIdentities.isNotEmpty()) {
-                        HomePingLiveBars()
-                        Text("${pingActiveIdentities.size}", color = Accent, style = MaterialTheme.typography.labelSmall)
-                    }
+        // Keep actual progress/errors, but no idle or duplicate selected-server line.
+        if (pingStatus.isNotBlank() || pingActiveIdentities.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(pingStatus, modifier = Modifier.weight(1f),
+                    color = if (pingingKey != null) Accent else Muted,
+                    style = MaterialTheme.typography.labelSmall)
+                if (pingActiveIdentities.isNotEmpty()) {
+                    HomePingLiveBars()
+                    Text("${pingActiveIdentities.size}", color = Accent, style = MaterialTheme.typography.labelSmall)
                 }
+            }
         }
         }
     }
 
-    val subscriptionsHeading: @Composable () -> Unit = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-                    Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
-                    TextButton(onClick = { onOpenProfiles("manage") }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
-                        Text("Управление")
-                    }
-                }
-    }
     val sections = subscriptionUrls.map { url ->
         androidx.compose.runtime.key(url) {
                     val expanded = expandedHomeSubscription == url
@@ -1760,7 +1787,6 @@ fun HomeDashboard(
         modifier = modifier,
         separate = separateSubscriptionScroll,
         top = homeTop,
-        subscriptionsHeading = subscriptionsHeading,
         subscriptions = sections,
         standalone = standaloneSection
     )

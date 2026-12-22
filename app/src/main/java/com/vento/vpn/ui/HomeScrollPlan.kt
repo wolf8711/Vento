@@ -2,7 +2,7 @@ package com.vento.vpn.ui
 
 internal data class HomeScrollSectionKeys(val id: String, val rows: List<String>)
 
-internal enum class HomeScrollKind { TOP, SUBSCRIPTIONS_HEADING, SUBSCRIPTIONS_BLOCK, SECTION_HEADER, SERVER, GAP }
+internal enum class HomeScrollKind { TOP, SUBSCRIPTIONS_BLOCK, SECTION_HEADER, SERVER, GAP }
 
 internal data class HomeScrollEntry(
     val key: String,
@@ -22,13 +22,9 @@ internal fun homeScrollEntries(
     standalone: HomeScrollSectionKeys?
 ): List<HomeScrollEntry> = buildList {
     add(HomeScrollEntry("top", HomeScrollKind.TOP))
-    if (subscriptions.isNotEmpty()) {
+    if (separate && subscriptions.isNotEmpty()) {
         add(HomeScrollEntry("gap:top", HomeScrollKind.GAP))
-        if (separate) {
-            add(HomeScrollEntry("subscriptions:block", HomeScrollKind.SUBSCRIPTIONS_BLOCK))
-        } else {
-            add(HomeScrollEntry("subscriptions:heading", HomeScrollKind.SUBSCRIPTIONS_HEADING))
-        }
+        add(HomeScrollEntry("subscriptions:block", HomeScrollKind.SUBSCRIPTIONS_BLOCK))
     }
 
     val sections = subscriptions + listOfNotNull(standalone)

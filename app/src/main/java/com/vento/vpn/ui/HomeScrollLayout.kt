@@ -34,7 +34,6 @@ internal fun HomeScrollLayout(
     modifier: Modifier,
     separate: Boolean,
     top: @Composable () -> Unit,
-    subscriptionsHeading: @Composable () -> Unit,
     subscriptions: List<HomeScrollSection>,
     standalone: HomeScrollSection?
 ) {
@@ -51,13 +50,11 @@ internal fun HomeScrollLayout(
         items(entries, key = { it.key }, contentType = { it.kind }) { entry ->
             when (entry.kind) {
                 HomeScrollKind.TOP -> top()
-                HomeScrollKind.SUBSCRIPTIONS_HEADING -> subscriptionsHeading()
                 HomeScrollKind.GAP -> Spacer(Modifier.height(4.dp))
                 HomeScrollKind.SUBSCRIPTIONS_BLOCK -> Column(
                     Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    subscriptionsHeading()
                     subscriptions.forEach { section ->
                         key(section.id) { section.header(true) }
                     }

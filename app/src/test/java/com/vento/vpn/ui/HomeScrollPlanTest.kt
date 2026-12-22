@@ -12,16 +12,15 @@ class HomeScrollPlanTest {
         val entries = homeScrollEntries(false, listOf(source, collapsed), local)
         val nonGaps = entries.filter { it.kind != HomeScrollKind.GAP }
         assertEquals(HomeScrollKind.TOP, nonGaps[0].kind)
-        assertEquals(HomeScrollKind.SUBSCRIPTIONS_HEADING, nonGaps[1].kind)
-        assertEquals(HomeScrollKind.SECTION_HEADER, nonGaps[2].kind)
+        assertEquals(HomeScrollKind.SECTION_HEADER, nonGaps[1].kind)
         assertEquals(source.rows.indices.toList(), nonGaps.filter {
             it.kind == HomeScrollKind.SERVER && it.sectionIndex == 0
         }.map { it.rowIndex })
         // A collapsed subscription follows the very last provider row, not a 32-row viewport.
-        assertEquals(HomeScrollKind.SERVER, nonGaps[36].kind)
-        assertEquals(33, nonGaps[36].rowIndex)
-        assertEquals(HomeScrollKind.SECTION_HEADER, nonGaps[37].kind)
-        assertEquals(1, nonGaps[37].sectionIndex)
+        assertEquals(HomeScrollKind.SERVER, nonGaps[35].kind)
+        assertEquals(33, nonGaps[35].rowIndex)
+        assertEquals(HomeScrollKind.SECTION_HEADER, nonGaps[36].kind)
+        assertEquals(1, nonGaps[36].sectionIndex)
         assertEquals(100, entries.count { it.kind == HomeScrollKind.SERVER && it.sectionIndex == 2 })
         assertEquals(entries.size, entries.map { it.key }.toSet().size)
         assertFalse(entries.any { it.kind == HomeScrollKind.SUBSCRIPTIONS_BLOCK })
@@ -46,7 +45,6 @@ class HomeScrollPlanTest {
     @Test fun standaloneOnlyAndEmptyHomeHaveValidPlans() {
         assertEquals(listOf(HomeScrollKind.TOP), homeScrollEntries(false, emptyList(), null).map { it.kind })
         val entries = homeScrollEntries(false, emptyList(), local)
-        assertFalse(entries.any { it.kind == HomeScrollKind.SUBSCRIPTIONS_HEADING })
         assertEquals(100, entries.count { it.kind == HomeScrollKind.SERVER })
     }
 }
