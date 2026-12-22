@@ -13,19 +13,32 @@ class XrayRuntimePolicyStore(context: Context) {
         val keys = prefs.all.keys.filter {
             it.startsWith("profiles_") && it.removePrefix("profiles_").matches(Regex("[0-9a-f]{32}"))
         }
-        var bestPolicy: String? = null
-        var bestUpdated = Long.MIN_VALUE
+        var bestExactPolicy: String? = null
+        var bestExactUpdated = Long.MIN_VALUE
+        val legacyPolicies = linkedMapOf<String, String>()
         for (storageKey in keys) {
             val identities = prefs.getStringSet(storageKey, emptySet()).orEmpty()
-            if (!profile.matchesAnyStoredIdentity(identities, currentIdentities)) continue
+            val exactMatch = profile.identity in identities
+            val legacyId = profile.legacyIdentity
+            val legacyMatch = !exactMatch && legacyId != null &&
+                legacyId in identities && legacyId !in currentIdentities
+            if (!exactMatch && !legacyMatch) continue
             val suffix = storageKey.removePrefix("profiles_")
             val policy = prefs.getString("runtime_policy_$suffix", null)?.takeIf(String::isNotBlank) ?: continue
-            val updated = prefs.getLong("updated_$suffix", 0L)
-            if (updated >= bestUpdated) {
-                bestUpdated = updated
-                bestPolicy = policy
+            if (exactMatch) {
+                val updated = prefs.getLong("updated_$suffix", 0L)
+                if (updated >= bestExactUpdated) {
+                    bestExactUpdated = updated
+                    bestExactPolicy = policy
+                }
+            } else {
+                legacyPolicies[storageKey] = policy
             }
         }
-        return bestPolicy
+        // A legacy ID shared by multiple now-distinct profiles cannot identify
+        // which source policy owns this node. Never apply an arbitrary policy;
+        // an exact identity or a single legacy owner will become available after refresh.
+        if (bestExactPolicy != null) return bestExactPolicy
+        return legacyPolicies.values.distinct().singleOrNull()
     }
 }
