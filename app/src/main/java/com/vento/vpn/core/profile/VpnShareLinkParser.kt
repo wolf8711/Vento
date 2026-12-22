@@ -25,6 +25,7 @@ object VpnShareLinkParser {
             "hysteria" -> parseHysteria(value)
             "hysteria2", "hy2" -> parseHysteria2(value)
             "tuic" -> parseTuic(value)
+            "socks", "socks5", "http" -> parseSimpleProxy(value, scheme)
             "wireguard", "wg", "awg", "amneziawg" -> parseWireGuardUri(value)
             else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC и WireGuard/AmneziaWG")
         }
@@ -474,6 +475,36 @@ object VpnShareLinkParser {
             query["sni"], query["fp"], query["insecure"] == "1" || query["insecure"].equals("true", true),
             query["alpn"]?.split(',')?.map(String::trim)?.filter(String::isNotBlank).orEmpty(),
             serverPorts, hopInterval, fragment.description)
+    }
+
+    private fun parseSimpleProxy(value: String, scheme: String): SimpleProxyProfile {
+        val uri = runCatching { URI(value) }.getOrElse {
+            throw VpnShareLinkParseException("Некорректная ссылка HTTP/SOCKS5")
+        }
+        val host = uri.host?.takeIf(String::isNotBlank)
+            ?: throw VpnShareLinkParseException("В прокси не указан сервер")
+        val port = uri.port.takeIf { it in 1..65535 }
+            ?: throw VpnShareLinkParseException("В прокси не указан корректный порт")
+        if (uri.rawPath.orEmpty().isNotBlank() && uri.rawPath != "/") {
+            throw VpnShareLinkParseException("В ссылке прокси не поддерживается путь")
+        }
+        val credentials = uri.rawUserInfo?.let(::decode).orEmpty()
+        val parts = credentials.split(':', limit = 2)
+        val username = parts.firstOrNull().orEmpty().takeIf(String::isNotBlank)
+        val password = parts.getOrNull(1)?.takeIf(String::isNotBlank)
+        if (scheme == "http" && uri.rawUserInfo.isNullOrBlank() && uri.port < 1) {
+            throw VpnShareLinkParseException("HTTP-прокси должен содержать порт")
+        }
+        val fragment = fragmentDetails(uri.rawFragment, host)
+        return SimpleProxyProfile(
+            proxyType = if (scheme == "http") "http" else "socks",
+            server = host,
+            port = port,
+            name = fragment.name,
+            username = username,
+            password = password,
+            description = fragment.description
+        )
     }
 
     private fun parseTuic(value: String): TuicProfile {
