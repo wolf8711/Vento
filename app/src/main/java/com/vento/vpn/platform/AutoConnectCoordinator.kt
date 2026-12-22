@@ -32,7 +32,9 @@ class AutoConnectCoordinator private constructor(
     private val diagnostics = DiagnosticsStore(context)
     private val scopedProfiles: List<VpnProfile> by lazy {
         val allowed = allowedProfileIdentities
-        store.profiles().filter { it.matchesAnyStoredIdentity(allowed) }
+        val storedProfiles = store.profiles()
+        val currentIdentities = storedProfiles.mapTo(mutableSetOf()) { it.identity }
+        storedProfiles.filter { it.matchesAnyStoredIdentity(allowed, currentIdentities) }
     }
     private fun log(message: String) { diagnostics.add("AUTO: $message") }
 
