@@ -2467,7 +2467,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
     // Cache subscription-to-profile grouping; avoid rescanning hundreds of profiles on every recomposition.
-    val subscriptionProfiles = remember(profiles, subscriptions) {
+    val subscriptionProfiles = remember(profiles, subscriptions, sourceRefreshRequest) {
         subscriptions.associateWith { url ->
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionProfileIds(url)
@@ -3040,7 +3040,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     val linkedProfiles = subscriptionProfiles[url].orEmpty()
                     val subscriptionKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
                     val isRemoteSubscription = url.startsWith("https://", true)
-                    val linkedGroups = remember(url, profiles) {
+                    val linkedGroups = remember(url, profiles, sourceRefreshRequest) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                     }
                     val groupedMemberIds = remember(linkedGroups) { linkedGroups.flatMap { it.memberTags }.toSet() }
