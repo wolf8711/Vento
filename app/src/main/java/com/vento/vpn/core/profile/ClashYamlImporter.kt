@@ -332,7 +332,6 @@ object ClashYamlImporter {
                 when {
                     tagsByName.containsKey(member) -> {
                         val matchingTags = tagsByName.getValue(member)
-                        if (matchingTags.size > 1) skipped += "proxy-group-member-ambiguous:$member"
                         members += matchingTags
                     }
                     groupsByName.containsKey(member) -> members += resolveGroupMembers(member)
