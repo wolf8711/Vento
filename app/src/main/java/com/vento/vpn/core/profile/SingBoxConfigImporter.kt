@@ -16,7 +16,9 @@ object SingBoxConfigImporter {
         val name: String,
         val type: String,
         val memberTags: List<String>,
-        val defaultTag: String?
+        val defaultTag: String?,
+        /** Null means all members are internal; explicit empty means all are also standalone. */
+        val memberOnlyTags: List<String>? = null
     )
 
     data class Result(
@@ -29,12 +31,14 @@ object SingBoxConfigImporter {
     fun encodeGroups(groups: List<Group>): String {
         val array = JSONArray()
         groups.forEach { group ->
-            array.put(JSONObject()
+            val encoded = JSONObject()
                 .put("tag", group.tag)
                 .put("name", group.name)
                 .put("type", group.type)
                 .put("members", JSONArray(group.memberTags))
-                .put("default", group.defaultTag ?: JSONObject.NULL))
+                .put("default", group.defaultTag ?: JSONObject.NULL)
+            group.memberOnlyTags?.let { encoded.put("member_only", JSONArray(it)) }
+            array.put(encoded)
         }
         return array.toString()
     }
@@ -52,7 +56,10 @@ object SingBoxConfigImporter {
                     name = item.optString("name"),
                     type = item.optString("type"),
                     memberTags = tags,
-                    defaultTag = item.optString("default").takeIf { it.isNotBlank() && it != "null" }
+                    defaultTag = item.optString("default").takeIf { it.isNotBlank() && it != "null" },
+                    memberOnlyTags = item.optJSONArray("member_only")?.let { array ->
+                        (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+                    }
                 )
             }
         }.getOrDefault(emptyList())
@@ -195,6 +202,12 @@ object SingBoxConfigImporter {
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val identityByTag = LinkedHashMap<String, MutableList<String>>()
         val skipped = linkedSetOf<String>()
+        val routing = root.optJSONObject("routing")
+        val balancers = routing?.optJSONArray("balancers") ?: JSONArray()
+        val documentTitle = providerConfigTitle(root)
+        val selectors = (0 until balancers.length()).flatMap { index ->
+            balancers.optJSONObject(index)?.optJSONArray("selector")?.strings().orEmpty()
+        }
 
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
@@ -211,7 +224,10 @@ object SingBoxConfigImporter {
                 skipped += protocol.ifBlank { "unknown" }
                 continue
             }
-            val links = runCatching { xrayOutboundToShareLinks(outbound, protocol, tag) }.getOrNull().orEmpty()
+            val isGroupMember = selectors.any { prefix -> tag.startsWith(prefix) }
+            val label = providerConfigTitle(outbound)
+                ?: if (isGenericProxyLabel(tag) && !isGroupMember && documentTitle != null) documentTitle else tag
+            val links = runCatching { xrayOutboundToShareLinks(outbound, protocol, label) }.getOrNull().orEmpty()
             if (links.isEmpty()) {
                 skipped += protocol
                 continue
@@ -226,9 +242,7 @@ object SingBoxConfigImporter {
             }
         }
 
-        val routing = root.optJSONObject("routing")
-        val balancers = routing?.optJSONArray("balancers") ?: JSONArray()
-        val profileName = root.optString("remarks").ifBlank { "Xray профиль" }
+        val profileName = documentTitle
         val groups = mutableListOf<Group>()
         for (i in 0 until balancers.length()) {
             val balancer = balancers.optJSONObject(i) ?: continue
@@ -243,7 +257,13 @@ object SingBoxConfigImporter {
             if (members.isEmpty()) continue
             val strategy = balancer.optJSONObject("strategy")?.optString("type").orEmpty()
             val balancerTag = balancer.optString("tag").ifBlank { "balancer-${i + 1}" }
-            val displayName = if (balancers.length() == 1) profileName else "$profileName · $balancerTag"
+            val explicitGroupName = providerConfigTitle(balancer)
+            val displayName = explicitGroupName ?: when {
+                profileName != null && balancers.length() == 1 -> profileName
+                profileName != null -> "$profileName · $balancerTag"
+                balancerTag.matches(Regex("(?i)bal(?:ancer)?(?:[-_ ]?[0-9]+)*")) -> "AUTO"
+                else -> balancerTag
+            }
             groups += Group(
                 tag = balancerTag,
                 name = displayName,
@@ -374,11 +394,11 @@ object SingBoxConfigImporter {
                             xhttp.opt("extra")?.takeIf { it != JSONObject.NULL }?.let { params["extra"] = if (it is JSONObject || it is JSONArray) it.toString() else it.toString() }
                         }
                     }
-                    return "vless://${enc(id)}@${uriHost(server)}:${port}?${query(params)}#${enc(tag)}"
+                    return "vless://${enc(id)}@${uriHost(server)}:${port}?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
                 }
                 val network = stream.optString("network").ifBlank { "tcp" }.lowercase()
                     .let { if (it == "raw") "tcp" else if (it == "http" || it == "h2") "h2" else it }
-                val vmess = JSONObject().put("v", "2").put("ps", tag).put("add", server)
+                val vmess = JSONObject().put("v", "2").put("ps", if (isGenericProxyLabel(tag)) server else tag).put("add", server)
                     .put("port", port).put("id", id).put("aid", user.optInt("alterId", 0))
                     .put("scy", user.optString("security", "auto"))
                     .put("net", network)
@@ -413,7 +433,7 @@ object SingBoxConfigImporter {
                     "${enc(username)}:${enc(password)}@"
                 } else ""
                 val scheme = if (protocol == "socks") "socks5" else "http"
-                return "${scheme}://${auth}${uriHost(server)}:${port}#${enc(tag)}"
+                return "${scheme}://${auth}${uriHost(server)}:${port}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
             }
             "hysteria" -> {
                 server = settings.optString("address").takeIf(String::isNotBlank) ?: return null
@@ -434,7 +454,7 @@ object SingBoxConfigImporter {
                         tlsSettings.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { params["alpn"] = it.joinToString(",") }
                         if (tlsSettings.optBoolean("allowInsecure", false)) params["insecure"] = "1"
                     }
-                    return "hysteria2://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(tag)}"
+                    return "hysteria2://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
                 }
                 // Xray forks may encode Hysteria+ as a v1 finalmask UDP xplus layer.
                 val udpObfs = stream.optJSONObject("finalmask")?.optJSONArray("udp")?.optJSONObject(0)
@@ -447,7 +467,7 @@ object SingBoxConfigImporter {
                     }
                 }
                 stream.optJSONObject("tlsSettings")?.optString("serverName")?.takeIf(String::isNotBlank)?.let { params["sni"] = it }
-                return "hysteria://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(tag)}"
+                return "hysteria://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
             }
             "trojan" -> {
                 val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
@@ -480,7 +500,7 @@ object SingBoxConfigImporter {
                         upgrade.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
                     }
                 }
-                return "trojan://${enc(password)}@${uriHost(server)}:$port?${query(params)}#${enc(tag)}"
+                return "trojan://${enc(password)}@${uriHost(server)}:$port?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
             }
             "shadowsocks" -> {
                 val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
@@ -494,7 +514,7 @@ object SingBoxConfigImporter {
                     params["plugin"] = listOf(plugin, serverEntry.optString("plugin_opts"))
                         .filter(String::isNotBlank).joinToString(";")
                 }
-                return "ss://$user@${uriHost(server)}:$port?${query(params)}#${enc(tag)}"
+                return "ss://$user@${uriHost(server)}:$port?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
             }
             else -> return null
         }

@@ -1,6 +1,7 @@
 package com.vento.vpn.core.protocol
 
 import org.json.JSONObject
+import org.json.JSONArray
 
 /**
  * Lightweight pre-start structural checks for sing-box JSON.
@@ -51,6 +52,24 @@ object SingBoxConfigValidator {
             }
         }
 
+        fun validPort(value: Any?): Boolean = value is Number &&
+            value.toDouble().isFinite() && value.toDouble() == value.toLong().toDouble() &&
+            value.toLong() in 0L..65535L
+        fun inspectRules(rules: JSONArray?, path: String) {
+            if (rules == null) return
+            for (i in 0 until rules.length()) {
+                val rule = rules.optJSONObject(i) ?: continue
+                for (field in listOf("port", "source_port")) {
+                    if (!rule.has(field)) continue
+                    val value = rule.opt(field)
+                    val valid = if (value is JSONArray) value.length() > 0 &&
+                        (0 until value.length()).all { validPort(value.opt(it)) } else validPort(value)
+                    if (!valid) errors += "$path[$i].$field должен содержать числовые порты"
+                }
+                inspectRules(rule.optJSONArray("rules"), "$path[$i].rules")
+            }
+        }
+        inspectRules(root.optJSONObject("route")?.optJSONArray("rules"), "route.rules")
         return Result(errors.isEmpty(), errors)
     }
 

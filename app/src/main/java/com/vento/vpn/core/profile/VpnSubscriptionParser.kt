@@ -398,16 +398,21 @@ object VpnSubscriptionParser {
             val link = rawLink.trim()
             if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) shareLinks += link
         }
-        fun collect(value: Any?, depth: Int = 0, linksAllowed: Boolean = true) {
+        fun collect(value: Any?, depth: Int = 0, linksAllowed: Boolean = true, inheritedTitle: String? = null) {
             if (depth > 64) throw VpnShareLinkParseException("Слишком глубокая вложенность JSON")
             when (value) {
                 is JSONArray -> for (i in 0 until value.length()) {
                     val child = value.opt(i)
-                    if (child is String && linksAllowed) addLink(child) else collect(child, depth + 1, linksAllowed)
+                    if (child is String && linksAllowed) addLink(child) else collect(child, depth + 1, linksAllowed, inheritedTitle)
                 }
                 is JSONObject -> {
+                    val title = providerConfigTitle(value) ?: inheritedTitle
                     when {
-                        value.has("outbounds") || value.has("endpoints") -> documents += value
+                        value.has("outbounds") || value.has("endpoints") -> {
+                            if (providerConfigTitle(value) == null && title != null) {
+                                documents += JSONObject(value.toString()).put("remarks", title)
+                            } else documents += value
+                        }
                         linksAllowed && !value.has("type") && !value.has("protocol") &&
                             value.has("server") && value.has("server_port") && value.has("method") && value.has("password") -> {
                             // SIP008 uses the same server and plugin fields as a sing-box Shadowsocks outbound.
@@ -418,11 +423,16 @@ object VpnSubscriptionParser {
                         }
                         linksAllowed && (value.has("link") || value.has("url")) -> {
                             addLink(value.optString("link").ifBlank { value.optString("url") })
-                            value.optJSONArray("servers")?.let { collect(it, depth + 1) }
+                            value.optJSONArray("servers")?.let { collect(it, depth + 1, inheritedTitle = title) }
                         }
-                        value.has("type") || value.has("protocol") ->
-                            documents += JSONObject().put("outbounds", JSONArray().put(value))
-                        else -> value.keys().asSequence().forEach { key -> collect(value.opt(key), depth + 1, key in setOf("servers", "links", "proxies", "nodes")) }
+                        value.has("type") || value.has("protocol") -> {
+                            val document = JSONObject().put("outbounds", JSONArray().put(value))
+                            title?.let { document.put("remarks", it) }
+                            documents += document
+                        }
+                        else -> value.keys().asSequence().forEach { key ->
+                            collect(value.opt(key), depth + 1, key in setOf("servers", "links", "proxies", "nodes"), title)
+                        }
                     }
                 }
             }
@@ -438,15 +448,21 @@ object VpnSubscriptionParser {
         val groups = mutableListOf<SingBoxConfigImporter.Group>()
         val runtimePolicies = mutableListOf<String?>()
         val groupTags = mutableSetOf<String>()
+        val independentIds = mutableSetOf<String>()
         documents.forEach { document ->
             val imported = SingBoxConfigImporter.parse(document.toString())
-            val title = listOf("remarks", "name", "title").mapNotNull { document.opt(it) as? String }
-                .map(String::trim).firstOrNull { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+            val title = providerConfigTitle(document)
+            val groupOnly = imported.groups.flatMap { it.memberOnlyTags ?: it.memberTags }.toSet()
             imported.entries.forEachIndexed { index, (rawLink, profile) ->
-                val named = if (title != null && profile.name.matches(Regex("(?i)proxy(?:[ #_-]*[0-9]+)*"))) {
+                val independent = profile.identity !in groupOnly
+                val named = if (independent && title != null && isGenericProxyLabel(profile.name)) {
                     profile.withDisplayName(if (imported.entries.size == 1) title else "$title · ${index + 1}")
                 } else profile
-                entries.putIfAbsent(named.identity, rawLink to named)
+                // The same connection may be a hidden AUTO candidate and a separately
+                // published LTE server. Keep its explicit standalone label and row.
+                if (independent && independentIds.add(named.identity)) {
+                    entries[named.identity] = rawLink to named
+                } else entries.putIfAbsent(named.identity, rawLink to named)
             }
             skipped += imported.skippedTypes
             imported.groups.forEach { group ->
@@ -461,11 +477,18 @@ object VpnSubscriptionParser {
             runCatching {
                 if (link.startsWith("vpn://", true)) AmneziaVpnLinkImporter.parseAll(link)
                 else listOf(link to VpnShareLinkParser.parse(link))
-            }.onSuccess { items -> items.forEach { entries.putIfAbsent(it.second.identity, it) } }
+            }.onSuccess { items -> items.forEach { entry ->
+                if (independentIds.add(entry.second.identity)) entries[entry.second.identity] = entry
+                else entries.putIfAbsent(entry.second.identity, entry)
+            } }
                 .onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
         }
         return SingBoxConfigImporter.Result(
-            entries.values.toList(), skipped.toList(), groups,
+            entries.values.toList(), skipped.toList(), groups.map { group ->
+                val original = group.memberOnlyTags ?: group.memberTags
+                val hidden = original.filterNot { it in independentIds }
+                if (hidden == original) group else group.copy(memberOnlyTags = hidden)
+            },
             mergeRuntimePolicies(runtimePolicies)
         )
     }

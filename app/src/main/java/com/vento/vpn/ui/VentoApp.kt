@@ -136,6 +136,7 @@ fun VentoApp() {
             context,
             mode = mode,
             allowedProfileIdentities = profileIdentities,
+            switchFromActive = true,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
@@ -378,7 +379,22 @@ fun VentoApp() {
                     }
                 }
             }
-            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
+            if (showProfilesOverlay) ProfilesHub(
+                modifier = androidx.compose.ui.Modifier.padding(padding),
+                onDismiss = { showProfilesOverlay = false; homeRefreshToken++ },
+                initialAction = profileImportAction,
+                onAutoGroupSelected = { url, members ->
+                    if (members.isNotEmpty()) {
+                        context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
+                            .putString("home_expanded_subscription", url)
+                            .putBoolean("home_all_subscriptions_collapsed", false).apply()
+                        showProfilesOverlay = false
+                        tab = VentoTab.HOME
+                        homeRefreshToken++
+                        autoConnectAction(AutoConnectMode.FAST, members)
+                    }
+                }
+            )
         }
     }
 }

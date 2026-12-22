@@ -11,6 +11,76 @@ import org.json.JSONObject
 object XrayRuntimePolicy {
     data class Converted(val dns: JSONObject, val routeRules: JSONArray, val skipped: List<String>, val ruleSets: JSONArray = JSONArray())
 
+    /**
+     * Xray allows a scalar or comma-separated expression ("53,443,1000-2000").
+     * sing-box expects integer port values and colon-delimited port ranges.
+     * Normalize both newly imported rules and policies saved by older builds.
+     */
+    private fun normalizePortFields(rule: JSONObject, exactKey: String, rangeKey: String) {
+        if (!rule.has(exactKey) && !rule.has(rangeKey)) return
+        val ports = linkedSetOf<Int>()
+        val ranges = linkedSetOf<String>()
+        fun port(value: String): Int = value.trim().toIntOrNull()
+            ?.takeIf { it in 0..65535 } ?: throw IllegalArgumentException("Некорректный диапазон портов")
+        fun token(value: String) {
+            val part = value.trim()
+            require(part.isNotEmpty()) { "Пустой порт маршрута" }
+            val separator = if (part.contains(':')) ':' else '-'
+            if (part.contains(separator)) {
+                val fields = part.split(separator)
+                require(fields.size == 2) { "Некорректный диапазон портов" }
+                // sing-box also supports open intervals. Xray's closed intervals
+                // become colon-delimited, without expanding them into thousands of ports.
+                val low = fields[0].trim().takeIf(String::isNotEmpty)?.let(::port)
+                val high = fields[1].trim().takeIf(String::isNotEmpty)?.let(::port)
+                require(low != null || high != null) { "Пустой диапазон портов" }
+                require(low == null || high == null || low <= high) { "Некорректный диапазон портов" }
+                if (separator == '-') require(low != null && high != null) { "Некорректный диапазон Xray" }
+                ranges += "${low ?: ""}:${high ?: ""}"
+            } else ports += port(part)
+        }
+        fun collect(value: Any?) {
+            when (value) {
+                is JSONArray -> {
+                    require(value.length() > 0) { "Пустой список портов" }
+                    for (i in 0 until value.length()) collect(value.opt(i))
+                }
+                is String -> value.split(',').forEach(::token)
+                is Number -> token(value.toString())
+                else -> throw IllegalArgumentException("Некорректный тип порта маршрута")
+            }
+        }
+        if (rule.has(exactKey)) collect(rule.opt(exactKey))
+        if (rule.has(rangeKey)) collect(rule.opt(rangeKey))
+        rule.remove(exactKey)
+        rule.remove(rangeKey)
+        if (ports.isNotEmpty()) rule.put(exactKey, JSONArray(ports.toList()))
+        if (ranges.isNotEmpty()) rule.put(rangeKey, JSONArray(ranges.toList()))
+    }
+
+    private fun normalizeNetwork(rule: JSONObject) {
+        if (!rule.has("network")) return
+        val raw = rule.opt("network")
+        val networks = when (raw) {
+            is String -> raw.split(',')
+            is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+            else -> throw IllegalArgumentException("Некорректный тип сети маршрута")
+        }.map { it.trim().lowercase() }.distinct()
+        require(networks.isNotEmpty() && networks.all { it in setOf("tcp", "udp", "icmp") }) { "Некорректный тип сети маршрута" }
+        rule.put("network", JSONArray(networks))
+    }
+
+    private fun normalizeStoredRule(source: JSONObject): JSONObject = JSONObject(source.toString()).apply {
+        normalizePortFields(this, "port", "port_range")
+        normalizePortFields(this, "source_port", "source_port_range")
+        normalizeNetwork(this)
+        optJSONArray("rules")?.let { children ->
+            val converted = JSONArray()
+            for (i in 0 until children.length()) converted.put(normalizeStoredRule(children.getJSONObject(i)))
+            put("rules", converted)
+        }
+    }
+
     fun parse(root: JSONObject): Converted {
         val skipped = linkedSetOf<String>()
         val dnsOut = JSONObject()
@@ -169,9 +239,23 @@ object XrayRuntimePolicy {
                 }
                 if (supported.length() > 0) rule.put("protocol", supported)
             }
-            source.optString("network").takeIf(String::isNotBlank)?.let { rule.put("network", it) }
-            source.optString("port").takeIf(String::isNotBlank)?.let { rule.put("port", it) }
-            source.optJSONArray("sourcePort")?.let { rule.put("source_port", it) }
+            // Preserve explicit match semantics. Never omit an invalid matcher and
+            // accidentally turn a restricted direct/reject rule into a catch-all.
+            if (source.has("network")) rule.put("network", source.opt("network"))
+            if (source.has("port")) rule.put("port", source.opt("port"))
+            if (source.has("sourcePort")) rule.put("source_port", source.opt("sourcePort"))
+            try {
+                normalizePortFields(rule, "port", "port_range")
+                normalizePortFields(rule, "source_port", "source_port_range")
+                normalizeNetwork(rule)
+            } catch (_: IllegalArgumentException) {
+                skipped += "routing.invalid-port-or-network"
+                continue
+            }
+            if (rule.length() == 0) {
+                skipped += "routing.empty-rule"
+                continue
+            }
 
             val outbound = source.optString("outboundTag")
             val balancer = source.optString("balancerTag")
@@ -220,7 +304,15 @@ object XrayRuntimePolicy {
         // Provider rules are ordered and must run before Vento's generic final route.
         val merged = JSONArray()
         merged.put(JSONObject().put("action", "sniff"))
-        for (i in 0 until importedRules.length()) merged.put(importedRules.get(i))
+        for (i in 0 until importedRules.length()) {
+            val source = importedRules.getJSONObject(i)
+            val converted = try {
+                normalizeStoredRule(source)
+            } catch (_: IllegalArgumentException) {
+                throw IllegalArgumentException("Некорректные порты или сеть в сохранённом правиле маршрута #${i + 1}")
+            }
+            merged.put(converted)
+        }
         for (i in 0 until currentRules.length()) merged.put(currentRules.get(i))
         if (merged.length() > 0) route.put("rules", merged)
         val currentRuleSets = route.optJSONArray("rule_set") ?: JSONArray()

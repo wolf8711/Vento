@@ -5,6 +5,7 @@ import android.os.Build
 import com.vento.vpn.BuildConfig
 import com.vento.vpn.core.profile.SubscriptionFetchResult
 import com.vento.vpn.core.profile.isDeviceLimitNotice
+import com.vento.vpn.core.profile.isGenericProxyLabel
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VpnSubscriptionParser
@@ -141,6 +142,17 @@ object SubscriptionRequestIdentity {
         }
     }
 
+    /** On an ordinary refresh, retry the previously successful, known format first.
+     * An explicit user mode change must never silently use the old format.
+     */
+    internal fun refreshCandidates(mode: String, previousWinner: String?, explicitMode: Boolean): List<UserAgentOption> {
+        val options = candidates(mode)
+        if (explicitMode || previousWinner == null) return options
+        val cached = options.firstOrNull { it.value == previousWinner }
+            ?: if (mode == AUTO) userAgentOptions().firstOrNull { it.value == previousWinner } else null
+        return if (cached == null) options else listOf(cached) + options.filterNot { it.value == cached.value }
+    }
+
     data class Download(
         val fetched: SubscriptionFetchResult,
         val parsed: VpnSubscriptionParser.ParsedSubscription,
@@ -161,7 +173,7 @@ object SubscriptionRequestIdentity {
         if (candidate.groups.size != current.groups.size) return candidate.groups.size > current.groups.size
         // Prefer useful provider labels over generic proxy tags on otherwise equal lists.
         fun named(parsed: VpnSubscriptionParser.ParsedSubscription) = parsed.entries.count { (_, profile) ->
-            profile.name != profile.server && !profile.name.matches(Regex("(?i)proxy(?:[ #_-]*[0-9]+)*"))
+            profile.name != profile.server && !isGenericProxyLabel(profile.name)
         }
         return named(candidate) > named(current)
     }
@@ -227,8 +239,8 @@ object SubscriptionRequestIdentity {
         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
         val key = SubscriptionKey.key(prefs, url)
         val currentMode = sourceMode(context, url)
-        val options = candidates(requestedMode ?: currentMode)
         val winner = prefs.getString("client_winner_$key", null)
+        val options = refreshCandidates(requestedMode ?: currentMode, winner, requestedMode != null)
         val cached = options.firstOrNull { it.value == winner }
         // A shorter cached response can indicate a provider falling back to plain URI mode.
         val reuse = background && cached != null

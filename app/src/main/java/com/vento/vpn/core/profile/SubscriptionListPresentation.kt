@@ -58,7 +58,11 @@ internal fun subscriptionListPresentation(
         val ids = resolvedIds(group.memberTags, profiles, currentIdentities)
         PresentedSubscriptionGroup(group, profiles.filter { it.identity in ids })
     }
-    val memberIds = presentedGroups.flatMapTo(hashSetOf()) { row -> row.members.map { it.identity } }
+    val memberIds = presentedGroups.flatMapTo(hashSetOf()) { row ->
+        val hidden = row.group.memberOnlyTags ?: row.group.memberTags
+        val ids = resolvedIds(hidden, profiles, currentIdentities)
+        row.members.filter { it.identity in ids }.map { it.identity }
+    }
     return SubscriptionListPresentation(profiles.filterNot { it.identity in memberIds }, presentedGroups)
 }
 
@@ -68,4 +72,31 @@ internal fun profilesByPing(
     results: Map<String, String>
 ): List<VpnProfile> = profiles.sortedBy { profile ->
     results[profile.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+}
+
+/** A provider AUTO entry is a connectable server row, never a nested tab. */
+internal sealed interface SubscriptionServerRow {
+    val key: String
+    data class Node(val profile: VpnProfile) : SubscriptionServerRow {
+        override val key: String get() = "node:${profile.identity}"
+    }
+    data class Auto(val presented: PresentedSubscriptionGroup) : SubscriptionServerRow {
+        override val key: String get() = "group:${presented.group.tag}"
+    }
+}
+
+internal fun logicalSubscriptionRows(
+    profilesInOrder: List<VpnProfile>,
+    presentation: SubscriptionListPresentation
+): List<SubscriptionServerRow> {
+    val positions = profilesInOrder.withIndex().associate { it.value.identity to it.index }
+    val logical = presentation.groups.map { group ->
+        val position = group.members.minOfOrNull { positions[it.identity] ?: Int.MAX_VALUE } ?: Int.MAX_VALUE
+        position to SubscriptionServerRow.Auto(group)
+    }
+    val nodes = presentation.rootProfiles.map { profile ->
+        (positions[profile.identity] ?: Int.MAX_VALUE) to SubscriptionServerRow.Node(profile)
+    }
+    // Stable sort preserves provider order, with AUTO before an overlapping separately published node.
+    return (logical + nodes).sortedBy { it.first }.map { it.second }
 }
