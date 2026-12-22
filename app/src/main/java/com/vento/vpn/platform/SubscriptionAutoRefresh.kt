@@ -194,6 +194,7 @@ class SubscriptionRefreshWorker(
                 .putStringSet("profiles_$key", newIds)
                 .putString("client_counts_$key", download.counts)
                 .putString("client_winner_$key", download.winner)
+                .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
                 .putString("profile_names_$key", com.vento.vpn.core.profile.encodeSubscriptionProfileNames(entries))
                 .putString("groups_$key", com.vento.vpn.core.profile.SingBoxConfigImporter.encodeGroups(parsed.groups))
                 .putString("runtime_policy_$key", parsed.runtimePolicy ?: "")

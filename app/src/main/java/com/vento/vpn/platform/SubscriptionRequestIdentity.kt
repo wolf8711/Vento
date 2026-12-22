@@ -96,7 +96,7 @@ object SubscriptionRequestIdentity {
     }
 
     private const val AUTO = "@auto"
-    private const val COMPARE = "@compare"
+    internal const val COMPARE = "@compare"
     private val ENGINE = "sing-box/1.14.7 Vento-android/${BuildConfig.VERSION_NAME}"
 
     fun sourceOptions() = listOf(
@@ -113,17 +113,15 @@ object SubscriptionRequestIdentity {
         return if (legacy == userAgentOptions().first().value) AUTO else legacy
     }
 
-    fun setSourceMode(context: Context, url: String, mode: String) {
-        require(sourceOptions().any { it.value == mode })
-        val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
-        synchronized(SubscriptionMutationLock.lock) {
-            if (url !in prefs.getStringSet("urls", emptySet()).orEmpty()) return
-            val key = SubscriptionKey.key(prefs, url)
-            val stored = if (mode == userAgentOptions().first().value) "@vento" else mode
-            prefs.edit().putString("client_mode_$key", stored)
-                .remove("client_winner_$key").remove("client_counts_$key")
-                .putLong("refresh_generation_$key", SubscriptionMutationLock.generation(prefs, url) + 1L)
-                .apply()
+    internal fun storedMode(mode: String): String =
+        if (mode == userAgentOptions().first().value) "@vento" else mode
+
+    internal fun checkReplacement(
+        previousSize: Int, previousWinner: String?, changingMode: Boolean, result: Download
+    ) {
+        val count = result.parsed.entries.size
+        if (count < previousSize && (changingMode || previousWinner != result.winner)) {
+            error("Получено $count вместо $previousSize. Сохранены прежний формат и список серверов.")
         }
     }
 
@@ -204,10 +202,11 @@ object SubscriptionRequestIdentity {
         return selected.copy(counts = results.joinToString(" · "))
     }
 
-    fun load(context: Context, url: String, background: Boolean = false): Download {
+    fun load(context: Context, url: String, background: Boolean = false, requestedMode: String? = null): Download {
         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
         val key = SubscriptionKey.key(prefs, url)
-        val options = candidates(sourceMode(context, url))
+        val currentMode = sourceMode(context, url)
+        val options = candidates(requestedMode ?: currentMode)
         val winner = prefs.getString("client_winner_$key", null)
         val cached = options.firstOrNull { it.value == winner }
         // A shorter cached response can indicate a provider falling back to plain URI mode.
@@ -219,6 +218,8 @@ object SubscriptionRequestIdentity {
             client.downloadWithMetadata(url, headers(context, option.value))
         }, { response, option ->
             SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url, headers(context, option.value))
-        }, reuseFirst = reuse)
+        }, reuseFirst = reuse).also { result ->
+            checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result)
+        }
     }
 }

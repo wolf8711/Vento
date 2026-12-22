@@ -286,3 +286,14 @@ class VpnProfileStore(context: Context) {
         }
     }
 }
+
+internal fun encodeProviderOrder(entries: List<Pair<String, VpnProfile>>): String =
+    org.json.JSONArray(entries.map { it.second.identity }).toString()
+
+internal fun inProviderOrder(profiles: List<VpnProfile>, encoded: String?): List<VpnProfile> {
+    if (encoded.isNullOrBlank()) return profiles
+    val ids = runCatching { org.json.JSONArray(encoded) }.getOrNull() ?: return profiles
+    val positions = HashMap<String, Int>()
+    for (index in 0 until ids.length()) positions[ids.optString(index)] = index
+    return profiles.sortedBy { positions[it.identity] ?: Int.MAX_VALUE }
+}

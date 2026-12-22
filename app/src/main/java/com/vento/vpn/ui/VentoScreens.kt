@@ -411,7 +411,7 @@ fun HomeDashboard(
     var expandedHomeSubscription by rememberSaveable { mutableStateOf<String?>(null) }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var homeSubscriptionSort by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var groupedHomeUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionGroupSelection by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
@@ -429,7 +429,7 @@ fun HomeDashboard(
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "urls" || key == null ||
                 key.startsWith("profiles_") || key.startsWith("profile_names_") ||
-                key.startsWith("groups_") || key.startsWith("client_counts_")
+                key.startsWith("provider_order_") || key.startsWith("groups_") || key.startsWith("client_counts_")
             ) {
                 Handler(Looper.getMainLooper()).post { refreshProfilesRequest++ }
             }
@@ -646,7 +646,8 @@ fun HomeDashboard(
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
             val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
-            profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }.map { profile ->
+            val members = profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }
+            com.vento.vpn.core.profile.inProviderOrder(members, subscriptionPrefs.getString("provider_order_$key", null)).map { profile ->
                 profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
             }
         }
@@ -761,7 +762,7 @@ fun HomeDashboard(
         }
     }
 
-    fun refreshHomeSubscription(url: String) {
+    fun refreshHomeSubscription(url: String, requestedMode: String? = null) {
         if (url !in refreshingSubscriptionUrls) {
             refreshingSubscriptionUrls = refreshingSubscriptionUrls + url
             pingStatus = "Обновляю подписку…"
@@ -770,7 +771,7 @@ fun HomeDashboard(
                     val refreshDiagnostics = DiagnosticsStore(context)
                     refreshDiagnostics.add("HOME_REFRESH start build=${BuildConfig.CI_RUN_NUMBER}")
                     val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
-                    val download = SubscriptionRequestIdentity.load(context, url)
+                    val download = SubscriptionRequestIdentity.load(context, url, requestedMode = requestedMode)
                     refreshDiagnostics.add("HOME_REFRESH formats=${download.counts}")
                     val fetched = download.fetched
                     refreshDiagnostics.add("HOME_REFRESH fetch status=${fetched.httpStatusCode} bytes=${fetched.responseBytes} format=${fetched.responseFormat} detected_uris=${fetched.detectedUriCount}")
@@ -783,10 +784,14 @@ fun HomeDashboard(
                         refreshDiagnostics.add("HOME_REFRESH parse profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
                         if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_categories=${parsedSubscription.skippedTypes.size}")
                         require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
-                        val saved = store.saveAllAndGetProfiles(entries)
                         val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
                         val previousSubscriptionIds = subscriptionPrefs
                             .getStringSet("profiles_$key", emptySet()).orEmpty()
+                        SubscriptionRequestIdentity.checkReplacement(
+                            previousSubscriptionIds.size, subscriptionPrefs.getString("client_winner_$key", null),
+                            requestedMode != null && requestedMode != SubscriptionRequestIdentity.sourceMode(context, url), download
+                        )
+                        val saved = store.saveAllAndGetProfiles(entries)
                         val newSubscriptionIds = entries.mapTo(mutableSetOf()) { it.second.identity }
                         refreshDiagnostics.add("HOME_REFRESH source_membership parsed=${entries.size} unique=${newSubscriptionIds.size} previous=${previousSubscriptionIds.size}")
                         val otherSubscriptionIds = subscriptionPrefs
@@ -800,6 +805,7 @@ fun HomeDashboard(
                         val obsoleteIds = previousSubscriptionIds - newSubscriptionIds - otherSubscriptionIds
                         val editor = subscriptionPrefs.edit()
                             .putStringSet("profiles_$key", newSubscriptionIds)
+                            .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
                             .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                             .putString("client_counts_$key", download.counts)
                             .putString("client_winner_$key", download.winner)
@@ -829,6 +835,10 @@ fun HomeDashboard(
                             editor.remove("provider_interval_hours_$key")
                             editor.putLong("interval_hours_$key", 6L)
                         }
+                        if (requestedMode != null) {
+                            editor.putString("client_mode_$key", SubscriptionRequestIdentity.storedMode(requestedMode))
+                        }
+                        editor.putLong("refresh_generation_$key", generation + 1L)
                         check(editor.commit())
                         refreshDiagnostics.add("HOME_REFRESH membership_saved source_profiles=${newSubscriptionIds.size} obsolete=${obsoleteIds.size} other_sources=${otherSubscriptionIds.size}")
                         if (obsoleteIds.isNotEmpty()) {
@@ -1035,6 +1045,7 @@ fun HomeDashboard(
                                                                 val obsoleteIds = previousIds - newIds - otherIds
                                                                 val editor = subscriptionPrefs.edit()
                                                                     .putStringSet("profiles_$key", newIds)
+                                                            .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
                                                             .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                             .putString("client_counts_$key", download?.counts)
                                                             .putString("client_winner_$key", download?.winner)
@@ -1261,10 +1272,11 @@ fun HomeDashboard(
                     val subscriptionDownload = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
                     val subscriptionTotal = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
                     val subscriptionExpiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
-                    val sortByName = homeSubscriptionSortByName[url] == true
-                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortByName, pingingKey) {
+                    val sortMode = homeSubscriptionSort[url] ?: 0
+                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortMode, pingingKey) {
                         when {
-                            sortByName -> sourceProfiles.sortedBy { it.name.lowercase() }
+                            sortMode == 0 -> sourceProfiles
+                            sortMode == 1 -> sourceProfiles.sortedBy { it.name.lowercase() }
                             // Do not reshuffle server cards while ping results arrive one by one.
                             // Apply latency sorting only after the current batch has completed.
                             pingingKey != null -> sourceProfiles
@@ -1581,6 +1593,12 @@ fun HomeDashboard(
                                 subscriptionPrefs.getString("client_counts_$subscriptionKey", null)?.let { summary ->
                                     Text(summary, color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
+                                if (url.startsWith("https://", true)) {
+                                    TextButton(
+                                        enabled = url !in refreshingSubscriptionUrls,
+                                        onClick = { refreshHomeSubscription(url, SubscriptionRequestIdentity.COMPARE) }
+                                    ) { Text("Сравнить форматы · Vento, sing-box, Happ, INCY") }
+                                }
                                 val usedBytes = (subscriptionUpload ?: 0L) + (subscriptionDownload ?: 0L)
                                 val updatedLabel = if (subscriptionUpdatedAt > 0L) {
                                     java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
@@ -1731,11 +1749,11 @@ fun HomeDashboard(
                                         )
                                         TextButton(
                                             onClick = {
-                                                homeSubscriptionSortByName = homeSubscriptionSortByName + (url to !sortByName)
+                                                homeSubscriptionSort = homeSubscriptionSort + (url to ((sortMode + 1) % 3))
                                             },
                                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                                         ) {
-                                            Text(if (sortByName) "По имени" else "По пингу", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                            Text(when (sortMode) { 0 -> "Как у провайдера"; 1 -> "По имени"; else -> "По пингу" }, color = Accent, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                     if (subscriptionGroups.isNotEmpty() && subscriptionSearchQuery.isBlank()) {
@@ -1951,9 +1969,8 @@ fun HomeDashboard(
                     options.forEach { option ->
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable {
-                                SubscriptionRequestIdentity.setSourceMode(context, url, option.value)
                                 clientDialogUrl = null
-                                refreshHomeSubscription(url)
+                                refreshHomeSubscription(url, option.value)
                             }.padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2010,7 +2027,7 @@ fun HomeDashboard(
                             val editor = subscriptionPrefs.edit()
                                 .putStringSet("urls", nextUrls.toSet())
                             listOf(
-                                "profiles_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                "profiles_", "provider_order_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
                                 "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
@@ -2041,7 +2058,7 @@ fun HomeDashboard(
                                 } else currentExpanded
                                 homeSubscriptionSearch = homeSubscriptionSearch - deleteUrl
                                 homeSubscriptionSearchOpen = homeSubscriptionSearchOpen - deleteUrl
-                                homeSubscriptionSortByName = homeSubscriptionSortByName - deleteUrl
+                                homeSubscriptionSort = homeSubscriptionSort - deleteUrl
                                 homeSubscriptionGroupSelection = homeSubscriptionGroupSelection - deleteUrl
                                 refreshProfilesRequest++
                                 pingStatus = "Подписка удалена"
@@ -2455,7 +2472,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     DisposableEffect(subscriptionPrefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "urls" || key == null || key.startsWith("profiles_") ||
-                key.startsWith("profile_names_") || key.startsWith("groups_") || key.startsWith("client_counts_")
+                key.startsWith("profile_names_") || key.startsWith("provider_order_") || key.startsWith("groups_") || key.startsWith("client_counts_")
             ) {
                 Handler(Looper.getMainLooper()).post { sourceRefreshRequest++ }
             }
@@ -2500,7 +2517,8 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionProfileIds(url)
             val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
-            profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }.map { profile ->
+            val members = profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }
+            com.vento.vpn.core.profile.inProviderOrder(members, subscriptionPrefs.getString("provider_order_$key", null)).map { profile ->
                 profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
             }
         }
@@ -2793,6 +2811,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         val obsoleteIds = previousIds - ids - otherIds
                                         val editor = subscriptionPrefs.edit()
                                             .putStringSet("profiles_$storedKey", ids)
+                                            .putString("provider_order_$storedKey", com.vento.vpn.core.profile.encodeProviderOrder(entries))
                                             .putString("profile_names_$storedKey", encodeSubscriptionProfileNames(entries))
                                             .putString("client_counts_$storedKey", download?.counts)
                                             .putString("client_winner_$storedKey", download?.winner)
@@ -3000,6 +3019,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         latestProfiles = store.saveAllAndGetProfiles(entries)
                                         val editor = subscriptionPrefs.edit()
                                             .putStringSet("profiles_$key", newIds)
+                                                        .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
                                                         .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                         .putString("client_counts_$key", download.counts)
                                                         .putString("client_winner_$key", download.winner)
@@ -3253,6 +3273,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_$key", newIds)
+                                                        .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries))
                                                         .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                         .putString("client_counts_$key", download.counts)
                                                         .putString("client_winner_$key", download.winner)
@@ -3558,7 +3579,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val next = currentUrls.filterNot { it == url }
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
-                                    "profiles_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                    "profiles_", "provider_order_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
                                     "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",

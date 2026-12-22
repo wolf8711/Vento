@@ -610,4 +610,12 @@ class VpnProfileIdentityTest {
         assertEquals(currentId, updates["selected_profile_$subscription"])
     }
 
+
+    @Test fun subscriptionOrderIsIndependentOfSharedProfileStorage() {
+        val entries = VpnSubscriptionParser.parseEntries("socks5://z.example:1080#West\nsocks5://a.example:1080#East")
+        val stored = entries.map { it.second }.reversed()
+        assertEquals(listOf("West", "East"), inProviderOrder(stored, encodeProviderOrder(entries)).map { it.name })
+        assertEquals(stored, inProviderOrder(stored, encodeProviderOrder(entries.reversed())))
+        assertEquals(stored, inProviderOrder(stored, null))
+    }
 }

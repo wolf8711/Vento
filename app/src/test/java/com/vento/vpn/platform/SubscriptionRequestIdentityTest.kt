@@ -103,4 +103,17 @@ class SubscriptionRequestIdentityTest {
         }
         assertEquals(1, requests)
     }
+
+    @Test fun changingFormatCannotReplaceThirtyOneServersWithNine() {
+        val small = SubscriptionRequestIdentity.choose(auto, 31, { response(links(9)) },
+            { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
+        assertThrows(IllegalStateException::class.java) {
+            SubscriptionRequestIdentity.checkReplacement(31, "Happ/4.13.0", true, small)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            SubscriptionRequestIdentity.checkReplacement(31, null, false, small)
+        }
+        SubscriptionRequestIdentity.checkReplacement(8, "Happ/4.13.0", true, small)
+        SubscriptionRequestIdentity.checkReplacement(10, small.winner, false, small)
+    }
 }
