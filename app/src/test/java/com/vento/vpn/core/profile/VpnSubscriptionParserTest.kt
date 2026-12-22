@@ -8,6 +8,17 @@ import org.json.JSONObject
 import java.util.Base64
 
 class VpnSubscriptionParserTest {
+    @Test fun diagnosticSkippedSummaryNeverLogsProviderLabels() {
+        val summary = VpnSubscriptionParser.diagnosticSkippedSummary(listOf(
+            "hysteria2", "uri:vless:5", "proxy-group-member-unresolved:private-node.example",
+            "secret-custom-value", "wireguard:reserved"
+        ))
+        assertTrue(summary.contains("hysteria2:1"))
+        assertTrue(summary.contains("proxy-group-member-unresolved:1"))
+        assertFalse(summary.contains("private-node"))
+        assertFalse(summary.contains("secret-custom"))
+    }
+
     @Test fun subscriptionStorageKeysAvoidJavaHashCollisions() {
         assertEquals("Aa".hashCode(), "BB".hashCode())
         assertEquals(32, SubscriptionKey.stable("Aa").length)

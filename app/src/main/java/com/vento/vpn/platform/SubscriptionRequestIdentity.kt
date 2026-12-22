@@ -116,12 +116,15 @@ object SubscriptionRequestIdentity {
     internal fun storedMode(mode: String): String =
         if (mode == userAgentOptions().first().value) "@vento" else mode
 
+    internal class SmallerSubscriptionException(previous: Int, received: Int) :
+        IllegalStateException("Получено $received вместо $previous. Сохранены прежний формат и список серверов.")
+
     internal fun checkReplacement(
         previousSize: Int, previousWinner: String?, changingMode: Boolean, result: Download
     ) {
         val count = result.parsed.entries.size
         if (count < previousSize && (changingMode || previousWinner != result.winner)) {
-            error("Получено $count вместо $previousSize. Сохранены прежний формат и список серверов.")
+            throw SmallerSubscriptionException(previousSize, count)
         }
     }
 
@@ -144,6 +147,24 @@ object SubscriptionRequestIdentity {
         val winner: String,
         val counts: String
     )
+
+    private fun isPreferred(candidate: VpnSubscriptionParser.ParsedSubscription, current: VpnSubscriptionParser.ParsedSubscription): Boolean {
+        if (candidate.entries.size != current.entries.size) return candidate.entries.size > current.entries.size
+        // At equal node counts, keep the format with usable provider groups.
+        fun coverage(parsed: VpnSubscriptionParser.ParsedSubscription): Int {
+            val ids = parsed.entries.mapTo(hashSetOf()) { it.second.identity }
+            return parsed.groups.flatMap { it.memberTags }.filter { it in ids }.toSet().size
+        }
+        val a = coverage(candidate)
+        val b = coverage(current)
+        if (a != b) return a > b
+        if (candidate.groups.size != current.groups.size) return candidate.groups.size > current.groups.size
+        // Prefer useful provider labels over generic proxy tags on otherwise equal lists.
+        fun named(parsed: VpnSubscriptionParser.ParsedSubscription) = parsed.entries.count { (_, profile) ->
+            profile.name != profile.server && !profile.name.matches(Regex("(?i)proxy(?:[ #_-]*[0-9]+)*"))
+        }
+        return named(candidate) > named(current)
+    }
 
     /** Compare complete responses, never mix credentials, groups or routing from different formats. */
     internal fun choose(
@@ -186,7 +207,7 @@ object SubscriptionRequestIdentity {
             val count = parsed.entries.size
             results += "$label: $count"
             val current = best
-            if (current == null || count > current.parsed.entries.size) {
+            if (current == null || isPreferred(parsed, current.parsed)) {
                 best = Download(response, parsed, format.value, "")
             }
             if (reuseFirst && firstFailure == null && count >= previousSize) break

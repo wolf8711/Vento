@@ -116,4 +116,21 @@ class SubscriptionRequestIdentityTest {
         SubscriptionRequestIdentity.checkReplacement(8, "Happ/4.13.0", true, small)
         SubscriptionRequestIdentity.checkReplacement(10, small.winner, false, small)
     }
+
+    @Test fun equalCountPrefersProviderGroupsAndNeverSacrificesLargerList() {
+        val plain = links(19)
+        val outbounds = (1..19).joinToString(",") {
+            """{"type":"socks","tag":"Node $it","server":"host$it.example","server_port":1080}"""
+        }
+        val grouped = """{"outbounds":[$outbounds,{"type":"selector","tag":"LTE","outbounds":["Node 1","Node 2"]}]}"""
+        fun choose(body: String) = SubscriptionRequestIdentity.choose(auto, 19, { option ->
+            response(if (option == auto.first()) body else grouped)
+        }, { fetched, _ -> SubscriptionImportPipeline.parseDetailed(fetched.payload) })
+        val result = choose(plain)
+        assertEquals(19, result.parsed.entries.size)
+        assertEquals("LTE", result.parsed.groups.single().name)
+        assertEquals(auto.last().value, result.winner)
+        assertEquals(20, choose(links(20)).parsed.entries.size)
+        assertTrue(choose(links(20)).parsed.groups.isEmpty())
+    }
 }

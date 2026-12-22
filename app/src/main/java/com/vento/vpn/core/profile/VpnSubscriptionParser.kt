@@ -18,6 +18,23 @@ object VpnSubscriptionParser {
         val linkStats: LinkStats? = null
     )
 
+    /** Log only fixed categories; provider labels and arbitrary type names can contain secrets. */
+    fun diagnosticSkippedSummary(types: List<String>): String {
+        val safeTokens = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2",
+            "tuic", "wireguard", "awg", "socks", "socks5", "http", "snell", "ssr", "ssh", "naive",
+            "wireguard:reserved", "socks-tls", "http-tls", "shadowsocks-plugin-options",
+            "proxy-group", "proxy-group-cycle", "proxy-group-member", "proxy-group-member-unresolved",
+            "proxy-group-provider-unresolved", "proxy-group-empty", "proxy-entry", "clash-dns", "clash-rule",
+            "xray-dns", "xray-rule", "dns", "routing", "shadowsocks-plugin", "endpoint", "share-link", "uri")
+        return types.map { value ->
+            when {
+                value in safeTokens -> value
+                value.substringBefore(':') in safeTokens -> value.substringBefore(':')
+                else -> "other"
+            }
+        }.groupingBy { it }.eachCount().entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
+    }
+
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
 
     /**

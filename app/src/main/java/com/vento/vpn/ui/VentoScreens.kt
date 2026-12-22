@@ -782,7 +782,7 @@ fun HomeDashboard(
                     com.vento.vpn.platform.SubscriptionMutationLock.withCurrent(subscriptionPrefs, url, generation) {
                         val entries = parsedSubscription.entries
                         refreshDiagnostics.add("HOME_REFRESH parse profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
-                        if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_categories=${parsedSubscription.skippedTypes.size}")
+                        if (parsedSubscription.skippedTypes.isNotEmpty()) refreshDiagnostics.add("HOME_REFRESH skipped_categories=${parsedSubscription.skippedTypes.size} types=${VpnSubscriptionParser.diagnosticSkippedSummary(parsedSubscription.skippedTypes)}")
                         require(entries.isNotEmpty()) { "Подписка не содержит серверов" }
                         val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
                         val previousSubscriptionIds = subscriptionPrefs
@@ -853,7 +853,11 @@ fun HomeDashboard(
                     result.onSuccess { count ->
                         refreshProfilesRequest++
                         pingStatus = "Подписка обновлена: $count серверов"
-                    }.onFailure { pingStatus = "Ошибка обновления: ${it.message ?: "неизвестная ошибка"}" }
+                    }.onFailure { error ->
+                        val reason = if (error is SubscriptionRequestIdentity.SmallerSubscriptionException) "smaller_response_preserved" else "update_failed"
+                        DiagnosticsStore(context).add("HOME_REFRESH failed reason=$reason")
+                        pingStatus = "Ошибка обновления: ${error.message ?: "неизвестная ошибка"}"
+                    }
                 }
             }, "Vento-home-subscription-refresh").start()
         }
@@ -1014,7 +1018,7 @@ fun HomeDashboard(
                                                         val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, source, SubscriptionRequestIdentity.headers(context))
                                                         val entries = parsedSubscription.entries
                                                         importDiagnostics.add("HOME_IMPORT load_parse_ms=${SystemClock.elapsedRealtime() - loadStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
-                                                        if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_categories=${parsedSubscription.skippedTypes.size}")
+                                                        if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_categories=${parsedSubscription.skippedTypes.size} types=${VpnSubscriptionParser.diagnosticSkippedSummary(parsedSubscription.skippedTypes)}")
                                                         require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
                                                     synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
                                                         check(importGeneration == null || importGeneration == com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, source)) { "Подписка удалена во время импорта" }
