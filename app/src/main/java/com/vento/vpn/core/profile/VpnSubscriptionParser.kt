@@ -188,11 +188,11 @@ val uriStart = Regex(
                 try {
                     if (link.startsWith("vpn://", ignoreCase = true)) {
                         AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
-                            accepted.putIfAbsent(entry.second.identity, entry)
+                            accepted[entry.second.identity] = entry
                         }
                     } else {
                         val profile = VpnShareLinkParser.parse(link)
-                        accepted.putIfAbsent(profile.identity, link to profile)
+                        accepted[profile.identity] = link to profile
                     }
                 } catch (error: Exception) {
                     lastError = error
