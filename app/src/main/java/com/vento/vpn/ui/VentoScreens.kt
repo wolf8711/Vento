@@ -926,6 +926,7 @@ fun HomeDashboard(
                                                             val obsoleteIds = previousIds - newIds - otherIds
                                                             val editor = subscriptionPrefs.edit()
                                                                 .putStringSet("profiles_$key", newIds)
+                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                                 .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                                 .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                                 .putStringSet("urls", nextSubscriptions.toSet())
@@ -1282,6 +1283,7 @@ fun HomeDashboard(
                                                     val obsoleteIds = previousSubscriptionIds - newSubscriptionIds - otherSubscriptionIds
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_$key", newSubscriptionIds)
+                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                              .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                              .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                         .putLong("updated_$key", fetched.fetchedAtEpochMillis)
@@ -1976,7 +1978,7 @@ fun HomeDashboard(
                             val editor = subscriptionPrefs.edit()
                                 .putStringSet("urls", nextUrls.toSet())
                             listOf(
-                                "profiles_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                "profiles_", "profile_names_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
                                 "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
@@ -2724,6 +2726,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     val obsoleteIds = previousIds - ids - otherIds
                                     val editor = subscriptionPrefs.edit()
                                         .putStringSet("profiles_$storedKey", ids)
+                                        .putString("profile_names_$storedKey", encodeSubscriptionProfileNames(entries))
                                         .putString("groups_$storedKey", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                         .putString("runtime_policy_$storedKey", parsedSubscription.runtimePolicy ?: "")
                                         .putStringSet("urls", next.toSet())
