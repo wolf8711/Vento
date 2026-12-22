@@ -397,6 +397,46 @@ class VpnProfileIdentityTest {
 
 
     @Test
+    fun sourceLocalNamesPreserveDifferentLabelsForSameConnectionIdentity() {
+        val first = VpnShareLinkParser.parse("vless://$uuid@shared.example:443?security=tls#Primary")
+        val second = VpnShareLinkParser.parse("vless://$uuid@shared.example:443?security=tls#Backup")
+        assertEquals(first.identity, second.identity)
+
+        val primaryNames = decodeSubscriptionProfileNames(
+            encodeSubscriptionProfileNames(listOf("primary-link" to first))
+        )
+        val backupNames = decodeSubscriptionProfileNames(
+            encodeSubscriptionProfileNames(listOf("backup-link" to second))
+        )
+
+        assertEquals("Primary", primaryNames[first.identity])
+        assertEquals("Backup", backupNames[second.identity])
+        val renamed = first.withDisplayName(backupNames.getValue(first.identity))
+        assertEquals("Backup", renamed.name)
+        assertEquals(first.identity, renamed.identity)
+    }
+
+    @Test
+    fun sourceLocalNamesFollowIdentityMigration() {
+        val subscription = "source-names"
+        val oldIdentity = "old-identity"
+        val currentIdentity = "current-identity"
+        val values = mapOf(
+            "profile_names_$subscription" to """{"$oldIdentity":"Server EU"}"""
+        )
+        val updates = migrateSubscriptionReferenceValues(
+            values = values,
+            subscriptionKeys = setOf(subscription),
+            currentIdentities = setOf(currentIdentity),
+            replacements = mapOf(oldIdentity to listOf(currentIdentity))
+        )
+        assertEquals(
+            "Server EU",
+            decodeSubscriptionProfileNames(updates["profile_names_$subscription"] as String)[currentIdentity]
+        )
+    }
+
+    @Test
     fun legacyHashCollisionDoesNotDuplicateSubscriptionOwnership() {
         val first = "https://Aa.example/sub"
         val second = "https://BB.example/sub"
