@@ -72,6 +72,12 @@ data class HysteriaProfile(
         append("|up=").append(upMbps).append("|down=").append(downMbps)
         if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
     }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = "hysteria:$server:$port:" + secretDigest(
+        if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
+        else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
+    )
     override val protocol get() = if (obfs.equals("xplus", ignoreCase = true)) "Hysteria+" else "Hysteria"
     override fun toString() = "HysteriaProfile(server=$server, port=$port)"
 }
@@ -99,6 +105,15 @@ data class Hysteria2Profile(
         append("|insecure=").append(insecure)
         if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
     }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = "hysteria2:$server:$port:" + secretDigest(
+        if (serverPorts.isEmpty() && hopInterval.isNullOrBlank()) {
+            if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
+            else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
+        } else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(),
+            serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")
+    )
     override val protocol get() = "Hysteria2"
     override fun toString() = "Hysteria2Profile(server=$server, port=$port)"
 }
@@ -125,6 +140,9 @@ data class TuicProfile(
         append("|insecure=").append(insecure)
         if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
     }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
     override val protocol get() = "TUIC"
     override fun toString() = "TuicProfile(server=$server, port=$port)"
 }

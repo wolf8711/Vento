@@ -79,6 +79,7 @@ class SubscriptionRefreshWorker(
             val key = url.hashCode()
             val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
             val store = VpnProfileStore(applicationContext)
+            store.ensureSubscriptionReferencesMigrated()
             val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
             val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
             val otherSubscriptionIds = prefs.getStringSet("urls", emptySet()).orEmpty()
