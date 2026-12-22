@@ -210,7 +210,9 @@ class AutoConnectCoordinator private constructor(
                     finish(false, "Сеть изменилась во время AUTO. Нажмите AUTO снова для новой сети.")
                     return@Thread
                 }
-                val ranked = autoAttemptOrder(evidence, fresh).take(MAX_AUTO_ATTEMPTS).mapNotNull(byIdentity::get)
+                // Never truncate the profile pool by a fixed server count. The time budget
+                // still bounds the search; stop once a real connection succeeds.
+                val ranked = autoAttemptOrder(evidence, fresh).mapNotNull(byIdentity::get)
 
                 log("AUTO: кандидатов=${all.size}; TCP-ответили=${tcpLatencies.size}; свежих прокси-проверок=${fresh.size}; успешных=${fresh.values.count { it != null }}; к подключению=${ranked.size}")
 
@@ -433,8 +435,7 @@ class AutoConnectCoordinator private constructor(
 
     companion object {
         private const val NETWORK_CHANGED_STATUS = "auto_network_changed"
-        private const val MAX_AUTO_ATTEMPTS = 32
-        // Rank the whole subscription, but bound sequential full-tunnel attempts.
+        // Bound sequential full-tunnel attempts by time, not by server count.
         private const val AUTO_TOTAL_BUDGET_MS = 180_000L
         private const val PING_FRESHNESS_MS = 15L * 60L * 1000L
         private const val TCP_SCAN_WORKERS = 32

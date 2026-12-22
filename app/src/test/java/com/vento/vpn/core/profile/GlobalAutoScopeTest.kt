@@ -96,4 +96,28 @@ class GlobalAutoScopeTest {
         assertTrue(onlyMobile.candidatesFor(AutoUpstream.WIFI).isEmpty())
         assertEquals(setOf(mobile.identity), onlyMobile.candidatesFor(AutoUpstream.CELLULAR).keys)
     }
+
+    @Test fun allLteCandidatesAcrossLargeSubscriptionsAreIncluded() {
+        val first = (1..45).map { index ->
+            server("a-$index.example").withDisplayName("Обход LTE · Сервер $index")
+        }
+        val second = (1..53).map { index ->
+            server("b-$index.example").withDisplayName("Мобильная сеть · Сервер $index")
+        }
+        val normal = (1..7).map { index ->
+            server("ordinary-$index.example").withDisplayName("Европа $index")
+        }
+        val standalone = server("external.example").withDisplayName("LTE запасной")
+        val sources = linkedMapOf(
+            "provider-a" to (first + normal).map { SubscriptionServerRow.Node(it) },
+            "provider-b" to (second + first.first()).map { SubscriptionServerRow.Node(it) }
+        )
+        val scope = globalAutoScope(sources, listOf(standalone))
+        val expectedMobile = (first + second + standalone).map { it.identity }.toSet()
+        assertEquals(99, expectedMobile.size)
+        assertEquals(expectedMobile, scope.candidatesFor(AutoUpstream.CELLULAR).keys)
+        assertEquals(normal.map { it.identity }.toSet(), scope.candidatesFor(AutoUpstream.WIFI).keys)
+        assertEquals("provider-b", scope.candidatesFor(AutoUpstream.CELLULAR)[second.last().identity]?.sourceUrl)
+        assertNull(scope.candidatesFor(AutoUpstream.CELLULAR)[standalone.identity]?.sourceUrl)
+    }
 }

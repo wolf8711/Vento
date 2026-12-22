@@ -34,4 +34,14 @@ class AutoCandidateRankingTest {
         assertFalse(isUdpAutoProtocol("VLESS"))
         assertTrue(autoProbeShortlist(listOf(manual, faster, udp), 2).any { it.udp })
     }
+
+    @Test fun rankingRetainsAllCandidatesEvenBeyondFormerAttemptLimit() {
+        val candidates = (1..120).map { index ->
+            AutoCandidateEvidence("node-$index", index % 2 == 0, null, null, false, null)
+        }
+        val ranked = autoAttemptOrder(candidates, mapOf("node-120" to 15L))
+        assertEquals(120, ranked.size)
+        assertEquals("node-120", ranked.first())
+        assertEquals(candidates.map { it.identity }.toSet(), ranked.toSet())
+    }
 }
