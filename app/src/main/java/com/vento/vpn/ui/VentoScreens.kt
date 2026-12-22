@@ -1134,13 +1134,10 @@ fun HomeDashboard(
                     val groupedProfileIds = remember(subscriptionGroups) {
                         subscriptionGroups.flatMap { it.memberTags }.toSet()
                     }
-                    // Keep every subscription server visible while its balancer card is collapsed.
-                    // Hide only the members of the currently expanded balancer to avoid duplicates.
-                    val expandedGroupMemberIds = remember(subscriptionGroups, selectedGroupTag) {
-                        subscriptionGroups.firstOrNull { it.tag == selectedGroupTag }?.memberTags.orEmpty().toSet()
-                    }
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, expandedGroupMemberIds) {
-                        filteredSourceProfiles.filterNot { it.identity in expandedGroupMemberIds }
+                    // A selector/urltest is one logical server row. Its member nodes are
+                    // rendered only inside the group card, never mixed into the root server list.
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds) {
+                        filteredSourceProfiles.filterNot { it.identity in groupedProfileIds }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1922,6 +1919,13 @@ fun ServersHub(
                 (selectedProtocolFilter == "Все" || profile.protocolDisplayName() == selectedProtocolFilter)
         }
     }
+    val orderedProfiles = remember(filteredProfiles, results) {
+        filteredProfiles.sortedWith(
+            compareBy<VpnProfile> {
+                results[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+            }.thenBy { it.name.lowercase() }.thenBy { it.server.lowercase() }
+        )
+    }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
     LaunchedEffect(Unit) {
         val initial = withContext(Dispatchers.IO) {
@@ -2060,7 +2064,7 @@ fun ServersHub(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                items(filteredProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
+                items(orderedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                     val key = profile.identity
                     // Cache display strings per immutable profile; selection/ping updates
                     // otherwise rebuild transport and server-detail text for visible rows.
