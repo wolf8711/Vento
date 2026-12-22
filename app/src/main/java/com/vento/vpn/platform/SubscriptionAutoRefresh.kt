@@ -23,7 +23,7 @@ object SubscriptionKey {
         !markerSet && !hasLegacyKeyCollision(url, urls)
 
     private val prefixes = setOf(
-        "profiles", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
+        "profiles", "profile_names", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
         "title", "description", "support", "webpage", "renew", "sub_expire", "sub_expire_link",
         "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link",
         "device_limit_message", "provider_interval_hours", "interval_hours", "auto_refresh",
@@ -193,6 +193,7 @@ class SubscriptionRefreshWorker(
             val savedProfiles = store.saveAllAndGetProfiles(entries)
             val editor = prefs.edit()
                 .putStringSet("profiles_$key", newIds)
+                .putString("profile_names_$key", com.vento.vpn.core.profile.encodeSubscriptionProfileNames(entries))
                 .putString("groups_$key", com.vento.vpn.core.profile.SingBoxConfigImporter.encodeGroups(parsed.groups))
                 .putString("runtime_policy_$key", parsed.runtimePolicy ?: "")
                 .putLong("updated_$key", fetched.fetchedAtEpochMillis)
