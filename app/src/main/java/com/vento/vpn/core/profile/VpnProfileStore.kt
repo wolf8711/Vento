@@ -2,6 +2,7 @@ package com.vento.vpn.core.profile
 
 import android.content.Context
 import android.util.Base64
+import org.json.JSONObject
 import com.vento.vpn.platform.SubscriptionKey
 
 /**
@@ -38,6 +39,7 @@ internal fun migrateSubscriptionReferenceValues(
             key.startsWith("profiles_") -> key.removePrefix("profiles_")
             key.startsWith("groups_") -> key.removePrefix("groups_")
             key.startsWith("selected_profile_") -> key.removePrefix("selected_profile_")
+            key.startsWith("profile_names_") -> key.removePrefix("profile_names_")
             else -> return@forEach
         }
         if (subscriptionKey !in subscriptionKeys) return@forEach
@@ -66,6 +68,19 @@ internal fun migrateSubscriptionReferenceValues(
                 val updated = SingBoxConfigImporter.encodeGroups(migrated)
                 if (updated != encoded) updates[key] = updated
             }
+            key.startsWith("profile_names_") -> {
+                val encoded = value as? String ?: return@forEach
+                val names = runCatching { JSONObject(encoded) }.getOrNull() ?: return@forEach
+                val migrated = JSONObject()
+                val keys = names.keys()
+                while (keys.hasNext()) {
+                    val oldIdentity = keys.next()
+                    val displayName = names.optString(oldIdentity).takeIf(String::isNotBlank) ?: continue
+                    migrateLegacyIdentityReference(oldIdentity, currentIdentities, replacements)
+                        .forEach { newIdentity -> migrated.put(newIdentity, displayName) }
+                }
+                if (migrated.toString() != names.toString()) updates[key] = migrated.toString()
+            }
             key.startsWith("selected_profile_") -> {
                 val selected = value as? String ?: return@forEach
                 val replacement = migrateLegacyIdentityReference(
@@ -76,6 +91,29 @@ internal fun migrateSubscriptionReferenceValues(
         }
     }
     return updates
+}
+
+/** JSON-encode labels as a per-subscription map keyed by connection identity. */
+internal fun encodeSubscriptionProfileNames(items: List<Pair<String, VpnProfile>>): String {
+    val names = JSONObject()
+    items.forEach { (_, profile) ->
+        val label = profile.name.trim()
+        if (label.isNotEmpty()) names.put(profile.identity, label)
+    }
+    return names.toString()
+}
+
+/** Read source-local labels; malformed legacy values safely fall back to profile labels. */
+internal fun decodeSubscriptionProfileNames(encoded: String?): Map<String, String> {
+    if (encoded.isNullOrBlank()) return emptyMap()
+    val json = runCatching { JSONObject(encoded) }.getOrNull() ?: return emptyMap()
+    val result = linkedMapOf<String, String>()
+    val keys = json.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        json.optString(key).takeIf(String::isNotBlank)?.let { result[key] = it }
+    }
+    return result
 }
 
 /**
