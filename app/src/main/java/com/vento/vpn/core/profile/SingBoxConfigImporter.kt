@@ -476,7 +476,7 @@ object SingBoxConfigImporter {
                 port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
                 val method = serverEntry.optString("method").takeIf(String::isNotBlank) ?: return null
                 val password = serverEntry.optString("password").takeIf(String::isNotBlank) ?: return null
-                val user = Base64.getEncoder().withoutPadding()
+                val user = Base64.getUrlEncoder().withoutPadding()
                     .encodeToString("$method:$password".toByteArray(StandardCharsets.UTF_8))
                 serverEntry.optString("plugin").takeIf(String::isNotBlank)?.let { plugin ->
                     params["plugin"] = listOf(plugin, serverEntry.optString("plugin_opts"))
@@ -584,7 +584,7 @@ object SingBoxConfigImporter {
                 params["security"] = security
                 val flow = o.optString("flow")
                 if (flow.isNotBlank()) params["flow"] = flow
-                "vless://$id@$host:$port?${query(params)}#${enc(name)}"
+                "vless://$id@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             "vmess" -> {
                 val id = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
@@ -603,7 +603,7 @@ object SingBoxConfigImporter {
             }
             "trojan" -> {
                 val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
-                "trojan://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+                "trojan://${enc(password)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             "shadowsocks" -> {
                 val method = o.optString("method").takeIf(String::isNotBlank) ?: return null
@@ -614,7 +614,7 @@ object SingBoxConfigImporter {
                     params["plugin"] = listOf(plugin, o.optString("plugin_opts"))
                         .filter(String::isNotBlank).joinToString(";")
                 }
-                "ss://$user@$host:$port${if (params.isEmpty()) "" else "?${query(params)}"}#${enc(name)}"
+                "ss://$user@${uriHost(host)}:$port${if (params.isEmpty()) "" else "?${query(params)}"}#${enc(name)}"
             }
             "hysteria" -> {
                 val auth = o.optString("auth_str").ifBlank { o.optString("auth") }
@@ -626,7 +626,7 @@ object SingBoxConfigImporter {
                     params["obfs"] = obfs.optString("type")
                     params["obfsParam"] = obfs.optString("password")
                 }
-                "hysteria://${enc(auth)}@$host:$port?${query(params)}#${enc(name)}"
+                "hysteria://${enc(auth)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             "hysteria2" -> {
                 val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
@@ -648,7 +648,7 @@ object SingBoxConfigImporter {
                     params["mport"] = linkPorts.joinToString(",")
                 }
                 o.optString("hop_interval").takeIf(String::isNotBlank)?.let { params["hop_interval"] = it }
-                "hysteria2://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+                "hysteria2://${enc(password)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             "socks" -> {
                 val username = o.optString("username")
@@ -671,7 +671,7 @@ object SingBoxConfigImporter {
                 val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
                 params["congestion_control"] = o.optString("congestion_control", "bbr")
                 params["udp_relay_mode"] = o.optString("udp_relay_mode", "native")
-                "tuic://${enc(uuid)}:${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+                "tuic://${enc(uuid)}:${enc(password)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             else -> null
         }

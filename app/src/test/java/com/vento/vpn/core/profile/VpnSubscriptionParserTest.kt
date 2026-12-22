@@ -70,6 +70,16 @@ class VpnSubscriptionParserTest {
         assertEquals(profile.identity, VpnSubscriptionParser.parseEntries(json).single().second.identity)
     }
 
+    @Test fun legacyAndSip008ShadowsocksKeepCredentialsAndReadableLabels() {
+        val auth = "aes-128-gcm:p@ss:word@edge.example:8388"
+        val data = Base64.getUrlEncoder().withoutPadding().encodeToString(auth.toByteArray())
+        val old = VpnSubscriptionParser.parseEntries("ss://$data#LTE%20West").single().second
+        val payload = """{"version":1,"servers":[{"server":"edge.example","server_port":8388,"method":"aes-128-gcm","password":"p@ss:word","remarks":"LTE West"}]}"""
+        val node = VpnSubscriptionParser.parseEntries(payload).single().second
+        assertEquals(old.identity, node.identity)
+        assertEquals("LTE West", node.name)
+    }
+
     @Test fun importsJsonServersShareLinks() {
         val payload = """{"servers":[
             {"link":"vless://123e4567-e89b-12d3-a456-426614174001@one.example:443?security=tls#LTE-1"},

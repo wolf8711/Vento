@@ -354,7 +354,22 @@ object VpnShareLinkParser {
 
 
     private fun parseShadowsocks(value: String): ShadowsocksProfile {
-        val uri = try { URI(value) } catch (_: Exception) {
+        val body = value.substringAfter("://").substringBefore('#').substringBefore('?')
+        val normalizedLink = if ('@' !in body) {
+            // Legacy SS links encode method:password@host:port as a single Base64 block.
+            val decoded = runCatching {
+                val encoded = decode(body).replace('-', '+').replace('_', '/')
+                String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8)
+            }.getOrNull() ?: throw VpnShareLinkParseException("Некорректная Shadowsocks-ссылка")
+            val credentials = decoded.substringBeforeLast('@', "")
+            val endpoint = decoded.substringAfterLast('@', "")
+            if (':' !in credentials || endpoint.isBlank() || endpoint.any { it in "/?#" }) {
+                throw VpnShareLinkParseException("Некорректная Shadowsocks-ссылка")
+            }
+            val auth = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(credentials.toByteArray())
+            "ss://$auth@$endpoint" + value.substringAfter("://").drop(body.length)
+        } else value
+        val uri = try { URI(normalizedLink) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректная Shadowsocks-ссылка")
         }
         val rawFragment = uri.rawFragment
@@ -370,7 +385,7 @@ object VpnShareLinkParser {
             ?: throw VpnShareLinkParseException("В Shadowsocks не указан метод шифрования")
         val password = credentials.substringAfter(':', "").takeIf { it.isNotBlank() }
             ?: throw VpnShareLinkParseException("В Shadowsocks не указан пароль")
-        val host = uri.host ?: throw VpnShareLinkParseException("В Shadowsocks не указан сервер")
+        val host = uri.host?.removeSurrounding("[", "]") ?: throw VpnShareLinkParseException("В Shadowsocks не указан сервер")
         val port = uri.port.takeIf { it in 1..65535 } ?: throw VpnShareLinkParseException("Некорректный порт Shadowsocks")
         val query = queryMap(uri.rawQuery)
         val rawPlugin = query["plugin"].orEmpty()

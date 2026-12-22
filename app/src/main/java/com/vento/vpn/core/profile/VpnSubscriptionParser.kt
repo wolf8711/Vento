@@ -386,6 +386,14 @@ object VpnSubscriptionParser {
                 is JSONObject -> {
                     when {
                         value.has("outbounds") || value.has("endpoints") -> documents += value
+                        linksAllowed && !value.has("type") && !value.has("protocol") &&
+                            value.has("server") && value.has("server_port") && value.has("method") && value.has("password") -> {
+                            // SIP008 uses the same server and plugin fields as a sing-box Shadowsocks outbound.
+                            val outbound = JSONObject(value.toString()).put("type", "shadowsocks")
+                            val label = (value.opt("remarks") as? String)?.trim().orEmpty()
+                            if (label.isNotBlank()) outbound.put("tag", label)
+                            documents += JSONObject().put("outbounds", JSONArray().put(outbound))
+                        }
                         linksAllowed && (value.has("link") || value.has("url")) -> {
                             addLink(value.optString("link").ifBlank { value.optString("url") })
                             value.optJSONArray("servers")?.let { collect(it, depth + 1) }
@@ -407,6 +415,7 @@ object VpnSubscriptionParser {
         val skipped = linkedSetOf<String>()
         val groups = mutableListOf<SingBoxConfigImporter.Group>()
         val runtimePolicies = mutableListOf<String?>()
+        val groupTags = mutableSetOf<String>()
         documents.forEach { document ->
             val imported = SingBoxConfigImporter.parse(document.toString())
             val title = listOf("remarks", "name", "title").mapNotNull { document.opt(it) as? String }
@@ -418,7 +427,12 @@ object VpnSubscriptionParser {
                 entries.putIfAbsent(named.identity, rawLink to named)
             }
             skipped += imported.skippedTypes
-            groups += imported.groups
+            imported.groups.forEach { group ->
+                var tag = group.tag
+                var suffix = 2
+                while (!groupTags.add(tag)) tag = "${group.tag}#${suffix++}"
+                groups += group.copy(tag = tag)
+            }
             runtimePolicies += imported.runtimePolicy
         }
         shareLinks.forEach { link ->

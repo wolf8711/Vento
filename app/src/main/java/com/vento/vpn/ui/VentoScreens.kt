@@ -412,6 +412,7 @@ fun HomeDashboard(
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSortByName by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var groupedHomeUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionGroupSelection by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
     var editingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
     var editingSubscriptionTitle by remember { mutableStateOf("") }
@@ -1193,10 +1194,9 @@ fun HomeDashboard(
                     val groupedProfileIds = remember(subscriptionGroups) {
                         subscriptionGroups.flatMap { it.memberTags }.toSet()
                     }
-                    // Group members are shown only inside their group when it is expanded.
-                    // Keep ungrouped subscription servers in the regular server list.
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds) {
-                        filteredSourceProfiles.filterNot { it.matchesAnyStoredIdentity(groupedProfileIds, currentProfileIdentities) }
+                    val showGroups = url in groupedHomeUrls && subscriptionSearchQuery.isBlank()
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds, showGroups, currentProfileIdentities) {
+                        if (!showGroups) filteredSourceProfiles else filteredSourceProfiles.filterNot { it.matchesAnyStoredIdentity(groupedProfileIds, currentProfileIdentities) }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1710,7 +1710,7 @@ fun HomeDashboard(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "Отдельных серверов: ${displayedSourceProfiles.size} · всего: ${sourceProfiles.size}",
+                                            if (showGroups) "Вне групп: ${displayedSourceProfiles.size} · всего: ${sourceProfiles.size}" else "Серверов: ${displayedSourceProfiles.size} из ${sourceProfiles.size}",
                                             color = Muted,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.weight(1f)
@@ -1724,12 +1724,18 @@ fun HomeDashboard(
                                             Text(if (sortByName) "По имени" else "По пингу", color = Accent, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
-                                    if (subscriptionGroups.isNotEmpty()) {
+                                    if (subscriptionGroups.isNotEmpty() && subscriptionSearchQuery.isBlank()) {
+                                        TextButton(onClick = {
+                                            groupedHomeUrls = if (showGroups) groupedHomeUrls - url else groupedHomeUrls + url
+                                        }) { Text(if (showGroups) "Все серверы" else "По группам (${subscriptionGroups.size})") }
+                                    }
+                                    if (showGroups && subscriptionGroups.isNotEmpty()) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             subscriptionGroups.forEach { group ->
                                                 val groupExpanded = selectedGroupTag == group.tag
-                                                val members = remember(filteredSourceProfiles, group.memberTags) {
-                                                    filteredSourceProfiles.filter { it.matchesAnyStoredIdentity(group.memberTags.toSet(), currentProfileIdentities) }
+                                                val members = remember(filteredSourceProfiles, group.memberTags, currentProfileIdentities) {
+                                                    val memberIds = group.memberTags.toSet()
+                                                    filteredSourceProfiles.filter { it.matchesAnyStoredIdentity(memberIds, currentProfileIdentities) }
                                                 }
                                                 Card(
                                                     modifier = Modifier.fillMaxWidth(),
@@ -2460,6 +2466,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
+    var groupedProfileUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedBalancerGroups by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var intervalMenuFor by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
@@ -3063,8 +3070,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                     }
                     val groupedMemberIds = remember(linkedGroups) { linkedGroups.flatMap { it.memberTags }.toSet() }
-                    val standaloneLinkedProfiles = remember(linkedProfiles, groupedMemberIds) {
-                        linkedProfiles.filterNot { it.matchesAnyStoredIdentity(groupedMemberIds, currentProfileIdentities) }
+                    val showLinkedGroups = url in groupedProfileUrls
+                    val visibleLinkedProfiles = remember(linkedProfiles, groupedMemberIds, showLinkedGroups, currentProfileIdentities) {
+                        if (!showLinkedGroups) linkedProfiles else linkedProfiles.filterNot { it.matchesAnyStoredIdentity(groupedMemberIds, currentProfileIdentities) }
                     }
                     val expandedGroupTag = expandedBalancerGroups[url]
                     val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
@@ -3303,10 +3311,16 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             AnimatedVisibility(visible = isExpanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                     HorizontalDivider(color = Color(0xFF30415D))
-                                    linkedGroups.forEach { group ->
+                                    if (linkedGroups.isNotEmpty()) {
+                                        TextButton(onClick = {
+                                            groupedProfileUrls = if (showLinkedGroups) groupedProfileUrls - url else groupedProfileUrls + url
+                                        }) { Text(if (showLinkedGroups) "Все серверы" else "По группам (${linkedGroups.size})") }
+                                    }
+                                    if (showLinkedGroups) linkedGroups.forEach { group ->
                                         val groupExpanded = expandedGroupTag == group.tag
-                                        val members = remember(linkedProfiles, group.memberTags) {
-                                            linkedProfiles.filter { it.matchesAnyStoredIdentity(group.memberTags.toSet(), currentProfileIdentities) }
+                                        val members = remember(linkedProfiles, group.memberTags, currentProfileIdentities) {
+                                            val memberIds = group.memberTags.toSet()
+                                            linkedProfiles.filter { it.matchesAnyStoredIdentity(memberIds, currentProfileIdentities) }
                                         }
                                         Card(
                                             modifier = Modifier.fillMaxWidth(),
@@ -3373,7 +3387,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            standaloneLinkedProfiles.forEach { profile ->
+                                            visibleLinkedProfiles.forEach { profile ->
                                                 val transport = remember(profile) { profile.transportLabel() }
                                                 val details = remember(profile) { profile.serverDetails() }
                                             val ping = pingResults[profile.identity]
