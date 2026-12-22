@@ -71,4 +71,45 @@ class VpnProfileIdentityTest {
         assertEquals(3, entries.size)
         assertEquals(3, entries.map { it.second.identity }.toSet().size)
     }
+
+    @Test
+    fun vmessDifferentCipherAndAlterIdStayDistinct() {
+        val base = VpnShareLinkParser.parse(
+            "vmess://" + java.util.Base64.getEncoder().withoutPadding().encodeToString(
+                """{"v":"2","ps":"one","add":"vmess.example","port":443,"id":"$uuid","aid":0,"scy":"auto","net":"tcp","tls":"tls"}""".toByteArray()
+            )
+        )
+        val changed = VpnShareLinkParser.parse(
+            "vmess://" + java.util.Base64.getEncoder().withoutPadding().encodeToString(
+                """{"v":"2","ps":"two","add":"vmess.example","port":443,"id":"$uuid","aid":4,"scy":"aes-128-gcm","net":"tcp","tls":"tls"}""".toByteArray()
+            )
+        )
+        assertNotEquals(base.identity, changed.identity)
+    }
+
+    @Test
+    fun trojanDifferentTlsOptionsStayDistinct() {
+        val secure = TrojanProfile("secret", "t.example", 443, "A", "t.example", "chrome",
+            "tcp", null, null, null, listOf("h2"), false)
+        val insecure = secure.copy(allowInsecure = true)
+        assertNotEquals(secure.identity, insecure.identity)
+    }
+
+    @Test
+    fun hysteriaAndTuicTransportOptionsArePartOfIdentity() {
+        val hysteria = HysteriaProfile("auth", "h.example", 443, "A", null, null,
+            100, 200, "h.example", "chrome", false, listOf("h3"))
+        assertNotEquals(hysteria.identity, hysteria.copy(serverName = "other.example").identity)
+        assertNotEquals(hysteria.identity, hysteria.copy(upMbps = 50).identity)
+
+        val hysteria2 = Hysteria2Profile("password", "h2.example", 443, "A", null, null,
+            "h2.example", "chrome", false, listOf("h3"))
+        assertNotEquals(hysteria2.identity, hysteria2.copy(serverName = "other.example").identity)
+
+        val tuic = TuicProfile(uuid, "password", "tuic.example", 443, "A",
+            "bbr", "native", "tuic.example", "chrome", false, listOf("h3"))
+        assertNotEquals(tuic.identity, tuic.copy(serverName = "other.example").identity)
+        assertNotEquals(tuic.identity, tuic.copy(congestionControl = "cubic").identity)
+    }
+
 }
