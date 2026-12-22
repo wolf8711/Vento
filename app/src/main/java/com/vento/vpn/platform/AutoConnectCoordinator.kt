@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.matchesAnyStoredIdentity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -31,7 +32,7 @@ class AutoConnectCoordinator private constructor(
     private val diagnostics = DiagnosticsStore(context)
     private val scopedProfiles: List<VpnProfile> by lazy {
         val allowed = allowedProfileIdentities
-        store.profiles().filter { it.identity in allowed }
+        store.profiles().filter { it.matchesAnyStoredIdentity(allowed) }
     }
     private fun log(message: String) { diagnostics.add("AUTO: $message") }
 
