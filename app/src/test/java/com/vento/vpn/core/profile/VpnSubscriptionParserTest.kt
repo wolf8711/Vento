@@ -3,6 +3,8 @@ package com.vento.vpn.core.profile
 import org.junit.Assert.*
 import org.junit.Test
 import com.vento.vpn.platform.SubscriptionKey
+import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
+import org.json.JSONObject
 import java.util.Base64
 
 class VpnSubscriptionParserTest {
@@ -39,6 +41,63 @@ class VpnSubscriptionParserTest {
         assertEquals(1, entries.size)
         assertEquals("Duplicate", entries.single().second.name)
     }
+    @Test fun importsHttpAndSocks5ShareLinksAndBuildsWorkingOutbounds() {
+        val payload = """
+            socks5://alice:secret@proxy.example:1080#SOCKS
+            http://bob:password@webproxy.example:8080#HTTP
+        """.trimIndent()
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(2, entries.size)
+
+        val socks = entries.single { it.second.protocol == "SOCKS5" }.second as SimpleProxyProfile
+        assertEquals("alice", socks.username)
+        assertEquals("secret", socks.password)
+        assertFalse(socks.identity.contains("secret"))
+        val socksOutbound = JSONObject(ProtocolSingBoxConfig.create(socks))
+            .getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("socks", socksOutbound.getString("type"))
+        assertEquals("5", socksOutbound.getString("version"))
+        assertEquals("alice", socksOutbound.getString("username"))
+        assertEquals("secret", socksOutbound.getString("password"))
+
+        val http = entries.single { it.second.protocol == "HTTP" }.second as SimpleProxyProfile
+        val httpOutbound = JSONObject(ProtocolSingBoxConfig.create(http))
+            .getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("http", httpOutbound.getString("type"))
+        assertEquals("bob", httpOutbound.getString("username"))
+        assertEquals("password", httpOutbound.getString("password"))
+    }
+
+    @Test fun importsHttpAndSocks5FromClashAndSingBoxJson() {
+        val clash = """
+            proxies:
+              - name: SOCKS node
+                type: socks5
+                server: socks.example
+                port: 1080
+                username: user
+                password: pass
+              - name: HTTP node
+                type: http
+                server: http.example
+                port: 8080
+                username: user2
+                password: pass2
+        """.trimIndent()
+        val clashEntries = VpnSubscriptionParser.parseEntries(clash)
+        assertEquals(setOf("SOCKS node", "HTTP node"), clashEntries.map { it.second.name }.toSet())
+        assertEquals(setOf("SOCKS5", "HTTP"), clashEntries.map { it.second.protocol }.toSet())
+
+        val singBox = """{
+            "outbounds": [
+                {"type":"socks","tag":"SB SOCKS","server":"socks.example","server_port":1080,"version":"5","username":"u","password":"p"},
+                {"type":"http","tag":"SB HTTP","server":"http.example","server_port":8080,"username":"u2","password":"p2"}
+            ]
+        }"""
+        val singBoxEntries = SingBoxConfigImporter.parse(singBox).entries
+        assertEquals(setOf("SB SOCKS", "SB HTTP"), singBoxEntries.map { it.second.name }.toSet())
+    }
+
     @Test fun importsMixedPlainTextSubscription() {
         val vmess = "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(
             """{"ps":"v","add":"v.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp"}""".toByteArray()
