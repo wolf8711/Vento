@@ -298,6 +298,52 @@ class VpnSubscriptionParserTest {
         assertEquals("https://provider.example/mobile.yaml", ClashYamlImporter.providerUrls(normalized!!)["mobile"])
     }
 
+
+    @Test fun resolvesRelativeProvidersAgainstEffectiveSubscriptionUrl() {
+        assertEquals(
+            "https://cdn.example/configs/nodes.yaml",
+            resolveSubscriptionProviderUrl(
+                "https://cdn.example/configs/main.yaml",
+                "nodes.yaml"
+            ).toExternalForm()
+        )
+        assertEquals(
+            "https://provider.example/nodes.yaml",
+            resolveSubscriptionProviderUrl(
+                "https://cdn.example/configs/main.yaml",
+                "https://provider.example/nodes.yaml"
+            ).toExternalForm()
+        )
+    }
+
+    @Test fun refusesToSilentlyDropRelativeHttpProvidersWithoutSourceUrl() {
+        val root = """
+            proxies:
+              - name: Inline node
+                type: vless
+                server: inline.example
+                port: 443
+                uuid: 123e4567-e89b-12d3-a456-426614174099
+            proxy-providers:
+              mobile:
+                type: http
+                url: nodes.yaml
+        """.trimIndent()
+
+        assertThrows(VpnShareLinkParseException::class.java) {
+            SubscriptionImportPipeline.parseDetailed(root)
+        }
+    }
+
+    @Test fun rejectsInsecureOrCredentialBearingProviderUrls() {
+        assertThrows(VpnShareLinkParseException::class.java) {
+            resolveSubscriptionProviderUrl("https://sub.example/main.yaml", "http://provider.example/nodes.yaml")
+        }
+        assertThrows(VpnShareLinkParseException::class.java) {
+            resolveSubscriptionProviderUrl(null, "https://user:pass@provider.example/nodes.yaml")
+        }
+    }
+
     @Test fun importsHttpClashProxyProviderAndResolvesGroupUse() {
         val root = """
             proxy-providers:
