@@ -422,7 +422,10 @@ fun HomeDashboard(
     // including while it stays composed behind another tab.
     DisposableEffect(subscriptionPrefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "urls" || key?.startsWith("profiles_") == true) {
+            if (key == "urls" || key == null ||
+                key.startsWith("profiles_") || key.startsWith("profile_names_") ||
+                key.startsWith("groups_")
+            ) {
                 Handler(Looper.getMainLooper()).post { refreshProfilesRequest++ }
             }
         }
