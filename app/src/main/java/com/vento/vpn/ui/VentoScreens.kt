@@ -1714,7 +1714,7 @@ fun HomeDashboard(
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                            Text(member.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
+                                                                            Text(member.displayServerTitle(), color = Color.White, maxLines = 2, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
                                                                         }
                                                                         if (isConnected && member.identity == connectedProfileIdentity) {
@@ -1783,7 +1783,7 @@ fun HomeDashboard(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                Text(profile.displayServerTitle(), color = Color.White, maxLines = 2, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
                                                 if (isConnected && profile.identity == connectedProfileIdentity) {
                                                     Text(
@@ -2111,7 +2111,7 @@ fun ServersHub(
                                     color = Color.White,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    maxLines = 2
                                 )
                                 CompactServerMeta(profile, modifier = Modifier.fillMaxWidth())
                                 Row(
@@ -3197,7 +3197,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2)
                                 CompactServerMeta(profile)
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
