@@ -573,6 +573,8 @@ fun HomeDashboard(
     var pingingKey by remember { mutableStateOf<String?>(null) }
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
+    var manualPingSource by remember { mutableStateOf<String?>(null) }
+    val pingBatchGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pingStatus by remember { mutableStateOf("") }
     // Completed actions should not occupy a permanent row under the connected server.
@@ -581,24 +583,41 @@ fun HomeDashboard(
         val completed = pingStatus.startsWith("Подписка обновлена:") ||
             pingStatus == "Подписка удалена" ||
             pingStatus.startsWith("HTTP GET напрямую завершён:") ||
-            (pingStatus.startsWith("Проверено:") && pingStatus.contains("TCP-задержка до порта"))
+            (pingStatus.startsWith("Проверено:") && pingStatus.contains("TCP:"))
         if (completed && pingingKey == null) {
             val displayed = pingStatus
             delay(4500L)
             if (pingStatus == displayed && pingingKey == null) pingStatus = ""
         }
     }
-    fun requestHomePing(ids: Set<String>) {
-        if (ids.isEmpty() || pingingKey != null || manualPingRequest != 0) return
+    fun logHomeAction(message: String) {
+        subscriptionUiScope.launch(Dispatchers.IO) {
+            DiagnosticsStore(context.applicationContext).add(message)
+        }
+    }
+    fun requestHomePing(ids: Set<String>, source: String? = null) {
+        logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} request count=${ids.size} busy=${manualPingRequest != 0}")
+        if (ids.isEmpty() || manualPingRequest != 0) {
+            Toast.makeText(context, if (ids.isEmpty()) "Нет серверов для проверки" else "Проверка уже запущена", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // An explicit check replaces the periodic background check instead of being silently ignored.
+        manualPingSource = source
         pingTargetIdentities = ids
-        pingStatus = "TCP-проверка: ${ids.size} серверов…"
+        pingStatus = if (autoConnectRunning) "Пинг запустится после AUTO" else "TCP-проверка: ${ids.size} серверов…"
+        Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
         manualPingRequest++
     }
+    var pendingSelectionId by remember { mutableStateOf<String?>(null) }
     fun selectSubscriptionProfile(url: String, profile: VpnProfile) {
+        pendingSelectionId = profile.identity
         pingStatus = "Переключаю выбранный сервер…"
+        Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+        logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} server_click protocol=${profile.protocol}")
         subscriptionSelectionExecutor.execute {
             val saved = runCatching { store.select(profile) }
             Handler(Looper.getMainLooper()).post {
+                if (pendingSelectionId != profile.identity) return@post
                 saved.onSuccess {
                     selectedKey = profile.identity
                     setExpandedSubscription(url, cancelAuto = false)
@@ -607,9 +626,15 @@ fun HomeDashboard(
                         .putString("home_expanded_subscription", url)
                         .putBoolean("home_all_subscriptions_collapsed", false)
                         .putString("home_last_selected_subscription", url).apply()
+                    if (pendingSelectionId == profile.identity) pendingSelectionId = null
                     pingStatus = ""
                     onSelectServer(profile)
-                }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
+                }.onFailure {
+                    if (pendingSelectionId == profile.identity) pendingSelectionId = null
+                    pingStatus = "Не удалось сохранить сервер: ${it.message}"
+                    logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} selection_failed type=${it.javaClass.simpleName}")
+                    Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -703,7 +728,10 @@ fun HomeDashboard(
     }
     val catalogReady = preparedCatalog?.request === catalogRequest
     LaunchedEffect(catalogReady) {
-        if (catalogReady && pingStatus == "Подготавливаю список серверов…") pingStatus = ""
+        if (catalogReady) {
+            if (pingStatus == "Подготавливаю список серверов…") pingStatus = ""
+            logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} catalog_ready sources=${subscriptionUrls.size}")
+        }
     }
     val homeSubscriptionProfiles = preparedCatalog?.profilesByUrl.orEmpty()
     val sourcePresentations = preparedCatalog?.presentationsByUrl.orEmpty()
@@ -727,8 +755,9 @@ fun HomeDashboard(
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
     LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick, autoConnectRunning) {
         if (!pingHistoryLoaded || autoConnectRunning) return@LaunchedEffect
-        try {
+        val batchGeneration = pingBatchGeneration.incrementAndGet()
         val forceAll = manualPingRequest > 0
+        try {
         // Manual checks remain available; this preference controls only background auto-ping.
         if (!forceAll && (!homeVisible || !pingPrefs.getBoolean("auto_ping_enabled", true))) return@LaunchedEffect
         val now = System.currentTimeMillis()
@@ -746,8 +775,13 @@ fun HomeDashboard(
             }.sortedBy { if (it.identity == selectedKey) 0 else 1 }.take(12)
         }
         if (candidates.isEmpty()) {
-            if (forceAll) pingStatus = "Нет серверов для проверки"
+            if (forceAll) {
+                pingStatus = "Нет серверов для проверки"
+                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} empty")
+            }
         } else {
+            if (forceAll) logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} start total=${candidates.size} udp=${candidates.count { isUdpAutoProtocol(it.protocol) }}")
             if (!forceAll) pingPrefs.edit().putLong("home_auto_ping_last_started_at", now).apply()
             pingActiveIdentities = candidates.mapTo(mutableSetOf()) { it.identity }
             pingStatus = if (forceAll) "Проверка TCP: ${candidates.size} серверов…" else "Обновление устаревших результатов"
@@ -783,7 +817,8 @@ fun HomeDashboard(
                     val pending = ArrayList<Pair<String, String>>(8)
                     var lastPublished = SystemClock.elapsedRealtime()
                     suspend fun flushResults() {
-                        if (pending.isEmpty()) return
+                        coroutineContext.ensureActive()
+                        if (pending.isEmpty() || pingBatchGeneration.get() != batchGeneration) return
                         val batch = pending.toMap()
                         pending.clear()
                         val checkedAt = System.currentTimeMillis()
@@ -794,10 +829,12 @@ fun HomeDashboard(
                         editor.apply()
                         val completed = results.size
                         withContext(Dispatchers.Main) {
-                            pingResults = pingResults + batch
-                            pingCheckedAt = pingCheckedAt + batch.keys.associateWith { checkedAt }
-                            pingActiveIdentities = pingActiveIdentities - batch.keys
-                            pingStatus = "Проверено: $completed из ${candidates.size}"
+                            if (pingBatchGeneration.get() == batchGeneration) {
+                                pingResults = pingResults + batch
+                                pingCheckedAt = pingCheckedAt + batch.keys.associateWith { checkedAt }
+                                pingActiveIdentities = pingActiveIdentities - batch.keys
+                                pingStatus = "Проверено: $completed из ${candidates.size}"
+                            }
                         }
                         lastPublished = SystemClock.elapsedRealtime()
                     }
@@ -819,20 +856,43 @@ fun HomeDashboard(
                     executor.shutdownNow()
                 }
             }
+            if (pingBatchGeneration.get() != batchGeneration) return@LaunchedEffect
             pingActiveIdentities = emptySet()
             pingingKey = null
-            pingStatus = if (checked.isEmpty()) "Нет доступной Wi-Fi или мобильной сети" else "Проверено: ${checked.size} из ${candidates.size}. TCP-задержка до порта, не ICMP."
+            val tcpOk = checked.count { it.second.firstOrNull()?.isDigit() == true }
+            val udp = checked.count { it.second.startsWith("UDP") }
+            pingStatus = if (checked.isEmpty()) "Нет доступной Wi-Fi или мобильной сети"
+                else "Проверено: ${checked.size} из ${candidates.size}. TCP: $tcpOk ответили" +
+                    if (udp > 0) " · UDP: $udp (URLTest во вкладке Пинг)" else ""
+            if (forceAll) {
+                logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} finish checked=${checked.size} tcp_ok=$tcpOk udp=$udp")
+                Toast.makeText(context, pingStatus, Toast.LENGTH_LONG).show()
+            }
         }
-        if (forceAll) {
+        if (forceAll && pingBatchGeneration.get() == batchGeneration) {
             manualPingRequest = 0
+            manualPingSource = null
             pingTargetIdentities = null
         }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (pingBatchGeneration.get() == batchGeneration) {
+                pingStatus = "Ошибка проверки: ${error.message.orEmpty()}"
+                logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} failed type=${error.javaClass.simpleName}")
+                if (forceAll) {
+                    manualPingRequest = 0
+                    manualPingSource = null
+                    pingTargetIdentities = null
+                    Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                }
+            }
         } finally {
-            // A cancelled/restarted Home effect must not leave the subscription Ping
-            // control permanently disabled. Keep the request counter on cancellation
-            // so the replacement effect can resume the requested batch.
-            pingActiveIdentities = emptySet()
-            pingingKey = null
+            // A cancelled old job must not reset state belonging to a newer batch.
+            if (pingBatchGeneration.get() == batchGeneration) {
+                pingActiveIdentities = emptySet()
+                pingingKey = null
+            }
         }
     }
 
@@ -908,10 +968,11 @@ fun HomeDashboard(
         }, "Vento-direct-http-get").start()
     }
 
-    fun refreshHomeSubscription(url: String, requestedMode: String? = null) {
+    fun refreshHomeSubscription(url: String, requestedMode: String? = null, showFeedback: Boolean = true) {
         if (url !in refreshingSubscriptionUrls) {
             refreshingSubscriptionUrls = refreshingSubscriptionUrls + url
             pingStatus = "Обновляю подписку…"
+            if (showFeedback) Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
             Thread({
                 val result = runCatching {
                     val refreshDiagnostics = DiagnosticsStore(context)
@@ -1001,11 +1062,13 @@ fun HomeDashboard(
                     result.onSuccess { count ->
                         refreshProfilesRequest++
                         pingStatus = "Подписка обновлена: $count серверов"
+                        if (showFeedback) Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
                     }.onFailure { error ->
                         val reason = if (error is SubscriptionRequestIdentity.SmallerSubscriptionException) "smaller_response_preserved" else "update_failed"
                         DiagnosticsStore(context).add("HOME_REFRESH failed reason=$reason")
                         pingStatus = if (error is SubscriptionRequestIdentity.SmallerSubscriptionException) error.message.orEmpty()
                         else "Ошибка обновления: ${error.message ?: "неизвестная ошибка"}"
+                        if (showFeedback) Toast.makeText(context, pingStatus, Toast.LENGTH_LONG).show()
                     }
                 }
             }, "Vento-home-subscription-refresh").start()
@@ -1023,7 +1086,7 @@ fun HomeDashboard(
             subscriptionPrefs.getInt("presentation_attempt_$key", 0) >= SUBSCRIPTION_PRESENTATION_SCHEMA) return@LaunchedEffect
         if (url in refreshingSubscriptionUrls) return@LaunchedEffect
         subscriptionPrefs.edit().putInt("presentation_attempt_$key", SUBSCRIPTION_PRESENTATION_SCHEMA).apply()
-        refreshHomeSubscription(url)
+        refreshHomeSubscription(url, showFeedback = false)
     }
 
     // Retain controller/effects and saveable scroll state, but do not compose or measure
@@ -1144,11 +1207,21 @@ fun HomeDashboard(
                 Button(
                     onClick = {
                         val scope = mainAutoCandidates
+                        logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} auto_click ready=$catalogReady count=${scope?.identities?.size ?: 0}")
                         when {
                             autoConnectRunning -> onAutoConnect(AutoConnectMode.FAST, scope ?: AutoCandidateScope(emptyMap()))
-                            !catalogReady -> pingStatus = "Подготавливаю список серверов…"
-                            scope == null -> pingStatus = "Откройте нужную подписку для AUTO"
-                            scope.identities.isEmpty() -> pingStatus = "В открытой подписке нет серверов для AUTO"
+                            !catalogReady -> {
+                                pingStatus = "Подготавливаю список серверов…"
+                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                            }
+                            scope == null -> {
+                                pingStatus = "Откройте нужную подписку для AUTO"
+                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                            }
+                            scope.identities.isEmpty() -> {
+                                pingStatus = "В открытой подписке нет серверов для AUTO"
+                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                            }
                             else -> onAutoConnect(AutoConnectMode.FAST, scope)
                         }
                     },
@@ -1164,7 +1237,8 @@ fun HomeDashboard(
                         else -> "АВТО · WI-FI / LTE"
                     }, fontSize = 12.sp)
                 }
-                if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
+                if (isConnecting || isStopping || vpnState == VentoVpnService.STATUS_FAILED ||
+                    autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
                     vpnMessage.startsWith("Автоподключение отменено") || vpnMessage.startsWith("AUTO не нашёл") ||
                     vpnMessage.startsWith("Не удалось подключиться") || vpnMessage.startsWith("Быстрый AUTO") ||
@@ -1276,13 +1350,17 @@ fun HomeDashboard(
                                                 val members = row.presented.members
                                                 val primary = row.presented.primaryMember()
                                                 val active = isConnected && members.any { it.identity == connectedProfileIdentity }
+                                                val pending = primary != null && (pendingSelectionId == primary.identity || (isConnecting && selectedKey == primary.identity))
                                                 val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
                                                 Row(
                                                     Modifier.fillMaxWidth()
                                                         .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
                                                         .clickable(enabled = enabled) {
-                                                            if (group.isAutomatic()) onAutoConnect(AutoConnectMode.FAST, subscriptionAutoScope(url, members.map { it.identity }.toSet()))
-                                                            else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
+                                                            if (group.isAutomatic()) {
+                                                                logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} provider_auto_click count=${members.size}")
+                                                                Toast.makeText(context, "AUTO: проверяю серверы группы…", Toast.LENGTH_SHORT).show()
+                                                                onAutoConnect(AutoConnectMode.FAST, subscriptionAutoScope(url, members.map { it.identity }.toSet()))
+                                                            } else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
                                                         }
                                                         .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                                     verticalAlignment = Alignment.CenterVertically
@@ -1294,12 +1372,13 @@ fun HomeDashboard(
                                                         if (!group.isHeader() && primary != null) {
                                                             CompactServerMeta(primary)
                                                             if (active) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
+                                                            else if (pending && !group.isAutomatic()) Text("ПОДКЛЮЧЕНИЕ…", color = Accent, style = MaterialTheme.typography.labelSmall)
                                                         }
                                                     }
                                                     if (!group.isHeader() && primary != null) {
                                                         if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = if (enabled) Accent else Muted, modifier = Modifier.size(19.dp))
-                                                        else HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, pingingKey == null) {
-                                                            requestHomePing(setOf(primary.identity))
+                                                        else HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, manualPingRequest == 0) {
+                                                            requestHomePing(setOf(primary.identity), url)
                                                         }
                                                     }
                                                 }
@@ -1307,6 +1386,7 @@ fun HomeDashboard(
                                             is SubscriptionServerRow.Node -> {
                                                 val profile = row.profile
                                         val active = profile.identity == selectedKey
+                                        val pending = pendingSelectionId == profile.identity || (isConnecting && active)
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
                                                 .clickable(enabled = !autoConnectRunning) { selectSubscriptionProfile(url, profile) }
@@ -1332,10 +1412,12 @@ fun HomeDashboard(
                                                         style = MaterialTheme.typography.labelSmall,
                                                         maxLines = 1
                                                     )
+                                                } else if (pending) {
+                                                    Text("ПОДКЛЮЧЕНИЕ…", color = Accent, style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
-                                            HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, pingingKey == null) {
-                                                requestHomePing(setOf(profile.identity))
+                                            HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, manualPingRequest == 0) {
+                                                requestHomePing(setOf(profile.identity), url)
                                             }
                                         }
                                             }
@@ -1365,7 +1447,13 @@ fun HomeDashboard(
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(displaySubscriptionTitle, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                                         val activeInSource = sourceProfiles.any { it.identity == connectedProfileIdentity && isConnected }
-                                        Text("${logicalTotal} записей" + if (activeInSource) " · Подключено" else "",
+                                        val sourceFeedback = when {
+                                            url in refreshingSubscriptionUrls -> " · Обновление…"
+                                            manualPingRequest != 0 && manualPingSource == url -> " · Проверка…"
+                                            activeInSource -> " · Подключено"
+                                            else -> ""
+                                        }
+                                        Text("${logicalTotal} записей$sourceFeedback",
                                             color = if (activeInSource) Color(0xFF72E6A2) else Muted, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
@@ -1391,9 +1479,10 @@ fun HomeDashboard(
                                 SubscriptionToolbarIcon(
                                     icon = Icons.Default.Speed,
                                     description = "Проверить пинг этой подписки",
-                                    enabled = sourceProfiles.isNotEmpty() && pingingKey == null,
+                                    enabled = sourceProfiles.isNotEmpty() && manualPingRequest == 0,
+                                    running = manualPingRequest != 0 && manualPingSource == url,
                                     onClick = {
-                                        requestHomePing(selectableSubscriptionProfiles(fullPresentation).mapTo(mutableSetOf()) { it.identity })
+                                        requestHomePing(selectableSubscriptionProfiles(fullPresentation).mapTo(mutableSetOf()) { it.identity }, url)
                                     }
                                 )
                                 Box {
@@ -1634,7 +1723,7 @@ fun HomeDashboard(
                                         CompactServerMeta(profile)
                                         if (isConnected && connectedProfileIdentity == profile.identity) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
                                     }
-                                    HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, pingingKey == null) {
+                                    HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, manualPingRequest == 0) {
                                         requestHomePing(setOf(profile.identity))
                                     }
                                 }
@@ -1655,7 +1744,7 @@ fun HomeDashboard(
                         }
                         IconButton(
                             onClick = { requestHomePing(standaloneHomeProfiles.mapTo(mutableSetOf()) { it.identity }) },
-                            enabled = pingingKey == null,
+                            enabled = manualPingRequest == 0,
                             modifier = Modifier.size(36.dp)
                         ) { Icon(Icons.Default.Speed, "Проверить отдельные серверы", tint = Accent, modifier = Modifier.size(18.dp)) }
                     }
@@ -4723,10 +4812,10 @@ fun DiagnosticsHub(modifier: Modifier) {
         if (uri == null) {
             Toast.makeText(context, "Сохранение отменено", Toast.LENGTH_SHORT).show()
         } else {
-            val snapshot = log
             scope.launch {
                 withContext(Dispatchers.IO) {
                     runCatching {
+                        val snapshot = store.read()
                         context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
                             it.write(snapshot)
                         } ?: error("Не удалось открыть TXT-файл")
@@ -4785,8 +4874,13 @@ fun DiagnosticsHub(modifier: Modifier) {
                 Text("Обновить")
             }
             OutlinedButton(
-                onClick = { if (log.isNotBlank()) clipboard.setText(AnnotatedString(log)) },
-                enabled = log.isNotBlank()
+                onClick = {
+                    scope.launch {
+                        log = withContext(Dispatchers.IO) { store.read() }
+                        if (log.isNotBlank()) clipboard.setText(AnnotatedString(log))
+                    }
+                },
+                enabled = !logLoading
             ) {
                 Icon(Icons.Default.ContentCopy, null)
                 Spacer(Modifier.width(6.dp))

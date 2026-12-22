@@ -4,7 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// CI emulator installs a separate x86_64, release-optimized test APK; the shipped APK stays ARM64.
+val runtimeSmoke = System.getenv("VENTO_RUNTIME_SMOKE") == "true"
+
 android {
+    testBuildType = if (runtimeSmoke) "release" else "debug"
     namespace = "com.vento.vpn"
     compileSdk = 36
 
@@ -12,6 +16,7 @@ android {
         applicationId = "com.vento.vpn"
         minSdk = 24
         targetSdk = 35
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val releaseVersion = System.getenv("VENTO_VERSION_NAME") ?: "0.1.3"
         val versionParts = releaseVersion.split(".").mapNotNull { it.toIntOrNull() }
         versionCode = if (versionParts.size >= 3) {
@@ -30,7 +35,7 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a")
+            include(if (runtimeSmoke) "x86_64" else "arm64-v8a")
             isUniversalApk = false
         }
     }
@@ -57,7 +62,7 @@ android {
             }
         }
         release {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName(if (runtimeSmoke) "debug" else "release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -107,6 +112,9 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     // Use a real JSON implementation in local JVM tests; Android SDK org.json stubs throw "Method ... not mocked".
     testImplementation("org.json:json:20250517")
 

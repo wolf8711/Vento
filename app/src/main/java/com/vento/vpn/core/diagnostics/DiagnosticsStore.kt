@@ -50,6 +50,11 @@ class DiagnosticsStore(context: Context) {
             val important = prefs.getString(IMPORT_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
             editor.putString(IMPORT_KEY, (important + line).takeLast(50).joinToString("\n"))
         }
+        if (safe.startsWith("UI_ACTION") || safe.startsWith("VPN_ACTION") ||
+            safe.startsWith("HOME_PING") || safe.startsWith("AUTO:")) {
+            val actions = prefs.getString(ACTION_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
+            editor.putString(ACTION_KEY, (actions + line).takeLast(70).joinToString("\n"))
+        }
         if (safe.startsWith("UI_FRAME")) {
             val reports = prefs.getString(FRAME_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
             editor.putString(FRAME_KEY, (reports + line).takeLast(30).joinToString("\n"))
@@ -84,17 +89,19 @@ class DiagnosticsStore(context: Context) {
         flushNativeLocked()
         val recentImports = prefs.getString(IMPORT_KEY, "").orEmpty()
         val frameReports = prefs.getString(FRAME_KEY, "").orEmpty()
+        val actions = prefs.getString(ACTION_KEY, "").orEmpty()
         buildString {
+            if (actions.isNotBlank()) append("=== Действия подключения и пинга ===\n$actions\n")
             if (frameReports.isNotBlank()) append("=== Замеры плавности ===\n$frameReports\n")
             if (recentImports.isNotBlank()) append("=== Последние события импорта ===\n$recentImports\n")
-            if (frameReports.isNotBlank() || recentImports.isNotBlank()) append("=== Журнал VPN ===\n")
+            if (frameReports.isNotBlank() || recentImports.isNotBlank() || actions.isNotBlank()) append("=== Журнал VPN ===\n")
             append(prefs.getString(KEY, "").orEmpty())
         }
     }
 
     fun clear() = synchronized(LOCK) {
         nativeBuffer.clear()
-        prefs.edit().remove(KEY).remove(IMPORT_KEY).remove(FRAME_KEY).apply()
+        prefs.edit().remove(KEY).remove(IMPORT_KEY).remove(FRAME_KEY).remove(ACTION_KEY).apply()
     }
 
     companion object {
@@ -111,5 +118,6 @@ class DiagnosticsStore(context: Context) {
         private const val KEY = "events"
         private const val IMPORT_KEY = "import_events"
         private const val FRAME_KEY = "ui_frame_reports"
+        private const val ACTION_KEY = "ui_action_events"
     }
 }

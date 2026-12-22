@@ -299,3 +299,89 @@ jobs:
           path: dist/*-debug-arm64.apk
           if-no-files-found: error
           retention-days: 14
+
+  release-smoke:
+    name: Android 13 release runtime smoke
+    runs-on: ubuntu-latest
+    needs: unit-test
+    timeout-minutes: 30
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Cache libbox AAR
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libbox-1.14.7-lx.48.aar
+          key: libbox-${{ env.LIBBOX_AAR_SHA256 }}
+
+      - name: Restore and verify native core
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          if [ ! -f app/libs/libbox-1.14.7-lx.48.aar ]; then
+            curl --fail --location --retry 5 --retry-delay 5 "$LIBBOX_AAR_URL" -o app/libs/libbox-1.14.7-lx.48.aar
+          fi
+          echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+
+      - name: Install Android 13 x86_64 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "emulator" "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" "system-images;android-33;google_apis;x86_64"
+          sudo chmod 666 /dev/kvm
+          echo no | "$AVDMANAGER" create avd --force --name vento-release-smoke --package "system-images;android-33;google_apis;x86_64"
+          "$SDK_ROOT/emulator/emulator" -avd vento-release-smoke -no-window -no-audio -no-snapshot \
+            -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/vento-emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+
+      - name: Exercise optimized release UI and native libbox URLTest
+        shell: bash
+        run: gradle --no-daemon :app:connectedReleaseAndroidTest
+
+      - name: Collect smoke test report
+        if: always()
+        shell: bash
+        run: |
+          adb logcat -d > "$RUNNER_TEMP/vento-smoke-logcat.txt" || true
+
+      - name: Upload smoke test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-runtime-smoke
+          path: |
+            app/build/outputs/androidTest-results/connected/**
+            app/build/reports/androidTests/connected/**
+            ${{ runner.temp }}/vento-emulator.log
+            ${{ runner.temp }}/vento-smoke-logcat.txt
+          if-no-files-found: ignore

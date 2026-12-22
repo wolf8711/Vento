@@ -112,6 +112,7 @@ fun VentoApp() {
     DisposableEffect(context) {
         // Reconcile Compose-restored values with the VPN service's persisted state on every
         // fresh composition. The service is authoritative after process recreation.
+        VentoVpnService.reconcileOrphanedStatus(context)
         val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
         vpnState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
             ?: VentoVpnService.STATUS_DISCONNECTED
@@ -181,6 +182,24 @@ fun VentoApp() {
         )
     }
 
+    fun reportCommandFailure(error: Throwable) {
+        autoConnectPending = false
+        autoConnectRunning = false
+        vpnState = VentoVpnService.STATUS_FAILED
+        vpnMessage = "Не удалось запустить VPN: ${error.message.orEmpty()}"
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} command_failed type=${error.javaClass.simpleName}")
+        android.widget.Toast.makeText(context, vpnMessage, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    fun requestVpnStart(message: String = "Запуск VPN…") {
+        runCatching {
+            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+        }.onSuccess {
+            vpnState = VentoVpnService.STATUS_CONNECTING
+            vpnMessage = message
+        }.onFailure(::reportCommandFailure)
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -193,9 +212,7 @@ fun VentoApp() {
                 vpnMessage = "Разрешение VPN отклонено"
             }
         } else if (result.resultCode == Activity.RESULT_OK) {
-            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-            vpnState = VentoVpnService.STATUS_CONNECTING
-            vpnMessage = "Запуск VPN…"
+            requestVpnStart()
         } else {
             vpnState = VentoVpnService.STATUS_FAILED
             vpnMessage = "Разрешение VPN отклонено"
@@ -203,24 +220,27 @@ fun VentoApp() {
     }
 
     val beginVpnConnection = {
-        val permission = VpnService.prepare(context)
-        if (permission == null) {
-            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-            vpnState = VentoVpnService.STATUS_CONNECTING
-            vpnMessage = "Запуск VPN…"
-        } else permissionLauncher.launch(permission)
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} connect")
+        runCatching {
+            val permission = VpnService.prepare(context)
+            if (permission == null) requestVpnStart() else permissionLauncher.launch(permission)
+        }.onFailure(::reportCommandFailure)
+        Unit
     }
 
     val beginAutoConnection: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} auto mode=$mode count=${scope.identities.size}")
         pendingAutoMode = mode
         pendingAutoScope = scope
         autoConnectPending = true
         autoConnectRunning = true
-        val permission = VpnService.prepare(context)
-        if (permission == null) {
-            autoConnectPending = false
-            launchAutoCoordinator(mode, scope)
-        } else permissionLauncher.launch(permission)
+        runCatching {
+            val permission = VpnService.prepare(context)
+            if (permission == null) {
+                autoConnectPending = false
+                launchAutoCoordinator(mode, scope)
+            } else permissionLauncher.launch(permission)
+        }.onFailure(::reportCommandFailure)
     }
     val autoConnectAction: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
         if (autoConnectRunning) {
@@ -237,18 +257,21 @@ fun VentoApp() {
     }
 
     val onServerSelected: (VpnProfile) -> Unit = { profile ->
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} select protocol=${profile.protocol}")
         context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
             .remove("home_auto_title_id").remove("home_auto_title").apply()
         selectedProfileRevision++
-        val activeIdentity = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
-            .getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
-        if (connected) {
+        VentoVpnService.reconcileOrphanedStatus(context)
+        val currentStatus = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+        val activeIdentity = currentStatus.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+        val actualState = currentStatus.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+        if (actualState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_CONNECTING, VentoVpnService.STATUS_STOPPING)) {
             if (activeIdentity != profile.identity) {
                 // The service serializes STOP -> START; do not restart when this exact profile is already active.
-                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-                vpnState = VentoVpnService.STATUS_CONNECTING
-                vpnMessage = "Переключение сервера…"
+                runCatching {
+                    context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                }.onSuccess { requestVpnStart("Переключение сервера…") }
+                    .onFailure(::reportCommandFailure)
             }
         } else {
             beginVpnConnection()

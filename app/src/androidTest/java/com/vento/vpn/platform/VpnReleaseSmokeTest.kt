@@ -1,0 +1,173 @@
+package com.vento.vpn.platform
+
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.vento.vpn.MainActivity
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.profile.SimpleProxyProfile
+import com.vento.vpn.core.profile.VpnProfileStore
+import java.io.DataInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class VpnReleaseSmokeTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val app = instrumentation.targetContext
+    private val device = UiDevice.getInstance(instrumentation)
+
+    /** Exercise the exact minified JNI + URLTest code used by AUTO, with no live subscription. */
+    @Test fun failedStateDoesNotBlockRealNativeUrlTest() {
+        val prefs = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_FAILED)
+            .putBoolean(VentoVpnService.KEY_DESIRED, true).commit()
+        val accepted = AtomicBoolean(false)
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { listener ->
+            listener.soTimeout = 12_000
+            val endpoint = Thread {
+                runCatching {
+                    listener.accept().use { socket ->
+                        socket.soTimeout = 6_000
+                        val input = DataInputStream(socket.getInputStream())
+                        val output = socket.getOutputStream()
+                        check(input.readUnsignedByte() == 5)
+                        val methods = ByteArray(input.readUnsignedByte())
+                        input.readFully(methods)
+                        output.write(byteArrayOf(5, 0)); output.flush()
+                        check(input.readUnsignedByte() == 5)
+                        check(input.readUnsignedByte() == 1)
+                        input.readUnsignedByte() // RSV
+                        val addressLength = when (input.readUnsignedByte()) {
+                            1 -> 4
+                            3 -> input.readUnsignedByte()
+                            4 -> 16
+                            else -> error("Invalid SOCKS address")
+                        }
+                        input.readFully(ByteArray(addressLength + 2))
+                        output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0)); output.flush()
+                        // The reserved documentation IP is only a target inside the local
+                        // SOCKS handshake; no outside network is contacted.
+                        var end = 0
+                        val separator = byteArrayOf(13, 10, 13, 10)
+                        repeat(8192) {
+                            val b = input.readByte()
+                            end = if (b == separator[end]) end + 1 else if (b == separator[0]) 1 else 0
+                            if (end == separator.size) {
+                                Thread.sleep(25)
+                                output.write("HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                                accepted.set(true)
+                                output.flush()
+                                return@use
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val profile = SimpleProxyProfile("socks", "127.0.0.1", listener.localPort, "CI URLTest")
+            val runId = VentoProbeSession.start(app, profile)
+            try {
+                assertFalse("Failed VPN left desired=true", prefs.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                val result = VentoProbeSession.test(runId, url = "http://192.0.2.1/generate_204", timeoutMillis = 6_000)
+                assertEquals("Native URLTest error", "", result.error)
+                assertTrue("No request reached the local SOCKS endpoint", accepted.get())
+                assertTrue("Expected a positive measured latency", result.delayMillis > 0L)
+            } finally {
+                VentoProbeSession.stop(runId)
+                listener.close()
+                endpoint.join(1_000)
+                prefs.edit().clear().commit()
+            }
+        }
+    }
+
+    /** Exercise actual optimized Compose click dispatch, not just pure data helpers. */
+    @Test fun homeSubscriptionButtonsDispatchActions() {
+        val source = "https://127.0.0.1:9/ci-smoke"
+        val prefs = app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        app.getSharedPreferences("vento_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).edit()
+            .clear().putBoolean("auto_ping_enabled", false).commit()
+        app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE).edit()
+            .clear().putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_CONNECTING)
+            .putBoolean(VentoVpnService.KEY_DESIRED, true).commit()
+        val journal = DiagnosticsStore(app)
+        journal.clear()
+        val store = VpnProfileStore(app)
+        val a = store.save("socks://127.0.0.1:9#CI%20node%20A")
+        val b = store.save("socks://127.0.0.1:10#CI%20node%20B")
+        store.select(a)
+        val key = SubscriptionKey.key(prefs, source)
+        prefs.edit().putStringSet("urls", setOf(source))
+            .putStringSet("profiles_$key", setOf(a.identity, b.identity))
+            .putString("custom_title_$key", "CI fixture")
+            .putString("home_expanded_subscription", source)
+            .putBoolean("home_all_subscriptions_collapsed", false)
+            .putBoolean("auto_refresh_$key", false)
+            .putInt("presentation_schema_$key", 4).commit()
+
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertTrue(device.wait(Until.hasObject(By.textContains("АВТО · ЭТА ПОДПИСКА")), 15_000))
+        fun awaitLog(marker: String, timeout: Long = 15_000) {
+            val end = SystemClock.elapsedRealtime() + timeout
+            while (SystemClock.elapsedRealtime() < end) {
+                if (journal.read().contains(marker)) return
+                SystemClock.sleep(150)
+            }
+            fail("No action in journal: $marker")
+        }
+        fun scrollToDescription(description: String) {
+            repeat(5) {
+                if (device.hasObject(By.desc(description))) return
+                device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                    device.displayWidth / 2, device.displayHeight / 3, 25)
+                device.waitForIdle()
+            }
+            assertTrue("Missing action: $description", device.hasObject(By.desc(description)))
+        }
+        fun dismissVpnPermission() {
+            if (device.wait(Until.hasObject(By.pkg("com.android.vpndialogs")), 5_000)) device.pressBack()
+            device.waitForIdle()
+        }
+        // Opening Home must recover the stale "connecting" status from a killed process.
+        awaitLog("recover state=connecting -> disconnected")
+        awaitLog("catalog_ready sources=1")
+        device.findObject(By.textContains("АВТО · ЭТА ПОДПИСКА")).click()
+        awaitLog("auto_click ready=true")
+        awaitLog("auto mode=FAST count=2")
+        dismissVpnPermission()
+        scrollToDescription("Проверить пинг этой подписки")
+        device.findObject(By.desc("Проверить пинг этой подписки")).click()
+        awaitLog("request count=2")
+        awaitLog("finish checked=", 20_000)
+        scrollToDescription("Обновить подписку")
+        device.findObject(By.desc("Обновить подписку")).click()
+        awaitLog("HOME_REFRESH start")
+        // Refresh of the deliberately blocked local URL must not erase the existing list.
+        repeat(5) {
+            if (!device.hasObject(By.text("CI node B"))) {
+                device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                    device.displayWidth / 2, device.displayHeight / 3, 25)
+                device.waitForIdle()
+            }
+        }
+        assertTrue("Manual server row missing", device.hasObject(By.text("CI node B")))
+        device.findObject(By.text("CI node B")).click()
+        awaitLog("server_click protocol=SOCKS5")
+        awaitLog("select protocol=SOCKS5")
+        assertEquals(b.identity, store.selected()?.identity)
+        dismissVpnPermission()
+    }
+}

@@ -145,14 +145,12 @@ internal object VentoProbeSession : CommandServerHandler {
     }
 
     private fun isVpnRunning(context: Context): Boolean {
-        val prefs = context.getSharedPreferences("vento_vpn_status", Context.MODE_PRIVATE)
-        // Read the same state key written by VentoVpnService.publishStatus().
-        // The old "status" lookup always returned an empty string and could
-        // incorrectly allow a probe to take ownership while VPN was starting.
-        val status = prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) ?: ""
-        val desired = prefs.getBoolean("desired_connection", false)
-        return desired || status == VentoVpnService.STATUS_CONNECTING ||
-            status == VentoVpnService.STATUS_CONNECTED || status == VentoVpnService.STATUS_STOPPING
+        VentoVpnService.reconcileOrphanedStatus(context)
+        val prefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+        val status = prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+            ?: VentoVpnService.STATUS_DISCONNECTED
+        val desired = prefs.getBoolean(VentoVpnService.KEY_DESIRED, false)
+        return vpnBlocksHeadlessProbe(status, desired, VentoVpnService.serviceLive)
     }
 
     private fun createPlatform(context: Context): PlatformInterface =

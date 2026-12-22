@@ -45,6 +45,7 @@ class AutoConnectCoordinator private constructor(
 
     fun run() {
         Thread({
+            VentoVpnService.reconcileOrphanedStatus(context)
             log("Запуск AUTO mode=$mode scope_count=${scope.identities.size}")
             val initialState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
             val activeId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)

@@ -303,7 +303,7 @@ class VpnProfileStore(context: Context) {
             migrateSubscriptionReferences(subscriptionPrefs)
             val raw = readSnapshot().entries.firstOrNull {
                 it.profile?.identity == profile.identity
-            }?.raw ?: return
+            }?.raw ?: throw IllegalStateException("Сервер уже изменён или удалён. Откройте актуальный список.")
             check(prefs.edit().putString("selected", raw).commit()) { "Не удалось выбрать профиль" }
         }
     }

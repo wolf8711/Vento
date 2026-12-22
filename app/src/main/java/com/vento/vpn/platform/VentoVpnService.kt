@@ -42,10 +42,18 @@ class VentoVpnService : VpnService() {
     private var reconnectRunnable: Runnable? = null
     private val lifecycleLock = Any()
 
+    override fun onCreate() {
+        super.onCreate()
+        synchronized(serviceProcessLock) { serviceLive = true }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val requestedAction = intent?.action ?: if (
             getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).getBoolean(KEY_DESIRED, false)
         ) ACTION_RECONNECT else null
+        if (requestedAction == ACTION_START || requestedAction == ACTION_STOP || requestedAction == ACTION_RECONNECT) {
+            DiagnosticsStore(this).add("VPN_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} action=${requestedAction.substringAfterLast('.')}")
+        }
         when (requestedAction) {
             ACTION_STOP -> {
                 val stopProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
@@ -466,6 +474,9 @@ class VentoVpnService : VpnService() {
                 }
             }
             STATUS_STOPPING, STATUS_DISCONNECTED, STATUS_FAILED -> {
+                // A failed startup has stopped the engine. Leaving desired=true here
+                // prevented subsequent headless URLTest/AUTO probes indefinitely.
+                if (state == STATUS_FAILED) editor.putBoolean(KEY_DESIRED, false)
                 editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
                 editor.remove(KEY_CONNECTED_AT)
                 editor.remove(KEY_ACTIVE_PROFILE_ID)
@@ -473,6 +484,7 @@ class VentoVpnService : VpnService() {
             }
         }
         editor.apply()
+        DiagnosticsStore(this).add("VPN_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} state=$state")
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
             .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
     }
@@ -543,8 +555,13 @@ class VentoVpnService : VpnService() {
         cancelReconnect()
         // Normal stop/revoke/reconnect workers have already released the engine;
         // avoid acquiring its potentially contended lock on the ordinary destroy path.
-        if (engine != null || starting || stopping) stopEngine()
-        super.onDestroy()
+        try {
+            if (engine != null || starting || stopping) stopEngine()
+        } finally {
+            synchronized(serviceProcessLock) { serviceLive = false }
+            reconcileOrphanedStatus(this)
+            super.onDestroy()
+        }
     }
 
     private fun buildNotification(status: String): Notification {
@@ -616,7 +633,39 @@ class VentoVpnService : VpnService() {
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
         const val KEY_CONNECTED_AT = "connected_at"
-        private const val KEY_DESIRED = "desired_connection"
+        internal const val KEY_DESIRED = "desired_connection"
+        private val serviceProcessLock = Any()
+        @Volatile internal var serviceLive = false
+            private set
+
+        /**
+         * Both the Activity and the VPN service live in the same process. Recover
+         * a persisted busy flag after a process was killed/replaced; do not clear
+         * live service state or a real in-flight connection.
+         */
+        internal fun reconcileOrphanedStatus(context: Context): Unit = synchronized(serviceProcessLock) {
+            val prefs = context.getSharedPreferences(STATUS_PREFS, Context.MODE_PRIVATE)
+            val state = prefs.getString(KEY_STATE, STATUS_DISCONNECTED) ?: STATUS_DISCONNECTED
+            val desired = prefs.getBoolean(KEY_DESIRED, false)
+            val recovered = recoverVpnState(state, desired, serviceLive)
+            if (recovered.state != state || recovered.desired != desired) {
+                val editor = prefs.edit().putBoolean(KEY_DESIRED, recovered.desired)
+                if (recovered.state != state) {
+                    editor.putString(KEY_STATE, recovered.state)
+                        .putString(KEY_MESSAGE, "VPN остановлен · состояние восстановлено")
+                        .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
+                        .remove(KEY_ACTIVE_PROFILE_ID).remove(KEY_ACTIVE_PROFILE_NAME)
+                        .remove(KEY_ACTIVE_PROBE_SESSION_ID).remove(KEY_CONNECTED_AT)
+                }
+                editor.apply()
+                DiagnosticsStore(context).add("VPN_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} recover state=$state -> ${recovered.state} desired=${recovered.desired}")
+                if (recovered.state != state) {
+                    context.sendBroadcast(Intent(ACTION_STATUS).setPackage(context.packageName)
+                        .putExtra(EXTRA_STATE, recovered.state)
+                        .putExtra(EXTRA_MESSAGE, "VPN остановлен · состояние восстановлено"))
+                }
+            }
+        }
         const val ACTION_RECONNECT = "com.vento.vpn.action.RECONNECT"
         private const val TAG = "VentoVpnService"
         private const val CHANNEL_ID = "vento_vpn"
