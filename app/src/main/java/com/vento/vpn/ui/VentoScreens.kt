@@ -2423,6 +2423,27 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     var subscriptions by remember {
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
+    // Background refresh workers update SharedPreferences without a screen callback.
+    // Reload profiles and source membership so the subscription list never stays stale.
+    DisposableEffect(subscriptionPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "urls" || key == null || key.startsWith("profiles_") ||
+                key.startsWith("profile_names_") || key.startsWith("groups_")
+            ) {
+                Thread({
+                    val refreshedProfiles = store.profiles()
+                    val refreshedSubscriptions = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                        .toList().sorted()
+                    Handler(Looper.getMainLooper()).post {
+                        profiles = refreshedProfiles
+                        subscriptions = refreshedSubscriptions
+                    }
+                }, "Vento-profile-source-refresh").apply { isDaemon = true }.start()
+            }
+        }
+        subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
     var expandedBalancerGroups by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var intervalMenuFor by remember { mutableStateOf<String?>(null) }
