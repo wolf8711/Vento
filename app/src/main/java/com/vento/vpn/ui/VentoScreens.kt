@@ -633,8 +633,12 @@ fun HomeDashboard(
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
     val homeSubscriptionProfiles = remember(profiles, subscriptionUrls, refreshProfilesRequest) {
         subscriptionUrls.associateWith { url ->
-            val ids = subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
-            profiles.filter { it.identity in ids }
+            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+            val ids = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+            val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
+            profiles.filter { it.identity in ids }.map { profile ->
+                profile.withDisplayName(sourceNames[profile.identity] ?: profile.name)
+            }
         }
     }
     val homeLinkedProfileIds = remember(homeSubscriptionProfiles) {
@@ -926,6 +930,7 @@ fun HomeDashboard(
                                                             val obsoleteIds = previousIds - newIds - otherIds
                                                             val editor = subscriptionPrefs.edit()
                                                                 .putStringSet("profiles_$key", newIds)
+                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                         .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                                 .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                                 .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
@@ -2439,8 +2444,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
     // Cache subscription-to-profile grouping; avoid rescanning hundreds of profiles on every recomposition.
     val subscriptionProfiles = remember(profiles, subscriptions) {
         subscriptions.associateWith { url ->
+            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionProfileIds(url)
-            profiles.filter { it.identity in ids }
+            val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
+            profiles.filter { it.identity in ids }.map { profile ->
+                profile.withDisplayName(sourceNames[profile.identity] ?: profile.name)
+            }
         }
     }
     val linkedProfileIds = remember(subscriptionProfiles) {
@@ -2929,6 +2938,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         latestProfiles = store.saveAllAndGetProfiles(entries)
                                         val editor = subscriptionPrefs.edit()
                                             .putStringSet("profiles_$key", newIds)
+                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                              .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                              .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
@@ -3177,6 +3187,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                     val editor = subscriptionPrefs.edit()
                                                         .putStringSet("profiles_$key", newIds)
+                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                          .putString("groups_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                         .putString("runtime_policy_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", parsedSubscription.runtimePolicy ?: "")
                                                         .putLong("updated_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", fetched.fetchedAtEpochMillis)
