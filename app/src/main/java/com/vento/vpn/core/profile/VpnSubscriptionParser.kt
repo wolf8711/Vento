@@ -188,11 +188,11 @@ val uriStart = Regex(
                 try {
                     if (link.startsWith("vpn://", ignoreCase = true)) {
                         AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
-                            accepted[entry.second.identity] = entry
+                            accepted.putIfAbsent(entry.second.identity, entry)
                         }
                     } else {
                         val profile = VpnShareLinkParser.parse(link)
-                        accepted[profile.identity] = link to profile
+                        accepted.putIfAbsent(profile.identity, link to profile)
                     }
                 } catch (error: Exception) {
                     lastError = error
@@ -370,21 +370,37 @@ val uriStart = Regex(
         }
 
         val documents = mutableListOf<JSONObject>()
+        val shareLinks = linkedSetOf<String>()
+        val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "vpn")
         fun collect(value: Any?) {
             when (value) {
                 is JSONArray -> for (i in 0 until value.length()) collect(value.opt(i))
-                is JSONObject -> when {
-                    value.has("outbounds") || value.has("endpoints") -> documents += value
-                    value.has("type") || value.has("protocol") ->
-                        documents += JSONObject().put("outbounds", JSONArray().put(value))
-                    else -> value.keys().forEach { key -> collect(value.opt(key)) }
+                is JSONObject -> {
+                    value.optJSONArray("servers")?.let { servers ->
+                        for (i in 0 until servers.length()) {
+                            val server = servers.optJSONObject(i) ?: continue
+                            val link = server.optString("link").takeIf(String::isNotBlank)
+                                ?: server.optString("url").takeIf(String::isNotBlank)
+                                ?: continue
+                            if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) {
+                                shareLinks += link.trim()
+                            }
+                        }
+                    }
+                    when {
+                        value.has("outbounds") || value.has("endpoints") -> documents += value
+                        value.has("type") || value.has("protocol") ->
+                            documents += JSONObject().put("outbounds", JSONArray().put(value))
+                        else -> value.keys().asSequence().filterNot { it == "servers" }
+                            .forEach { key -> collect(value.opt(key)) }
+                    }
                 }
             }
         }
         collect(root)
 
-        if (documents.isEmpty()) {
-            throw VpnShareLinkParseException("В JSON не найдены конфигурации или outbound-узлы")
+        if (documents.isEmpty() && shareLinks.isEmpty()) {
+            throw VpnShareLinkParseException("В JSON не найдены конфигурации, outbound-узлы или share-ссылки")
         }
 
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
@@ -393,20 +409,21 @@ val uriStart = Regex(
         val runtimePolicies = mutableListOf<String?>()
         documents.forEach { document ->
             val imported = SingBoxConfigImporter.parse(document.toString())
-            imported.entries.forEach { entries[it.second.identity] = it }
+            imported.entries.forEach { entries.putIfAbsent(it.second.identity, it) }
             skipped += imported.skippedTypes
             groups += imported.groups
-            // A subscription may contain several independent JSON documents.
-            // Keep every document's DNS and route policy instead of silently
-            // retaining only the first non-null policy.
             runtimePolicies += imported.runtimePolicy
+        }
+        shareLinks.forEach { link ->
+            runCatching { VpnShareLinkParser.parse(link) }
+                .onSuccess { profile -> entries.putIfAbsent(profile.identity, link to profile) }
+                .onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
         }
         return SingBoxConfigImporter.Result(
             entries.values.toList(), skipped.toList(), groups,
             mergeRuntimePolicies(runtimePolicies)
         )
     }
-
     /**
      * Merge policy fragments from independent JSON documents. Generated DNS
      * and rule-set tags are often document-local (for example xray-dns-0), so
