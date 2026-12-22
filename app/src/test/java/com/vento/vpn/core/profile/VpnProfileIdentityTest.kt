@@ -528,6 +528,35 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun subscriptionCleanupPreservesProfilesStillReferencedByLegacyAliases() {
+        val first = VpnShareLinkParser.parse(
+            "vless://$uuid@cleanup.example:443?security=tls&alpn=h2#First"
+        )
+        val second = VpnShareLinkParser.parse(
+            "vless://$uuid@cleanup.example:443?security=tls&alpn=h3#Second"
+        )
+        val legacy = requireNotNull(first.legacyIdentity)
+        assertEquals(legacy, second.legacyIdentity)
+        assertNotEquals(first.identity, second.identity)
+
+        val ambiguousOwner = profilesToRemoveAfterSubscriptionRefresh(
+            profiles = listOf(first, second),
+            obsoleteIds = setOf(legacy),
+            currentSubscriptionIds = setOf(second.identity),
+            otherSubscriptionIds = setOf(legacy)
+        )
+        assertTrue(ambiguousOwner.isEmpty())
+
+        val resolvedOwner = profilesToRemoveAfterSubscriptionRefresh(
+            profiles = listOf(first, second),
+            obsoleteIds = setOf(legacy),
+            currentSubscriptionIds = emptySet(),
+            otherSubscriptionIds = setOf(second.identity)
+        )
+        assertEquals(listOf(first.identity), resolvedOwner.map { it.identity })
+    }
+
+    @Test
     fun productionMigrationMovesRealLegacyVmessMembershipToCurrentIdentity() {
         val profile = VmessProfile(
             uuid = uuid,
