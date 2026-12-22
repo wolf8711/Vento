@@ -56,6 +56,7 @@ fun VpnProfile.withDisplayName(displayName: String): VpnProfile {
         is HysteriaProfile -> copy(name = label)
         is Hysteria2Profile -> copy(name = label)
         is TuicProfile -> copy(name = label)
+        is SimpleProxyProfile -> copy(name = label)
     }
 }
 
