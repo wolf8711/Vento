@@ -156,6 +156,8 @@ data class SimpleProxyProfile(
     }
 
     override val identity: String
+        get() = "$proxyType:$server:$port:" + identityDigest(listOf(username.orEmpty(), password.orEmpty()))
+    override val legacyIdentity: String
         get() = "$proxyType:$server:$port:" + secretDigest(
             listOf(username.orEmpty(), password.orEmpty()).joinToString("|")
         )

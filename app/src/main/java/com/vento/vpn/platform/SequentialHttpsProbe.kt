@@ -130,10 +130,11 @@ object SequentialHttpsProbe {
                     if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get() && measureSpeed) {
                         publish("Сервер ${index + 1}/${candidates.size}: HTTPS OK · измеряю скорость загрузки…")
                         val measurement = measureDownloadMbps()
-                        if (statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration ||
-                            statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null) != probeSessionId) {
-                            ownsTunnel = false
-                            lastProbeSelection = null
+                        val manualChange = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration
+                        val owner = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null)
+                        if (manualChange || owner != probeSessionId) {
+                            ownsTunnel = !manualChange && owner == null && state() == VentoVpnService.STATUS_FAILED
+                            if (!ownsTunnel) lastProbeSelection = null
                             cancel.set(true)
                             break
                         }

@@ -53,6 +53,12 @@ class VpnSubscriptionParserTest {
         }
     }
 
+    @Test fun proxyCredentialDelimitersCannotCollapseDistinctNodes() {
+        val entries = VpnSubscriptionParser.parseEntries("socks5://a%7Cb:c@proxy.example:1080\nsocks5://a:b%7Cc@proxy.example:1080")
+        assertEquals(2, entries.size)
+        assertEquals(entries.first().second.legacyIdentity, entries.last().second.legacyIdentity)
+    }
+
     @Test fun importsEscapedSocksCredentialsAndIpv6() {
         val link = "socks5://a%3Ab:c%40d@[2001:db8::1]:1080#Office"
         assertEquals(link, VpnSubscriptionParser.normalizeImportSource("incy://import/$link"))

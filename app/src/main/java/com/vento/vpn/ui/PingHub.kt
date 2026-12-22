@@ -524,7 +524,7 @@ fun PingHub(
                 if (batchProgress.isNotBlank()) Text(batchProgress, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
-                        if (!batchTesting) {
+                        if (!batchTesting && !outboundTesting) {
                             val freshnessLimit = System.currentTimeMillis() - 900_000L
                             val rankedCandidates = profiles.mapNotNull { profile ->
                                 val id = profile.identity
@@ -587,7 +587,7 @@ fun PingHub(
                                     } })
                             }
                         }
-                    }, enabled = !batchTesting && !directTesting && !tunnelTesting && profiles.isNotEmpty()) {
+                    }, enabled = !batchTesting && !outboundTesting && !directTesting && !tunnelTesting && profiles.isNotEmpty()) {
                         Text(if (batchTesting) "Проверка…" else "Проверить до 5 серверов")
                     }
                     if (batchTesting) OutlinedButton(onClick = { batchCancel?.set(true) }) { Text("Отмена") }

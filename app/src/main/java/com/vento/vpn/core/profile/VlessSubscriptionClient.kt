@@ -147,6 +147,13 @@ class VlessSubscriptionClient {
         // Four redirects require a fifth request for the final destination.
         repeat(5) {
             require(current.scheme == "https") { "Разрешены только HTTPS-переадресации" }
+            // IP literals can bypass OkHttp's custom DNS, including on redirects.
+            val host = current.host
+            if (':' in host || host.all { it in '0'..'9' || it == '.' }) {
+                require(isPublicInternetAddress(InetAddress.getByName(host))) {
+                    "Недопустимый IP-адрес источника подписки"
+                }
+            }
             val requestBuilder = Request.Builder()
                 .url(current)
                 .get()
@@ -178,8 +185,7 @@ class VlessSubscriptionClient {
                     val body = response.body
                     if (code !in 200..299) {
                         val errorBody = runCatching {
-                            body?.byteStream()?.use { readBounded(it, 1200) }
-                                ?.toString(Charsets.UTF_8).orEmpty()
+                            response.peekBody(1200L).string()
                         }.getOrDefault("")
                         val providerNotice = firstHeader(response.headers, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
                         val bodyMetadata = extractPayloadMetadata(errorBody)
