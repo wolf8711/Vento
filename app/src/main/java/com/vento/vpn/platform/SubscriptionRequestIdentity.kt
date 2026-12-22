@@ -34,8 +34,13 @@ object SubscriptionRequestIdentity {
     fun userAgent(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val selected = prefs.getString("user_agent", null)
-        return userAgentOptions().firstOrNull { it.value == selected }?.value
-            ?: userAgentOptions().first().value
+        val options = userAgentOptions()
+        // Preserve the user's INCY compatibility choice across the UA format/version update.
+        val migratedSelection = if (selected == "INCY/3.3.1") {
+            options.first { it.label.startsWith("INCY") }.value
+        } else selected
+        return options.firstOrNull { it.value == migratedSelection }?.value
+            ?: options.first().value
     }
 
     fun userAgentLabel(context: Context): String {
