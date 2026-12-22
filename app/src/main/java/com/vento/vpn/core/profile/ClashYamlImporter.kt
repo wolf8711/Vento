@@ -151,13 +151,16 @@ object ClashYamlImporter {
             val providerName = sourceEntry.first
             val item = sourceEntry.second
             val p = item as? Map<*, *> ?: run { skipped += "proxy-entry"; return@forEachIndexed }
-            val name = p.str("name").ifBlank { "proxy-${index + 1}" }
+            val server = p.str("server")
+            // Keep provider-supplied labels from common Clash/Mihomo exporters.
+            // An endpoint is a more useful fallback than a fabricated Proxy N label.
+            val sourceName = p.str("name", "remarks", "ps", "tag", "title")
+            val name = sourceName.ifBlank { server.ifBlank { "Unnamed server ${index + 1}" } }
             val type = p.str("type").lowercase()
             val normalized = if (type == "ss") "shadowsocks" else type
             if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard")) {
                 skipped += type.ifBlank { "unknown" }; return@forEachIndexed
             }
-            val server = p.str("server")
             val portsSpec = if (normalized == "hysteria2") p.str("ports", "mport") else ""
             val hoppingPorts = portsSpec.split(',').map(String::trim).filter(String::isNotBlank).mapNotNull { item ->
                 val parts = item.split('-', limit = 2)
