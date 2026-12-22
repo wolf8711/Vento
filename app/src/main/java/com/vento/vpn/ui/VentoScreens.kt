@@ -3485,7 +3485,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val next = currentUrls.filterNot { it == url }
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
-                                    "profiles_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                    "profiles_", "profile_names_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
                                     "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
