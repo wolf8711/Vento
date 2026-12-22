@@ -282,6 +282,9 @@ class VpnSubscriptionParserTest {
               - name: ALL PROVIDERS
                 type: url-test
                 include-all-providers: true
+              - name: SAME NAME
+                type: select
+                proxies: [Duplicate LTE]
         """.trimIndent()
         val providerNode = { host: String ->
             """
@@ -306,6 +309,11 @@ class VpnSubscriptionParserTest {
         assertEquals(setOf("mobile.example"), byGroup["MOBILE"])
         assertEquals(setOf("backup.example"), byGroup["BACKUP"])
         assertEquals(setOf("mobile.example", "backup.example"), byGroup["ALL PROVIDERS"])
+        // A name-only Clash reference is ambiguous when several providers export
+        // the same label. Keep every matching node instead of silently choosing
+        // the first provider's server.
+        assertEquals(setOf("mobile.example", "backup.example"), byGroup["SAME NAME"])
+        assertTrue(parsed.skippedTypes.any { it == "proxy-group-member-ambiguous:Duplicate LTE" })
     }
 
     @Test fun cyclicProxyGroupsAreRejectedWithoutDroppingStandaloneNodes() {
