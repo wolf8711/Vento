@@ -17,6 +17,7 @@ android {
                     create("smokeApi33") {
                         device = "Pixel 2"
                         apiLevel = 33
+                        testedAbi = "x86_64"
                         systemImageSource = "aosp"
                     }
                 }
@@ -82,6 +83,9 @@ android {
             // Compiler-only enum referenced by Error Prone annotations in androidTest.
             // Keep the exception exclusively in the test APK, not the shipped APK.
             testProguardFile("proguard-test.pro")
+            // Instrumentation and target APK share AndroidX dependencies: keep the
+            // runner's tracing entry points in the emulator target only.
+            if (runtimeSmoke) proguardFile("proguard-runtime-smoke.pro")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -129,6 +133,8 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     testImplementation("junit:junit:4.13.2")
+    if (runtimeSmoke) implementation("androidx.tracing:tracing:1.2.0")
+    androidTestImplementation("androidx.tracing:tracing:1.2.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
