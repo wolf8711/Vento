@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,7 +49,7 @@ internal fun SubscriptionToolbarIcon(
             disabledContentColor = color.copy(alpha = 0.38f)
         )
     ) {
-        if (running) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = color)
+        if (running) Icon(Icons.Default.HourglassEmpty, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
         else Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
     }
 }

@@ -19,11 +19,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -118,6 +112,7 @@ fun PingHub(
         }
     }
     var directTesting by remember { mutableStateOf(false) }
+    val directScanGeneration = remember { java.util.concurrent.atomic.AtomicLong() }
     var batchTesting by remember { mutableStateOf(false) }
     var outboundTesting by remember { mutableStateOf(false) }
     var outboundProgress by remember { mutableStateOf("") }
@@ -327,6 +322,7 @@ fun PingHub(
             Button(
                 onClick = {
                     if (!directTesting && profiles.isNotEmpty()) {
+                        val generation = directScanGeneration.incrementAndGet()
                         val snapshot = profiles.toList()
                         directTesting = true
                         status = "Подключаюсь к физической сети для проверки…"
@@ -363,6 +359,39 @@ fun PingHub(
                             }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
+                            val pendingTimes = ConcurrentHashMap<String, Long>()
+                            val activeKeys = ConcurrentHashMap.newKeySet<String>()
+                            val allKeys = snapshot.mapTo(hashSetOf()) { it.identity }
+                            val handler = Handler(Looper.getMainLooper())
+                            val updatePosted = java.util.concurrent.atomic.AtomicBoolean(false)
+                            val persistLock = Any()
+                            val persistBuffer = linkedMapOf<String, Pair<String, Long>>()
+                            var lastPersisted = android.os.SystemClock.elapsedRealtime()
+                            fun publishBatch() {
+                                if (!updatePosted.compareAndSet(false, true)) return
+                                handler.postDelayed({
+                                    updatePosted.set(false)
+                                    if (directScanGeneration.get() != generation) return@postDelayed
+                                    val results = pendingResults.toMap()
+                                    directResults = directResults + results
+                                    checkedAt = checkedAt + pendingTimes.toMap()
+                                    scanningKeys = allKeys - results.keys
+                                    activeScanKeys = activeKeys.toSet() - results.keys
+                                    val done = completed.get()
+                                    scanCompleted = done
+                                    status = "Пинг: $done из ${snapshot.size}"
+                                    if (done == snapshot.size) {
+                                        // Completion count is recorded after the result, so the final
+                                        // snapshot always has the entire batch.
+                                        directResults = directResults + pendingResults.toMap()
+                                        checkedAt = checkedAt + pendingTimes.toMap()
+                                        directTesting = false
+                                        scanningKeys = emptySet()
+                                        activeScanKeys = emptySet()
+                                        status = "Быстрый TCP-пинг завершён: $done из ${snapshot.size}. Это предварительный замер порта; рабочие серверы подтверждаются HTTPS-этапом."
+                                    }
+                                }, 100L)
+                            }
                             val dnsExecutor = Executors.newFixedThreadPool(16) { task ->
                                 Thread(task, "Vento-ping-dns").apply { isDaemon = true }
                             }
@@ -372,7 +401,8 @@ fun PingHub(
                             snapshot.forEach { profile ->
                                 executor.execute {
                                     val key = profile.identity
-                                    Handler(Looper.getMainLooper()).post { activeScanKeys = activeScanKeys + key }
+                                    activeKeys.add(key)
+                                    publishBatch()
                                     // Hysteria, Hysteria2, TUIC and WireGuard use UDP. A TCP
                                     // handshake cannot measure them and must not be reported as a dead server.
                                     val tcpNotApplicable = profile.protocol.lowercase() in setOf(
@@ -401,30 +431,34 @@ fun PingHub(
                                         val latency = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
                                         "${latency} мс · TCP"
                                     }
-                                    Handler(Looper.getMainLooper()).post {
-                                        val value = attempt.fold(
-                                            onSuccess = { it },
-                                            onFailure = { if (it.message?.contains("DNS timeout") == true) "Нет ответа · DNS" else "Нет ответа · TCP" }
-                                        )
+                                    val value = attempt.fold(
+                                        onSuccess = { it },
+                                        onFailure = { if (it.message?.contains("DNS timeout") == true) "Нет ответа · DNS" else "Нет ответа · TCP" }
+                                    )
+                                    activeKeys.remove(key)
+                                    val checkedTime = System.currentTimeMillis()
+                                    val done = synchronized(persistLock) {
                                         pendingResults[key] = value
-                                        directResults = directResults + (key to value)
-                                        scanningKeys = scanningKeys - key
-                                        activeScanKeys = activeScanKeys - key
-                                        val checkedTime = System.currentTimeMillis()
-                                        pingPrefs.edit().putString(key, value).putLong("${key}:checked_at", checkedTime).apply()
-                                        checkedAt = checkedAt + (key to checkedTime)
-                                        val done = completed.incrementAndGet()
-                                        scanCompleted = done
-                                        status = "Пинг: ${done} из ${snapshot.size} · ${profile.name}"
-                                        if (done == snapshot.size) {
-                                            directResults = directResults + pendingResults.toMap()
-                                            directTesting = false
-                                            scanningKeys = emptySet()
-                                            activeScanKeys = emptySet()
-                                            status = "Быстрый TCP-пинг завершён: ${done} из ${snapshot.size}. Это предварительный замер порта; рабочие серверы подтверждаются HTTPS-этапом."
-                                            executor.shutdown()
-                                            dnsExecutor.shutdownNow()
+                                        pendingTimes[key] = checkedTime
+                                        persistBuffer[key] = value to checkedTime
+                                        val count = completed.incrementAndGet()
+                                        if (persistBuffer.size >= 8 || count == snapshot.size ||
+                                            android.os.SystemClock.elapsedRealtime() - lastPersisted >= 150L) {
+                                            val editor = pingPrefs.edit()
+                                            persistBuffer.forEach { (identity, measurement) ->
+                                                editor.putString(identity, measurement.first)
+                                                    .putLong("${identity}:checked_at", measurement.second)
+                                            }
+                                            editor.apply()
+                                            persistBuffer.clear()
+                                            lastPersisted = android.os.SystemClock.elapsedRealtime()
                                         }
+                                        count
+                                    }
+                                    publishBatch()
+                                    if (done == snapshot.size) {
+                                        executor.shutdown()
+                                        dnsExecutor.shutdownNow()
                                     }
                                 }
                             }
@@ -853,23 +887,13 @@ private fun readAsciiLine(input: java.io.InputStream): String {
 
 @Composable
 private fun PingLiveBars() {
-    val transition = rememberInfiniteTransition(label = "ping-live-bars")
-    val targets = listOf(0.35f, 0.65f, 1.0f)
+    // Fixed-height progress icon. A scan already updates the real result and count.
     Row(
         modifier = Modifier.size(width = 30.dp, height = 22.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+        verticalAlignment = androidx.compose.ui.Alignment.Bottom
     ) {
-        targets.forEachIndexed { index, target ->
-            val height by transition.animateFloat(
-                initialValue = 5f,
-                targetValue = 7f + target * 13f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 350 + index * 130, delayMillis = index * 90),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "ping-bar-${index}"
-            )
+        listOf(7, 13, 19).forEach { height ->
             androidx.compose.foundation.layout.Box(
                 modifier = Modifier.size(width = 5.dp, height = height.dp)
                     .background(Color(0xFF9A8CFF), CircleShape)

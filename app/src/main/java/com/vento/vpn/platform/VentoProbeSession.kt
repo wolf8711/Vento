@@ -82,7 +82,8 @@ internal object VentoProbeSession : CommandServerHandler {
             val commandServer = CommandServer(this, platform)
             server = commandServer
             commandServer.start()
-            commandServer.startOrReloadService(VentoProbeConfig.create(profile), OverrideOptions())
+            commandServer.startOrReloadService(VentoProbeConfig.create(profile,
+                detailedLogging = com.vento.vpn.core.diagnostics.DiagnosticsStore(app).detailedNativeLogs()), OverrideOptions())
             val commandClient = CommandClient(clientHandler, CommandClientOptions())
             client = commandClient
             commandClient.connect()

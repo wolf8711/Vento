@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.diagnostics.NativeLogPolicy
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
@@ -50,6 +51,7 @@ internal class SingBoxEngine(
     private val vpnService: VpnService,
     private val onStopped: () -> Unit
 ) {
+    private val diagnosticLog = DiagnosticsStore(vpnService)
     private var commandServer: CommandServer? = null
     @Volatile private var activeConfig: String? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
@@ -69,7 +71,9 @@ internal class SingBoxEngine(
         stopping = false
         upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy)
+        val detailed = diagnosticLog.detailedNativeLogs()
+        val config = NativeLogPolicy.configure(VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy), detailed)
+        diagnosticLog.add("sing-box: уровень журнала ${NativeLogPolicy.level(detailed)}")
         SingBoxConfigValidator.requireValid(config)
         if (profile.network == "xhttp") {
             DiagnosticsStore(vpnService).add(describeXhttpConfig(config))
@@ -117,14 +121,16 @@ internal class SingBoxEngine(
         val tunMtu = connectionPrefs.getInt("tun_mtu", 1500).coerceIn(576, 9000)
         val quicProcessing = connectionPrefs.getString("quic_processing", "allow") ?: "allow"
         val dnsStrategy = connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4"
-        val config = ProtocolSingBoxConfig.create(
+        val detailed = diagnosticLog.detailedNativeLogs()
+        val config = NativeLogPolicy.configure(ProtocolSingBoxConfig.create(
             profile, fullRoute, appRouting, runtimePolicy,
             muxEnabled = muxEnabled,
             tlsRecordFragment = tlsRecordFragment,
             tunMtu = tunMtu,
             quicProcessing = quicProcessing,
             dnsStrategy = dnsStrategy
-        )
+        ), detailed)
+        diagnosticLog.add("sing-box: уровень журнала ${NativeLogPolicy.level(detailed)}")
         SingBoxConfigValidator.requireValid(config)
         setupLibbox()
         val platform = VentoPlatformInterface()
@@ -351,8 +357,8 @@ internal class SingBoxEngine(
                     "$1$2<скрыто>"
                 )
                 .take(500)
-            Log.d(TAG, safeMessage)
-            runCatching { DiagnosticsStore(vpnService).addNative("sing-box: $safeMessage") }
+            if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, safeMessage)
+            runCatching { diagnosticLog.addNative("sing-box: $safeMessage") }
         }
     }
 

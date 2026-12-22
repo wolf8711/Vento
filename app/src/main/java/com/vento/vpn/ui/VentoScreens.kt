@@ -1,6 +1,7 @@
 package com.vento.vpn.ui
 
 import com.vento.vpn.platform.AutoConnectMode
+import com.vento.vpn.platform.isUdpAutoProtocol
 import com.vento.vpn.platform.TunTrafficStats
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
@@ -29,13 +30,6 @@ import android.os.Build
 import android.content.Context
 import android.content.ContextWrapper
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,7 +67,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +80,7 @@ import java.util.concurrent.Executors
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.BuildConfig
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.diagnostics.UiFrameSampler
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.VpnProfile
@@ -200,32 +194,10 @@ private fun EnergyPowerButton(
     connected: Boolean,
     connecting: Boolean,
     stopping: Boolean,
-    animate: Boolean = true,
     onClick: () -> Unit
 ) {
-    val transition = if (animate) rememberInfiniteTransition(label = "vento-energy-button") else null
-    val rotationState = transition?.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(durationMillis = if (connecting) 2600 else 9000),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "vento-energy-ring-rotation"
-    )
-    val pulseState = transition?.animateFloat(
-        initialValue = if (connecting) 0.985f else 0.99f,
-        targetValue = when {
-            connecting -> 1.025f
-            connected -> 1.015f
-            else -> 1.01f
-        },
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(if (connecting) 950 else 2400),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "vento-energy-pulse"
-    )
+    // The energy button is deliberately static. Idle/connected VPN must not request
+    // animation frames continuously, even when the user is not touching the display.
     val coreColor = when {
         connected -> Color(0xFFD8FF55)
         connecting -> Color(0xFFB8E83C)
@@ -236,6 +208,18 @@ private fun EnergyPowerButton(
         connecting -> Color(0xFFA8D92F)
         else -> Color(0xFF718A32)
     }
+    val buttonBrush = remember(coreColor, connected, connecting) {
+        Brush.radialGradient(
+            colors = listOf(coreColor, if (connected || connecting) Color(0xFF91B92A) else Color(0xFF26351D))
+        )
+    }
+    val particles = remember {
+        List(34) { index ->
+            val angle = Math.toRadians(index * (360.0 / 34.0))
+            val distance = 0.94f + (index % 3) * 0.045f
+            androidx.compose.ui.geometry.Offset(kotlin.math.cos(angle).toFloat() * distance, kotlin.math.sin(angle).toFloat() * distance)
+        }
+    }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
@@ -243,18 +227,16 @@ private fun EnergyPowerButton(
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
-                val rotation = rotationState?.value ?: 0f
-                val pulse = pulseState?.value ?: 1f
                 val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
                 val radius = size.minDimension * 0.43f
                 drawCircle(
                     color = glowColor.copy(alpha = if (connected) 0.13f else if (connecting) 0.11f else 0.045f),
-                    radius = radius * 1.10f * pulse,
+                    radius = radius * 1.10f,
                     center = c
                 )
                 drawArc(
                     color = glowColor.copy(alpha = if (connected || connecting) 0.92f else 0.35f),
-                    startAngle = rotation,
+                    startAngle = -110f,
                     sweepAngle = 245f,
                     useCenter = false,
                     topLeft = androidx.compose.ui.geometry.Offset(c.x - radius, c.y - radius),
@@ -263,18 +245,16 @@ private fun EnergyPowerButton(
                 )
                 drawArc(
                     color = Color.White.copy(alpha = 0.45f),
-                    startAngle = -rotation * 0.72f,
+                    startAngle = 35f,
                     sweepAngle = 105f,
                     useCenter = false,
                     topLeft = androidx.compose.ui.geometry.Offset(c.x - radius * 0.91f, c.y - radius * 0.91f),
                     size = androidx.compose.ui.geometry.Size(radius * 1.82f, radius * 1.82f),
                     style = Stroke(width = 1.dp.toPx())
                 )
-                for (i in 0 until 34) {
-                    val angle = Math.toRadians((i * (360.0 / 34.0) + rotation).toDouble())
-                    val particleRadius = radius * (0.94f + (i % 3) * 0.045f)
-                    val x = c.x + kotlin.math.cos(angle).toFloat() * particleRadius
-                    val y = c.y + kotlin.math.sin(angle).toFloat() * particleRadius
+                particles.forEachIndexed { i, point ->
+                    val x = c.x + point.x * radius
+                    val y = c.y + point.y * radius
                     val alpha = if (connected || connecting) 0.22f + (i % 4) * 0.08f else 0.10f
                     drawCircle(
                         color = (if (i % 4 == 0) Color.White else glowColor).copy(alpha = alpha),
@@ -286,11 +266,8 @@ private fun EnergyPowerButton(
             Box(
                 modifier = Modifier
                     .size(140.dp)
-                    .graphicsLayer { val scale = pulseState?.value ?: 1f; scaleX = scale; scaleY = scale }
                     .background(
-                        brush = Brush.radialGradient(
-                            colors = listOf(coreColor, if (connected || connecting) Color(0xFF91B92A) else Color(0xFF26351D))
-                        ),
+                        brush = buttonBrush,
                         shape = CircleShape
                     )
                     .clickable(enabled = !stopping, onClick = onClick),
@@ -775,7 +752,7 @@ fun HomeDashboard(
                     val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
                     candidates.forEach { profile ->
                         completion.submit(Callable {
-                            val value = runCatching {
+                            val value = if (isUdpAutoProtocol(profile.protocol)) profile.identity to "UDP · TCP не применяется" else runCatching {
                                 // Resolve DNS before starting the timer: show TCP connect latency,
                                 // not DNS lookup time mixed into the ping value.
                                 val address = network.getAllByName(profile.server).firstOrNull()
@@ -1154,7 +1131,6 @@ fun HomeDashboard(
                     connected = isConnected,
                     connecting = isConnecting,
                     stopping = isStopping,
-                    animate = homeVisible,
                     onClick = onToggleVpn
                 )
                 Button(
@@ -1492,13 +1468,7 @@ fun HomeDashboard(
                                     }
                                 }
                             }
-                            AnimatedVisibility(
-                                visible = expanded,
-                                enter = androidx.compose.animation.fadeIn(animationSpec = tween(180)) +
-                                    androidx.compose.animation.expandVertically(animationSpec = tween(240)),
-                                exit = androidx.compose.animation.fadeOut(animationSpec = tween(120)) +
-                                    androidx.compose.animation.shrinkVertically(animationSpec = tween(200))
-                            ) {
+                            if (expanded) {
                                 Column(
                                     Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 1.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1597,18 +1567,12 @@ fun HomeDashboard(
                                 }
                                 }
                             }
-                            AnimatedVisibility(
-                                visible = expanded,
-                                enter = androidx.compose.animation.fadeIn(animationSpec = tween(180)) +
-                                    androidx.compose.animation.expandVertically(animationSpec = tween(240)),
-                                exit = androidx.compose.animation.fadeOut(animationSpec = tween(120)) +
-                                    androidx.compose.animation.shrinkVertically(animationSpec = tween(200))
-                            ) {
+                            if (expanded) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    AnimatedVisibility(visible = url in homeSubscriptionSearchOpen) {
+                                    if (url in homeSubscriptionSearchOpen) {
                                         OutlinedTextField(
                                             value = subscriptionSearchQuery,
                                             onValueChange = { value ->
@@ -2221,7 +2185,7 @@ private fun HomeConnectionTimer(connected: Boolean, elapsedSeconds: () -> Long) 
 private fun PingQualityBars(value: String?) {
     val latency = pingLatencyMs(value)
     val level = when {
-        value.isNullOrBlank() -> 0
+        value.isNullOrBlank() || value.startsWith("UDP", ignoreCase = true) -> 0
         value.startsWith("Ошибка", ignoreCase = true) || latency == null -> 1
         latency <= 80L -> 4
         latency <= 150L -> 3
@@ -2291,11 +2255,10 @@ private fun HomePingAction(value: String?, checking: Boolean, enabled: Boolean, 
 
 @Composable
 private fun HomePingLiveBars() {
-    val transition = rememberInfiniteTransition(label = "home-ping-live")
+    // Static progress glyph; measurement count is the actual feedback.
     Row(Modifier.size(width = 24.dp, height = 16.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-        listOf(0, 1, 2, 3).forEach { index ->
-            val height by transition.animateFloat(initialValue = 4f, targetValue = 4f + index * 3f, animationSpec = androidx.compose.animation.core.infiniteRepeatable(animation = tween(durationMillis = 300 + index * 110, delayMillis = index * 70), repeatMode = RepeatMode.Reverse), label = "home-ping-bar-$index")
-            Box(Modifier.width(4.dp).height(height.dp).background(Color(0xFF35D07F), RoundedCornerShape(50)))
+        repeat(4) { index ->
+            Box(Modifier.width(4.dp).height((5 + index * 3).dp).background(Color(0xFF35D07F), RoundedCornerShape(50)))
         }
     }
 }
@@ -2503,7 +2466,7 @@ fun ServersHub(
         }
         if (loading) {
             PanelCard {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                Icon(Icons.Default.HourglassEmpty, contentDescription = "Загрузка", tint = Accent, modifier = Modifier.size(24.dp))
                 Text("Загружаю серверы…", color = Muted)
             }
         } else if (profiles.isEmpty()) {
@@ -2975,7 +2938,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     Text("Импорт подписки", fontWeight = FontWeight.Bold)
                     Text("Вставьте HTTPS-ссылку или отдельный профиль", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
-                if (loading) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                if (loading) Icon(Icons.Default.HourglassEmpty, contentDescription = "Загрузка", tint = Accent, modifier = Modifier.size(22.dp))
                 else Icon(Icons.Default.AddLink, null, tint = Accent)
             }
         }
@@ -3119,7 +3082,6 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (loading) "Импортируем подписку…" else "Добавить ссылку / профиль") }
             if (loading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Text("Получаем список серверов, разбираем ссылки и сохраняем профили. Можно не закрывать экран.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
             if (subscriptions.isNotEmpty()) {
@@ -3135,6 +3097,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             subscriptionPingTotal = subscriptionServerCount
                             subscriptionPingStatus = "Подготовка TCP-проверки…"
                             val candidates = subscriptionProfiles.values.flatten().distinctBy { it.identity }
+                            subscriptionPingTotal = candidates.size
                             Thread({
                                 val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
                                 if (network == null) {
@@ -3143,12 +3106,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         subscriptionPingStatus = "Нет доступной Wi-Fi или мобильной сети"
                                     }
                                 } else {
-                                    val executor = Executors.newFixedThreadPool(32)
+                                    val executor = Executors.newFixedThreadPool(minOf(16, candidates.size.coerceAtLeast(1)))
                                     try {
                                         val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
                                         candidates.forEach { profile ->
                                             completion.submit(Callable {
-                                                val result = runCatching {
+                                                val result = if (isUdpAutoProtocol(profile.protocol)) "UDP · TCP не применяется" else runCatching {
                                                     // DNS is resolved before timing; the displayed value is TCP connect latency.
                                                     val address = network.getAllByName(profile.server).firstOrNull() ?: error("DNS")
                                                     val start = System.nanoTime()
@@ -3165,24 +3128,38 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         // each completed result immediately so progress is genuinely live.
                                         val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
                                         val results = mutableMapOf<String, String>()
-                                        var completed = 0
-                                        while (completed < candidates.size) {
+                                        val pending = linkedMapOf<String, String>()
+                                        var lastPublished = SystemClock.elapsedRealtime()
+                                        fun flush() {
+                                            if (pending.isEmpty()) return
+                                            val batch = pending.toMap()
+                                            pending.clear()
+                                            val checkedAt = System.currentTimeMillis()
+                                            val editor = pingPrefs.edit()
+                                            batch.forEach { (identity, result) ->
+                                                editor.putString(identity, result).putLong("${identity}:checked_at", checkedAt)
+                                            }
+                                            editor.apply()
+                                            val done = results.size
+                                            Handler(Looper.getMainLooper()).post {
+                                                pingResults = pingResults + batch
+                                                subscriptionPingProgress = done
+                                                subscriptionPingStatus = "Проверено: $done из ${candidates.size}"
+                                            }
+                                            lastPublished = SystemClock.elapsedRealtime()
+                                        }
+                                        while (results.size < candidates.size) {
                                             val remaining = deadline - System.nanoTime()
                                             if (remaining <= 0L) break
-                                            val future = completion.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS) ?: break
-                                            val item = runCatching { future.get() }.getOrNull() ?: continue
-                                            val (identity, result) = item
-                                            results[identity] = result
-                                            completed++
-                                            val checkedAt = System.currentTimeMillis()
-                                            pingPrefs.edit().putString(identity, result)
-                                                .putLong("${identity}:checked_at", checkedAt).apply()
-                                            Handler(Looper.getMainLooper()).post {
-                                                pingResults = pingResults + (identity to result)
-                                                subscriptionPingProgress = completed
-                                                subscriptionPingStatus = "Проверено: $completed из ${candidates.size}"
+                                            val future = completion.poll(minOf(remaining, 120_000_000L), java.util.concurrent.TimeUnit.NANOSECONDS)
+                                            val item = future?.let { runCatching { it.get() }.getOrNull() }
+                                            if (item != null) {
+                                                results[item.first] = item.second
+                                                pending[item.first] = item.second
                                             }
+                                            if (pending.size >= 8 || SystemClock.elapsedRealtime() - lastPublished >= 120L) flush()
                                         }
+                                        flush()
                                         val checkedCount = results.size
                                         val timedOutCount = candidates.size - checkedCount
                                         Handler(Looper.getMainLooper()).post {
@@ -3605,7 +3582,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     Text("Удалить")
                                 }
                             }
-                            AnimatedVisibility(visible = isExpanded) {
+                            if (isExpanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                     HorizontalDivider(color = Color(0xFF30415D))
                                     if (linkedGroups.isNotEmpty()) {
@@ -3616,11 +3593,11 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     if (linkedProfiles.isEmpty()) {
                                         Text("Серверы пока не загружены. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
                                     } else {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            linkedRows.forEach { row ->
+                                            items(linkedRows, key = { it.key }) { row ->
                                                 when (row) {
                                                     is SubscriptionServerRow.Auto -> {
                                                         val group = row.presented.group
@@ -3705,7 +3682,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         if (!profilesLoaded) {
             PanelCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    Icon(Icons.Default.HourglassEmpty, contentDescription = "Загрузка", tint = Accent, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
                     Text("Загружаю сохранённые профили…", color = Muted)
                 }
@@ -4139,7 +4116,7 @@ fun RoutingHub(modifier: Modifier) {
                 }
             }
             if (appsLoading) {
-                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                Text("Загрузка списка приложений…", color = Muted, style = MaterialTheme.typography.bodySmall)
             } else if (apps.isEmpty()) {
                 Text("Android не вернул список приложений с ярлыками запуска.", color = Muted)
             } else {
@@ -4746,6 +4723,7 @@ private fun QuickCard(title: String, detail: String, icon: androidx.compose.ui.g
 fun DiagnosticsHub(modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { DiagnosticsStore(context) }
+    var detailedNativeLogs by remember { mutableStateOf(store.detailedNativeLogs()) }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var log by remember { mutableStateOf("") }
@@ -4780,6 +4758,31 @@ fun DiagnosticsHub(modifier: Modifier) {
     ScreenColumn(modifier) {
         val buildLabel = if (BuildConfig.CI_RUN_NUMBER > 0) "сборка №${BuildConfig.CI_RUN_NUMBER}" else "локальная сборка"
         Header("Диагностика", "Vento ${BuildConfig.VERSION_NAME} · ${BuildConfig.BUILD_TYPE} · $buildLabel")
+        PanelCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Подробный журнал ядра", fontWeight = FontWeight.SemiBold)
+                    Text("Обычно только предупреждения и ошибки. Изменение при переподключении.",
+                        color = Muted, style = MaterialTheme.typography.labelSmall)
+                }
+                Switch(checked = detailedNativeLogs, onCheckedChange = { enabled ->
+                    detailedNativeLogs = enabled
+                    store.setDetailedNativeLogs(enabled)
+                })
+            }
+            OutlinedButton(onClick = {
+                val activity = context.findActivity()
+                if (activity != null && UiFrameSampler.start(activity)) {
+                    Toast.makeText(context, "15 секунд: вернитесь на главный экран и полистайте меню.", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, "Замер уже идёт или недоступен", Toast.LENGTH_SHORT).show()
+                }
+            }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Speed, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Замер плавности · 15 с")
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4886,6 +4889,7 @@ private fun pingIndicatorColor(value: String?): Color {
 
 private fun pingDisplayLabel(value: String?): String {
     if (value.isNullOrBlank()) return "—"
+    if (value.startsWith("UDP", ignoreCase = true)) return "— · UDP"
     val latency = pingLatencyMs(value)
     return if (latency != null) value else "Ошибка"
 }

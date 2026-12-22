@@ -14,9 +14,6 @@ import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Dashboard
@@ -34,7 +31,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.vento.vpn.core.profile.VpnProfile
@@ -84,7 +80,6 @@ fun VentoApp() {
         if (tab == VentoTab.PING) pingVisited = true
     }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
-    var homeTransitionDirection by remember { mutableIntStateOf(1) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
     var selectedProfileRevision by remember { mutableIntStateOf(0) }
@@ -289,11 +284,6 @@ fun VentoApp() {
             homeRefreshToken++
         } else tab = VentoTab.HOME
     }
-    val homeVisibility by animateFloatAsState(
-        targetValue = if (tab == VentoTab.HOME) 1f else 0f,
-        animationSpec = tween(140),
-        label = "vento-home-visibility"
-    )
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -322,11 +312,10 @@ fun VentoApp() {
                         onDragEnd = {
                             if (tab == VentoTab.HOME && !showProfilesOverlay) {
                                 when {
-                                    horizontalDistance >= threshold -> { homeTransitionDirection = 1; tab = VentoTab.MORE }
+                                    horizontalDistance >= threshold -> { tab = VentoTab.MORE }
                                     horizontalDistance <= -threshold -> {
                                         // A swipe must not open the modal Profiles manager accidentally.
                                         // Keep profile management behind its explicit button.
-                                        homeTransitionDirection = -1
                                         tab = VentoTab.SERVERS
                                     }
                                 }
@@ -340,10 +329,7 @@ fun VentoApp() {
                 // Keep the three frequently revisited screens composed. This preserves their
                 // in-memory lists, scroll positions, and in-flight Ping work across tab changes.
                 Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        alpha = homeVisibility
-                        translationX = homeTransitionDirection * (1f - homeVisibility) * size.width * 0.12f
-                    }
+                    Modifier.fillMaxSize()
                 ) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.HOME.name) {
                         HomeDashboard(
@@ -358,7 +344,7 @@ fun VentoApp() {
                             onOpenServers = { tab = VentoTab.SERVERS },
                             onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
                             onOpenPing = { tab = VentoTab.PING },
-                            onOpenSettings = { homeTransitionDirection = 1; tab = VentoTab.MORE },
+                            onOpenSettings = { tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
                             onSubscriptionScopeChanged = {
                                 if (autoConnectRunning && pendingAutoScope.subscriptionUrl != null) {
@@ -400,7 +386,7 @@ fun VentoApp() {
                 if (!showProfilesOverlay && (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
                     tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES)
                 ) {
-                    Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-secondary-tab-transition") { currentTab ->
+                    val currentTab = tab
                         saveableStateHolder.SaveableStateProvider(currentTab.name) {
                             when (currentTab) {
                                 VentoTab.MORE -> SettingsHub(
@@ -418,7 +404,6 @@ fun VentoApp() {
                                 else -> Unit
                             }
                         }
-                    }
                 }
             }
             if (showProfilesOverlay) ProfilesHub(

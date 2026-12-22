@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -227,7 +227,7 @@ fun UpdatesHub(modifier: Modifier) {
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (busy && downloadedFile == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    if (busy && downloadedFile == null) androidx.compose.material3.Icon(Icons.Default.HourglassEmpty, contentDescription = "Загрузка", modifier = Modifier.size(16.dp))
                     else androidx.compose.material3.Icon(Icons.Default.Refresh, contentDescription = null)
                     Spacer(Modifier.size(8.dp))
                     Text("Проверить обновления")

@@ -26,6 +26,9 @@ internal class NativeDiagnosticBuffer(private val capacity: Int = 300) {
 class DiagnosticsStore(context: Context) {
     private val prefs = context.getSharedPreferences("vento_diagnostics", Context.MODE_PRIVATE)
 
+    fun detailedNativeLogs(): Boolean = prefs.getBoolean("detailed_native_logs", false)
+    fun setDetailedNativeLogs(enabled: Boolean) { prefs.edit().putBoolean("detailed_native_logs", enabled).apply() }
+
     private fun redact(event: String): String = event
         .replace(SHARE_URI_PATTERN, "$1://[скрыто]")
         .replace(UUID_PATTERN, "[UUID скрыт]")
@@ -46,6 +49,10 @@ class DiagnosticsStore(context: Context) {
             safe.startsWith("PROFILE_IMPORT") || safe.startsWith("SUBSCRIPTION_FORMAT")) {
             val important = prefs.getString(IMPORT_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
             editor.putString(IMPORT_KEY, (important + line).takeLast(50).joinToString("\n"))
+        }
+        if (safe.startsWith("UI_FRAME ")) {
+            val reports = prefs.getString(FRAME_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
+            editor.putString(FRAME_KEY, (reports + line).takeLast(5).joinToString("\n"))
         }
         editor.apply()
     }
@@ -76,13 +83,18 @@ class DiagnosticsStore(context: Context) {
     fun read(): String = synchronized(LOCK) {
         flushNativeLocked()
         val recentImports = prefs.getString(IMPORT_KEY, "").orEmpty()
-        if (recentImports.isBlank()) prefs.getString(KEY, "").orEmpty()
-        else "=== Последние события импорта ===\n$recentImports\n=== Журнал VPN ===\n" + prefs.getString(KEY, "").orEmpty()
+        val frameReports = prefs.getString(FRAME_KEY, "").orEmpty()
+        buildString {
+            if (frameReports.isNotBlank()) append("=== Замеры плавности ===\n$frameReports\n")
+            if (recentImports.isNotBlank()) append("=== Последние события импорта ===\n$recentImports\n")
+            if (frameReports.isNotBlank() || recentImports.isNotBlank()) append("=== Журнал VPN ===\n")
+            append(prefs.getString(KEY, "").orEmpty())
+        }
     }
 
     fun clear() = synchronized(LOCK) {
         nativeBuffer.clear()
-        prefs.edit().remove(KEY).remove(IMPORT_KEY).apply()
+        prefs.edit().remove(KEY).remove(IMPORT_KEY).remove(FRAME_KEY).apply()
     }
 
     companion object {
@@ -98,5 +110,6 @@ class DiagnosticsStore(context: Context) {
         private val SECRET_PATTERN = Regex("(?i)(uuid|password|passwd|token|secret|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie|pbk|sid)([\\s:=]+)([^\\s,;\\\"}]+)")
         private const val KEY = "events"
         private const val IMPORT_KEY = "import_events"
+        private const val FRAME_KEY = "ui_frame_reports"
     }
 }
