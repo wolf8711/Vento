@@ -314,6 +314,10 @@ class VpnSubscriptionParserTest {
                 "https://provider.example/nodes.yaml"
             ).toExternalForm()
         )
+        assertEquals(
+            "https://provider.example/nodes.yaml",
+            resolveSubscriptionProviderUrl(null, "https://provider.example/nodes.yaml").toExternalForm()
+        )
     }
 
     @Test fun refusesToSilentlyDropRelativeHttpProvidersWithoutSourceUrl() {
