@@ -100,6 +100,12 @@ object SingBoxConfigImporter {
                 skipped += type
                 continue
             }
+            if (type in setOf("socks", "http") &&
+                outbound.optJSONObject("tls")?.optBoolean("enabled", false) == true
+            ) {
+                skipped += "$type-tls"
+                continue
+            }
             // Report unknown outbound types explicitly instead of silently dropping them.
             if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "socks", "http")) {
                 skipped += type.ifBlank { "unknown" }
@@ -173,6 +179,12 @@ object SingBoxConfigImporter {
             val protocol = outbound.optString("protocol").lowercase()
             val tag = outbound.optString("tag").ifBlank { "$protocol-${i + 1}" }
             if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
+            if (protocol in setOf("socks", "http") &&
+                outbound.optJSONObject("streamSettings")?.optString("security").orEmpty().lowercase() in setOf("tls", "reality")
+            ) {
+                skipped += "$protocol-tls"
+                continue
+            }
             if (protocol !in setOf("vless", "hysteria", "vmess", "trojan", "shadowsocks", "socks", "http")) {
                 skipped += protocol.ifBlank { "unknown" }
                 continue
