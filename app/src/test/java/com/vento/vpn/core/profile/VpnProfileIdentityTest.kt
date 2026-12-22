@@ -521,6 +521,10 @@ class VpnProfileIdentityTest {
         assertTrue(profile.matchesAnyStoredIdentity(setOf("unrelated", legacyId)))
         assertFalse(profile.matchesStoredIdentity("unrelated"))
         assertFalse(profile.matchesAnyStoredIdentity(setOf("unrelated")))
+        // A persisted ID that is already a current identity must never be
+        // claimed as the legacy alias of a different profile.
+        assertFalse(profile.matchesStoredIdentity(legacyId, setOf(legacyId)))
+        assertFalse(profile.matchesAnyStoredIdentity(setOf(legacyId), setOf(legacyId)))
     }
 
     @Test
