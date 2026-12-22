@@ -27,7 +27,7 @@ object VpnShareLinkParser {
             "tuic" -> parseTuic(value)
             "socks", "socks5", "http" -> parseSimpleProxy(value, scheme)
             "wireguard", "wg", "awg", "amneziawg" -> parseWireGuardUri(value)
-            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC и WireGuard/AmneziaWG")
+            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC, SOCKS5, HTTP и WireGuard/AmneziaWG")
         }
     }
 
