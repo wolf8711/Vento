@@ -16,7 +16,7 @@ class XrayRuntimePolicyStore(context: Context) {
         var bestUpdated = Long.MIN_VALUE
         for (storageKey in keys) {
             val identities = prefs.getStringSet(storageKey, emptySet()).orEmpty()
-            if (profile.identity !in identities) continue
+            if (!profile.matchesAnyStoredIdentity(identities)) continue
             val suffix = storageKey.removePrefix("profiles_")
             val policy = prefs.getString("runtime_policy_$suffix", null)?.takeIf(String::isNotBlank) ?: continue
             val updated = prefs.getLong("updated_$suffix", 0L)
