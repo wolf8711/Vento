@@ -2424,25 +2424,27 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     // Background refresh workers update SharedPreferences without a screen callback.
-    // Reload profiles and source membership so the subscription list never stays stale.
+    // Observe source changes and reload the screen state off the main thread.
+    var sourceRefreshRequest by remember { mutableStateOf(0) }
     DisposableEffect(subscriptionPrefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "urls" || key == null || key.startsWith("profiles_") ||
                 key.startsWith("profile_names_") || key.startsWith("groups_")
             ) {
-                Thread({
-                    val refreshedProfiles = store.profiles()
-                    val refreshedSubscriptions = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
-                        .toList().sorted()
-                    Handler(Looper.getMainLooper()).post {
-                        profiles = refreshedProfiles
-                        subscriptions = refreshedSubscriptions
-                    }
-                }, "Vento-profile-source-refresh").apply { isDaemon = true }.start()
+                Handler(Looper.getMainLooper()).post { sourceRefreshRequest++ }
             }
         }
         subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    LaunchedEffect(sourceRefreshRequest) {
+        if (sourceRefreshRequest > 0) {
+            val refreshed = withContext(Dispatchers.IO) {
+                store.profiles() to subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
+            }
+            profiles = refreshed.first
+            subscriptions = refreshed.second
+        }
     }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
     var expandedBalancerGroups by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
