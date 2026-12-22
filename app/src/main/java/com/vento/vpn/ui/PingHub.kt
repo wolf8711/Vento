@@ -554,14 +554,15 @@ fun PingHub(
                                 } else null
                             }.sortedWith(compareBy<Pair<com.vento.vpn.core.profile.VpnProfile, Long>> { it.second }
                                 .thenBy { it.first.name.lowercase() })
-                            val tcpCandidates = rankedCandidates.filter { it.second != Long.MAX_VALUE }
-                            val udpCandidates = rankedCandidates.filter { it.second == Long.MAX_VALUE }
-                            // Reserve one slot for UDP so a large TCP-only list cannot starve
-                            // Hysteria/TUIC/WireGuard during the real tunnel test.
-                            val selectedCandidates = (tcpCandidates.take(4) + udpCandidates.take(1) +
-                                (tcpCandidates.drop(4) + udpCandidates.drop(1)).take(5 -
-                                    minOf(5, tcpCandidates.take(4).size + udpCandidates.take(1).size)))
-                                .take(5)
+                            val udpProtocols = setOf("hysteria", "hysteria2", "hysteria+", "tuic", "wireguard", "amneziawg")
+                            val tcpCandidates = rankedCandidates.filterNot { it.first.protocol.lowercase() in udpProtocols }
+                            val udpCandidates = rankedCandidates.filter { it.first.protocol.lowercase() in udpProtocols }
+                            // Reserve one slot by protocol, not by score: a successful UDP URLTest
+                            // must not consume all TCP slots and starve TCP-only profiles.
+                            val reservedCandidates = tcpCandidates.take(4) + udpCandidates.take(1)
+                            val reservedIds = reservedCandidates.mapTo(mutableSetOf()) { it.first.identity }
+                            val selectedCandidates = (reservedCandidates +
+                                rankedCandidates.filterNot { it.first.identity in reservedIds }).take(5)
                             val candidates = selectedCandidates.map { it.first }
                             if (candidates.isEmpty()) batchProgress = "Нет кандидатов: выполните быстрый скан или прокси-проверку."
                             else {
