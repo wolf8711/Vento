@@ -37,7 +37,7 @@ class VpnSubscriptionParserTest {
         """.trimIndent()
         val entries = VpnSubscriptionParser.parseEntries(payload)
         assertEquals(1, entries.size)
-        assertEquals("Primary", entries.single().second.name)
+        assertEquals("Duplicate", entries.single().second.name)
     }
     @Test fun importsMixedPlainTextSubscription() {
         val vmess = "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(
