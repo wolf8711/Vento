@@ -52,7 +52,7 @@ fun profilesToRemoveAfterSubscriptionRefresh(
     return profiles.filter { profile ->
         val noLongerInCurrentSource = profile.identity !in currentSubscriptionIds
         val hasObsoleteReference = profile.identity in obsoleteIds ||
-            (noLongerInCurrentSource && profile.legacyIdentity in obsoleteIds)
+            (noLongerInCurrentSource && profile.legacyIdentity?.let(obsoleteIds::contains) == true)
         hasObsoleteReference &&
             !profile.matchesAnyStoredIdentity(otherSubscriptionIds, currentIdentities)
     }
