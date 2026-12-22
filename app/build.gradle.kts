@@ -79,6 +79,9 @@ android {
             signingConfig = signingConfigs.getByName(if (runtimeSmoke) "debug" else "release")
             isMinifyEnabled = true
             isShrinkResources = true
+            // Compiler-only enum referenced by Error Prone annotations in androidTest.
+            // Keep the exception exclusively in the test APK, not the shipped APK.
+            testProguardFile("proguard-test.pro")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
