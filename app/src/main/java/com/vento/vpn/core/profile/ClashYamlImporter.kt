@@ -143,7 +143,7 @@ object ClashYamlImporter {
         val proxyTypesByTag = linkedMapOf<String, String>()
         val outbounds = JSONArray()
         val endpoints = JSONArray()
-        val names = linkedMapOf<String, String>()
+        val tagsByName = linkedMapOf<String, MutableList<String>>()
         val used = linkedSetOf<String>()
         val skipped = linkedSetOf<String>()
 
@@ -257,11 +257,11 @@ object ClashYamlImporter {
                     // endpoint bridge; otherwise they disappear before profile storage.
                     profile.amneziaOptions.forEach { (key, value) -> endpoint.put(key, value) }
                     endpoints.put(endpoint)
-                    names.putIfAbsent(name, tag)
                 }
             }
             // Register only after the protocol-specific validation above succeeded.
             proxyNamesByTag[tag] = name
+            tagsByName.getOrPut(name) { mutableListOf() } += tag
             proxyTypesByTag[tag] = normalized
             if (providerName == null) inlineProxyTags += tag
             else providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
@@ -303,7 +303,7 @@ object ClashYamlImporter {
                 }
                 out.put("transport",transport)
             }
-            outbounds.put(out); names.putIfAbsent(name,tag)
+            outbounds.put(out)
         }
 
         // Resolve nested proxy-groups to supported leaf proxies. Provider-backed `use` entries
@@ -330,7 +330,11 @@ object ClashYamlImporter {
                 val member = rawMember?.toString()?.trim().orEmpty()
                 if (member.isBlank()) return@forEach
                 when {
-                    names.containsKey(member) -> members += names.getValue(member)
+                    tagsByName.containsKey(member) -> {
+                        val matchingTags = tagsByName.getValue(member)
+                        if (matchingTags.size > 1) skipped += "proxy-group-member-ambiguous:$member"
+                        members += matchingTags
+                    }
                     groupsByName.containsKey(member) -> members += resolveGroupMembers(member)
                     member.equals("DIRECT", true) || member.equals("REJECT", true) ||
                         member.equals("GLOBAL", true) || member.equals("PASS", true) -> skipped += "proxy-group-member:$member"
