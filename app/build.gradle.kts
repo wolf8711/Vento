@@ -9,6 +9,20 @@ val runtimeSmoke = System.getenv("VENTO_RUNTIME_SMOKE") == "true"
 
 android {
     testBuildType = if (runtimeSmoke) "release" else "debug"
+    if (runtimeSmoke) {
+        testOptions {
+            animationsDisabled = true
+            managedDevices {
+                localDevices {
+                    create("smokeApi33") {
+                        device = "Pixel 2"
+                        apiLevel = 33
+                        systemImageSource = "aosp"
+                    }
+                }
+            }
+        }
+    }
     namespace = "com.vento.vpn"
     compileSdk = 36
 

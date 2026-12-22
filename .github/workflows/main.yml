@@ -339,43 +339,31 @@ jobs:
           fi
           echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
 
-      - name: Install Android 13 x86_64 emulator
+      - name: Install Android SDK tools for managed device
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
-          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --install "platform-tools" "emulator" "platforms;android-${ANDROID_COMPILE_SDK}" \
-            "build-tools;${ANDROID_BUILD_TOOLS}" "system-images;android-33;google_apis;x86_64"
+            "build-tools;${ANDROID_BUILD_TOOLS}"
           export PATH="$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:$PATH"
           printf '%s\n' "$SDK_ROOT/platform-tools" "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
-          test -x "$SDK_ROOT/platform-tools/adb"
           sudo chmod 666 /dev/kvm
-          echo no | "$AVDMANAGER" create avd --force --name vento-release-smoke --package "system-images;android-33;google_apis;x86_64"
-          nohup "$SDK_ROOT/emulator/emulator" -avd vento-release-smoke -no-window -no-audio -no-snapshot \
-            -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/vento-emulator.log" 2>&1 &
-          timeout 300 adb wait-for-device
-          for i in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
-            sleep 2
-          done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
-          adb shell input keyevent 82
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
+          "$SDK_ROOT/emulator/emulator" -accel-check
+
+      - name: Compile optimized test and target APKs
+        shell: bash
+        run: gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
 
       - name: Exercise optimized release UI and native libbox URLTest
-        shell: bash
-        run: gradle --no-daemon :app:connectedReleaseAndroidTest
-
-      - name: Collect smoke test report
-        if: always()
+        timeout-minutes: 18
         shell: bash
         run: |
-          adb logcat -d > "$RUNNER_TEMP/vento-smoke-logcat.txt" || true
+          set -o pipefail
+          gradle --no-daemon :app:smokeApi33ReleaseAndroidTest \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect 2>&1 | tee "$RUNNER_TEMP/vento-smoke-gradle.txt"
 
       - name: Upload smoke test results
         if: always()
@@ -383,8 +371,7 @@ jobs:
         with:
           name: release-runtime-smoke
           path: |
-            app/build/outputs/androidTest-results/connected/**
-            app/build/reports/androidTests/connected/**
-            ${{ runner.temp }}/vento-emulator.log
-            ${{ runner.temp }}/vento-smoke-logcat.txt
+            app/build/outputs/androidTest-results/**
+            app/build/reports/androidTests/**
+            ${{ runner.temp }}/vento-smoke-gradle.txt
           if-no-files-found: ignore
