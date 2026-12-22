@@ -19,6 +19,26 @@ class VpnSubscriptionParserTest {
         )
     }
 
+    @Test fun importsJsonServersShareLinks() {
+        val payload = """{"servers":[
+            {"link":"vless://123e4567-e89b-12d3-a456-426614174001@one.example:443?security=tls#LTE-1"},
+            {"url":"trojan://pw@two.example:443#LTE-2"}
+        ]}"""
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(2, entries.size)
+        assertEquals(setOf("LTE-1", "LTE-2"), entries.map { it.second.name }.toSet())
+    }
+
+    @Test fun duplicateShareIdentityKeepsFirstEntryAndName() {
+        val id = "123e4567-e89b-12d3-a456-426614174001"
+        val payload = """
+            vless://$id@same.example:443?security=tls#Primary
+            vless://$id@same.example:443?security=tls#Duplicate
+        """.trimIndent()
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(1, entries.size)
+        assertEquals("Primary", entries.single().second.name)
+    }
     @Test fun importsMixedPlainTextSubscription() {
         val vmess = "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(
             """{"ps":"v","add":"v.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp"}""".toByteArray()
