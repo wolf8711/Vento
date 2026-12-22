@@ -41,6 +41,24 @@ private fun digest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
 
+/**
+ * Apply a source-local display label without changing connection identity.
+ * The same endpoint may legitimately have different labels in separate subscriptions.
+ */
+fun VpnProfile.withDisplayName(displayName: String): VpnProfile {
+    val label = displayName.trim().takeIf(String::isNotEmpty) ?: name
+    return when (this) {
+        is VlessVpnProfile -> copy(value = value.copy(name = label))
+        is VmessProfile -> copy(name = label)
+        is TrojanProfile -> copy(name = label)
+        is WireGuardProfile -> copy(name = label)
+        is ShadowsocksProfile -> copy(name = label)
+        is HysteriaProfile -> copy(name = label)
+        is Hysteria2Profile -> copy(name = label)
+        is TuicProfile -> copy(name = label)
+    }
+}
+
 data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
     override val server get() = value.server
     override val port get() = value.port
