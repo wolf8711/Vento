@@ -34,7 +34,7 @@ object VpnShareLinkParser {
     private fun parseWireGuardUri(value: String): WireGuardProfile {
         val scheme = value.substringBefore("://").lowercase()
         val payload = value.substringAfter("://")
-        val fragment = decode(payload.substringAfter('#', "").substringBefore('?'))
+        val fragment = fragmentDetails(payload.substringAfter('#', ""), "").name
         val authorityCandidate = payload.substringBefore('#').substringBefore('?')
         // Amnezia panels may wrap a complete wg-quick file in base64 instead of a key@host URI.
         if (!authorityCandidate.contains('@') && !authorityCandidate.contains(':') &&
@@ -299,7 +299,7 @@ object VpnShareLinkParser {
         val fragment = fragmentDetails(value.substringAfter('#', ""), server)
         val rawPortName = text("ps", "remarks", "name")
         val portName = rawPortName?.takeUnless(::isGenericProxyName)
-            ?: fragment.name
+            ?: fragment.name.takeUnless { it == server } ?: rawPortName ?: server
         val description = fragment.description
         val path = text("path")
         val host = text("host")
@@ -481,15 +481,14 @@ object VpnShareLinkParser {
         val uri = runCatching { URI(value) }.getOrElse {
             throw VpnShareLinkParseException("Некорректная ссылка HTTP/SOCKS5")
         }
-        val host = uri.host?.takeIf(String::isNotBlank)
+        val host = uri.host?.removeSurrounding("[", "]")?.takeIf(String::isNotBlank)
             ?: throw VpnShareLinkParseException("В прокси не указан сервер")
         val port = uri.port.takeIf { it in 1..65535 }
             ?: throw VpnShareLinkParseException("В прокси не указан корректный порт")
         if (uri.rawPath.orEmpty().isNotBlank() && uri.rawPath != "/") {
             throw VpnShareLinkParseException("В ссылке прокси не поддерживается путь")
         }
-        val credentials = uri.rawUserInfo?.let(::decode).orEmpty()
-        val parts = credentials.split(':', limit = 2)
+        val parts = uri.rawUserInfo.orEmpty().split(':', limit = 2).map(::decode)
         val username = parts.firstOrNull().orEmpty().takeIf(String::isNotBlank)
         val password = parts.getOrNull(1)?.takeIf(String::isNotBlank)
         val fragment = fragmentDetails(uri.rawFragment, host)
