@@ -631,7 +631,7 @@ fun HomeDashboard(
         label = "vento-vpn-pulse-scale"
     )
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
-    val homeSubscriptionProfiles = remember(profiles, subscriptionUrls) {
+    val homeSubscriptionProfiles = remember(profiles, subscriptionUrls, refreshProfilesRequest) {
         subscriptionUrls.associateWith { url ->
             val ids = subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
             profiles.filter { it.identity in ids }
@@ -1121,7 +1121,7 @@ fun HomeDashboard(
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
-                    val subscriptionGroups = remember(url, profiles) {
+                    val subscriptionGroups = remember(url, profiles, refreshProfilesRequest) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                             
                     }
