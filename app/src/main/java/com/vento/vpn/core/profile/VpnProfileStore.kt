@@ -79,7 +79,9 @@ internal fun migrateSubscriptionReferenceValues(
                     migrateLegacyIdentityReference(oldIdentity, currentIdentities, replacements)
                         .forEach { newIdentity -> migrated.put(newIdentity, displayName) }
                 }
-                if (migrated.toString() != names.toString()) updates[key] = migrated.toString()
+                if (decodeSubscriptionProfileNames(migrated.toString()) != decodeSubscriptionProfileNames(encoded)) {
+                    updates[key] = migrated.toString()
+                }
             }
             key.startsWith("selected_profile_") -> {
                 val selected = value as? String ?: return@forEach
