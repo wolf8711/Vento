@@ -96,6 +96,15 @@ class VpnSubscriptionParserTest {
         }"""
         val singBoxEntries = SingBoxConfigImporter.parse(singBox).entries
         assertEquals(setOf("SB SOCKS", "SB HTTP"), singBoxEntries.map { it.second.name }.toSet())
+
+        val xray = """{
+            "outbounds": [
+                {"protocol":"socks","tag":"XR SOCKS","settings":{"servers":[{"address":"socks.example","port":1080,"users":[{"user":"xu","pass":"xp"}]}]}},
+                {"protocol":"http","tag":"XR HTTP","settings":{"servers":[{"address":"http.example","port":8080,"users":[{"user":"hu","pass":"hp"}]}]}}
+            ]
+        }"""
+        val xrayEntries = SingBoxConfigImporter.parse(xray).entries
+        assertEquals(setOf("XR SOCKS", "XR HTTP"), xrayEntries.map { it.second.name }.toSet())
     }
 
     @Test fun importsMixedPlainTextSubscription() {
