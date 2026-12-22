@@ -18,7 +18,7 @@ object VpnShareLinkParser {
         if (firstConfigLine.equals("[Interface]", ignoreCase = true)) return parseWireGuardConfig(raw)
         val scheme = raw.substringBefore("://", "").lowercase()
         val value = if (scheme == "vless") raw else escapeShareLabel(raw)
-        return when (scheme) {
+        val profile = when (scheme) {
             "vless" -> VlessVpnProfile(VlessUriParser.parse(value))
             "vmess" -> parseVmess(value)
             "trojan" -> parseTrojan(value)
@@ -30,6 +30,12 @@ object VpnShareLinkParser {
             "wireguard", "wg", "awg", "amneziawg" -> parseWireGuardUri(value)
             else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC, SOCKS5, HTTP и WireGuard/AmneziaWG")
         }
+        // Some providers place the label in the query while the fragment says NoName.
+        val query = runCatching { queryMap(value.substringBefore('#').substringAfter('?', "")) }.getOrDefault(emptyMap())
+        val queryLabels = providerLabelFields.map { field -> query.entries.firstOrNull { it.key.equals(field, true) }?.value }
+        val queryDescription = query.entries.firstOrNull { it.key.equals("serverDescription", true) }?.value?.let(::decodeProviderDescription)
+        val label = bestProviderLabel(profile.server, profile.name, *queryLabels.toTypedArray(), profile.description, queryDescription)
+        return if (label == profile.name) profile else profile.withDisplayName(label)
     }
 
     private fun parseWireGuardUri(value: String): WireGuardProfile {
@@ -252,8 +258,9 @@ object VpnShareLinkParser {
                 if (!valid) throw VpnShareLinkParseException("Некорректный AmneziaWG параметр ${key.uppercase()}")
             }
         }
-        val name = value.lineSequence().firstOrNull { it.trim().startsWith("#") }
-            ?.trim()?.removePrefix("#")?.trim()?.takeIf(String::isNotBlank) ?: endpointHost
+        val comment = value.lineSequence().firstOrNull { it.trim().startsWith("#") }
+            ?.trim()?.removePrefix("#")?.trim()
+        val name = bestProviderLabel(endpointHost, comment)
         return WireGuardProfile(
             privateKey = privateKey, addresses = addresses, dns = list(iface, "dns"), mtu = mtu,
             peerPublicKey = publicKey, presharedKey = peer["presharedkey"]?.takeIf(String::isNotBlank),
@@ -298,10 +305,9 @@ object VpnShareLinkParser {
             throw VpnShareLinkParseException("Защита VMess $tlsMode пока не поддерживается")
         }
         val fragment = fragmentDetails(value.substringAfter('#', ""), server)
-        val rawPortName = text("ps", "remarks", "name")
-        val portName = rawPortName?.takeUnless(::isGenericProxyName)
-            ?: fragment.name.takeUnless { it == server } ?: rawPortName ?: server
-        val description = fragment.description
+        val jsonLabels = (listOf("ps") + providerLabelFields.filterNot { it == "ps" }).map { json.opt(it) as? String }
+        val description = fragment.description ?: providerConfigDescription(json)
+        val portName = bestProviderLabel(server, *jsonLabels.toTypedArray(), fragment.name, description)
         val path = text("path")
         val host = text("host")
         val serviceName = text("serviceName", "service_name")
@@ -562,27 +568,11 @@ object VpnShareLinkParser {
         val raw = rawFragment.orEmpty()
         val metadata = Regex("(?i)(?:[?&])serverDescription=([^&]*)").find(raw)
         val visibleRaw = if (metadata == null) raw else raw.substring(0, metadata.range.first)
-        val visible = decode(visibleRaw).ifBlank { fallback }
+        val visible = decode(visibleRaw)
         val encodedDescription = metadata?.groupValues?.getOrNull(1)?.takeIf(String::isNotBlank)
-        val urlDecoded = encodedDescription?.let { runCatching { decode(it) }.getOrDefault(it) }
-        val decodedDescription = urlDecoded?.let { candidate ->
-            runCatching {
-                val normalized = candidate.replace('-', '+').replace('_', '/')
-                val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-                String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
-            }.getOrNull()
-        }
-        val description = (decodedDescription ?: urlDecoded)?.trim()?.takeIf {
-            it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl)
-        }
-        return FragmentDetails(
-            name = if (isGenericProxyName(visible) && !description.isNullOrBlank()) description else visible,
-            description = description
-        )
+        val description = decodeProviderDescription(encodedDescription?.let { runCatching { decode(it) }.getOrDefault(it) })
+        return FragmentDetails(bestProviderLabel(fallback, visible, description), description)
     }
-
-    private fun isGenericProxyName(value: String): Boolean =
-        value.trim().matches(Regex("(?i)proxy(?:\\s*#?\\s*\\d+)?"))
 
     private fun decode(value: String): String =
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())

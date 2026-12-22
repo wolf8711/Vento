@@ -25,7 +25,8 @@ object SingBoxConfigImporter {
         val entries: List<Pair<String, VpnProfile>>,
         val skippedTypes: List<String>,
         val groups: List<Group> = emptyList(),
-        val runtimePolicy: String? = null
+        val runtimePolicy: String? = null,
+        val providerOrder: List<String> = entries.map { it.second.identity }
     )
 
     fun encodeGroups(groups: List<Group>): String {
@@ -81,6 +82,7 @@ object SingBoxConfigImporter {
         val skipped = linkedSetOf<String>()
         val profileIdentitiesByTag = LinkedHashMap<String, List<String>>()
         val groups = mutableListOf<Group>()
+        val order = mutableListOf<String>()
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val type = outbound.optString("type").lowercase()
@@ -91,9 +93,10 @@ object SingBoxConfigImporter {
                 }.orEmpty()
                 if (members.isNotEmpty()) {
                     val tag = outbound.optString("tag").ifBlank { "$type-${i + 1}" }
+                    order += providerGroupOrderToken(tag)
                     groups += Group(
                         tag = tag,
-                        name = tag,
+                        name = meaningfulProviderLabel(providerConfigTitle(outbound), tag) ?: "AUTO",
                         type = type,
                         memberTags = members,
                         defaultTag = outbound.optString("default").takeIf(String::isNotBlank)
@@ -118,7 +121,9 @@ object SingBoxConfigImporter {
                 skipped += type.ifBlank { "unknown" }
                 continue
             }
-            val link = runCatching { toShareLink(outbound, type) }.getOrElse {
+            val link = runCatching {
+                toShareLink(outbound, type)?.let { attachProviderDescription(it, providerConfigDescription(outbound) ?: providerConfigDescription(root)) }
+            }.getOrElse {
                 skipped += type
                 null
             }
@@ -128,6 +133,7 @@ object SingBoxConfigImporter {
             }
             runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
                 entries[profile.identity] = link to profile
+                order += profile.identity
                 outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentitiesByTag[it] = listOf(profile.identity) }
             }.onFailure { skipped += type }
         }
@@ -152,6 +158,7 @@ object SingBoxConfigImporter {
                 runCatching { VpnShareLinkParser.parse(config) }
                     .onSuccess { profile ->
                         entries[profile.identity] = config to profile
+                        order += profile.identity
                         importedIdentities += profile.identity
                     }
             }
@@ -189,7 +196,9 @@ object SingBoxConfigImporter {
                     ?.let { expand(listOf(it), true).firstOrNull() }
             )
         }
-        return Result(entries.values.toList(), skipped.toList(), resolvedGroups)
+        val validOrder = entries.keys + resolvedGroups.map { providerGroupOrderToken(it.tag) }
+        return Result(entries.values.toList(), skipped.toList(), resolvedGroups,
+            providerOrder = order.filter { it in validOrder }.distinct())
     }
 
     /**
@@ -227,7 +236,10 @@ object SingBoxConfigImporter {
             val isGroupMember = selectors.any { prefix -> tag.startsWith(prefix) }
             val label = providerConfigTitle(outbound)
                 ?: if (isGenericProxyLabel(tag) && !isGroupMember && documentTitle != null) documentTitle else tag
-            val links = runCatching { xrayOutboundToShareLinks(outbound, protocol, label) }.getOrNull().orEmpty()
+            val description = providerConfigDescription(outbound) ?: providerConfigDescription(root)
+            val links = runCatching {
+                xrayOutboundToShareLinks(outbound, protocol, label).map { attachProviderDescription(it, description) }
+            }.getOrNull().orEmpty()
             if (links.isEmpty()) {
                 skipped += protocol
                 continue
@@ -282,7 +294,8 @@ object SingBoxConfigImporter {
             .put("warnings", JSONArray(policy.skipped))
             .toString()
             .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
-        return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
+        return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy,
+            groups.map { providerGroupOrderToken(it.tag) } + entries.keys)
     }
 
     /**
@@ -526,7 +539,7 @@ object SingBoxConfigImporter {
         val addresses = endpoint.optJSONArray("address")?.strings().orEmpty()
         if (addresses.isEmpty()) return emptyList()
         val peers = endpoint.optJSONArray("peers") ?: return emptyList()
-        val baseName = endpoint.optString("tag").ifBlank { "WireGuard" }
+        val baseName = meaningfulProviderLabel(providerConfigTitle(endpoint), endpoint.optString("tag"))
         val awgKeys = listOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
             "i1", "i2", "i3", "i4", "i5", "header_protection_key",
             "content_padding_addition", "rekey_after_time", "rekey_timeout",
@@ -540,7 +553,8 @@ object SingBoxConfigImporter {
             val publicKey = peer.optString("public_key").takeIf(String::isNotBlank) ?: return@mapNotNull null
             val allowedIps = peer.optJSONArray("allowed_ips")?.strings().orEmpty()
             if (allowedIps.isEmpty()) return@mapNotNull null
-            val name = if (peers.length() == 1) baseName else baseName + " · " + (peerIndex + 1)
+            val peerLabel = bestProviderLabel(host, providerConfigTitle(peer), baseName)
+            val name = if (peers.length() == 1) peerLabel else "$peerLabel · ${peerIndex + 1}"
             buildList {
                 add("# " + name)
                 add("[Interface]")
@@ -569,7 +583,7 @@ object SingBoxConfigImporter {
         val port = o.optInt("server_port").takeIf { it in 1..65535 }
             ?: firstHoppingPort?.takeIf { it in 1..65535 }
             ?: return null
-        val name = o.optString("tag").ifBlank { "$type-$host" }
+        val name = bestProviderLabel(host, providerConfigTitle(o), o.optString("tag"))
         val tls = o.optJSONObject("tls")
         val reality = tls?.optJSONObject("reality")
         val realityEnabled = reality?.optBoolean("enabled", false) == true

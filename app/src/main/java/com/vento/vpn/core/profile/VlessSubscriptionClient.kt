@@ -120,7 +120,8 @@ data class SubscriptionFetchResult(
     val detectedUriCount: Int = 0,
     val detectedUriSchemes: Map<String, Int> = emptyMap(),
     val fetchedAtEpochMillis: Long = System.currentTimeMillis(),
-    val effectiveUrl: String? = null
+    val effectiveUrl: String? = null,
+    val providerSortMode: Int? = null
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
 }
@@ -258,7 +259,8 @@ class VlessSubscriptionClient {
                         responseFormat = classifyResponseFormat(payload),
                         detectedUriCount = countShareUriSchemes(payload).values.sum(),
                         detectedUriSchemes = countShareUriSchemes(payload),
-                        effectiveUrl = current.toString()
+                        effectiveUrl = current.toString(),
+                        providerSortMode = providerSortMode(firstHeader(response.headers, "subscriptions-sort-type") ?: metadata["subscriptions-sort-type"])
                     )
                 }
             }
@@ -357,7 +359,7 @@ class VlessSubscriptionClient {
             "profile-web-page-url", "subscription-userinfo", "profile-update-interval",
             "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
             "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
-            "device-limit", "device-limit-message"
+            "device-limit", "device-limit-message", "subscriptions-sort-type"
         )
         val result = linkedMapOf<String, String>()
         for (candidate in candidates) {

@@ -155,7 +155,10 @@ object ClashYamlImporter {
             // Keep provider-supplied labels from common Clash/Mihomo exporters.
             // An endpoint is a more useful fallback than a fabricated Proxy N label.
             val sourceName = p.str("name", "remarks", "ps", "tag", "title")
-            val name = sourceName.ifBlank { server.ifBlank { "Unnamed server ${index + 1}" } }
+            // Preserve the original YAML selector name for group references/filters.
+            val selectorName = sourceName.ifBlank { server }
+            val description = meaningfulProviderLabel(p.str("serverDescription", "server-description", "description"))
+            val name = bestProviderLabel(server, *providerLabelFields.map { p.str(it) }.toTypedArray(), p.str("tag"), description)
             val type = p.str("type").lowercase()
             val normalized = if (type == "ss") "shadowsocks" else type
             if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard", "socks5", "http")) {
@@ -178,9 +181,10 @@ object ClashYamlImporter {
                 ?.takeIf { it in 1..65535 }
                 ?: hoppingPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
             if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; return@forEachIndexed }
-            val tag = unique(name, used)
+            val tag = unique(selectorName, used)
             val singBoxType = if (normalized == "socks5") "socks" else normalized
-            val out = JSONObject().put("type", singBoxType).put("tag", tag).put("server", server).put("server_port", port)
+            val out = JSONObject().put("type", singBoxType).put("tag", tag).put("display_name", name).put("server", server).put("server_port", port)
+            description?.let { out.put("serverDescription", it) }
             when (normalized) {
                 "vless", "vmess" -> {
                     val uuid = p.str("uuid")
@@ -258,7 +262,7 @@ object ClashYamlImporter {
                     profile.presharedKey?.let { peer.put("pre_shared_key", it) }
                     profile.persistentKeepalive?.let { peer.put("persistent_keepalive_interval", it.toIntOrNull() ?: it) }
                     val endpoint = JSONObject()
-                        .put("type", "wireguard").put("tag", tag)
+                        .put("type", "wireguard").put("tag", tag).put("display_name", name)
                         .put("system", false).put("mtu", profile.mtu ?: 1408)
                         .put("address", JSONArray(profile.addresses))
                         .put("private_key", profile.privateKey)
@@ -271,8 +275,8 @@ object ClashYamlImporter {
                 }
             }
             // Register only after the protocol-specific validation above succeeded.
-            proxyNamesByTag[tag] = name
-            tagsByName.getOrPut(name) { mutableListOf() } += tag
+            proxyNamesByTag[tag] = selectorName
+            tagsByName.getOrPut(selectorName) { mutableListOf() } += tag
             proxyTypesByTag[tag] = singBoxType
             if (providerName == null) inlineProxyTags += tag
             else providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag

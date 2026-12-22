@@ -15,7 +15,8 @@ object VpnSubscriptionParser {
         val routingLinks: List<String> = emptyList(),
         /** Unsupported or malformed entries summarized without exposing credentials or hosts. */
         val skippedTypes: List<String> = emptyList(),
-        val linkStats: LinkStats? = null
+        val linkStats: LinkStats? = null,
+        val providerOrder: List<String> = entries.map { it.second.identity }
     )
 
     /** Log only fixed categories; provider labels and arbitrary type names can contain secrets. */
@@ -324,7 +325,7 @@ object VpnSubscriptionParser {
         if (ClashYamlImporter.looksLikeConfig(raw)) {
             val imported = ClashYamlImporter.parse(raw, clashProviderPayloads)
             if (imported.entries.isNotEmpty()) {
-                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes)
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes, providerOrder = imported.providerOrder)
             }
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В Clash/Mihomo YAML не найдены поддерживаемые прокси"
@@ -335,7 +336,7 @@ object VpnSubscriptionParser {
         if (raw.startsWith("{") || raw.startsWith("[")) {
             val imported = parseJsonSubscription(raw)
             if (imported.entries.isNotEmpty()) {
-                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes)
+                return ParsedSubscription(imported.entries, imported.groups, imported.runtimePolicy, skippedTypes = imported.skippedTypes, providerOrder = imported.providerOrder)
             }
             throw VpnShareLinkParseException(
                 if (imported.skippedTypes.isEmpty()) "В JSON не найдены поддерживаемые outbound-профили"
@@ -391,44 +392,45 @@ object VpnSubscriptionParser {
             throw VpnShareLinkParseException("Некорректный JSON подписки")
         }
 
-        val documents = mutableListOf<JSONObject>()
-        val shareLinks = linkedSetOf<String>()
+        data class JsonInput(val document: JSONObject? = null, val link: String? = null, val title: String? = null)
+        val inputs = mutableListOf<JsonInput>()
+        fun addDocument(document: JSONObject) { inputs += JsonInput(document = document) }
         val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "socks", "socks5", "http", "vpn")
-        fun addLink(rawLink: String) {
+        fun addLink(rawLink: String, title: String? = null) {
             val link = rawLink.trim()
-            if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) shareLinks += link
+            if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) inputs += JsonInput(link = link, title = title)
         }
         fun collect(value: Any?, depth: Int = 0, linksAllowed: Boolean = true, inheritedTitle: String? = null) {
             if (depth > 64) throw VpnShareLinkParseException("Слишком глубокая вложенность JSON")
             when (value) {
                 is JSONArray -> for (i in 0 until value.length()) {
                     val child = value.opt(i)
-                    if (child is String && linksAllowed) addLink(child) else collect(child, depth + 1, linksAllowed, inheritedTitle)
+                    if (child is String && linksAllowed) addLink(child, inheritedTitle) else collect(child, depth + 1, linksAllowed, inheritedTitle)
                 }
                 is JSONObject -> {
                     val title = providerConfigTitle(value) ?: inheritedTitle
                     when {
                         value.has("outbounds") || value.has("endpoints") -> {
                             if (providerConfigTitle(value) == null && title != null) {
-                                documents += JSONObject(value.toString()).put("remarks", title)
-                            } else documents += value
+                                addDocument(JSONObject(value.toString()).put("remarks", title))
+                            } else addDocument(value)
                         }
                         linksAllowed && !value.has("type") && !value.has("protocol") &&
                             value.has("server") && value.has("server_port") && value.has("method") && value.has("password") -> {
                             // SIP008 uses the same server and plugin fields as a sing-box Shadowsocks outbound.
                             val outbound = JSONObject(value.toString()).put("type", "shadowsocks")
-                            val label = (value.opt("remarks") as? String)?.trim().orEmpty()
-                            if (label.isNotBlank()) outbound.put("tag", label)
-                            documents += JSONObject().put("outbounds", JSONArray().put(outbound))
+                            val label = providerConfigTitle(value) ?: inheritedTitle
+                            label?.let { outbound.put("display_name", it) }
+                            addDocument(JSONObject().put("outbounds", JSONArray().put(outbound)))
                         }
                         linksAllowed && (value.has("link") || value.has("url")) -> {
-                            addLink(value.optString("link").ifBlank { value.optString("url") })
+                            addLink(value.optString("link").ifBlank { value.optString("url") }, title)
                             value.optJSONArray("servers")?.let { collect(it, depth + 1, inheritedTitle = title) }
                         }
                         value.has("type") || value.has("protocol") -> {
                             val document = JSONObject().put("outbounds", JSONArray().put(value))
                             title?.let { document.put("remarks", it) }
-                            documents += document
+                            addDocument(document)
                         }
                         else -> value.keys().asSequence().forEach { key ->
                             collect(value.opt(key), depth + 1, key in setOf("servers", "links", "proxies", "nodes"), title)
@@ -439,7 +441,7 @@ object VpnSubscriptionParser {
         }
         collect(root)
 
-        if (documents.isEmpty() && shareLinks.isEmpty()) {
+        if (inputs.isEmpty()) {
             throw VpnShareLinkParseException("В JSON не найдены конфигурации, outbound-узлы или share-ссылки")
         }
 
@@ -449,39 +451,76 @@ object VpnSubscriptionParser {
         val runtimePolicies = mutableListOf<String?>()
         val groupTags = mutableSetOf<String>()
         val independentIds = mutableSetOf<String>()
-        documents.forEach { document ->
+        val order = mutableListOf<String>()
+        fun addOrder(token: String, promote: Boolean = false) {
+            if (promote) order.remove(token)
+            if (token !in order) order += token
+        }
+        fun namedEntry(entry: Pair<String, VpnProfile>, title: String?): Pair<String, VpnProfile> {
+            val (raw, profile) = entry
+            if (title == null || (!isGenericProxyLabel(profile.name) && profile.name != profile.server)) return entry
+            val named = profile.withDisplayName(title)
+            // Persist the provider's label in the raw representation as well when the
+            // protocol permits it, so local imports survive a restart without NoName.
+            val escaped = java.net.URLEncoder.encode(title, "UTF-8").replace("+", "%20")
+            val originalFragment = raw.substringAfter('#', "")
+            val metadataStart = Regex("(?i)[?&]serverDescription=").find(originalFragment)?.range?.first
+            val metadata = metadataStart?.let(originalFragment::substring).orEmpty()
+            val candidate = if (raw.contains("://"))
+                raw.substringBefore('#') + "#" + escaped + metadata else "# $title\n$raw"
+            val reparsed = runCatching { VpnShareLinkParser.parse(candidate) }.getOrNull()
+            return if (reparsed != null && reparsed.identity == profile.identity && reparsed.name == title) candidate to named else raw to named
+        }
+        fun addIndependent(entry: Pair<String, VpnProfile>, title: String?): Boolean {
+            val named = namedEntry(entry, title)
+            val id = named.second.identity
+            if (independentIds.add(id)) {
+                val promoted = entries.containsKey(id)
+                if (promoted) entries.remove(id)
+                entries[id] = named
+                return promoted
+            }
+            entries.putIfAbsent(id, named)
+            return false
+        }
+
+        // Preserve the actual sequence of mixed JSON documents, URI entries and wrappers.
+        inputs.forEach { input ->
+            val document = input.document
+            if (document == null) {
+                val link = input.link ?: return@forEach
+                runCatching {
+                    if (link.startsWith("vpn://", ignoreCase = true)) AmneziaVpnLinkImporter.parseAll(link)
+                    else listOf(link to VpnShareLinkParser.parse(link))
+                }.onSuccess { items -> items.forEach { entry ->
+                    addOrder(entry.second.identity, addIndependent(entry, input.title))
+                } }.onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
+                return@forEach
+            }
             val imported = SingBoxConfigImporter.parse(document.toString())
             val title = providerConfigTitle(document)
             val groupOnly = imported.groups.flatMap { it.memberOnlyTags ?: it.memberTags }.toSet()
-            imported.entries.forEachIndexed { index, (rawLink, profile) ->
-                val independent = profile.identity !in groupOnly
-                val named = if (independent && title != null && isGenericProxyLabel(profile.name)) {
-                    profile.withDisplayName(if (imported.entries.size == 1) title else "$title · ${index + 1}")
-                } else profile
-                // The same connection may be a hidden AUTO candidate and a separately
-                // published LTE server. Keep its explicit standalone label and row.
-                if (independent && independentIds.add(named.identity)) {
-                    entries[named.identity] = rawLink to named
-                } else entries.putIfAbsent(named.identity, rawLink to named)
+            val promotedIds = hashSetOf<String>()
+            imported.entries.forEachIndexed { index, entry ->
+                val independent = entry.second.identity !in groupOnly
+                if (independent) {
+                    val label = if (imported.entries.size == 1) title else title?.let { "$it · ${index + 1}" }
+                    if (addIndependent(entry, label)) promotedIds += entry.second.identity
+                } else entries.putIfAbsent(entry.second.identity, entry)
             }
             skipped += imported.skippedTypes
+            val groupTokenMap = linkedMapOf<String, String>()
             imported.groups.forEach { group ->
                 var tag = group.tag
                 var suffix = 2
                 while (!groupTags.add(tag)) tag = "${group.tag}#${suffix++}"
                 groups += group.copy(tag = tag)
+                groupTokenMap[providerGroupOrderToken(group.tag)] = providerGroupOrderToken(tag)
+            }
+            imported.providerOrder.forEach { token ->
+                addOrder(groupTokenMap[token] ?: token, token in promotedIds)
             }
             runtimePolicies += imported.runtimePolicy
-        }
-        shareLinks.forEach { link ->
-            runCatching {
-                if (link.startsWith("vpn://", true)) AmneziaVpnLinkImporter.parseAll(link)
-                else listOf(link to VpnShareLinkParser.parse(link))
-            }.onSuccess { items -> items.forEach { entry ->
-                if (independentIds.add(entry.second.identity)) entries[entry.second.identity] = entry
-                else entries.putIfAbsent(entry.second.identity, entry)
-            } }
-                .onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
         }
         return SingBoxConfigImporter.Result(
             entries.values.toList(), skipped.toList(), groups.map { group ->
@@ -489,7 +528,7 @@ object VpnSubscriptionParser {
                 val hidden = original.filterNot { it in independentIds }
                 if (hidden == original) group else group.copy(memberOnlyTags = hidden)
             },
-            mergeRuntimePolicies(runtimePolicies)
+            mergeRuntimePolicies(runtimePolicies), order
         )
     }
     /**

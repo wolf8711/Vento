@@ -1,5 +1,8 @@
 package com.vento.vpn.core.profile
 
+internal const val PROVIDER_GROUP_ORDER_PREFIX = "@group:"
+internal fun providerGroupOrderToken(tag: String): String = PROVIDER_GROUP_ORDER_PREFIX + tag
+
 /** Both the main release and the test build can have persisted older identities. */
 internal fun priorIdentityReplacements(profiles: List<VpnProfile>): Map<String, List<String>> =
     profiles.flatMap { profile ->
@@ -87,11 +90,16 @@ internal sealed interface SubscriptionServerRow {
 
 internal fun logicalSubscriptionRows(
     profilesInOrder: List<VpnProfile>,
-    presentation: SubscriptionListPresentation
+    presentation: SubscriptionListPresentation,
+    encodedProviderOrder: String? = null
 ): List<SubscriptionServerRow> {
-    val positions = profilesInOrder.withIndex().associate { it.value.identity to it.index }
+    val stored = encodedProviderOrder?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
+    val positions = if (stored != null && stored.length() > 0) {
+        (0 until stored.length()).associate { stored.optString(it) to it }
+    } else profilesInOrder.withIndex().associate { it.value.identity to it.index }
     val logical = presentation.groups.map { group ->
-        val position = group.members.minOfOrNull { positions[it.identity] ?: Int.MAX_VALUE } ?: Int.MAX_VALUE
+        val position = positions[providerGroupOrderToken(group.group.tag)]
+            ?: group.members.minOfOrNull { positions[it.identity] ?: Int.MAX_VALUE } ?: Int.MAX_VALUE
         position to SubscriptionServerRow.Auto(group)
     }
     val nodes = presentation.rootProfiles.map { profile ->
@@ -99,4 +107,12 @@ internal fun logicalSubscriptionRows(
     }
     // Stable sort preserves provider order, with AUTO before an overlapping separately published node.
     return (logical + nodes).sortedBy { it.first }.map { it.second }
+}
+
+/** Provider default, overridden by an explicit user choice in Home. */
+internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lowercase()) {
+    "without" -> 0
+    "alphabet" -> 1
+    "ping" -> 2
+    else -> null
 }

@@ -331,8 +331,14 @@ class VpnProfileStore(context: Context) {
     }
 }
 
-internal fun encodeProviderOrder(entries: List<Pair<String, VpnProfile>>): String =
-    org.json.JSONArray(entries.map { it.second.identity }).toString()
+internal fun encodeProviderOrder(
+    entries: List<Pair<String, VpnProfile>>,
+    providerOrder: List<String> = entries.map { it.second.identity }
+): String {
+    val ids = entries.map { it.second.identity }.toSet()
+    val order = providerOrder.filter { it in ids || it.startsWith(PROVIDER_GROUP_ORDER_PREFIX) }
+    return org.json.JSONArray((order + ids).distinct()).toString()
+}
 
 internal fun inProviderOrder(profiles: List<VpnProfile>, encoded: String?): List<VpnProfile> {
     if (encoded.isNullOrBlank()) return profiles

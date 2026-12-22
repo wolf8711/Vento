@@ -118,12 +118,17 @@ object VlessUriParser {
         val serviceName = (query["serviceName"] ?: query["service_name"])
             ?.takeIf { it.isNotBlank() }
 
+        val fragmentDescription = parseServerDescription(uri.rawFragment)
+        val queryDescription = query.entries.firstOrNull { it.key.equals("serverDescription", true) }?.value
+            ?.let(::decodeProviderDescription)
+        val description = fragmentDescription ?: queryDescription
+        val queryLabels = providerLabelFields.map { field -> query.entries.firstOrNull { it.key.equals(field, true) }?.value }
         return VlessProfile(
             id = id,
             server = server,
             port = port,
-            name = displayName(uri.rawFragment, server, parseServerDescription(uri.rawFragment)),
-            description = parseServerDescription(uri.rawFragment),
+            name = displayName(uri.rawFragment, server, description, queryLabels),
+            description = description,
             network = network,
             security = security,
             flow = flow,
@@ -158,29 +163,19 @@ object VlessUriParser {
                 decode(key) to decode(value)
             }
 
-    private fun displayName(rawFragment: String?, fallback: String, description: String?): String {
+    private fun displayName(rawFragment: String?, fallback: String, description: String?, queryLabels: List<String?>): String {
         val raw = rawFragment.orEmpty()
         val metadata = Regex("(?i)[?&]serverDescription=").find(raw)
         val visibleRaw = if (metadata == null) raw else raw.substring(0, metadata.range.first)
-        val visible = decode(visibleRaw).ifBlank { fallback }
-        val generic = visible.trim().matches(Regex("(?i)proxy(?:\\s*#?\\s*\\d+)?"))
-        return if (generic && !description.isNullOrBlank()) description else visible
+        val visible = decode(visibleRaw)
+        return bestProviderLabel(fallback, visible, *queryLabels.toTypedArray(), description)
     }
 
     private fun parseServerDescription(rawFragment: String?): String? {
         val raw = rawFragment ?: return null
         val match = Regex("(?i)(?:[?&])serverDescription=([^&]*)").find(raw) ?: return null
         val encoded = match.groupValues.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
-        val urlDecoded = runCatching { decode(encoded) }.getOrDefault(encoded)
-        val decoded = runCatching {
-            val normalized = urlDecoded.replace('-', '+').replace('_', '/')
-            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-            String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
-        }.getOrNull()
-        val value = decoded?.takeIf { candidate ->
-            candidate.isNotBlank() && candidate.length <= 512 && candidate.none(Char::isISOControl)
-        } ?: urlDecoded
-        return value.trim().takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+        return decodeProviderDescription(runCatching { decode(encoded) }.getOrDefault(encoded))
     }
 
     private fun decode(value: String): String =
