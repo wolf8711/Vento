@@ -437,6 +437,49 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun sourceLocalNamesMigrateIndependentlyAndRemainIdempotentAcrossSubscriptions() {
+        val subscriptionA = "subscription-a"
+        val subscriptionB = "subscription-b"
+        val legacyIdentity = "legacy-shared"
+        val currentIdentity = "current-shared"
+        val values = linkedMapOf<String, Any?>(
+            "profiles_$subscriptionA" to setOf(legacyIdentity),
+            "profiles_$subscriptionB" to setOf(legacyIdentity),
+            "profile_names_$subscriptionA" to """{"$legacyIdentity":"Primary EU"}""",
+            "profile_names_$subscriptionB" to """{"$legacyIdentity":"Backup LTE"}"""
+        )
+        val replacements = mapOf(legacyIdentity to listOf(currentIdentity))
+        val keys = setOf(subscriptionA, subscriptionB)
+
+        val updates = migrateSubscriptionReferenceValues(
+            values = values,
+            subscriptionKeys = keys,
+            currentIdentities = setOf(currentIdentity),
+            replacements = replacements
+        )
+        val migrated = values + updates
+
+        assertEquals(setOf(currentIdentity), updates["profiles_$subscriptionA"])
+        assertEquals(setOf(currentIdentity), updates["profiles_$subscriptionB"])
+        assertEquals(
+            "Primary EU",
+            decodeSubscriptionProfileNames(updates["profile_names_$subscriptionA"] as String)[currentIdentity]
+        )
+        assertEquals(
+            "Backup LTE",
+            decodeSubscriptionProfileNames(updates["profile_names_$subscriptionB"] as String)[currentIdentity]
+        )
+
+        val secondPass = migrateSubscriptionReferenceValues(
+            values = migrated,
+            subscriptionKeys = keys,
+            currentIdentities = setOf(currentIdentity),
+            replacements = replacements
+        )
+        assertTrue(secondPass.isEmpty())
+    }
+
+    @Test
     fun legacyHashCollisionDoesNotDuplicateSubscriptionOwnership() {
         val first = "https://Aa.example/sub"
         val second = "https://BB.example/sub"
