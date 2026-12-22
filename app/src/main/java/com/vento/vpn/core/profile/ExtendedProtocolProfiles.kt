@@ -138,3 +138,27 @@ data class TuicProfile(
     override val protocol get() = "TUIC"
     override fun toString() = "TuicProfile(server=$server, port=$port)"
 }
+
+
+/** Standard HTTP and SOCKS5 forward-proxy profile. Credentials are never part of logs or display labels. */
+data class SimpleProxyProfile(
+    val proxyType: String,
+    override val server: String,
+    override val port: Int,
+    override val name: String,
+    val username: String? = null,
+    val password: String? = null,
+    override val description: String? = null
+) : VpnProfile {
+    init {
+        require(proxyType == "http" || proxyType == "socks") { "Unsupported simple proxy type" }
+        require(port in 1..65535)
+    }
+
+    override val identity: String
+        get() = "$proxyType:$server:$port:" + secretDigest(
+            listOf(username.orEmpty(), password.orEmpty()).joinToString("|")
+        )
+    override val protocol: String get() = if (proxyType == "socks") "SOCKS5" else "HTTP"
+    override fun toString() = "SimpleProxyProfile(type=$proxyType, server=$server, port=$port, name=$name)"
+}
