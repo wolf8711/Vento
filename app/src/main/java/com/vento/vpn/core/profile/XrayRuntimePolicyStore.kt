@@ -4,12 +4,13 @@ import android.content.Context
 
 /** Resolves the provider policy belonging to the currently selected subscription profile. */
 class XrayRuntimePolicyStore(context: Context) {
+    private val profileStore = VpnProfileStore(context)
     private val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
 
     fun forProfile(profile: VpnProfile): String? {
         // Ignore legacy numeric hashCode keys. Current profiles and policies are
         // resolved only from the collision-resistant subscription namespace.
-        val currentIdentities = VpnProfileStore(context).profiles().mapTo(mutableSetOf()) { it.identity }
+        val currentIdentities = profileStore.profiles().mapTo(mutableSetOf()) { it.identity }
         val keys = prefs.all.keys.filter {
             it.startsWith("profiles_") && it.removePrefix("profiles_").matches(Regex("[0-9a-f]{32}"))
         }
