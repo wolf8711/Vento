@@ -20,10 +20,10 @@ object SubscriptionImportPipeline {
         // Decode metadata/Base64 envelopes before looking for root proxy-providers.
         val normalizedConfig = VpnSubscriptionParser.structuredImportCandidates(payload)
             .firstOrNull(ClashYamlImporter::looksLikeConfig)
-        val providerUrls = if (!sourceUrl.isNullOrBlank() && sourceUrl.startsWith("https://", true) &&
-            normalizedConfig != null) {
-            ClashYamlImporter.providerUrls(normalizedConfig)
-        } else emptyMap()
+        // Discover remote providers even for pasted/file imports. If the source
+        // has no usable base URL, relative references must fail closed instead of
+        // silently importing only the inline proxies from a mixed document.
+        val providerUrls = normalizedConfig?.let(ClashYamlImporter::providerUrls).orEmpty()
 
         if (providerUrls.isEmpty()) return VpnSubscriptionParser.parseDetailed(payload)
         require(providerUrls.size <= MAX_PROVIDERS) {
@@ -33,12 +33,7 @@ object SubscriptionImportPipeline {
         val providerPayloads = linkedMapOf<String, String>()
         var totalProviderBytes = 0
         providerUrls.forEach { (name, rawUrl) ->
-            val providerUrl = runCatching { URL(URL(requireNotNull(sourceUrl)), rawUrl) }.getOrNull()
-                ?: throw VpnShareLinkParseException("Некорректный адрес Clash/Mihomo proxy-provider")
-            if (!providerUrl.protocol.equals("https", true) || providerUrl.host.isBlank() ||
-                providerUrl.toURI().userInfo != null) {
-                throw VpnShareLinkParseException("Для Clash/Mihomo proxy-providers разрешены только HTTPS-адреса без встроенных учётных данных")
-            }
+            val providerUrl = resolveSubscriptionProviderUrl(sourceUrl, rawUrl)
             // Provider URLs may point to another host. Keep installation/device
             // identity out of these requests; only explicitly configured provider
             // credentials and non-identifying headers may accompany the User-Agent.
@@ -67,6 +62,30 @@ object SubscriptionImportPipeline {
     }
 }
 
+
+/** Only a non-device-identifying User-Agent may be sent to external provider hosts. */
+internal fun safeProviderRequestHeaders(headers: Map<String, String>): Map<String, String> =
+    headers.filterKeys { it.equals("User-Agent", ignoreCase = true) }
+
+/**
+ * Resolve provider references against the effective (post-redirect) document URL.
+ * Absolute HTTPS URLs also work for pasted/local documents; relative references
+ * without a source URL are rejected so a mixed import cannot silently lose nodes.
+ */
+internal fun resolveSubscriptionProviderUrl(sourceUrl: String?, rawUrl: String): URL {
+    val providerUrl = runCatching {
+        if (sourceUrl.isNullOrBlank()) URL(rawUrl) else URL(URL(sourceUrl), rawUrl)
+    }.getOrElse {
+        throw VpnShareLinkParseException("Некорректный адрес Clash/Mihomo proxy-provider")
+    }
+    if (!providerUrl.protocol.equals("https", true) || providerUrl.host.isBlank() ||
+        runCatching { providerUrl.toURI().userInfo != null }.getOrDefault(true)) {
+        throw VpnShareLinkParseException(
+            "Для Clash/Mihomo proxy-providers разрешены только HTTPS-адреса без встроенных учётных данных"
+        )
+    }
+    return providerUrl
+}
 
 /** Only a non-device-identifying User-Agent may be sent to external provider hosts. */
 internal fun safeProviderRequestHeaders(headers: Map<String, String>): Map<String, String> =
