@@ -1115,11 +1115,11 @@ fun HomeDashboard(
                             // Do not reshuffle server cards while ping results arrive one by one.
                             // Apply latency sorting only after the current batch has completed.
                             pingingKey != null -> sourceProfiles
-                            else -> sourceProfiles.sortedWith(
-                                compareBy<com.vento.vpn.core.profile.VpnProfile> {
-                                    pingResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
-                                }.thenBy { it.name.lowercase() }
-                            )
+                            else -> sourceProfiles.withIndex().sortedWith(
+                                compareBy<IndexedValue<com.vento.vpn.core.profile.VpnProfile>> {
+                                    pingResults[it.value.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+                                }.thenBy { it.index }
+                            ).map { it.value }
                         }
                     }
                     val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
