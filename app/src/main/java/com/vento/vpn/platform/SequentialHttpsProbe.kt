@@ -107,7 +107,10 @@ object SequentialHttpsProbe {
                         (activeProfileId != profile.identity || activeProbeOwner != probeSessionId)) {
                         // A manual connection may take over even to the same profile.
                         // A session token, not profile identity, decides who may stop this TUN.
-                        ownsTunnel = false
+                        // If our session token still owns the service, this is a probe-started
+                        // tunnel for a profile that changed underneath us; finally may stop only
+                        // that exact session. A manual takeover has a different/null owner.
+                        ownsTunnel = activeProbeOwner == probeSessionId
                         lastProbeSelection = null
                         throw IllegalStateException("Проверка потеряла владение VPN; активное подключение оставлено без изменений")
                     }
