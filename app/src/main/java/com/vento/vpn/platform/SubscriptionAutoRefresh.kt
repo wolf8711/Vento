@@ -12,6 +12,7 @@ import androidx.work.workDataOf
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
+import com.vento.vpn.core.profile.profilesToRemoveAfterSubscriptionRefresh
 import java.util.concurrent.TimeUnit
 
 /** Collision-resistant preference/WorkManager key with one-time migration from Java hashCode keys. */
@@ -228,7 +229,7 @@ class SubscriptionRefreshWorker(
             check(editor.commit()) { "Не удалось сохранить обновлённую подписку" }
             if (obsoleteIds.isNotEmpty()) {
                 // Remove only profiles no longer referenced by this or another subscription.
-                store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, newIds, otherSubscriptionIds))
             }
             SubscriptionAutoRefresh.schedule(applicationContext, url)
             Result.success()
