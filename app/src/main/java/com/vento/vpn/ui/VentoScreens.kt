@@ -1986,7 +1986,11 @@ fun HomeDashboard(
                                 .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
                                 .toSet()
                             val currentProfiles = store.profiles()
-                            val currentProfilesToRemove = currentProfiles.filter { it.matchesAnyStoredIdentity(currentLinkedIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) && !it.matchesAnyStoredIdentity(currentOtherIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) }
+                            val storedCurrentIds = currentProfiles.mapTo(mutableSetOf()) { it.identity }
+                            val currentProfilesToRemove = currentProfiles.filter {
+                                it.matchesAnyStoredIdentity(currentLinkedIds, storedCurrentIds) &&
+                                    !it.matchesAnyStoredIdentity(currentOtherIds, storedCurrentIds)
+                            }
                             store.removeAll(currentProfilesToRemove)
                             val nextUrls = currentUrls.filterNot { it == deleteUrl }
                             val editor = subscriptionPrefs.edit()
