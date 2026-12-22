@@ -158,8 +158,13 @@ object ClashYamlImporter {
             val name = sourceName.ifBlank { server.ifBlank { "Unnamed server ${index + 1}" } }
             val type = p.str("type").lowercase()
             val normalized = if (type == "ss") "shadowsocks" else type
-            if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard")) {
+            if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard", "socks5", "http")) {
                 skipped += type.ifBlank { "unknown" }; return@forEachIndexed
+            }
+            // TLS-wrapped simple proxies are not represented by Vento's current share-link model.
+            if (normalized in setOf("socks5", "http") && p.bool("tls")) {
+                skipped += "$normalized-tls"
+                return@forEachIndexed
             }
             val portsSpec = if (normalized == "hysteria2") p.str("ports", "mport") else ""
             val hoppingPorts = portsSpec.split(',').map(String::trim).filter(String::isNotBlank).mapNotNull { item ->
@@ -174,7 +179,8 @@ object ClashYamlImporter {
                 ?: hoppingPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
             if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; return@forEachIndexed }
             val tag = unique(name, used)
-            val out = JSONObject().put("type", normalized).put("tag", tag).put("server", server).put("server_port", port)
+            val singBoxType = if (normalized == "socks5") "socks" else normalized
+            val out = JSONObject().put("type", singBoxType).put("tag", tag).put("server", server).put("server_port", port)
             when (normalized) {
                 "vless", "vmess" -> {
                     val uuid = p.str("uuid")
@@ -185,6 +191,11 @@ object ClashYamlImporter {
                         p.value("alter-id", "alter_id")?.toString()?.toIntOrNull()?.let { out.put("alter_id", it) }
                         out.put("security", p.str("cipher", "security").ifBlank { "auto" })
                     }
+                }
+                "socks5", "http" -> {
+                    p.str("username").takeIf(String::isNotBlank)?.let { out.put("username", it) }
+                    p.str("password").takeIf(String::isNotBlank)?.let { out.put("password", it) }
+                    if (normalized == "socks5") out.put("version", "5")
                 }
                 "trojan" -> { val pass=p.str("password"); if(pass.isBlank()){skipped+=type;return@forEachIndexed};out.put("password",pass) }
                 "shadowsocks" -> {
