@@ -1960,7 +1960,7 @@ fun HomeDashboard(
             .flatMap { otherUrl ->
                 subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence()
             }.toSet()
-        val profilesToRemove = profiles.filter { it.matchesAnyStoredIdentity(linkedIds, currentProfileIdentities) && !it.matchesAnyStoredIdentity(idsUsedElsewhere, currentProfileIdentities) }
+        val profilesToRemove = profilesToRemoveAfterSubscriptionRefresh(profiles, linkedIds, emptySet(), idsUsedElsewhere)
         AlertDialog(
             onDismissRequest = { homePendingDeleteSubscription = null },
             title = { Text("Удалить подписку?") },
@@ -1985,12 +1985,9 @@ fun HomeDashboard(
                                 .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
                                 .toSet()
                             val currentProfiles = store.profiles()
-                            val storedCurrentIds = currentProfiles.mapTo(mutableSetOf()) { it.identity }
-                            val currentProfilesToRemove = currentProfiles.filter {
-                                it.matchesAnyStoredIdentity(currentLinkedIds, storedCurrentIds) &&
-                                    !it.matchesAnyStoredIdentity(currentOtherIds, storedCurrentIds)
-                            }
-                            store.removeAll(currentProfilesToRemove)
+                            val currentProfilesToRemove = profilesToRemoveAfterSubscriptionRefresh(
+                                currentProfiles, currentLinkedIds, emptySet(), currentOtherIds
+                            )
                             val nextUrls = currentUrls.filterNot { it == deleteUrl }
                             val editor = subscriptionPrefs.edit()
                                 .putStringSet("urls", nextUrls.toSet())
@@ -2001,7 +1998,7 @@ fun HomeDashboard(
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                 "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
                                 "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
-                            ).forEach { prefix -> editor.remove(prefix + deleteKey) }
+                            ).forEach { prefix -> editor.remove(prefix + currentDeleteKey) }
                             if (subscriptionPrefs.getString("home_expanded_subscription", null) == deleteUrl) {
                                 editor.putString("home_expanded_subscription", nextUrls.firstOrNull())
                             }
@@ -2010,6 +2007,7 @@ fun HomeDashboard(
                             }
                             check(editor.commit())
                             com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, deleteUrl)
+                            store.removeAll(currentProfilesToRemove)
                             com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, deleteUrl)
                             nextUrls to (store.profiles() to store.selected()?.identity)
                             }
@@ -3495,7 +3493,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         val linkedIds = subscriptionProfileIds(url)
         val alsoLinkedElsewhere = subscriptions.filterNot { it == url }
             .flatMap { subscriptionProfileIds(it) }.toSet()
-        val linked = profiles.filter { it.matchesAnyStoredIdentity(linkedIds, currentProfileIdentities) && !it.matchesAnyStoredIdentity(alsoLinkedElsewhere, currentProfileIdentities) }
+        val linked = profilesToRemoveAfterSubscriptionRefresh(profiles, linkedIds, emptySet(), alsoLinkedElsewhere)
         AlertDialog(
             onDismissRequest = { if (!loading) pendingDeleteSubscription = null },
             title = { Text("Удалить подписку?") },
@@ -3514,8 +3512,9 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
                                     .toSet()
                                 val currentProfiles = store.profiles()
-                                val currentLinked = currentProfiles.filter { it.matchesAnyStoredIdentity(currentLinkedIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) && !it.matchesAnyStoredIdentity(currentOtherIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) }
-                                store.removeAll(currentLinked)
+                                val currentLinked = profilesToRemoveAfterSubscriptionRefresh(
+                                    currentProfiles, currentLinkedIds, emptySet(), currentOtherIds
+                                )
                                 val next = currentUrls.filterNot { it == url }
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
@@ -3534,6 +3533,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 }
                                 check(editor.commit())
                                 com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, url)
+                                store.removeAll(currentLinked)
                                 com.vento.vpn.platform.SubscriptionAutoRefresh.cancel(context, url)
                                 next to (store.profiles() to store.selected()?.identity)
                             }
