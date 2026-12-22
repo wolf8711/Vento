@@ -926,12 +926,8 @@ fun HomeDashboard(
         refreshHomeSubscription(url)
     }
 
-    Column(
-        modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
+    val homeTop: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             Modifier.fillMaxWidth().height(34.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -999,211 +995,6 @@ fun HomeDashboard(
                         subscriptionLinkInput = ""
                         subscriptionImportMessage = null
                         showSubscriptionLinkDialog = true
-                    }
-                }
-                if (showSubscriptionLinkDialog) {
-                    androidx.compose.ui.window.Dialog(
-                        onDismissRequest = { showSubscriptionLinkDialog = false }
-                    ) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().widthIn(max = 340.dp),
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color(0xFF101A2D),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF354563)),
-                            shadowElevation = 16.dp
-                        ) {
-                            Column(
-                                Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Добавить подписку", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                                    IconButton(onClick = { showSubscriptionLinkDialog = false }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Muted)
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = subscriptionLinkInput,
-                                    onValueChange = { subscriptionLinkInput = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    minLines = 2,
-                                    maxLines = 5,
-                                    label = { Text("Ссылка или конфигурация") },
-                                    placeholder = { Text("https://… или vless://… / JSON / Base64") },
-                                    isError = subscriptionImportMessage != null
-                                )
-                                subscriptionImportMessage?.let { error ->
-                                    Text(error, color = Color(0xFFFF9A9A), fontSize = 12.sp)
-                                }
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            subscriptionLinkInput = homeClipboard.getText()?.text.orEmpty()
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.ContentPaste, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("Вставить")
-                                    }
-                                    Button(
-                                        onClick = {
-                                            val rawSource = subscriptionLinkInput.trim()
-                                            if (rawSource.isNotBlank() && !subscriptionImportLoading) {
-                                                subscriptionImportLoading = true
-                                                subscriptionImportMessage = "Импортирую профиль или подписку…"
-                                                val importStartedAt = SystemClock.elapsedRealtime()
-                                                val importDiagnostics = DiagnosticsStore(context)
-                                                var normalizedSourceForUi = ""
-                                                importDiagnostics.add("HOME_IMPORT start build=${BuildConfig.CI_RUN_NUMBER}")
-
-                                                Thread({
-                                                    val result = runCatching {
-                                                        val source = VpnSubscriptionParser.normalizeImportSource(rawSource)
-                                                        val importGeneration = if (source.startsWith("https://", true)) com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, source) else null
-                                                        normalizedSourceForUi = source
-                                                        val loadStartedAt = SystemClock.elapsedRealtime()
-                                                        val download = if (source.startsWith("https://", true)) {
-                                                            SubscriptionRequestIdentity.load(context, source)
-                                                        } else null
-                                                        val fetched = download?.fetched
-                                                        if (download != null) {
-                                                            importDiagnostics.add("HOME_IMPORT formats=${download.counts}")
-                                                            importDiagnostics.add("HOME_IMPORT fetch status=${download.fetched.httpStatusCode} bytes=${download.fetched.responseBytes} format=${download.fetched.responseFormat} detected_uris=${download.fetched.detectedUriCount}")
-                                                        }
-                                                        val payload = fetched?.payload ?: source
-                                                        VpnSubscriptionParser.diagnosticLayers(payload).forEach { layer ->
-                                                            importDiagnostics.add("HOME_IMPORT decode $layer")
-                                                        }
-                                                        val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, source, SubscriptionRequestIdentity.headers(context))
-                                                        val entries = parsedSubscription.entries
-                                                        importDiagnostics.add("HOME_IMPORT load_parse_ms=${SystemClock.elapsedRealtime() - loadStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
-                                                        if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_categories=${parsedSubscription.skippedTypes.size} types=${VpnSubscriptionParser.diagnosticSkippedSummary(parsedSubscription.skippedTypes)}")
-                                                        require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
-                                                    synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
-                                                        check(importGeneration == null || importGeneration == com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, source)) { "Подписка удалена во время импорта" }
-                                                        val liveUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().sorted()
-                                                        val savedProfiles = store.saveAllAndGetProfiles(entries)
-                                                            val isRemoteSubscription = fetched != null
-                                                            val localGroupSource = "vento-file://${source.hashCode()}"
-                                                            val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.any { it.type != "xray-config:single" }
-                                                            val storedSource = when {
-                                                                isRemoteSubscription -> source
-                                                                isGroupedLocalConfig -> localGroupSource
-                                                                else -> null
-                                                            }
-                                                            val nextSubscriptions = when {
-                                                                isRemoteSubscription -> (liveUrls + source).distinct().sorted()
-                                                                isGroupedLocalConfig -> (liveUrls + localGroupSource).distinct().sorted()
-                                                                else -> liveUrls
-                                                            }
-                                                            if (storedSource != null) {
-                                                                val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, storedSource)
-                                                                val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-                                                                val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
-                                                                importDiagnostics.add("HOME_IMPORT source_membership parsed=${entries.size} unique=${newIds.size} previous=${previousIds.size}")
-                                                                val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
-                                                                    .asSequence().filterNot { it == storedSource }
-                                                                    .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
-                                                                    .toSet()
-                                                                val obsoleteIds = previousIds - newIds - otherIds
-                                                                val editor = subscriptionPrefs.edit()
-                                                                    .putStringSet("profiles_$key", newIds)
-                                                            .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries, parsedSubscription.providerOrder))
-                            .putInt("provider_sort_$key", fetched?.providerSortMode ?: providerSortMode(parsedSubscription.metadata["subscriptions-sort-type"]) ?: 0)
-                                                            .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
-                                                            .putString("client_counts_$key", download?.counts)
-                                                            .putString("client_winner_$key", download?.winner)
-                                                                    .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
-                            .putInt("presentation_schema_$key", SUBSCRIPTION_PRESENTATION_SCHEMA)
-                                                                    .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
-                                                                    .putStringSet("urls", nextSubscriptions.toSet())
-                                                                    .putLong("updated_$key", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
-                                                                if (isGroupedLocalConfig) {
-                                                                    editor.putString("title_$key", parsedSubscription.groups.first().name)
-                                                                        .putBoolean("local_group_$key", true)
-                                                                        .putBoolean("auto_refresh_$key", false)
-                                                                }
-                                                                fetched?.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
-                                                                fetched?.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
-                                                                fetched?.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
-                                                                fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
-                                                                fetched?.title?.let { editor.putString("title_$key", it) }
-                                                                fetched?.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
-                                                                fetched?.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
-                                                                fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
-                                                                fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
-                                                                fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
-                                                                fetched?.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
-                                                                fetched?.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
-                                                                fetched?.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
-                                                                fetched?.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
-                                                                fetched?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
-                                                                fetched?.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
-                                                                if (isRemoteSubscription) {
-                                                                    editor.putBoolean("auto_refresh_$key", true)
-                                                                    val providerInterval = fetched?.updateIntervalHours
-                                                                    if (providerInterval != null) {
-                                                                        editor.putLong("provider_interval_hours_$key", providerInterval)
-                                                                        if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", providerInterval)
-                                                                    } else if (!subscriptionPrefs.contains("interval_hours_$key")) {
-                                                                        editor.putLong("interval_hours_$key", 6L)
-                                                                    }
-                                                                }
-                                                                check(editor.commit()) { "Не удалось сохранить источник профилей" }
-                                                                if (obsoleteIds.isNotEmpty()) {
-                                                                    store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, newIds, otherIds))
-                                                                }
-                                                                if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
-                                                            }
-                                                            val currentProfiles = if (storedSource != null) store.profiles() else savedProfiles
-                                                            Triple(nextSubscriptions, currentProfiles, store.selected()?.identity)
-                                                    }
-                                                    }
-                                                    Handler(Looper.getMainLooper()).post {
-                                                        importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
-                                                        subscriptionImportLoading = false
-                                                        result.onSuccess { imported ->
-                                                            val source = normalizedSourceForUi
-                                                            val expandedSource = when {
-                                                                source.startsWith("https://", true) -> source
-                                                                subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${source.hashCode()}")}", false) -> "vento-file://${source.hashCode()}"
-                                                                else -> null
-                                                            }
-                                                            val importedSourceCount = expandedSource?.let { importedUrl ->
-                                                                subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, importedUrl)}", emptySet()).orEmpty().size
-                                                            } ?: imported.second.size
-                                                            importDiagnostics.add("HOME_IMPORT ui_applied total_store_profiles=${imported.second.size} source_profiles=${importedSourceCount}")
-                                                            subscriptionUrls = imported.first
-                                                            profiles = imported.second
-                                                            selectedKey = imported.third
-                                                            pingStatus = "Импортировано серверов: ${importedSourceCount}"
-                                                            if (expandedSource != null) setExpandedSubscription(expandedSource, cancelAuto = false)
-                                                            if (source.startsWith("https://", true)) {
-                                                                subscriptionPrefs.edit().putBoolean("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, source)}", true).apply()
-                                                            }
-                                                            subscriptionLinkInput = ""
-                                                            subscriptionImportMessage = null
-                                                            showSubscriptionLinkDialog = false
-                                                            refreshProfilesRequest++
-                                                        }.onFailure { error ->
-                                                            val deviceLimit = error.message?.let { it.contains("лимит устройств", true) || (it.contains("максимальн", true) && it.contains("устройств", true)) } == true
-                                                            importDiagnostics.add("HOME_IMPORT failed type=${error.javaClass.simpleName} reason=${if (deviceLimit) "device_limit" else "other"} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
-                                                            subscriptionImportMessage = error.message ?: "Не удалось импортировать источник"
-                                                        }
-                                                    }
-                                                }, "Vento-home-profile-import").apply { isDaemon = true }.start()
-                                            }
-                                        },
-                                        enabled = subscriptionLinkInput.isNotBlank() && !subscriptionImportLoading,
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text(if (subscriptionImportLoading) "Импорт…" else "Добавить") }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -1310,11 +1101,10 @@ fun HomeDashboard(
                     }
                 }
         }
-        if (subscriptionUrls.isNotEmpty()) {
-            Column(
-                modifier = if (separateSubscriptionScroll) Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+        }
+    }
+
+    val subscriptionsHeading: @Composable () -> Unit = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("ПОДПИСКИ", color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     Text("${subscriptionUrls.size} источника", color = Accent, style = MaterialTheme.typography.labelSmall)
@@ -1322,8 +1112,9 @@ fun HomeDashboard(
                         Text("Управление")
                     }
                 }
-                subscriptionUrls.forEach { url ->
-                    androidx.compose.runtime.key(url) {
+    }
+    val sections = subscriptionUrls.map { url ->
+        androidx.compose.runtime.key(url) {
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
                     val subscriptionKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
@@ -1380,9 +1171,82 @@ fun HomeDashboard(
                         logicalSubscriptionRows(sortedSourceProfiles, presentation,
                             encodedProviderOrder = providerOrder.takeIf { sortMode == 0 })
                     }
+            val rowContent: @Composable (SubscriptionServerRow) -> Unit = { row ->
+                                        when (row) {
+                                            is SubscriptionServerRow.Auto -> {
+                                                val group = row.presented.group
+                                                val members = row.presented.members
+                                                val primary = row.presented.primaryMember()
+                                                val active = isConnected && members.any { it.identity == connectedProfileIdentity }
+                                                val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
+                                                Row(
+                                                    Modifier.fillMaxWidth()
+                                                        .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
+                                                        .clickable(enabled = enabled) {
+                                                            if (group.isAutomatic()) onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
+                                                            else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
+                                                        }
+                                                        .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text(group.name, color = if (group.isHeader()) Muted else Color.White,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                        if (!group.isHeader() && primary != null) {
+                                                            CompactServerMeta(primary)
+                                                            if (active) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
+                                                    if (!group.isHeader() && primary != null) {
+                                                        if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = if (enabled) Accent else Muted, modifier = Modifier.size(19.dp))
+                                                        else HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, pingingKey == null) {
+                                                            requestHomePing(setOf(primary.identity))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            is SubscriptionServerRow.Node -> {
+                                                val profile = row.profile
+                                        val active = profile.identity == selectedKey
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth()
+                                                .clickable(enabled = !autoConnectRunning) { selectSubscriptionProfile(url, profile) }
+                                                .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                                                .then(if (active) Modifier.drawBehind {
+                                                                                val radius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
+                                                                                drawRoundRect(Color.White.copy(alpha = 0.035f), cornerRadius = radius, style = Stroke(width = 5.dp.toPx()))
+                                                                                drawRoundRect(Color.White.copy(alpha = 0.22f), cornerRadius = radius, style = Stroke(width = 1.dp.toPx()))
+                                                                            } else Modifier),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                CompactServerMeta(profile)
+                                                profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
+                                                    Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                if (isConnected && profile.identity == connectedProfileIdentity) {
+                                                    Text(
+                                                        "ПОДКЛЮЧЕНО",
+                                                        color = Color(0xFF72E6A2),
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                            HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, pingingKey == null) {
+                                                requestHomePing(setOf(profile.identity))
+                                            }
+                                        }
+                                            }
+                                        }
+            }
+            val header: @Composable (Boolean) -> Unit = { includeRows ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(13.dp),
+                        shape = if (!includeRows && expanded && logicalRows.isNotEmpty()) HomeSectionTopShape else RoundedCornerShape(13.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A3953))
                     ) {
@@ -1792,123 +1656,35 @@ fun HomeDashboard(
                                             flatHomeUrls = if (showGroups) flatHomeUrls + url else flatHomeUrls - url
                                         }) { Text(if (showGroups) "Физические узлы" else "Список провайдера") }
                                     }
-                                    LazyColumn(
-                                        // Keep very large subscriptions virtualized; lists up to 32 servers can use combined Home scrolling.
-                                        userScrollEnabled = separateSubscriptionScroll || logicalRows.size > 32,
-                                         modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || logicalRows.size > 32) 420.dp else 50000.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp)
-                                    ) {
-                                    items(logicalRows, key = { it.key }, contentType = { "server" }) { row ->
-                                        when (row) {
-                                            is SubscriptionServerRow.Auto -> {
-                                                val group = row.presented.group
-                                                val members = row.presented.members
-                                                val primary = row.presented.primaryMember()
-                                                val active = isConnected && members.any { it.identity == connectedProfileIdentity }
-                                                val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
-                                                Row(
-                                                    Modifier.fillMaxWidth()
-                                                        .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
-                                                        .clickable(enabled = enabled) {
-                                                            if (group.isAutomatic()) onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
-                                                            else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
-                                                        }
-                                                        .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                        Text(group.name, color = if (group.isHeader()) Muted else Color.White,
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
-                                                        if (!group.isHeader() && primary != null) {
-                                                            CompactServerMeta(primary)
-                                                            if (active) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
-                                                        }
-                                                    }
-                                                    if (!group.isHeader() && primary != null) {
-                                                        if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = if (enabled) Accent else Muted, modifier = Modifier.size(19.dp))
-                                                        else HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, pingingKey == null) {
-                                                            requestHomePing(setOf(primary.identity))
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            is SubscriptionServerRow.Node -> {
-                                                val profile = row.profile
-                                        val active = profile.identity == selectedKey
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth()
-                                                .clickable(enabled = !autoConnectRunning) { selectSubscriptionProfile(url, profile) }
-                                                .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
-                                                .then(if (active) Modifier.drawBehind {
-                                                                                val radius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
-                                                                                drawRoundRect(Color.White.copy(alpha = 0.035f), cornerRadius = radius, style = Stroke(width = 5.dp.toPx()))
-                                                                                drawRoundRect(Color.White.copy(alpha = 0.22f), cornerRadius = radius, style = Stroke(width = 1.dp.toPx()))
-                                                                            } else Modifier),
-                                            verticalAlignment = Alignment.CenterVertically
+                                    if (includeRows) {
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            contentPadding = PaddingValues(vertical = 6.dp)
                                         ) {
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
-                                                CompactServerMeta(profile)
-                                                profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
-                                                    Text(it, color = Accent, maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                                }
-                                                if (isConnected && profile.identity == connectedProfileIdentity) {
-                                                    Text(
-                                                        "ПОДКЛЮЧЕНО",
-                                                        color = Color(0xFF72E6A2),
-                                                        fontWeight = FontWeight.Bold,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                            HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, pingingKey == null) {
-                                                requestHomePing(setOf(profile.identity))
+                                            items(logicalRows, key = { it.key }, contentType = { "server" }) { row ->
+                                                rowContent(row)
                                             }
                                         }
-                                            }
-                                        }
-                                    }
                                     }
                                 }
                             }
                         }
                     }
-                    }
-                }
             }
+            HomeScrollSection(
+                id = "subscription:$subscriptionKey",
+                rowKeys = if (expanded) logicalRows.map { it.key } else emptyList(),
+                header = header,
+                rowContent = { index -> rowContent(logicalRows[index]) },
+                horizontalPadding = 10.dp,
+                verticalPadding = 6.dp
+            )
         }
+    }
 
-
-        if (standaloneHomeProfiles.isNotEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(13.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A))
-            ) {
-                Column(Modifier.padding(9.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).clickable { standaloneExpanded = !standaloneExpanded }.padding(vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (standaloneExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Локальные серверы", tint = Accent, modifier = Modifier.size(19.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Отдельные серверы · ${standaloneHomeProfiles.size}", fontWeight = FontWeight.SemiBold, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                        }
-                        IconButton(
-                            onClick = { requestHomePing(standaloneHomeProfiles.mapTo(mutableSetOf()) { it.identity }) },
-                            enabled = pingingKey == null,
-                            modifier = Modifier.size(36.dp)
-                        ) { Icon(Icons.Default.Speed, "Проверить отдельные серверы", tint = Accent, modifier = Modifier.size(18.dp)) }
-                    }
-                    if (standaloneExpanded) {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = if (separateSubscriptionScroll || standaloneHomeProfiles.size > 12) 320.dp else 1100.dp),
-                            userScrollEnabled = separateSubscriptionScroll || standaloneHomeProfiles.size > 12,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            items(standaloneHomeProfiles, key = { it.identity }) { profile ->
+    val standaloneSection = if (standaloneHomeProfiles.isNotEmpty()) {
+        val rowContent: @Composable (VpnProfile) -> Unit = { profile ->
                                 val active = profile.identity == selectedKey
                                 Row(Modifier.fillMaxWidth().then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
                                     .clickable {
@@ -1936,12 +1712,264 @@ fun HomeDashboard(
                                         requestHomePing(setOf(profile.identity))
                                     }
                                 }
+        }
+        val header: @Composable (Boolean) -> Unit = { includeRows ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = if (!includeRows && standaloneExpanded && standaloneHomeProfiles.isNotEmpty()) HomeSectionTopShape else RoundedCornerShape(13.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A))
+            ) {
+                Column(Modifier.padding(9.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clickable { standaloneExpanded = !standaloneExpanded }.padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (standaloneExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Локальные серверы", tint = Accent, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Отдельные серверы · ${standaloneHomeProfiles.size}", fontWeight = FontWeight.SemiBold, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        }
+                        IconButton(
+                            onClick = { requestHomePing(standaloneHomeProfiles.mapTo(mutableSetOf()) { it.identity }) },
+                            enabled = pingingKey == null,
+                            modifier = Modifier.size(36.dp)
+                        ) { Icon(Icons.Default.Speed, "Проверить отдельные серверы", tint = Accent, modifier = Modifier.size(18.dp)) }
+                    }
+                    if (standaloneExpanded && includeRows) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            items(standaloneHomeProfiles, key = { it.identity }) { profile ->
+                                rowContent(profile)
                             }
                         }
                     }
                 }
             }
         }
+        HomeScrollSection(
+            id = "standalone",
+            rowKeys = if (standaloneExpanded) standaloneHomeProfiles.map { it.identity } else emptyList(),
+            header = header,
+            rowContent = { index -> rowContent(standaloneHomeProfiles[index]) },
+            horizontalPadding = 9.dp,
+            verticalPadding = 3.dp
+        )
+    } else null
+
+    HomeScrollLayout(
+        modifier = modifier,
+        separate = separateSubscriptionScroll,
+        top = homeTop,
+        subscriptionsHeading = subscriptionsHeading,
+        subscriptions = sections,
+        standalone = standaloneSection
+    )
+
+                if (showSubscriptionLinkDialog) {
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { showSubscriptionLinkDialog = false }
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().widthIn(max = 340.dp),
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xFF101A2D),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF354563)),
+                            shadowElevation = 16.dp
+                        ) {
+                            Column(
+                                Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Добавить подписку", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { showSubscriptionLinkDialog = false }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Muted)
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = subscriptionLinkInput,
+                                    onValueChange = { subscriptionLinkInput = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minLines = 2,
+                                    maxLines = 5,
+                                    label = { Text("Ссылка или конфигурация") },
+                                    placeholder = { Text("https://… или vless://… / JSON / Base64") },
+                                    isError = subscriptionImportMessage != null
+                                )
+                                subscriptionImportMessage?.let { error ->
+                                    Text(error, color = Color(0xFFFF9A9A), fontSize = 12.sp)
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            subscriptionLinkInput = homeClipboard.getText()?.text.orEmpty()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.ContentPaste, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Вставить")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val rawSource = subscriptionLinkInput.trim()
+                                            if (rawSource.isNotBlank() && !subscriptionImportLoading) {
+                                                subscriptionImportLoading = true
+                                                subscriptionImportMessage = "Импортирую профиль или подписку…"
+                                                val importStartedAt = SystemClock.elapsedRealtime()
+                                                val importDiagnostics = DiagnosticsStore(context)
+                                                var normalizedSourceForUi = ""
+                                                importDiagnostics.add("HOME_IMPORT start build=${BuildConfig.CI_RUN_NUMBER}")
+
+                                                Thread({
+                                                    val result = runCatching {
+                                                        val source = VpnSubscriptionParser.normalizeImportSource(rawSource)
+                                                        val importGeneration = if (source.startsWith("https://", true)) com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, source) else null
+                                                        normalizedSourceForUi = source
+                                                        val loadStartedAt = SystemClock.elapsedRealtime()
+                                                        val download = if (source.startsWith("https://", true)) {
+                                                            SubscriptionRequestIdentity.load(context, source)
+                                                        } else null
+                                                        val fetched = download?.fetched
+                                                        if (download != null) {
+                                                            importDiagnostics.add("HOME_IMPORT formats=${download.counts}")
+                                                            importDiagnostics.add("HOME_IMPORT fetch status=${download.fetched.httpStatusCode} bytes=${download.fetched.responseBytes} format=${download.fetched.responseFormat} detected_uris=${download.fetched.detectedUriCount}")
+                                                        }
+                                                        val payload = fetched?.payload ?: source
+                                                        VpnSubscriptionParser.diagnosticLayers(payload).forEach { layer ->
+                                                            importDiagnostics.add("HOME_IMPORT decode $layer")
+                                                        }
+                                                        val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, source, SubscriptionRequestIdentity.headers(context))
+                                                        val entries = parsedSubscription.entries
+                                                        importDiagnostics.add("HOME_IMPORT load_parse_ms=${SystemClock.elapsedRealtime() - loadStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
+                                                        if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_categories=${parsedSubscription.skippedTypes.size} types=${VpnSubscriptionParser.diagnosticSkippedSummary(parsedSubscription.skippedTypes)}")
+                                                        require(entries.isNotEmpty()) { "В источнике не найдено поддерживаемых профилей" }
+                                                    synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                                                        check(importGeneration == null || importGeneration == com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, source)) { "Подписка удалена во время импорта" }
+                                                        val liveUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().sorted()
+                                                        val savedProfiles = store.saveAllAndGetProfiles(entries)
+                                                            val isRemoteSubscription = fetched != null
+                                                            val localGroupSource = "vento-file://${source.hashCode()}"
+                                                            val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.any { it.type != "xray-config:single" }
+                                                            val storedSource = when {
+                                                                isRemoteSubscription -> source
+                                                                isGroupedLocalConfig -> localGroupSource
+                                                                else -> null
+                                                            }
+                                                            val nextSubscriptions = when {
+                                                                isRemoteSubscription -> (liveUrls + source).distinct().sorted()
+                                                                isGroupedLocalConfig -> (liveUrls + localGroupSource).distinct().sorted()
+                                                                else -> liveUrls
+                                                            }
+                                                            if (storedSource != null) {
+                                                                val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, storedSource)
+                                                                val previousIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                                                                val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }
+                                                                importDiagnostics.add("HOME_IMPORT source_membership parsed=${entries.size} unique=${newIds.size} previous=${previousIds.size}")
+                                                                val otherIds = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+                                                                    .asSequence().filterNot { it == storedSource }
+                                                                    .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
+                                                                    .toSet()
+                                                                val obsoleteIds = previousIds - newIds - otherIds
+                                                                val editor = subscriptionPrefs.edit()
+                                                                    .putStringSet("profiles_$key", newIds)
+                                                            .putString("provider_order_$key", com.vento.vpn.core.profile.encodeProviderOrder(entries, parsedSubscription.providerOrder))
+                            .putInt("provider_sort_$key", fetched?.providerSortMode ?: providerSortMode(parsedSubscription.metadata["subscriptions-sort-type"]) ?: 0)
+                                                            .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
+                                                            .putString("client_counts_$key", download?.counts)
+                                                            .putString("client_winner_$key", download?.winner)
+                                                                    .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                            .putInt("presentation_schema_$key", SUBSCRIPTION_PRESENTATION_SCHEMA)
+                                                                    .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
+                                                                    .putStringSet("urls", nextSubscriptions.toSet())
+                                                                    .putLong("updated_$key", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
+                                                                if (isGroupedLocalConfig) {
+                                                                    editor.putString("title_$key", parsedSubscription.groups.first().name)
+                                                                        .putBoolean("local_group_$key", true)
+                                                                        .putBoolean("auto_refresh_$key", false)
+                                                                }
+                                                                fetched?.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
+                                                                fetched?.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
+                                                                fetched?.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
+                                                                fetched?.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
+                                                                fetched?.title?.let { editor.putString("title_$key", it) }
+                                                                fetched?.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
+                                                                fetched?.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                                fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
+                                                                fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
+                                                                fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
+                                                                fetched?.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
+                                                                fetched?.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
+                                                                fetched?.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
+                                                                fetched?.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
+                                                                fetched?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
+                                                                fetched?.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
+                                                                if (isRemoteSubscription) {
+                                                                    editor.putBoolean("auto_refresh_$key", true)
+                                                                    val providerInterval = fetched?.updateIntervalHours
+                                                                    if (providerInterval != null) {
+                                                                        editor.putLong("provider_interval_hours_$key", providerInterval)
+                                                                        if (!subscriptionPrefs.contains("custom_interval_hours_$key")) editor.putLong("interval_hours_$key", providerInterval)
+                                                                    } else if (!subscriptionPrefs.contains("interval_hours_$key")) {
+                                                                        editor.putLong("interval_hours_$key", 6L)
+                                                                    }
+                                                                }
+                                                                check(editor.commit()) { "Не удалось сохранить источник профилей" }
+                                                                if (obsoleteIds.isNotEmpty()) {
+                                                                    store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, newIds, otherIds))
+                                                                }
+                                                                if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
+                                                            }
+                                                            val currentProfiles = if (storedSource != null) store.profiles() else savedProfiles
+                                                            Triple(nextSubscriptions, currentProfiles, store.selected()?.identity)
+                                                    }
+                                                    }
+                                                    Handler(Looper.getMainLooper()).post {
+                                                        importDiagnostics.add("HOME_IMPORT worker_total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
+                                                        subscriptionImportLoading = false
+                                                        result.onSuccess { imported ->
+                                                            val source = normalizedSourceForUi
+                                                            val expandedSource = when {
+                                                                source.startsWith("https://", true) -> source
+                                                                subscriptionPrefs.getBoolean("local_group_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, "vento-file://${source.hashCode()}")}", false) -> "vento-file://${source.hashCode()}"
+                                                                else -> null
+                                                            }
+                                                            val importedSourceCount = expandedSource?.let { importedUrl ->
+                                                                subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, importedUrl)}", emptySet()).orEmpty().size
+                                                            } ?: imported.second.size
+                                                            importDiagnostics.add("HOME_IMPORT ui_applied total_store_profiles=${imported.second.size} source_profiles=${importedSourceCount}")
+                                                            subscriptionUrls = imported.first
+                                                            profiles = imported.second
+                                                            selectedKey = imported.third
+                                                            pingStatus = "Импортировано серверов: ${importedSourceCount}"
+                                                            if (expandedSource != null) setExpandedSubscription(expandedSource, cancelAuto = false)
+                                                            if (source.startsWith("https://", true)) {
+                                                                subscriptionPrefs.edit().putBoolean("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, source)}", true).apply()
+                                                            }
+                                                            subscriptionLinkInput = ""
+                                                            subscriptionImportMessage = null
+                                                            showSubscriptionLinkDialog = false
+                                                            refreshProfilesRequest++
+                                                        }.onFailure { error ->
+                                                            val deviceLimit = error.message?.let { it.contains("лимит устройств", true) || (it.contains("максимальн", true) && it.contains("устройств", true)) } == true
+                                                            importDiagnostics.add("HOME_IMPORT failed type=${error.javaClass.simpleName} reason=${if (deviceLimit) "device_limit" else "other"} total_ms=${SystemClock.elapsedRealtime() - importStartedAt}")
+                                                            subscriptionImportMessage = error.message ?: "Не удалось импортировать источник"
+                                                        }
+                                                    }
+                                                }, "Vento-home-profile-import").apply { isDaemon = true }.start()
+                                            }
+                                        },
+                                        enabled = subscriptionLinkInput.isNotBlank() && !subscriptionImportLoading,
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text(if (subscriptionImportLoading) "Импорт…" else "Добавить") }
+                                }
+                            }
+                        }
+                    }
+                }
 
     clientDialogUrl?.let { url ->
         val options = SubscriptionRequestIdentity.sourceOptions()
@@ -2093,9 +2121,6 @@ fun HomeDashboard(
         )
     }
 
-
-
-    }
 }
 
 

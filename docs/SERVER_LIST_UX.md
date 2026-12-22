@@ -18,3 +18,7 @@ Provider metadata is read using [Happ's documented label/description fields](htt
 ## Xray JSON document rows
 
 The provider's Xray JSON array is a sequence of configurations, not a flat list of outbounds. [Happ's JSON handling](https://github.com/HappDev/happ_su/blob/main/dev-docs/examples-of-links-and-parameters.md) treats each document as a configuration; its `remarks` is the authoritative title and `meta.serverDescription` is a separate caption. Vento preserves each named document as one logical row in the original sequence. Automatic documents use their own candidate list, regular documents select their primary supported connection, and section-marker documents render as non-connectable headers. Internal and auxiliary outbounds are not shown as independent servers. This does not claim complete translation of arbitrary Xray multi-outbound routing into sing-box.
+
+## Home scrolling
+
+Combined mode uses one lazy list for the Home controls, subscription headers, provider rows and standalone profiles. Server counts do not override the setting. Separate mode retains the bounded subscription and server scroll areas. The row plan tests cover the 34-entry provider case, 1,000 entries, collapsed subscriptions, standalone rows and both modes. Actual touch/gesture behavior still needs device validation. The layout follows the [Android guidance for same-direction lists](https://developer.android.com/develop/ui/compose/lists#avoid-nesting-scrollable).
