@@ -23,4 +23,17 @@ class VlessSubscriptionParserTest {
     @Test fun rejectsEmptyOrUnsupportedSubscription() {
         assertThrows(VlessParseException::class.java) { VlessSubscriptionParser.parse("vmess://not-supported") }
     }
+
+    @Test fun keepsSameVlessEndpointWhenTransportOrRealityParametersDiffer() {
+        val id = "123e4567-e89b-12d3-a456-426614174000"
+        val payload = """
+            vless://$id@same.example:443?type=ws&security=tls&path=%2Fone#WS
+            vless://$id@same.example:443?type=grpc&security=tls&serviceName=two#GRPC
+            vless://$id@same.example:443?type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd#Reality
+        """.trimIndent()
+        val entries = VlessSubscriptionParser.parseEntries(payload)
+        assertEquals(3, entries.size)
+        assertEquals(setOf("WS", "GRPC", "Reality"), entries.map { it.second.name }.toSet())
+    }
+
 }
