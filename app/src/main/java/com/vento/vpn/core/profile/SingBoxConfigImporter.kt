@@ -101,7 +101,7 @@ object SingBoxConfigImporter {
                 continue
             }
             // Report unknown outbound types explicitly instead of silently dropping them.
-            if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic")) {
+            if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "socks", "http")) {
                 skipped += type.ifBlank { "unknown" }
                 continue
             }
@@ -173,7 +173,7 @@ object SingBoxConfigImporter {
             val protocol = outbound.optString("protocol").lowercase()
             val tag = outbound.optString("tag").ifBlank { "$protocol-${i + 1}" }
             if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
-            if (protocol !in setOf("vless", "hysteria", "vmess", "trojan", "shadowsocks")) {
+            if (protocol !in setOf("vless", "hysteria", "vmess", "trojan", "shadowsocks", "socks", "http")) {
                 skipped += protocol.ifBlank { "unknown" }
                 continue
             }
@@ -257,7 +257,7 @@ object SingBoxConfigImporter {
                     }
                 }
             }
-            "trojan", "shadowsocks" -> {
+            "trojan", "shadowsocks", "socks", "http" -> {
                 val servers = settings.optJSONArray("servers") ?: return emptyList()
                 for (index in 0 until servers.length()) {
                     val server = servers.optJSONObject(index) ?: continue
@@ -355,6 +355,19 @@ object SingBoxConfigImporter {
                     }
                 }
                 return "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(vmess.toString().toByteArray(StandardCharsets.UTF_8))
+            }
+            "socks", "http" -> {
+                val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
+                server = serverEntry.optString("address").takeIf(String::isNotBlank) ?: return null
+                port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
+                val user = serverEntry.optJSONArray("users")?.optJSONObject(0)
+                val username = user?.optString("user").orEmpty()
+                val password = user?.optString("pass").orEmpty()
+                val auth = if (username.isNotBlank() || password.isNotBlank()) {
+                    "${enc(username)}:${enc(password)}@"
+                } else ""
+                val scheme = if (protocol == "socks") "socks5" else "http"
+                return "${scheme}://${auth}${server}:${port}#${enc(tag)}"
             }
             "hysteria" -> {
                 server = settings.optString("address").takeIf(String::isNotBlank) ?: return null
@@ -602,6 +615,22 @@ object SingBoxConfigImporter {
                 }
                 o.optString("hop_interval").takeIf(String::isNotBlank)?.let { params["hop_interval"] = it }
                 "hysteria2://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+            }
+            "socks" -> {
+                val username = o.optString("username")
+                val password = o.optString("password")
+                val auth = if (username.isNotBlank() || password.isNotBlank()) {
+                    "${enc(username)}:${enc(password)}@"
+                } else ""
+                "socks5://${auth}${host}:${port}#${enc(name)}"
+            }
+            "http" -> {
+                val username = o.optString("username")
+                val password = o.optString("password")
+                val auth = if (username.isNotBlank() || password.isNotBlank()) {
+                    "${enc(username)}:${enc(password)}@"
+                } else ""
+                "http://${auth}${host}:${port}#${enc(name)}"
             }
             "tuic" -> {
                 val uuid = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
