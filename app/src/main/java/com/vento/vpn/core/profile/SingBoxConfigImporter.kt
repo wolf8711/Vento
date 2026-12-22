@@ -153,11 +153,33 @@ object SingBoxConfigImporter {
             }
             if (importedIdentities.isEmpty()) skipped += "wireguard"
         }
+        val byTag = groups.associateBy { it.tag }
+        fun expand(tags: List<String>, preferDefault: Boolean = false): List<String> {
+            val pending = java.util.ArrayDeque<String>()
+            tags.asReversed().forEach { pending.push(it) }
+            val visited = mutableSetOf<String>()
+            val ids = linkedSetOf<String>()
+            while (pending.isNotEmpty()) {
+                val tag = pending.pop()
+                if (!visited.add(tag)) continue
+                val direct = profileIdentitiesByTag[tag]
+                if (direct != null) {
+                    ids.addAll(direct)
+                    if (preferDefault) break
+                    continue
+                }
+                val nested = byTag[tag] ?: continue
+                nested.memberTags.asReversed().forEach { pending.push(it) }
+                if (preferDefault) nested.defaultTag?.takeIf { it in nested.memberTags }?.let { pending.push(it) }
+            }
+            return ids.toList()
+        }
         val resolvedGroups = groups.mapNotNull { group ->
-            val members = group.memberTags.flatMap { profileIdentitiesByTag[it].orEmpty() }.distinct()
+            val members = expand(group.memberTags)
             if (members.isEmpty()) null else group.copy(
                 memberTags = members,
-                defaultTag = group.defaultTag?.let { profileIdentitiesByTag[it]?.firstOrNull() }
+                defaultTag = group.defaultTag?.takeIf { it in group.memberTags }
+                    ?.let { expand(listOf(it), true).firstOrNull() }
             )
         }
         return Result(entries.values.toList(), skipped.toList(), resolvedGroups)
@@ -340,7 +362,7 @@ object SingBoxConfigImporter {
                             xhttp.opt("extra")?.takeIf { it != JSONObject.NULL }?.let { params["extra"] = if (it is JSONObject || it is JSONArray) it.toString() else it.toString() }
                         }
                     }
-                    return "vless://${enc(id)}@${server}:${port}?${query(params)}#${enc(tag)}"
+                    return "vless://${enc(id)}@${uriHost(server)}:${port}?${query(params)}#${enc(tag)}"
                 }
                 val network = stream.optString("network").ifBlank { "tcp" }.lowercase()
                     .let { if (it == "raw") "tcp" else if (it == "http" || it == "h2") "h2" else it }
@@ -379,7 +401,7 @@ object SingBoxConfigImporter {
                     "${enc(username)}:${enc(password)}@"
                 } else ""
                 val scheme = if (protocol == "socks") "socks5" else "http"
-                return "${scheme}://${auth}${server}:${port}#${enc(tag)}"
+                return "${scheme}://${auth}${uriHost(server)}:${port}#${enc(tag)}"
             }
             "hysteria" -> {
                 server = settings.optString("address").takeIf(String::isNotBlank) ?: return null
@@ -400,7 +422,7 @@ object SingBoxConfigImporter {
                         tlsSettings.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { params["alpn"] = it.joinToString(",") }
                         if (tlsSettings.optBoolean("allowInsecure", false)) params["insecure"] = "1"
                     }
-                    return "hysteria2://${enc(auth)}@${server}:${port}?${query(params)}#${enc(tag)}"
+                    return "hysteria2://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(tag)}"
                 }
                 // Xray forks may encode Hysteria+ as a v1 finalmask UDP xplus layer.
                 val udpObfs = stream.optJSONObject("finalmask")?.optJSONArray("udp")?.optJSONObject(0)
@@ -413,7 +435,7 @@ object SingBoxConfigImporter {
                     }
                 }
                 stream.optJSONObject("tlsSettings")?.optString("serverName")?.takeIf(String::isNotBlank)?.let { params["sni"] = it }
-                return "hysteria://${enc(auth)}@${server}:${port}?${query(params)}#${enc(tag)}"
+                return "hysteria://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(tag)}"
             }
             "trojan" -> {
                 val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
@@ -446,7 +468,7 @@ object SingBoxConfigImporter {
                         upgrade.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
                     }
                 }
-                return "trojan://${enc(password)}@$server:$port?${query(params)}#${enc(tag)}"
+                return "trojan://${enc(password)}@${uriHost(server)}:$port?${query(params)}#${enc(tag)}"
             }
             "shadowsocks" -> {
                 val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
@@ -460,7 +482,7 @@ object SingBoxConfigImporter {
                     params["plugin"] = listOf(plugin, serverEntry.optString("plugin_opts"))
                         .filter(String::isNotBlank).joinToString(";")
                 }
-                return "ss://$user@$server:$port?${query(params)}#${enc(tag)}"
+                return "ss://$user@${uriHost(server)}:$port?${query(params)}#${enc(tag)}"
             }
             else -> return null
         }
@@ -634,7 +656,7 @@ object SingBoxConfigImporter {
                 val auth = if (username.isNotBlank() || password.isNotBlank()) {
                     "${enc(username)}:${enc(password)}@"
                 } else ""
-                "socks5://${auth}${host}:${port}#${enc(name)}"
+                "socks5://${auth}${uriHost(host)}:${port}#${enc(name)}"
             }
             "http" -> {
                 val username = o.optString("username")
@@ -642,7 +664,7 @@ object SingBoxConfigImporter {
                 val auth = if (username.isNotBlank() || password.isNotBlank()) {
                     "${enc(username)}:${enc(password)}@"
                 } else ""
-                "http://${auth}${host}:${port}#${enc(name)}"
+                "http://${auth}${uriHost(host)}:${port}#${enc(name)}"
             }
             "tuic" -> {
                 val uuid = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
@@ -657,6 +679,8 @@ object SingBoxConfigImporter {
 
     private fun JSONArray.strings(): List<String> =
         (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }
+
+    private fun uriHost(host: String) = if (':' in host && !host.startsWith("[")) "[$host]" else host
 
     private fun enc(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
         .replace("+", "%20")
