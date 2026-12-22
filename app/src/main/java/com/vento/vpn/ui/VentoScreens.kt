@@ -716,8 +716,13 @@ fun HomeDashboard(
                 SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null)), true, currentProfileIdentities)
         }
     }
-    val globalAutoCandidates = remember(sourcePresentations, standaloneHomeProfiles) {
-        globalAutoScope(sourcePresentations, standaloneHomeProfiles)
+    val globalAutoCandidates = remember(sourcePresentations, homeSubscriptionProfiles, standaloneHomeProfiles, refreshProfilesRequest) {
+        val rowsBySource = sourcePresentations.mapValues { (url, presentation) ->
+            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+            logicalSubscriptionRows(homeSubscriptionProfiles[url].orEmpty(), presentation,
+                encodedProviderOrder = subscriptionPrefs.getString("provider_order_$key", null))
+        }
+        globalAutoScope(rowsBySource, standaloneHomeProfiles)
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
@@ -1070,12 +1075,14 @@ fun HomeDashboard(
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВСЕ СЕРВЕРЫ", fontSize = 12.sp)
+                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · WI-FI / LTE", fontSize = 12.sp)
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
                     vpnMessage.startsWith("Автоподключение отменено") || vpnMessage.startsWith("AUTO не нашёл") ||
-                    vpnMessage.startsWith("Не удалось подключиться") || vpnMessage.startsWith("Быстрый AUTO")) {
+                    vpnMessage.startsWith("Не удалось подключиться") || vpnMessage.startsWith("Быстрый AUTO") ||
+                    vpnMessage.startsWith("AUTO:") || vpnMessage.startsWith("Нет LTE-серверов") || vpnMessage.startsWith("Нет обычных серверов") ||
+                    vpnMessage.startsWith("Нет физической сети") || vpnMessage.startsWith("Сеть изменилась")) {
                     Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
                 }
@@ -1088,7 +1095,9 @@ fun HomeDashboard(
                         ?: source?.rootProfiles?.firstOrNull { it.identity == profile.identity }?.displayServerTitle()
                         ?: source?.groups?.firstOrNull { it.group.isAutomatic() &&
                             it.members.any { member -> member.identity == profile.identity } }?.group?.name
-                    Text(logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
+                    val autoTitle = subscriptionPrefs.getString("home_auto_title", null)
+                        ?.takeIf { subscriptionPrefs.getString("home_auto_title_id", null) == profile.identity && it.isNotBlank() }
+                    Text(autoTitle ?: logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                     HomeConnectionTimer(isConnected) { connectionElapsedSeconds }
                 } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)

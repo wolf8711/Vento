@@ -143,25 +143,29 @@ fun VentoApp() {
         autoConnectCancel = AutoConnectCoordinator.start(
             context,
             mode = mode,
-            allowedProfileIdentities = scope.identities,
+            scope = scope,
             switchFromActive = true,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
-            onFinished = { success, message ->
+            onFinished = { success, message, winnerChoice ->
                 // The service-confirmed active identity is authoritative. Record its actual
                 // source, not the last manually clicked subscription; keep folder visibility independent.
                 val status = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
                 if (success) {
                     val activeId = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
                     if (activeId != null && activeId in scope.candidates) {
-                        val source = scope.candidates[activeId]
+                        val source = winnerChoice?.sourceUrl
                         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
                         val editor = prefs.edit()
                         if (source != null) {
                             editor.putString("home_last_selected_subscription", source)
                             editor.putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(prefs, source)}", activeId)
                         } else editor.remove("home_last_selected_subscription")
+                        val title = winnerChoice?.title
+                        if (!title.isNullOrBlank()) {
+                            editor.putString("home_auto_title_id", activeId).putString("home_auto_title", title)
+                        } else editor.remove("home_auto_title_id").remove("home_auto_title")
                         editor.apply()
                     }
                 }
@@ -234,6 +238,8 @@ fun VentoApp() {
     }
 
     val onServerSelected: (VpnProfile) -> Unit = { profile ->
+        context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
+            .remove("home_auto_title_id").remove("home_auto_title").apply()
         selectedProfileRevision++
         val activeIdentity = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
             .getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)

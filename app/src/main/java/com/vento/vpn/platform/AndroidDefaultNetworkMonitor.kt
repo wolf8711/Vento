@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.vento.vpn.core.profile.AutoUpstream
+import com.vento.vpn.core.profile.autoUpstreamFromTransports
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
 import java.util.concurrent.CopyOnWriteArraySet
@@ -46,7 +48,8 @@ internal object AndroidDefaultNetworkMonitor {
     }
 
     /**
-     * Returns a validated physical INTERNET network, never the app's VPN.
+     * Returns a physical INTERNET network, preferring Android-validated connectivity,
+     * but also allowing an unvalidated mobile network. Never accepts the app's VPN.
      * Network.socketFactory created from this handle bypasses the VPN routing
      * table and is suitable for direct server latency measurements.
      */
@@ -75,6 +78,20 @@ internal object AndroidDefaultNetworkMonitor {
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             }.getOrDefault(false)
         }
+    }
+
+    /** Classify exactly the physical handle used for probing; a VPN can report both radios. */
+    fun autoUpstream(context: Context, network: Network?): AutoUpstream {
+        if (network == null) return AutoUpstream.UNAVAILABLE
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+            ?: return AutoUpstream.UNAVAILABLE
+        return autoUpstreamFromTransports(
+            internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        )
     }
 
     /**

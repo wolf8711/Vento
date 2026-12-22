@@ -63,6 +63,14 @@ class ProviderJsonDocumentRowsTest {
         assertEquals(2, presentation.groups.count { it.group.isHeader() })
         assertTrue(presentation.groups.filter { it.group.name.contains("Обход LTE") }.all { !it.group.isAutomatic() })
         assertFalse(presentation.groups.any { it.group.name.contains("Подбирает лучший") || it.group.name.startsWith("auto-cdn-wire") })
+        // Main AUTO follows the provider's actual LTE section without changing row order.
+        val scope = globalAutoScope(mapOf("fixture" to rows), emptyList())
+        val mobileIds = presentation.groups.filter { it.group.name.contains("Обход LTE") }
+            .mapNotNull { it.primaryMember()?.identity }.toSet()
+        assertEquals(5, mobileIds.size)
+        assertEquals(mobileIds, scope.candidatesFor(AutoUpstream.CELLULAR).keys)
+        assertTrue(scope.candidatesFor(AutoUpstream.WIFI).keys.intersect(mobileIds).isEmpty())
+        assertTrue(auto.members.all { it.identity in scope.candidatesFor(AutoUpstream.WIFI) })
         // Search and global catalog must keep the same logical rows, not unpack AUTO.
         val found = filterSubscriptionPresentation(presentation, "Обход LTE")
         assertEquals(5, found.groups.size)

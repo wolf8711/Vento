@@ -16,16 +16,84 @@ class GlobalAutoScopeTest {
             emptyList(), null, listOf(dummy.identity))
         val other = subscriptionListPresentation(listOf(b, dummy), listOf(header), true)
         val global = globalAutoScope(linkedMapOf(
-            "source-a" to subscriptionListPresentation(listOf(a), emptyList(), true),
-            "source-b" to other
+            "source-a" to listOf(SubscriptionServerRow.Node(a)),
+            "source-b" to logicalSubscriptionRows(listOf(b, dummy), other)
         ), listOf(c))
         assertEquals(setOf(a.identity, b.identity, c.identity), global.identities)
-        assertEquals("source-b", global.candidates[b.identity])
+        assertEquals("source-b", global.candidates[b.identity]?.sourceUrl)
         assertTrue(global.candidates.containsKey(c.identity))
-        assertNull(global.candidates[c.identity])
+        assertNull(global.candidates[c.identity]?.sourceUrl)
         assertNull(global.subscriptionUrl)
         val group = subscriptionAutoScope("source-b", setOf(b.identity))
         assertEquals(setOf(b.identity), group.identities)
         assertEquals("source-b", group.subscriptionUrl)
+    }
+
+    @Test fun physicalNetworkClassificationDoesNotConfuseVpnOrHotspotWithCellular() {
+        assertEquals(AutoUpstream.WIFI, autoUpstreamFromTransports(true, false, true, false))
+        assertEquals(AutoUpstream.CELLULAR, autoUpstreamFromTransports(true, false, false, true))
+        assertEquals(AutoUpstream.WIFI, autoUpstreamFromTransports(true, false, true, true))
+        assertEquals(AutoUpstream.OTHER, autoUpstreamFromTransports(true, false, false, false))
+        assertEquals(AutoUpstream.UNAVAILABLE, autoUpstreamFromTransports(true, true, true, true))
+        assertEquals(AutoUpstream.UNAVAILABLE, autoUpstreamFromTransports(false, false, false, true))
+    }
+
+    private fun group(tag: String, title: String, type: String, members: List<VpnProfile>) =
+        SubscriptionServerRow.Auto(PresentedSubscriptionGroup(
+            SingBoxConfigImporter.Group(tag, title, type, members.map { it.identity }, members.firstOrNull()?.identity),
+            members
+        ))
+
+    @Test fun providerMobileSectionAndExplicitLteRowsNeverLeakIntoOrdinaryAuto() {
+        val ordinary = server("normal.example").withDisplayName("🇫🇮 Финляндия #2")
+        val lte = server("lte-profile.example").withDisplayName("proxy")
+        val insideSection = server("section-profile.example").withDisplayName("🇪🇪 Эстония")
+        val afterSection = server("after.example").withDisplayName("🇸🇪 Швеция")
+        val dummy = server("dummy.example")
+        val rows = listOf(
+            group("auto", "Автовыбор", "xray-config:auto", listOf(ordinary, lte)),
+            group("normal", "Финляндия #2", "xray-config:single", listOf(ordinary)),
+            group("heading", "▼ Белые списки / когда глушат ▼", "xray-config:header", listOf(dummy)),
+            group("lte", "Обход LTE · Германия", "xray-config:single", listOf(lte)),
+            SubscriptionServerRow.Node(insideSection),
+            group("end", "▲ Только мобильный интернет ▲", "xray-config:header", emptyList()),
+            SubscriptionServerRow.Node(afterSection)
+        )
+        val scope = globalAutoScope(mapOf("source" to rows), emptyList())
+        assertEquals(setOf(ordinary.identity, afterSection.identity), scope.candidatesFor(AutoUpstream.WIFI).keys)
+        assertEquals(setOf(lte.identity, insideSection.identity), scope.candidatesFor(AutoUpstream.CELLULAR).keys)
+        assertFalse(dummy.identity in scope.identities)
+        assertTrue(scope.candidatesFor(AutoUpstream.UNAVAILABLE).isEmpty())
+    }
+
+    @Test fun sourceSpecificClassificationAndManualGroupIsolation() {
+        val shared = server("shared.example")
+        val mobile = server("mobile.example").withDisplayName("Обход БС")
+        val scope = globalAutoScope(linkedMapOf(
+            "ordinary-source" to listOf(group("a", "Германия", "xray-config:single", listOf(shared))),
+            "lte-source" to listOf(group("b", "LTE · Германия", "xray-config:single", listOf(shared)),
+                SubscriptionServerRow.Node(mobile))
+        ), emptyList())
+        assertEquals("ordinary-source", scope.candidatesFor(AutoUpstream.WIFI)[shared.identity]?.sourceUrl)
+        assertEquals("lte-source", scope.candidatesFor(AutoUpstream.CELLULAR)[shared.identity]?.sourceUrl)
+        assertEquals("LTE · Германия", scope.candidatesFor(AutoUpstream.CELLULAR)[shared.identity]?.title)
+        assertEquals("Германия", scope.candidatesFor(AutoUpstream.WIFI)[shared.identity]?.title)
+        assertFalse(mobile.identity in scope.candidatesFor(AutoUpstream.WIFI))
+        val explicit = subscriptionAutoScope("ordinary-source", setOf(shared.identity))
+        assertEquals(setOf(shared.identity), explicit.candidatesFor(AutoUpstream.CELLULAR).keys)
+    }
+
+    @Test fun noLteServersDoesNotFallbackToOrdinaryAndHostnameIsNotALabel() {
+        val fallback = server("lte.example")
+        val mobile = server("ordinary.example").withDisplayName("Mobile only")
+        val instruction = VlessVpnProfile(VlessUriParser.parse(
+            "vless://123e4567-e89b-12d3-a456-426614174000@instruction.example:443?security=tls#France"
+        )).let { it.copy(value = it.value.copy(description = "Если мобильный не грузит — вниз LTE")) }
+        val onlyNormal = globalAutoScope(emptyMap(), listOf(fallback, instruction))
+        assertEquals(setOf(fallback.identity, instruction.identity), onlyNormal.candidatesFor(AutoUpstream.WIFI).keys)
+        assertTrue(onlyNormal.candidatesFor(AutoUpstream.CELLULAR).isEmpty())
+        val onlyMobile = globalAutoScope(emptyMap(), listOf(mobile))
+        assertTrue(onlyMobile.candidatesFor(AutoUpstream.WIFI).isEmpty())
+        assertEquals(setOf(mobile.identity), onlyMobile.candidatesFor(AutoUpstream.CELLULAR).keys)
     }
 }
