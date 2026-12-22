@@ -49,12 +49,17 @@ fun profilesToRemoveAfterSubscriptionRefresh(
 ): List<VpnProfile> {
     if (obsoleteIds.isEmpty()) return emptyList()
     val currentIdentities = profiles.mapTo(mutableSetOf()) { it.identity }
-    return profiles.filter { profile ->
-        val noLongerInCurrentSource = profile.identity !in currentSubscriptionIds
-        val hasObsoleteReference = profile.identity in obsoleteIds ||
-            (noLongerInCurrentSource && profile.legacyIdentity?.let(obsoleteIds::contains) == true)
-        hasObsoleteReference &&
-            !profile.matchesAnyStoredIdentity(otherSubscriptionIds, currentIdentities)
+    val candidates = profiles.filter { profile ->
+        !profile.matchesAnyStoredIdentity(currentSubscriptionIds, currentIdentities) &&
+            !profile.matchesAnyStoredIdentity(otherSubscriptionIds, currentIdentities) &&
+            profile.matchesAnyStoredIdentity(obsoleteIds, currentIdentities)
+    }
+    // A legacy alias alone cannot establish ownership of multiple remaining nodes.
+    val aliasCounts = candidates.distinctBy { it.identity }
+        .mapNotNull { it.legacyIdentity }
+        .groupingBy { it }.eachCount()
+    return candidates.filter { profile ->
+        profile.identity in obsoleteIds || profile.legacyIdentity?.let { aliasCounts[it] } == 1
     }
 }
 
