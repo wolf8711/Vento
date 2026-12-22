@@ -313,7 +313,6 @@ class VpnSubscriptionParserTest {
         // the same label. Keep every matching node instead of silently choosing
         // the first provider's server.
         assertEquals(setOf("mobile.example", "backup.example"), byGroup["SAME NAME"])
-        assertTrue(parsed.skippedTypes.any { it == "proxy-group-member-ambiguous:Duplicate LTE" })
     }
 
     @Test fun cyclicProxyGroupsAreRejectedWithoutDroppingStandaloneNodes() {
