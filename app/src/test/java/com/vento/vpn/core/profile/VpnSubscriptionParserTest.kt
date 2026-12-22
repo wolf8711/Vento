@@ -21,6 +21,49 @@ class VpnSubscriptionParserTest {
         )
     }
 
+    @Test fun importsConsecutiveDocumentsAndPrefersRemarksOverGenericTags() {
+        val payload = """
+            {"remarks":"LTE","outbounds":[{"type":"socks","tag":"proxy","server":"one.example","server_port":1080}]}
+            {"remarks":"Games","outbounds":[{"type":"http","tag":"Proxy 1","server":"two.example","server_port":8080}]}
+        """.trimIndent()
+        val entries = VpnSubscriptionParser.parseEntries(payload)
+        assertEquals(listOf("LTE", "Games"), entries.map { it.second.name })
+        assertEquals(entries.map { it.second.identity }, entries.map { VpnShareLinkParser.parse(it.first).identity })
+    }
+
+    @Test fun resolvesNestedSelectorsWithCyclesAndDefaultWithoutDuplicateMembers() {
+        val payload = """{"outbounds":[
+            {"type":"selector","tag":"top","outbounds":["inner","a"],"default":"inner"},
+            {"type":"selector","tag":"inner","outbounds":["a","b","top"],"default":"b"},
+            {"type":"socks","tag":"a","server":"one.example","server_port":1080},
+            {"type":"http","tag":"b","server":"two.example","server_port":8080}
+        ]}"""
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        val top = parsed.groups.single { it.tag == "top" }
+        assertEquals(parsed.entries.map { it.second.identity }, top.memberTags)
+        assertEquals(parsed.entries.last().second.identity, top.defaultTag)
+    }
+
+    @Test fun keepsShadowsocksSchemeIntactInPlainAndJsonLists() {
+        val link = "shadowsocks://aes-128-gcm:secret@ss.example:8388#Alias"
+        for (body in listOf(link, """["$link"]""", """{"servers":["$link"]}""")) {
+            val parsed = VpnSubscriptionParser.parseDetailed(body)
+            assertTrue(parsed.skippedTypes.isEmpty())
+            assertTrue(parsed.entries.single().second is ShadowsocksProfile)
+        }
+    }
+
+    @Test fun importsEscapedSocksCredentialsAndIpv6() {
+        val link = "socks5://a%3Ab:c%40d@[2001:db8::1]:1080#Office"
+        assertEquals(link, VpnSubscriptionParser.normalizeImportSource("incy://import/$link"))
+        val profile = VpnShareLinkParser.parse(link) as SimpleProxyProfile
+        assertEquals("a:b", profile.username)
+        assertEquals("c@d", profile.password)
+        assertEquals("2001:db8::1", profile.server)
+        val json = """{"outbounds":[{"type":"socks","tag":"Office","server":"2001:db8::1","server_port":1080,"username":"a:b","password":"c@d"}]}"""
+        assertEquals(profile.identity, VpnSubscriptionParser.parseEntries(json).single().second.identity)
+    }
+
     @Test fun importsJsonServersShareLinks() {
         val payload = """{"servers":[
             {"link":"vless://123e4567-e89b-12d3-a456-426614174001@one.example:443?security=tls#LTE-1"},
@@ -1090,6 +1133,7 @@ class VpnSubscriptionParserTest {
         assertEquals(1, entries.size)
         assertEquals("WireGuard", entries.single().second.protocol)
         assertEquals("Paid Amnezia", entries.single().second.name)
+        assertEquals(entries.single().second.identity, VpnSubscriptionParser.parseEntries("""{"servers":[{"link":"$link"}]}""").single().second.identity)
     }
 
     @Test fun importsEveryAmneziaContainerFromQCompressVpnLink() {
