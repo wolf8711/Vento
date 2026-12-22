@@ -1714,7 +1714,7 @@ fun HomeDashboard(
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                            Text(member.displayServerTitle(), color = Color.White, maxLines = 2, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
+                                                                            Text(member.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
                                                                         }
                                                                         if (isConnected && member.identity == connectedProfileIdentity) {
@@ -1783,7 +1783,7 @@ fun HomeDashboard(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color.White, maxLines = 2, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
                                                 if (isConnected && profile.identity == connectedProfileIdentity) {
                                                     Text(
@@ -1919,12 +1919,15 @@ fun ServersHub(
                 (selectedProtocolFilter == "Все" || profile.protocolDisplayName() == selectedProtocolFilter)
         }
     }
+    // Keep provider order for nodes without a measured ping; only move nodes
+    // when both have real measurements. This avoids alphabetical reshuffling
+    // on first open and keeps equal/unmeasured rows stable.
     val orderedProfiles = remember(filteredProfiles, results) {
-        filteredProfiles.sortedWith(
-            compareBy<VpnProfile> {
-                results[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
-            }.thenBy { it.name.lowercase() }.thenBy { it.server.lowercase() }
-        )
+        filteredProfiles.withIndex().sortedWith(
+            compareBy<IndexedValue<VpnProfile>> {
+                results[it.value.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+            }.thenBy { it.index }
+        ).map { it.value }
     }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
     LaunchedEffect(Unit) {
@@ -2110,8 +2113,7 @@ fun ServersHub(
                                     modifier = Modifier.fillMaxWidth(),
                                     color = Color.White,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 CompactServerMeta(profile, modifier = Modifier.fillMaxWidth())
                                 Row(
@@ -3197,7 +3199,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 CompactServerMeta(profile)
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
@@ -3340,7 +3342,7 @@ private fun VpnProfile.compactServerMeta(): String {
     return parts.distinctBy { it.lowercase() }.joinToString(" · ")
 }
 
-private fun VpnProfile.displayServerTitle(): String = name.trim()
+private fun VpnProfile.displayServerTitle(): String = name.trim().ifBlank { server }
 
 private fun VpnProfile.transportLabel(): String = when (this) {
     is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"
