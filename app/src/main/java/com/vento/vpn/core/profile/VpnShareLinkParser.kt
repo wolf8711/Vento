@@ -492,9 +492,6 @@ object VpnShareLinkParser {
         val parts = credentials.split(':', limit = 2)
         val username = parts.firstOrNull().orEmpty().takeIf(String::isNotBlank)
         val password = parts.getOrNull(1)?.takeIf(String::isNotBlank)
-        if (scheme == "http" && uri.rawUserInfo.isNullOrBlank() && uri.port < 1) {
-            throw VpnShareLinkParseException("HTTP-прокси должен содержать порт")
-        }
         val fragment = fragmentDetails(uri.rawFragment, host)
         return SimpleProxyProfile(
             proxyType = if (scheme == "http") "http" else "socks",
