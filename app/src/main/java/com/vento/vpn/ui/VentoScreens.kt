@@ -452,6 +452,9 @@ fun HomeDashboard(
     var subscriptionMenuFor by remember { mutableStateOf<String?>(null) }
     var homePendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     var clientDialogUrl by remember { mutableStateOf<String?>(null) }
+    var subscriptionDiagnosticsUrl by remember { mutableStateOf<String?>(null) }
+    var subscriptionAutoSettingsUrl by remember { mutableStateOf<String?>(null) }
+    val subscriptionUiScope = rememberCoroutineScope()
     var refreshingSubscriptionUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var subscriptionSettingsRevision by remember { mutableStateOf(0) }
     var httpGetTestingFor by remember { mutableStateOf<String?>(null) }
@@ -837,6 +840,78 @@ fun HomeDashboard(
         }
     }
 
+    fun requestHomeHttpGet(url: String, snapshot: List<VpnProfile>) {
+        if (snapshot.isEmpty() || httpGetTestingFor != null) return
+        httpGetTestingFor = url
+        pingStatus = "HTTP GET напрямую: 0 из ${snapshot.size}"
+        Thread({
+            val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+            val executor = Executors.newFixedThreadPool(minOf(24, snapshot.size.coerceAtLeast(1)))
+            val results = try {
+                val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
+                snapshot.forEach { profile ->
+                    completion.submit(Callable {
+                        val result = runCatching {
+                            check(network != null) { "Нет физической сети" }
+                            val scheme = if (profile.port == 443 || profile.port == 8443) "https" else "http"
+                            val connection = network.openConnection(java.net.URL("$scheme://${profile.server}:${profile.port}/")) as java.net.HttpURLConnection
+                            connection.requestMethod = "GET"
+                            connection.connectTimeout = 1500
+                            connection.readTimeout = 1500
+                            connection.instanceFollowRedirects = false
+                            try {
+                                val code = connection.responseCode
+                                "HTTP $code"
+                            } finally {
+                                connection.disconnect()
+                            }
+                        }.getOrElse { "Нет HTTP-ответа: ${it.javaClass.simpleName}" }
+                        profile.identity to result
+                    })
+                }
+                val completedResults = mutableListOf<Pair<String, String>>()
+                val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
+                while (completedResults.size < snapshot.size) {
+                    val remaining = deadline - System.nanoTime()
+                    if (remaining <= 0L) break
+                    val future = completion.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS) ?: break
+                    val completedResult = runCatching { future.get() }.getOrNull() ?: continue
+                    val checkedAt = System.currentTimeMillis()
+                    pingPrefs.edit()
+                        .putString("${completedResult.first}:http_get_result", completedResult.second)
+                        .putLong("${completedResult.first}:http_get_checked_at", checkedAt)
+                        .apply()
+                    completedResults += completedResult
+                    val completedCount = completedResults.size
+                    Handler(Looper.getMainLooper()).post {
+                        pingStatus = "HTTP GET напрямую: $completedCount из ${snapshot.size}"
+                    }
+                }
+                // DNS or a stalled socket may outlive connect/read timeouts.
+                // Mark every unfinished probe after the batch deadline.
+                val completedIds = completedResults.mapTo(mutableSetOf()) { it.first }
+                val timedOut = snapshot.asSequence()
+                    .filterNot { it.identity in completedIds }
+                    .map { it.identity to "Тайм-аут проверки" }
+                    .toList()
+                val timeoutAt = System.currentTimeMillis()
+                timedOut.forEach { (identity, result) ->
+                    pingPrefs.edit()
+                        .putString("${identity}:http_get_result", result)
+                        .putLong("${identity}:http_get_checked_at", timeoutAt)
+                        .apply()
+                }
+                completedResults + timedOut
+            } finally {
+                executor.shutdownNow()
+            }
+            Handler(Looper.getMainLooper()).post {
+                httpGetTestingFor = null
+                pingStatus = "HTTP GET напрямую завершён: ${results.count { it.second.startsWith("HTTP ") }} из ${results.size} ответили"
+            }
+        }, "Vento-direct-http-get").start()
+    }
+
     fun refreshHomeSubscription(url: String, requestedMode: String? = null) {
         if (url !in refreshingSubscriptionUrls) {
             refreshingSubscriptionUrls = refreshingSubscriptionUrls + url
@@ -1156,7 +1231,7 @@ fun HomeDashboard(
         androidx.compose.runtime.key(url) {
                     val expanded = expandedHomeSubscription == url
                     val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
-                    val subscriptionKey = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+                    val subscriptionKey = remember(url) { com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url) }
                     val subscriptionGroups = remember(url, profiles, refreshProfilesRequest) {
                         SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
                             
@@ -1310,109 +1385,47 @@ fun HomeDashboard(
                                             color = if (activeInSource) Color(0xFF72E6A2) else Muted, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
-                                IconButton(
+                                SubscriptionToolbarIcon(
+                                    icon = if (url in homeSubscriptionSearchOpen) Icons.Default.Close else Icons.Default.Search,
+                                    description = if (url in homeSubscriptionSearchOpen) "Скрыть поиск" else "Поиск серверов",
+                                    selected = url in homeSubscriptionSearchOpen,
                                     onClick = {
                                         if (!expanded) setExpandedSubscription(url)
                                         homeSubscriptionSearchOpen = if (url in homeSubscriptionSearchOpen && expanded) {
                                             homeSubscriptionSearch = homeSubscriptionSearch - url
                                             homeSubscriptionSearchOpen - url
-                                        } else {
-                                            homeSubscriptionSearchOpen + url
-                                        }
-                                    },
-                                    modifier = Modifier.size(36.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
-                                ) {
-                                    Icon(
-                                        if (url in homeSubscriptionSearchOpen) Icons.Default.Close else Icons.Default.Search,
-                                        contentDescription = if (url in homeSubscriptionSearchOpen) "Скрыть поиск" else "Поиск серверов",
-                                        tint = if (url in homeSubscriptionSearchOpen) Accent else Muted,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        refreshHomeSubscription(url)
-                                    },
-                                    enabled = url !in refreshingSubscriptionUrls,
-                                    modifier = Modifier.size(36.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
-                                ) {
-                                    if (url in refreshingSubscriptionUrls) {
-                                        CircularProgressIndicator(Modifier.size(16.dp), color = Accent, strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку", tint = Color(0xFFD8E2F5), modifier = Modifier.size(17.dp))
+                                        } else homeSubscriptionSearchOpen + url
                                     }
-                                }
-                                IconButton(
+                                )
+                                SubscriptionToolbarIcon(
+                                    icon = Icons.Default.Refresh,
+                                    description = "Обновить подписку",
+                                    enabled = url !in refreshingSubscriptionUrls,
+                                    running = url in refreshingSubscriptionUrls,
+                                    onClick = { refreshHomeSubscription(url) }
+                                )
+                                SubscriptionToolbarIcon(
+                                    icon = Icons.Default.Speed,
+                                    description = "Проверить пинг этой подписки",
+                                    enabled = sourceProfiles.isNotEmpty() && pingingKey == null,
                                     onClick = {
                                         requestHomePing(selectableSubscriptionProfiles(fullPresentation).mapTo(mutableSetOf()) { it.identity })
-                                    },
-                                    enabled = sourceProfiles.isNotEmpty() && pingingKey == null,
-                                    modifier = Modifier.size(36.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
-                                ) {
-                                    Icon(Icons.Default.Speed, contentDescription = "Проверить пинг этой подписки", tint = Muted, modifier = Modifier.size(17.dp))
-                                }
-                                Box {
-                                    IconButton(
-                                        onClick = { subscriptionMenuFor = url },
-                                        modifier = Modifier.size(36.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
-                                    ) {
-                                        Icon(Icons.Default.MoreVert, contentDescription = "Настройки подписки", tint = Muted, modifier = Modifier.size(17.dp))
                                     }
+                                )
+                                Box {
+                                    SubscriptionToolbarIcon(
+                                        icon = Icons.Default.MoreVert,
+                                        description = "Настройки подписки",
+                                        selected = subscriptionMenuFor == url,
+                                        onClick = { subscriptionMenuFor = url }
+                                    )
                                     DropdownMenu(
                                         expanded = subscriptionMenuFor == url,
-                                        onDismissRequest = { subscriptionMenuFor = null }
+                                        onDismissRequest = { subscriptionMenuFor = null },
+                                        modifier = Modifier.widthIn(min = 208.dp, max = 260.dp)
                                     ) {
-                                        val autoEnabled = remember(url, subscriptionSettingsRevision) { subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true) }
-                                        val selectedInterval = remember(url, subscriptionSettingsRevision) { subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L) }
                                         DropdownMenuItem(
-                                            text = { Text(if (autoEnabled) "Автообновление: ВКЛ" else "Автообновление: ВЫКЛ") },
-                                            onClick = {
-                                                val next = !autoEnabled
-                                                subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", next).apply()
-                                                com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, selectedInterval)
-                                                subscriptionSettingsRevision++
-                                                subscriptionMenuFor = null
-                                            },
-                                            leadingIcon = { Icon(if (autoEnabled) Icons.Default.Autorenew else Icons.Default.PauseCircleOutline, null) }
-                                        )
-                                        val providerInterval = subscriptionPrefs.getLong("provider_interval_hours_$subscriptionKey", 0L)
-                                        DropdownMenuItem(
-                                            text = { Text("Сейчас: каждые $selectedInterval ч") },
-                                            onClick = { subscriptionMenuFor = null }
-                                        )
-                                        if (providerInterval > 0L) {
-                                            DropdownMenuItem(
-                                                text = { Text("Интервал провайдера: $providerInterval ч") },
-                                                onClick = {
-                                                    subscriptionPrefs.edit().putBoolean("custom_interval_hours_$subscriptionKey", false).putLong("interval_hours_$subscriptionKey", providerInterval).apply()
-                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url)
-                                                    subscriptionSettingsRevision++
-                                                    subscriptionMenuFor = null
-                                                }
-                                            )
-                                        }
-                                        listOf(1L, 3L, 6L, 12L, 24L).forEach { hours ->
-                                            DropdownMenuItem(
-                                                text = { Text("  Каждые $hours часов") },
-                                                onClick = {
-                                                    subscriptionPrefs.edit().putBoolean("custom_interval_hours_$subscriptionKey", true).putLong("interval_hours_$subscriptionKey", hours).apply()
-                                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, hours)
-                                                    subscriptionSettingsRevision++
-                                                    subscriptionMenuFor = null
-                                                }
-                                            )
-                                        }
-                                        HorizontalDivider()
-                                        DropdownMenuItem(
-                                            text = { Text("Проверить TCP") },
-                                            leadingIcon = { Icon(Icons.Default.Speed, null) },
-                                            onClick = {
-                                                requestHomePing(selectableSubscriptionProfiles(fullPresentation).mapTo(mutableSetOf()) { it.identity })
-                                                subscriptionMenuFor = null
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Изменить название подписки") },
+                                            text = { Text("Переименовать") },
                                             leadingIcon = { Icon(Icons.Default.Edit, null) },
                                             onClick = {
                                                 editingSubscriptionUrl = url
@@ -1420,114 +1433,33 @@ fun HomeDashboard(
                                                 subscriptionMenuFor = null
                                             }
                                         )
+                                        if (url.startsWith("https://", true)) {
+                                            DropdownMenuItem(
+                                                text = { Text("Автообновление") },
+                                                leadingIcon = { Icon(Icons.Default.Autorenew, null) },
+                                                trailingIcon = { Icon(Icons.Default.ChevronRight, null) },
+                                                onClick = {
+                                                    subscriptionMenuFor = null
+                                                    subscriptionAutoSettingsUrl = url
+                                                }
+                                            )
+                                        }
                                         DropdownMenuItem(
-                                            text = { Text(if (httpGetTestingFor == url) "HTTP GET: проверка…" else "HTTP GET напрямую") },
-                                            leadingIcon = { Icon(Icons.Default.Http, null) },
-                                            enabled = httpGetTestingFor == null && sourceProfiles.isNotEmpty(),
+                                            text = { Text("Диагностика") },
+                                            leadingIcon = { Icon(Icons.Default.BugReport, null) },
+                                            trailingIcon = { Icon(Icons.Default.ChevronRight, null) },
                                             onClick = {
-                                                val snapshot = sourceProfiles.toList()
-                                                httpGetTestingFor = url
-                                                pingStatus = "HTTP GET напрямую: 0 из ${snapshot.size}"
                                                 subscriptionMenuFor = null
-                                                Thread({
-                                                    val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                                                    val executor = Executors.newFixedThreadPool(minOf(24, snapshot.size.coerceAtLeast(1)))
-                                                    val results = try {
-                                                        val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
-                                                        snapshot.forEach { profile ->
-                                                            completion.submit(Callable {
-                                                                val result = runCatching {
-                                                                    check(network != null) { "Нет физической сети" }
-                                                                    val scheme = if (profile.port == 443 || profile.port == 8443) "https" else "http"
-                                                                    val connection = network.openConnection(java.net.URL("$scheme://${profile.server}:${profile.port}/")) as java.net.HttpURLConnection
-                                                                    connection.requestMethod = "GET"
-                                                                    connection.connectTimeout = 1500
-                                                                    connection.readTimeout = 1500
-                                                                    connection.instanceFollowRedirects = false
-                                                                    try {
-                                                                        val code = connection.responseCode
-                                                                        "HTTP $code"
-                                                                    } finally {
-                                                                        connection.disconnect()
-                                                                    }
-                                                                }.getOrElse { "Нет HTTP-ответа: ${it.javaClass.simpleName}" }
-                                                                profile.identity to result
-                                                            })
-                                                        }
-                                                        val completedResults = mutableListOf<Pair<String, String>>()
-                                                        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
-                                                        while (completedResults.size < snapshot.size) {
-                                                            val remaining = deadline - System.nanoTime()
-                                                            if (remaining <= 0L) break
-                                                            val future = completion.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS) ?: break
-                                                            val completedResult = runCatching { future.get() }.getOrNull() ?: continue
-                                                            val checkedAt = System.currentTimeMillis()
-                                                            pingPrefs.edit()
-                                                                .putString("${completedResult.first}:http_get_result", completedResult.second)
-                                                                .putLong("${completedResult.first}:http_get_checked_at", checkedAt)
-                                                                .apply()
-                                                            completedResults += completedResult
-                                                            val completedCount = completedResults.size
-                                                            Handler(Looper.getMainLooper()).post {
-                                                                pingStatus = "HTTP GET напрямую: $completedCount из ${snapshot.size}"
-                                                            }
-                                                        }
-                                                        // DNS or a stalled socket may outlive connect/read timeouts.
-                                                        // Mark every unfinished probe after the batch deadline.
-                                                        val completedIds = completedResults.mapTo(mutableSetOf()) { it.first }
-                                                        val timedOut = snapshot.asSequence()
-                                                            .filterNot { it.identity in completedIds }
-                                                            .map { it.identity to "Тайм-аут проверки" }
-                                                            .toList()
-                                                        val timeoutAt = System.currentTimeMillis()
-                                                        timedOut.forEach { (identity, result) ->
-                                                            pingPrefs.edit()
-                                                                .putString("${identity}:http_get_result", result)
-                                                                .putLong("${identity}:http_get_checked_at", timeoutAt)
-                                                                .apply()
-                                                        }
-                                                        completedResults + timedOut
-                                                    } finally {
-                                                        executor.shutdownNow()
-                                                    }
-                                                    Handler(Looper.getMainLooper()).post {
-                                                        httpGetTestingFor = null
-                                                        pingStatus = "HTTP GET напрямую завершён: ${results.count { it.second.startsWith("HTTP ") }} из ${results.size} ответили"
-                                                    }
-                                                }, "Vento-direct-http-get").start()
+                                                subscriptionDiagnosticsUrl = url
                                             }
                                         )
+                                        HorizontalDivider()
                                         DropdownMenuItem(
-                                            text = { Text("Формат подписки") },
-                                            enabled = url.startsWith("https://", true) && url !in refreshingSubscriptionUrls,
-                                            leadingIcon = { Icon(Icons.Default.Language, null) },
-                                            onClick = {
-                                                clientDialogUrl = url
-                                                subscriptionMenuFor = null
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Удалить подписку") },
+                                            text = { Text("Удалить подписку", color = Color(0xFFFF9A9A)) },
                                             leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF9A9A)) },
                                             onClick = {
                                                 homePendingDeleteSubscription = url
                                                 subscriptionMenuFor = null
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Хранилище приложения") },
-                                            leadingIcon = { Icon(Icons.Default.Storage, null) },
-                                            onClick = {
-                                                subscriptionMenuFor = null
-                                                runCatching {
-                                                    val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                                        data = android.net.Uri.parse("package:${context.packageName}")
-                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    }
-                                                    context.startActivity(intent)
-                                                }.onFailure {
-                                                    Toast.makeText(context, "Не удалось открыть настройки хранилища", Toast.LENGTH_SHORT).show()
-                                                }
                                             }
                                         )
                                     }
@@ -1556,8 +1488,12 @@ fun HomeDashboard(
                                     java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT)
                                         .format(java.util.Date(subscriptionExpiresAt * 1000L))
                                 } else "срок не указан"
-                                val autoRefreshHours = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
-                                val autoRefreshEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
+                                val autoRefreshHours = remember(url, subscriptionSettingsRevision, refreshProfilesRequest) {
+                                    subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
+                                }
+                                val autoRefreshEnabled = remember(url, subscriptionSettingsRevision, refreshProfilesRequest) {
+                                    subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
+                                }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text("Трафик: $trafficLabel", color = Muted, style = MaterialTheme.typography.labelSmall)
@@ -1572,15 +1508,6 @@ fun HomeDashboard(
                                 if (url in subscriptionDetailsOpen) {
                                     Text("Обновлено: $updatedLabel · Авто: ${if (autoRefreshEnabled) "каждые $autoRefreshHours ч" else "выкл"}",
                                         color = Muted, style = MaterialTheme.typography.labelSmall)
-                                subscriptionPrefs.getString("client_counts_$subscriptionKey", null)?.let { summary ->
-                                    Text(summary, color = Muted, style = MaterialTheme.typography.labelSmall)
-                                }
-                                if (url.startsWith("https://", true)) {
-                                    TextButton(
-                                        enabled = url !in refreshingSubscriptionUrls,
-                                        onClick = { refreshHomeSubscription(url, SubscriptionRequestIdentity.COMPARE) }
-                                    ) { Text("Сравнить форматы · Vento, sing-box, Happ, INCY") }
-                                }
                                 }
                                 val nowSeconds = System.currentTimeMillis() / 1000L
                                 val secondsToExpire = subscriptionExpiresAt?.minus(nowSeconds)
@@ -1679,21 +1606,21 @@ fun HomeDashboard(
                                         modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            if (showGroups) "Записей: ${logicalRows.size} из $logicalTotal" else "Узлов: ${logicalRows.size} из ${sourceProfiles.size}",
-                                            color = Muted,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        ServerSortMenu(sortMode) { next ->
+                                        if (!showGroups && subscriptionGroups.isNotEmpty()) {
+                                            // Diagnostic mode is visible only while it is actually enabled.
+                                            Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                                .clickable { flatHomeUrls = flatHomeUrls - url }
+                                                .padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text("Узлы: ${logicalRows.size} · Назад", color = Accent, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        } else if (subscriptionSearchQuery.isNotBlank()) {
+                                            Text("Найдено: ${logicalRows.size} из $logicalTotal",
+                                                color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                        } else Spacer(Modifier.weight(1f))
+                                        ServerSortMenu(sortMode, compact = true) { next ->
                                             homeSubscriptionSort = homeSubscriptionSort + (url to next)
                                             homeLayoutPrefs.edit().putInt("sort_$subscriptionKey", next).apply()
                                         }
-                                    }
-                                    if (subscriptionGroups.isNotEmpty()) {
-                                        TextButton(onClick = {
-                                            flatHomeUrls = if (showGroups) flatHomeUrls + url else flatHomeUrls - url
-                                        }) { Text(if (showGroups) "Физические узлы" else "Список провайдера") }
                                     }
                                     if (includeRows) {
                                         LazyColumn(
@@ -2009,35 +1936,124 @@ fun HomeDashboard(
                     }
                 }
 
-    clientDialogUrl?.let { url ->
-        val options = SubscriptionRequestIdentity.sourceOptions()
-        val mode = SubscriptionRequestIdentity.sourceMode(context, url)
+    subscriptionAutoSettingsUrl?.let { url ->
+        val key = remember(url) { com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url) }
+        val initialEnabled = remember(url) { subscriptionPrefs.getBoolean("auto_refresh_$key", true) }
+        val initialHours = remember(url) { subscriptionPrefs.getLong("interval_hours_$key", 6L).coerceAtLeast(1L) }
+        val initialCustom = remember(url) { subscriptionPrefs.getBoolean("custom_interval_hours_$key", false) }
+        val providerHours = remember(url) { subscriptionPrefs.getLong("provider_interval_hours_$key", 0L) }
+        SubscriptionAutoRefreshDialog(
+            initialEnabled = initialEnabled,
+            initialHours = initialHours,
+            initialCustom = initialCustom,
+            providerHours = providerHours,
+            onDismiss = { subscriptionAutoSettingsUrl = null },
+            onApply = { enabled, hours, custom ->
+                subscriptionAutoSettingsUrl = null
+                subscriptionUiScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
+                                check(url in subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()) {
+                                    "Подписка уже удалена"
+                                }
+                                check(subscriptionPrefs.edit()
+                                    .putBoolean("auto_refresh_$key", enabled)
+                                    .putBoolean("custom_interval_hours_$key", custom)
+                                    .putLong("interval_hours_$key", hours).commit()) {
+                                    "Не удалось сохранить автообновление"
+                                }
+                                com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, hours)
+                            }
+                        }
+                    }
+                    subscriptionSettingsRevision++
+                    result.onFailure { pingStatus = "Ошибка автообновления: ${it.message ?: "неизвестная ошибка"}" }
+                }
+            }
+        )
+    }
+
+    subscriptionDiagnosticsUrl?.let { url ->
+        val key = remember(url) { com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url) }
+        val remote = url.startsWith("https://", true)
+        val snapshot = homeSubscriptionProfiles[url].orEmpty()
+        val mode = if (remote) remember(url, refreshProfilesRequest) { SubscriptionRequestIdentity.sourceMode(context, url) } else null
+        val modeLabel = if (remote) SubscriptionRequestIdentity.sourceOptions().firstOrNull { it.value == mode }?.label else null
+        val summary = subscriptionPrefs.getString("client_counts_$key", null)
+        val hasGroups = sourcePresentations[url]?.groups?.isNotEmpty() == true
+        val physicalMode = url in flatHomeUrls
         AlertDialog(
-            onDismissRequest = { clientDialogUrl = null },
-            title = { Text("Формат подписки") },
+            onDismissRequest = { subscriptionDiagnosticsUrl = null },
+            title = { Text("Диагностика подписки") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "Авто сравнивает два ответа провайдера и сохраняет список с большим числом серверов. Расширенное сравнение делает до четырёх запросов по той же ссылке. Выбор действует только для этой подписки.",
-                        color = Muted, style = MaterialTheme.typography.bodySmall
-                    )
-                    options.forEach { option ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                clientDialogUrl = null
-                                refreshHomeSubscription(url, option.value)
-                            }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(selected = mode == option.value, onClick = null)
-                            Spacer(Modifier.width(10.dp))
-                            Text(option.label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (modeLabel != null || !summary.isNullOrBlank()) {
+                        modeLabel?.let { Text("Формат: $it", color = Muted, style = MaterialTheme.typography.bodySmall) }
+                        summary?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 5.dp))
+                    }
+                    if (remote) {
+                        SubscriptionDiagnosticAction(Icons.Default.Language, "Формат подписки",
+                            subtitle = "Совместимость с провайдером",
+                            enabled = url !in refreshingSubscriptionUrls) {
+                            subscriptionDiagnosticsUrl = null
+                            clientDialogUrl = url
+                        }
+                        SubscriptionDiagnosticAction(Icons.Default.CompareArrows, "Сравнить форматы",
+                            subtitle = "Сравнить и обновить подписку",
+                            enabled = url !in refreshingSubscriptionUrls) {
+                            subscriptionDiagnosticsUrl = null
+                            refreshHomeSubscription(url, SubscriptionRequestIdentity.COMPARE)
+                        }
+                    }
+                    if (hasGroups) {
+                        SubscriptionDiagnosticAction(Icons.Default.List,
+                            if (physicalMode) "Список провайдера" else "Физические узлы",
+                            subtitle = if (physicalMode) "Вернуться к обычному виду" else "Показать служебные узлы для тестов") {
+                            subscriptionDiagnosticsUrl = null
+                            flatHomeUrls = if (physicalMode) flatHomeUrls - url else flatHomeUrls + url
+                            setExpandedSubscription(url)
+                        }
+                    }
+                    SubscriptionDiagnosticAction(Icons.Default.Http,
+                        if (httpGetTestingFor == url) "HTTP GET: проверка…" else "HTTP GET напрямую",
+                        subtitle = "Проверка ответа от адресов серверов",
+                        enabled = httpGetTestingFor == null && snapshot.isNotEmpty()) {
+                        subscriptionDiagnosticsUrl = null
+                        requestHomeHttpGet(url, snapshot)
+                    }
+                    SubscriptionDiagnosticAction(Icons.Default.Storage, "Хранилище приложения",
+                        subtitle = "Настройки Android") {
+                        subscriptionDiagnosticsUrl = null
+                        runCatching {
+                            context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = android.net.Uri.parse("package:${context.packageName}")
+                            })
+                        }.onFailure {
+                            Toast.makeText(context, "Не удалось открыть настройки хранилища", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { clientDialogUrl = null }) { Text("Закрыть") }
+            confirmButton = { TextButton(onClick = { subscriptionDiagnosticsUrl = null }) { Text("Закрыть") } }
+        )
+    }
+
+    clientDialogUrl?.let { url ->
+        val options = SubscriptionRequestIdentity.sourceOptions().map { it.label to it.value }
+        val mode = remember(url, refreshProfilesRequest) { SubscriptionRequestIdentity.sourceMode(context, url) }
+        SubscriptionFormatDialog(
+            options = options,
+            currentMode = mode,
+            updating = url in refreshingSubscriptionUrls,
+            onDismiss = { clientDialogUrl = null },
+            onApply = { selectedMode ->
+                clientDialogUrl = null
+                refreshHomeSubscription(url, selectedMode)
             }
         )
     }
@@ -2113,6 +2129,7 @@ fun HomeDashboard(
                                 } else currentExpanded
                                 homeSubscriptionSearch = homeSubscriptionSearch - deleteUrl
                                 homeSubscriptionSearchOpen = homeSubscriptionSearchOpen - deleteUrl
+                                flatHomeUrls = flatHomeUrls - deleteUrl
                                 subscriptionDetailsOpen = subscriptionDetailsOpen - deleteUrl
                                 homeSubscriptionSort = homeSubscriptionSort - deleteUrl
                                 refreshProfilesRequest++
@@ -2196,13 +2213,22 @@ private fun PingQualityBars(value: String?) {
 }
 
 @Composable
-private fun ServerSortMenu(mode: Int, onSort: (Int) -> Unit) {
+private fun ServerSortMenu(mode: Int, compact: Boolean = false, onSort: (Int) -> Unit) {
     val labels = listOf("Как у провайдера", "По имени", "По пингу")
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-            Text(labels[mode.coerceIn(0, 2)], color = Accent, style = MaterialTheme.typography.labelSmall)
-            Icon(Icons.Default.ArrowDropDown, "Сортировка", modifier = Modifier.size(16.dp))
+        if (compact) {
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Сортировка") { open = true }
+                .heightIn(min = 34.dp).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(labels[mode.coerceIn(0, 2)], color = Accent, style = MaterialTheme.typography.labelSmall)
+                Icon(Icons.Default.ArrowDropDown, "Сортировка", modifier = Modifier.size(16.dp))
+            }
+        } else {
+            TextButton(onClick = { open = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Text(labels[mode.coerceIn(0, 2)], color = Accent, style = MaterialTheme.typography.labelSmall)
+                Icon(Icons.Default.ArrowDropDown, "Сортировка", modifier = Modifier.size(16.dp))
+            }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             labels.forEachIndexed { index, label ->
