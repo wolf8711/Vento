@@ -931,7 +931,6 @@ fun HomeDashboard(
                                                             val editor = subscriptionPrefs.edit()
                                                                 .putStringSet("profiles_$key", newIds)
                                                         .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
-                                                        .putString("profile_names_$key", encodeSubscriptionProfileNames(entries))
                                                                 .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
                                                                 .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                                 .putStringSet("urls", nextSubscriptions.toSet())
