@@ -87,6 +87,9 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.VlessProfileStore
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.VpnProfile
+import com.vento.vpn.core.profile.encodeSubscriptionProfileNames
+import com.vento.vpn.core.profile.decodeSubscriptionProfileNames
+import com.vento.vpn.core.profile.withDisplayName
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.profile.VmessProfile
 import com.vento.vpn.core.profile.TrojanProfile
