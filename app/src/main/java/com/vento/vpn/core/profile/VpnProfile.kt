@@ -21,6 +21,14 @@ sealed interface VpnProfile {
     val protocol: String
 }
 
+/** Match a persisted membership ID from either the current or previous identity schema. */
+fun VpnProfile.matchesStoredIdentity(storedIdentity: String?): Boolean =
+    storedIdentity != null && (identity == storedIdentity || legacyIdentity == storedIdentity)
+
+/** Match source membership while a safe identity migration is still ambiguous. */
+fun VpnProfile.matchesAnyStoredIdentity(storedIdentities: Set<String>): Boolean =
+    identity in storedIdentities || legacyIdentity?.let(storedIdentities::contains) == true
+
 private fun appendPart(target: StringBuilder, key: String, value: String?) {
     val trimmed = value?.trim().orEmpty()
     if (trimmed.isNotEmpty()) target.append('|').append(key).append('=').append(trimmed)
