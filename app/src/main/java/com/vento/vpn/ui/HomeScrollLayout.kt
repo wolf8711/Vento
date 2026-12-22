@@ -7,7 +7,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -70,19 +71,20 @@ internal fun HomeScrollLayout(
                     val first = entry.rowIndex == 0
                     val last = entry.rowIndex == section.rowKeys.lastIndex
                     // Preserve the subscription card's continuous background and existing row content.
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = Color(0xFF17243A),
-                        shape = if (last) HomeSectionBottomShape else RoundedCornerShape(0.dp)
+                    // No per-row Material Surface, elevation provider or extra layout.
+                    // Only the last row needs a rounded clip; all other rows are rects.
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .then(if (last) Modifier.clip(HomeSectionBottomShape) else Modifier)
+                            .background(Color(0xFF17243A))
+                            .padding(
+                                start = section.horizontalPadding,
+                                end = section.horizontalPadding,
+                                top = if (first) section.verticalPadding else 1.dp,
+                                bottom = if (last) section.verticalPadding else 1.dp
+                            )
                     ) {
-                        Box(Modifier.fillMaxWidth().padding(
-                            start = section.horizontalPadding,
-                            end = section.horizontalPadding,
-                            top = if (first) section.verticalPadding else 1.dp,
-                            bottom = if (last) section.verticalPadding else 1.dp
-                        )) {
-                            section.rowContent(entry.rowIndex)
-                        }
+                        section.rowContent(entry.rowIndex)
                     }
                 }
             }

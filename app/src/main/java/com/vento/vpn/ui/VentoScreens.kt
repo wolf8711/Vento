@@ -2153,14 +2153,7 @@ private fun HomeConnectionTimer(connected: Boolean, elapsedSeconds: () -> Long) 
 @Composable
 private fun PingQualityBars(value: String?) {
     val latency = pingLatencyMs(value)
-    val level = when {
-        value.isNullOrBlank() || value.startsWith("UDP", ignoreCase = true) -> 0
-        value.startsWith("Ошибка", ignoreCase = true) || latency == null -> 1
-        latency <= 80L -> 4
-        latency <= 150L -> 3
-        latency <= 250L -> 2
-        else -> 1
-    }
+    val level = pingBarLevel(value)
     val color = when (level) {
         4 -> Color(0xFF35D07F)
         3 -> Color(0xFFA8D93F)
@@ -2168,9 +2161,27 @@ private fun PingQualityBars(value: String?) {
         1 -> if ((latency != null && latency > 500L) || value?.startsWith("Ошибка", true) == true) Color(0xFFEF5350) else Color(0xFFFF963B)
         else -> Color(0xFF718096)
     }
-    Row(Modifier.size(width = 24.dp, height = 16.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+    PingBarsCanvas(level, color)
+}
+
+/** The same four 4 dp bars, but one draw node rather than a Row and four Boxes. */
+@Composable
+private fun PingBarsCanvas(level: Int, activeColor: Color, baseHeight: Int = 4) {
+    Canvas(Modifier.size(width = 24.dp, height = 16.dp)) {
+        val width = 4.dp.toPx()
+        val step = 6.dp.toPx()
+        val radius = width / 2f
         for (index in 0 until 4) {
-            Box(Modifier.width(4.dp).height((4 + index * 3).dp).background(if (index < level) color else Color(0xFF344258), RoundedCornerShape(50)))
+            val height = (baseHeight + index * 3).dp.toPx()
+            drawRoundRect(
+                color = if (index < level) activeColor else Color(0xFF344258),
+                topLeft = androidx.compose.ui.geometry.Offset(
+                    if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - width - index * step else index * step,
+                    size.height - height
+                ),
+                size = androidx.compose.ui.geometry.Size(width, height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius)
+            )
         }
     }
 }
@@ -2225,11 +2236,7 @@ private fun HomePingAction(value: String?, checking: Boolean, enabled: Boolean, 
 @Composable
 private fun HomePingLiveBars() {
     // Static progress glyph; measurement count is the actual feedback.
-    Row(Modifier.size(width = 24.dp, height = 16.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-        repeat(4) { index ->
-            Box(Modifier.width(4.dp).height((5 + index * 3).dp).background(Color(0xFF35D07F), RoundedCornerShape(50)))
-        }
-    }
+    PingBarsCanvas(level = 4, activeColor = Color(0xFF35D07F), baseHeight = 5)
 }
 
 @Composable
@@ -3819,42 +3826,16 @@ private fun VpnProfile.protocolDisplayName(): String = when (this) {
     is SimpleProxyProfile -> if (proxyType == "socks") "SOCKS5" else "HTTP"
 }
 
+// Labels are static and shared by many rows; keep a bounded cache across LazyColumn recycling.
+private val compactMetaCache by lazy { android.util.LruCache<Pair<String, String>, AnnotatedString>(128) }
+
 @Composable
 private fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier) {
-    val annotated = remember(profile) {
-        val parts = (listOf(profile.protocolDisplayName()) +
-            profile.transportLabel().split(" · ").map { it.trim() }.filter { it.isNotBlank() })
-            .distinctBy { it.lowercase() }
-        androidx.compose.ui.text.buildAnnotatedString {
-            parts.forEachIndexed { index, part ->
-                if (index > 0) {
-                    pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF8293A9)))
-                    append(" · ")
-                    pop()
-                }
-                val tint = when (part.uppercase()) {
-                    "VLESS" -> Color(0xFF8FE0B2)
-                    "VMESS" -> Color(0xFFFFD18A)
-                    "TROJAN" -> Color(0xFFFFAD91)
-                    "SHADOWSOCKS" -> Color(0xFF83DCC4)
-                    "HYSTERIA" -> Color(0xFFA9D7E8)
-                    "HYSTERIA2" -> Color(0xFFC2D99A)
-                    "TUIC" -> Color(0xFFF0B0B9)
-                    "WIREGUARD", "AMNEZIAWG" -> Color(0xFF9FE0A8)
-                    "REALITY" -> Color(0xFF82DCC8)
-                    "TLS" -> Color(0xFFF3D28D)
-                    "WS" -> Color(0xFF9DD6B8)
-                    "GRPC" -> Color(0xFFB8CDA3)
-                    "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFB6D3E5)
-                    "UDP", "QUIC" -> Color(0xFFE6B77D)
-                    "TCP" -> Color(0xFFC5D0DF)
-                    else -> Color(0xFFD0DCEB)
-                }
-                pushStyle(androidx.compose.ui.text.SpanStyle(color = tint, fontWeight = FontWeight.SemiBold))
-                append(part)
-                pop()
-            }
-        }
+    val protocol = profile.protocolDisplayName()
+    val transport = profile.transportLabel()
+    val annotated = remember(protocol, transport) {
+        val key = protocol to transport
+        compactMetaCache.get(key) ?: buildCompactMeta(protocol, transport).also { compactMetaCache.put(key, it) }
     }
     Text(
         text = annotated,
@@ -3863,6 +3844,41 @@ private fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier
         fontWeight = FontWeight.SemiBold,
         maxLines = 1
     )
+}
+
+private fun buildCompactMeta(protocol: String, transport: String): AnnotatedString {
+    val parts = (listOf(protocol) + transport.split(" · ").map { it.trim() }.filter { it.isNotBlank() })
+        .distinctBy { it.lowercase() }
+    return androidx.compose.ui.text.buildAnnotatedString {
+        parts.forEachIndexed { index, part ->
+            if (index > 0) {
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF8293A9)))
+                append(" · ")
+                pop()
+            }
+            val tint = when (part.uppercase()) {
+                "VLESS" -> Color(0xFF8FE0B2)
+                "VMESS" -> Color(0xFFFFD18A)
+                "TROJAN" -> Color(0xFFFFAD91)
+                "SHADOWSOCKS" -> Color(0xFF83DCC4)
+                "HYSTERIA" -> Color(0xFFA9D7E8)
+                "HYSTERIA2" -> Color(0xFFC2D99A)
+                "TUIC" -> Color(0xFFF0B0B9)
+                "WIREGUARD", "AMNEZIAWG" -> Color(0xFF9FE0A8)
+                "REALITY" -> Color(0xFF82DCC8)
+                "TLS" -> Color(0xFFF3D28D)
+                "WS" -> Color(0xFF9DD6B8)
+                "GRPC" -> Color(0xFFB8CDA3)
+                "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFB6D3E5)
+                "UDP", "QUIC" -> Color(0xFFE6B77D)
+                "TCP" -> Color(0xFFC5D0DF)
+                else -> Color(0xFFD0DCEB)
+            }
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = tint, fontWeight = FontWeight.SemiBold))
+            append(part)
+            pop()
+        }
+    }
 }
 
 private fun VpnProfile.compactServerMeta(): String {
