@@ -3571,6 +3571,7 @@ private fun VpnProfile.protocolDisplayName(): String = when (this) {
     is Hysteria2Profile -> "Hysteria2"
     is TuicProfile -> "TUIC"
     is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard" else "AmneziaWG"
+    is SimpleProxyProfile -> if (proxyType == "socks") "SOCKS5" else "HTTP"
 }
 
 @Composable
@@ -3636,6 +3637,7 @@ private fun VpnProfile.transportLabel(): String = when (this) {
     is Hysteria2Profile -> "UDP · QUIC"
     is TuicProfile -> "UDP · QUIC"
     is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard · UDP" else "AmneziaWG · UDP"
+    is SimpleProxyProfile -> "TCP"
 }
 
 private fun VpnProfile.serverDetails(): String = when (this) {
@@ -3683,6 +3685,7 @@ private fun VpnProfile.serverDetails(): String = when (this) {
         add("AllowedIPs: ${allowedIps.joinToString()}")
         if (amneziaOptions.isNotEmpty()) add("Параметры AmneziaWG: ${amneziaOptions.size}")
     }.joinToString(" · ")
+    is SimpleProxyProfile -> if (username != null || password != null) "Авторизация: сохранена" else "Без авторизации"
 }
 
 private data class LaunchableApp(val packageName: String, val label: String)
