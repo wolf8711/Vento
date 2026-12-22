@@ -1268,7 +1268,7 @@ fun HomeDashboard(
                                                     val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
                                                     val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(context))
                                                         .also { result ->
-                                                            refreshDiagnostics.add("HOME_REFRESH fetch status=${result.httpStatusCode} bytes=${result.responseBytes} content_type=${result.contentType ?: "unknown"} detected_uris=${result.detectedUriCount} detected_schemes=${VpnSubscriptionParser.diagnosticSchemeSummary(result.detectedUriSchemes)}")
+                                                            refreshDiagnostics.add("HOME_REFRESH fetch status=${result.httpStatusCode} bytes=${result.responseBytes} content_type_present=${result.contentType != null} detected_uris=${result.detectedUriCount} detected_scheme_count=${result.detectedUriSchemes.size}")
                                                         }
                                                     VpnSubscriptionParser.diagnosticLayers(fetched.payload).forEach { layer ->
                                                         refreshDiagnostics.add("HOME_REFRESH decode $layer")
@@ -2738,7 +2738,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val fetchStartedAt = SystemClock.elapsedRealtime()
                                 val fetched = if (normalizedSource.startsWith("https://", true)) VlessSubscriptionClient().downloadWithMetadata(normalizedSource, SubscriptionRequestIdentity.headers(context)) else null
                                 val payload = fetched?.payload ?: normalizedSource
-                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type=${fetched.contentType ?: "unknown"} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
+                                if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type_present=${fetched.contentType != null} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
                                 val parseStartedAt = SystemClock.elapsedRealtime()
                                 val parsedSubscription = SubscriptionImportPipeline.parseDetailed(payload, fetched?.effectiveUrl ?: normalizedSource, SubscriptionRequestIdentity.headers(context))
                                 val entries = parsedSubscription.entries
