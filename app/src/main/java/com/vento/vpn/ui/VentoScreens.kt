@@ -640,12 +640,13 @@ fun HomeDashboard(
         label = "vento-vpn-pulse-scale"
     )
     val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
+    val currentProfileIdentities = remember(profiles) { profiles.mapTo(mutableSetOf()) { it.identity } }
     val homeSubscriptionProfiles = remember(profiles, subscriptionUrls, refreshProfilesRequest) {
         subscriptionUrls.associateWith { url ->
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
             val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
-            profiles.filter { it.matchesAnyStoredIdentity(ids) }.map { profile ->
+            profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }.map { profile ->
                 profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
             }
         }
@@ -654,7 +655,7 @@ fun HomeDashboard(
         homeSubscriptionProfiles.values.flatten().mapTo(mutableSetOf()) { it.identity }
     }
     val standaloneHomeProfiles = remember(profiles, homeLinkedProfileIds) {
-        profiles.filterNot { it.matchesAnyStoredIdentity(homeLinkedProfileIds) }
+        profiles.filterNot { it.matchesAnyStoredIdentity(homeLinkedProfileIds, currentProfileIdentities) }
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
@@ -1191,7 +1192,7 @@ fun HomeDashboard(
                     // Group members are shown only inside their group when it is expanded.
                     // Keep ungrouped subscription servers in the regular server list.
                     val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds) {
-                        filteredSourceProfiles.filterNot { it.matchesAnyStoredIdentity(groupedProfileIds) }
+                        filteredSourceProfiles.filterNot { it.matchesAnyStoredIdentity(groupedProfileIds, currentProfileIdentities) }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1208,7 +1209,7 @@ fun HomeDashboard(
                                     subscriptionPrefs.edit().putString("home_expanded_subscription", if (shouldExpand) url else null).apply()
                                     if (shouldExpand) {
                                         val rememberedIdentity = subscriptionPrefs.getString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", null)
-                                        val target = sourceProfiles.firstOrNull { it.matchesStoredIdentity(rememberedIdentity) }
+                                        val target = sourceProfiles.firstOrNull { it.matchesStoredIdentity(rememberedIdentity, currentProfileIdentities) }
                                             ?: sourceProfiles.firstOrNull()
                                         if (target != null) {
                                             subscriptionSelectionExecutor.execute {                                                val saved = runCatching { store.select(target) }
@@ -1724,7 +1725,7 @@ fun HomeDashboard(
                                             subscriptionGroups.forEach { group ->
                                                 val groupExpanded = selectedGroupTag == group.tag
                                                 val members = remember(filteredSourceProfiles, group.memberTags) {
-                                                    filteredSourceProfiles.filter { it.matchesAnyStoredIdentity(group.memberTags.toSet()) }
+                                                    filteredSourceProfiles.filter { it.matchesAnyStoredIdentity(group.memberTags.toSet(), currentProfileIdentities) }
                                                 }
                                                 Card(
                                                     modifier = Modifier.fillMaxWidth(),
@@ -1960,7 +1961,7 @@ fun HomeDashboard(
             .flatMap { otherUrl ->
                 subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence()
             }.toSet()
-        val profilesToRemove = profiles.filter { it.matchesAnyStoredIdentity(linkedIds) && !it.matchesAnyStoredIdentity(idsUsedElsewhere) }
+        val profilesToRemove = profiles.filter { it.matchesAnyStoredIdentity(linkedIds, currentProfileIdentities) && !it.matchesAnyStoredIdentity(idsUsedElsewhere, currentProfileIdentities) }
         AlertDialog(
             onDismissRequest = { homePendingDeleteSubscription = null },
             title = { Text("Удалить подписку?") },
@@ -1985,7 +1986,7 @@ fun HomeDashboard(
                                 .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
                                 .toSet()
                             val currentProfiles = store.profiles()
-                            val currentProfilesToRemove = currentProfiles.filter { it.matchesAnyStoredIdentity(currentLinkedIds) && !it.matchesAnyStoredIdentity(currentOtherIds) }
+                            val currentProfilesToRemove = currentProfiles.filter { it.matchesAnyStoredIdentity(currentLinkedIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) && !it.matchesAnyStoredIdentity(currentOtherIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) }
                             store.removeAll(currentProfilesToRemove)
                             val nextUrls = currentUrls.filterNot { it == deleteUrl }
                             val editor = subscriptionPrefs.edit()
@@ -2473,12 +2474,13 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         }
     }
     // Cache subscription-to-profile grouping; avoid rescanning hundreds of profiles on every recomposition.
+    val currentProfileIdentities = remember(profiles) { profiles.mapTo(mutableSetOf()) { it.identity } }
     val subscriptionProfiles = remember(profiles, subscriptions, sourceRefreshRequest) {
         subscriptions.associateWith { url ->
             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
             val ids = subscriptionProfileIds(url)
             val sourceNames = decodeSubscriptionProfileNames(subscriptionPrefs.getString("profile_names_$key", null))
-            profiles.filter { it.matchesAnyStoredIdentity(ids) }.map { profile ->
+            profiles.filter { it.matchesAnyStoredIdentity(ids, currentProfileIdentities) }.map { profile ->
                 profile.withDisplayName(sourceNames[profile.identity] ?: profile.legacyIdentity?.let(sourceNames::get) ?: profile.name)
             }
         }
@@ -3051,7 +3053,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     }
                     val groupedMemberIds = remember(linkedGroups) { linkedGroups.flatMap { it.memberTags }.toSet() }
                     val standaloneLinkedProfiles = remember(linkedProfiles, groupedMemberIds) {
-                        linkedProfiles.filterNot { it.matchesAnyStoredIdentity(groupedMemberIds) }
+                        linkedProfiles.filterNot { it.matchesAnyStoredIdentity(groupedMemberIds, currentProfileIdentities) }
                     }
                     val expandedGroupTag = expandedBalancerGroups[url]
                     val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
@@ -3293,7 +3295,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     linkedGroups.forEach { group ->
                                         val groupExpanded = expandedGroupTag == group.tag
                                         val members = remember(linkedProfiles, group.memberTags) {
-                                            linkedProfiles.filter { it.matchesAnyStoredIdentity(group.memberTags.toSet()) }
+                                            linkedProfiles.filter { it.matchesAnyStoredIdentity(group.memberTags.toSet(), currentProfileIdentities) }
                                         }
                                         Card(
                                             modifier = Modifier.fillMaxWidth(),
@@ -3490,7 +3492,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
         val linkedIds = subscriptionProfileIds(url)
         val alsoLinkedElsewhere = subscriptions.filterNot { it == url }
             .flatMap { subscriptionProfileIds(it) }.toSet()
-        val linked = profiles.filter { it.matchesAnyStoredIdentity(linkedIds) && !it.matchesAnyStoredIdentity(alsoLinkedElsewhere) }
+        val linked = profiles.filter { it.matchesAnyStoredIdentity(linkedIds, currentProfileIdentities) && !it.matchesAnyStoredIdentity(alsoLinkedElsewhere, currentProfileIdentities) }
         AlertDialog(
             onDismissRequest = { if (!loading) pendingDeleteSubscription = null },
             title = { Text("Удалить подписку?") },
@@ -3509,7 +3511,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     .flatMap { otherUrl -> subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, otherUrl)}", emptySet()).orEmpty().asSequence() }
                                     .toSet()
                                 val currentProfiles = store.profiles()
-                                val currentLinked = currentProfiles.filter { it.matchesAnyStoredIdentity(currentLinkedIds) && !it.matchesAnyStoredIdentity(currentOtherIds) }
+                                val currentLinked = currentProfiles.filter { it.matchesAnyStoredIdentity(currentLinkedIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) && !it.matchesAnyStoredIdentity(currentOtherIds, currentProfiles.mapTo(mutableSetOf()) { profile -> profile.identity }) }
                                 store.removeAll(currentLinked)
                                 val next = currentUrls.filterNot { it == url }
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
