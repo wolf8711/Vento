@@ -43,8 +43,12 @@ data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
         appendPart(this, "fp", value.fingerprint)
         appendPart(this, "sid", value.shortId)
         appendPart(this, "mode", value.transportMode)
+        appendPart(this, "pbk", value.publicKey)
+        appendPart(this, "spx", value.spiderX)
+        if (value.alpn.isNotEmpty()) append("|alpn=").append(value.alpn.joinToString(","))
+        append("|insecure=").append(value.allowInsecure)
         if (!value.xhttpExtra.isNullOrBlank()) {
-            append("|xhttp=").append(value.xhttpExtra!!.length)
+            append("|xhttp=").append(value.xhttpExtra)
         }
     }
     override val protocol get() = "VLESS"
