@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import org.json.JSONObject
 import com.vento.vpn.platform.SubscriptionKey
+import com.vento.vpn.platform.SubscriptionMutationLock
 
 /**
  * Migrate only unambiguous legacy references. A legacy ID may now describe
@@ -134,16 +135,17 @@ class VpnProfileStore(context: Context) {
      * precise. Without this, saved subscriptions render their former nodes as
      * standalone profiles after an app update.
      */
-    @Synchronized fun migrateSubscriptionReferences(
+    fun migrateSubscriptionReferences(
         subscriptionPrefs: android.content.SharedPreferences
-    ): Int {
+    ): Int = synchronized(SubscriptionMutationLock.lock) {
         // Copy legacy hashCode-keyed preferences into collision-resistant keys first.
         // Keep the legacy keys untouched so an older APK can still read its own schema.
         val currentSubscriptionKeys = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
             .mapTo(mutableSetOf()) { SubscriptionKey.key(subscriptionPrefs, it) }
         if (currentSubscriptionKeys.isEmpty()) return 0
-        val currentIdentities = profiles().mapTo(mutableSetOf()) { it.identity }
-        val replacements = profiles().mapNotNull { profile ->
+        val snapshot = profiles()
+        val currentIdentities = snapshot.mapTo(mutableSetOf()) { it.identity }
+        val replacements = snapshot.mapNotNull { profile ->
             profile.legacyIdentity
                 ?.takeIf { it.isNotBlank() && it != profile.identity }
                 ?.let { it to profile.identity }
@@ -167,7 +169,7 @@ class VpnProfileStore(context: Context) {
             }
             check(editor.commit()) { "Не удалось обновить привязки серверов к подпискам" }
         }
-        return updates.size
+        updates.size
     }
 
     @Synchronized fun selected(): VpnProfile? {

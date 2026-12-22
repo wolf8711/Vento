@@ -78,4 +78,29 @@ class SubscriptionRequestIdentityTest {
         }
         assertEquals(1, requests)
     }
+
+    @Test fun scheduledRefreshRechecksAlternativesOnlyIfCachedFormatShrinks() {
+        var requests = 0
+        fun refresh(size: Int) = SubscriptionRequestIdentity.choose(auto, 22, { option ->
+            requests++
+            response(links(if (option == auto.first()) size else 22)).copy(deviceLimitMessage = "3")
+        }, { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) }, reuseFirst = true)
+
+        assertEquals(22, refresh(22).parsed.entries.size)
+        assertEquals(1, requests)
+        requests = 0
+        assertEquals(22, refresh(13).parsed.entries.size)
+        assertEquals(2, requests)
+    }
+
+    @Test fun deviceLimitDoesNotReplaceSubscriptionWithNoticeNode() {
+        var requests = 0
+        assertThrows(IllegalStateException::class.java) {
+            SubscriptionRequestIdentity.choose(auto, 22, {
+                requests++
+                response(links(1)).copy(deviceLimitMessage = "Достигнут лимит устройств")
+            }, { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
+        }
+        assertEquals(1, requests)
+    }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import com.vento.vpn.BuildConfig
 import com.vento.vpn.core.profile.SubscriptionFetchResult
+import com.vento.vpn.core.profile.isDeviceLimitNotice
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VpnSubscriptionParser
@@ -151,7 +152,8 @@ object SubscriptionRequestIdentity {
         formats: List<UserAgentOption>,
         previousSize: Int,
         fetch: (UserAgentOption) -> SubscriptionFetchResult,
-        parse: (SubscriptionFetchResult, UserAgentOption) -> VpnSubscriptionParser.ParsedSubscription
+        parse: (SubscriptionFetchResult, UserAgentOption) -> VpnSubscriptionParser.ParsedSubscription,
+        reuseFirst: Boolean = false
     ): Download {
         val results = mutableListOf<String>()
         var best: Download? = null
@@ -167,9 +169,13 @@ object SubscriptionRequestIdentity {
                 firstFailure = firstFailure ?: error
                 break
             }
-            if (!response.deviceLimitMessage.isNullOrBlank() && best != null) {
+            // Some providers publish a numeric device quota even on successful downloads.
+            val notice = response.deviceLimitMessage?.trim().orEmpty()
+            if (isDeviceLimitNotice(notice) || notice.equals("true", true)) {
+                val limit = IllegalStateException("Достигнут лимит устройств у провайдера. Список не изменён.")
+                if (best == null) throw limit
                 results += "$label — ограничение"
-                firstFailure = IllegalStateException("Провайдер сообщил об ограничении устройств")
+                firstFailure = limit
                 break
             }
             val parsed = try {
@@ -177,7 +183,6 @@ object SubscriptionRequestIdentity {
             } catch (error: Exception) {
                 firstFailure = firstFailure ?: error
                 results += "$label — не разобран"
-                if (!response.deviceLimitMessage.isNullOrBlank()) break
                 continue
             }
             val count = parsed.entries.size
@@ -186,7 +191,7 @@ object SubscriptionRequestIdentity {
             if (current == null || count > current.parsed.entries.size) {
                 best = Download(response, parsed, format.value, "")
             }
-            if (!response.deviceLimitMessage.isNullOrBlank()) break
+            if (reuseFirst && firstFailure == null && count >= previousSize) break
         }
         val selected = best ?: throw (firstFailure ?: IllegalArgumentException("Подписка пуста"))
         if (firstFailure != null && selected.parsed.entries.size < previousSize) {
@@ -205,14 +210,15 @@ object SubscriptionRequestIdentity {
         val options = candidates(sourceMode(context, url))
         val winner = prefs.getString("client_winner_$key", null)
         val cached = options.firstOrNull { it.value == winner }
-        // Scheduled refresh reuses the successful format. Manual refresh compares again.
-        val formats = if (background && cached != null) listOf(cached) else options
+        // A shorter cached response can indicate a provider falling back to plain URI mode.
+        val reuse = background && cached != null
+        val formats = if (reuse) options.sortedBy { it != cached } else options
         val client = VlessSubscriptionClient()
         val previous = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().size
         return choose(formats, previous, { option ->
             client.downloadWithMetadata(url, headers(context, option.value))
         }, { response, option ->
             SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url, headers(context, option.value))
-        })
+        }, reuseFirst = reuse)
     }
 }

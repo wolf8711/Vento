@@ -168,13 +168,16 @@ class SubscriptionRefreshWorker(
         return runCatching {
             val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
             val generation = SubscriptionMutationLock.generation(prefs, url)
+            val key = SubscriptionKey.key(prefs, url)
+            val previousUpdate = prefs.getLong("updated_$key", 0L)
             val download = SubscriptionRequestIdentity.load(applicationContext, url, background = true)
             val fetched = download.fetched
             val parsed = download.parsed
             SubscriptionMutationLock.withCurrent(prefs, url, generation) {
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
-            val key = SubscriptionKey.key(prefs, url)
+            // A manual refresh may have found a larger response while this worker waited.
+            if (prefs.getLong("updated_$key", 0L) != previousUpdate) return@withCurrent Result.success()
             val store = VpnProfileStore(applicationContext)
             val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
             val newIds = entries.mapTo(mutableSetOf()) { it.second.identity }

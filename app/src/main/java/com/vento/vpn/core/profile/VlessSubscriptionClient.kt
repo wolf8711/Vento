@@ -80,6 +80,20 @@ internal fun isPublicInternetAddress(address: InetAddress): Boolean {
     return true
 }
 
+internal fun isDeviceLimitNotice(value: String): Boolean {
+    val normalized = value.lowercase().replace('ё', 'е')
+    return listOf(
+        "максимальн" to "устройств",
+        "лимит" to "устройств",
+        "maximum" to "device",
+        "max devices" to "",
+        "device limit" to "",
+        "too many devices" to ""
+    ).any { (first, second) ->
+        normalized.contains(first) && (second.isEmpty() || normalized.contains(second))
+    }
+}
+
 data class SubscriptionFetchResult(
     val payload: String,
     val uploadBytes: Long?,
@@ -270,20 +284,6 @@ class VlessSubscriptionClient {
         names.asSequence().mapNotNull { headers[it] }.map { it.trim() }
             .firstOrNull { it.isNotBlank() && it.length <= 2048 }
 
-
-    private fun isDeviceLimitNotice(value: String): Boolean {
-        val normalized = value.lowercase().replace('ё', 'е')
-        return listOf(
-            "максимальн" to "устройств",
-            "лимит" to "устройств",
-            "maximum" to "device",
-            "max devices" to "",
-            "device limit" to "",
-            "too many devices" to ""
-        ).any { (first, second) ->
-            normalized.contains(first) && (second.isEmpty() || normalized.contains(second))
-        }
-    }
 
     /** Keep server-controlled Content-Type values out of persistent diagnostics. */
     private fun normalizeContentType(raw: String?): String? {
