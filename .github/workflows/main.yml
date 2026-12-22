@@ -349,9 +349,12 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --install "platform-tools" "emulator" "platforms;android-${ANDROID_COMPILE_SDK}" \
             "build-tools;${ANDROID_BUILD_TOOLS}" "system-images;android-33;google_apis;x86_64"
+          export PATH="$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:$PATH"
+          printf '%s\n' "$SDK_ROOT/platform-tools" "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          test -x "$SDK_ROOT/platform-tools/adb"
           sudo chmod 666 /dev/kvm
           echo no | "$AVDMANAGER" create avd --force --name vento-release-smoke --package "system-images;android-33;google_apis;x86_64"
-          "$SDK_ROOT/emulator/emulator" -avd vento-release-smoke -no-window -no-audio -no-snapshot \
+          nohup "$SDK_ROOT/emulator/emulator" -avd vento-release-smoke -no-window -no-audio -no-snapshot \
             -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/vento-emulator.log" 2>&1 &
           timeout 300 adb wait-for-device
           for i in $(seq 1 120); do
