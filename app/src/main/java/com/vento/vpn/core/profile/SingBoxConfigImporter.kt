@@ -52,7 +52,7 @@ object SingBoxConfigImporter {
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val members = item.optJSONArray("members") ?: JSONArray()
                 val tags = (0 until members.length()).mapNotNull { members.optString(it).takeIf(String::isNotBlank) }
-                if (tags.isEmpty()) null else Group(
+                if (tags.isEmpty() && item.optString("type") != "xray-config:header") null else Group(
                     tag = item.optString("tag"),
                     name = item.optString("name"),
                     type = item.optString("type"),
@@ -213,7 +213,8 @@ object SingBoxConfigImporter {
         val skipped = linkedSetOf<String>()
         val routing = root.optJSONObject("routing")
         val balancers = routing?.optJSONArray("balancers") ?: JSONArray()
-        val documentTitle = providerConfigTitle(root)
+        val documentTitle = explicitProviderConfigTitle(root) ?: providerNameHintFromDescription(providerConfigDescription(root))
+        val isDocument = documentTitle != null || root.has("inbounds") || root.has("routing") || root.has("dns")
         val selectors = (0 until balancers.length()).flatMap { index ->
             balancers.optJSONObject(index)?.optJSONArray("selector")?.strings().orEmpty()
         }
@@ -234,7 +235,7 @@ object SingBoxConfigImporter {
                 continue
             }
             val isGroupMember = selectors.any { prefix -> tag.startsWith(prefix) }
-            val label = providerConfigTitle(outbound)
+            val label = explicitProviderConfigTitle(outbound)
                 ?: if (isGenericProxyLabel(tag) && !isGroupMember && documentTitle != null) documentTitle else tag
             val description = providerConfigDescription(outbound) ?: providerConfigDescription(root)
             val links = runCatching {
@@ -285,6 +286,44 @@ object SingBoxConfigImporter {
                     ?.let { identityByTag[it]?.firstOrNull() }
             )
         }
+        // A named provider document is one virtual server, regardless of how
+        // many low-level outbounds it contains. The full Xray routing graph is
+        // not equivalent to a flat list of independently selectable proxies.
+        if (isDocument && documentTitle != null && entries.size == 1 && groups.isEmpty()) {
+            val entry = entries.values.single()
+            entries[entry.second.identity] = renameImportedEntry(entry, documentTitle)
+        }
+        val visibleGroups = when {
+            isSectionHeaderTitle(documentTitle) -> listOf(Group(
+                tag = "config-header", name = documentTitle!!, type = "xray-config:header",
+                memberTags = emptyList(), defaultTag = null, memberOnlyTags = entries.keys.toList()
+            ))
+            isDocument && (documentTitle != null || entries.size > 1) && entries.isNotEmpty() -> {
+                val all = entries.keys.toList()
+                val explicit = groups.flatMap { it.memberTags }.distinct()
+                val candidates = explicit.ifEmpty { all }
+                val fallback = groups.firstNotNullOfOrNull { it.defaultTag?.takeIf { id -> id in candidates } }
+                    ?: candidates.firstOrNull()
+                val automatic = groups.isNotEmpty() || root.has("observatory") || root.has("burstObservatory") ||
+                    (candidates.size > 1 && isAutomaticDocumentTitle(documentTitle))
+                val title = documentTitle ?: groups.firstOrNull()?.name
+                    ?: if (automatic) "AUTO" else entries.values.first().second.name
+                val existing = groups.singleOrNull()
+                listOf(Group(
+                    tag = existing?.tag ?: "config",
+                    name = title,
+                    type = existing?.type ?: when {
+                        automatic -> "xray-config:auto"
+                        candidates.size == 1 -> "xray-config:single"
+                        else -> "xray-config:multi"
+                    },
+                    memberTags = candidates,
+                    defaultTag = fallback,
+                    memberOnlyTags = all.takeIf { it != candidates }
+                ))
+            }
+            else -> groups
+        }
         val policy = XrayRuntimePolicy.parse(root)
         skipped += policy.skipped
         val runtimePolicy = JSONObject()
@@ -294,8 +333,8 @@ object SingBoxConfigImporter {
             .put("warnings", JSONArray(policy.skipped))
             .toString()
             .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
-        return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy,
-            groups.map { providerGroupOrderToken(it.tag) } + entries.keys)
+        return Result(entries.values.toList(), skipped.toList(), visibleGroups, runtimePolicy,
+            visibleGroups.map { providerGroupOrderToken(it.tag) } + entries.keys)
     }
 
     /**

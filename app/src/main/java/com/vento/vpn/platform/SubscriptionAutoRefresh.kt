@@ -22,7 +22,7 @@ object SubscriptionKey {
         !markerSet && !hasLegacyKeyCollision(url, urls)
 
     private val prefixes = setOf(
-        "profiles", "profile_names", "provider_order", "provider_sort", "client_counts", "client_winner", "client_mode", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
+        "profiles", "profile_names", "provider_order", "provider_sort", "presentation_schema", "presentation_attempt", "client_counts", "client_winner", "client_mode", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
         "title", "description", "support", "webpage", "renew", "sub_expire", "sub_expire_link",
         "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link",
         "device_limit_message", "provider_interval_hours", "interval_hours", "auto_refresh",
@@ -199,6 +199,7 @@ class SubscriptionRefreshWorker(
                 .putInt("provider_sort_$key", fetched.providerSortMode ?: com.vento.vpn.core.profile.providerSortMode(parsed.metadata["subscriptions-sort-type"]) ?: 0)
                 .putString("profile_names_$key", com.vento.vpn.core.profile.encodeSubscriptionProfileNames(entries))
                 .putString("groups_$key", com.vento.vpn.core.profile.SingBoxConfigImporter.encodeGroups(parsed.groups))
+                .putInt("presentation_schema_$key", com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA)
                 .putString("runtime_policy_$key", parsed.runtimePolicy ?: "")
                 .putLong("updated_$key", fetched.fetchedAtEpochMillis)
             fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")

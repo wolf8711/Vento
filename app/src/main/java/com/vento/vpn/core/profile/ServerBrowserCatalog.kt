@@ -9,16 +9,18 @@ internal data class ServerBrowserSource(
     val title: String,
     val storedIds: Set<String>,
     val encodedNames: String?,
-    val encodedOrder: String?
+    val encodedOrder: String?,
+    val encodedGroups: String? = null
 )
 
 internal data class ServerBrowserEntry(
     val profile: VpnProfile,
     val sourceId: String,
     val sourceUrl: String?,
-    val sourceTitle: String
+    val sourceTitle: String,
+    val logicalGroup: PresentedSubscriptionGroup? = null
 ) {
-    val key: String get() = "$sourceId:${profile.identity}"
+    val key: String get() = "$sourceId:" + (logicalGroup?.let { "group:${it.group.tag}" } ?: profile.identity)
 }
 
 /** Each subscription gets its own display name and order; unrelated local nodes are retained. */
@@ -29,11 +31,18 @@ internal fun serverBrowserEntries(
     val current = profiles.mapTo(hashSetOf()) { it.identity }
     val seen = hashSetOf<String>()
     val entries = sources.flatMap { source ->
-        profilesForSubscription(profiles, source.storedIds, source.encodedNames, source.encodedOrder, current)
-            .map { profile ->
-                seen.add(profile.identity)
-                ServerBrowserEntry(profile, source.id, source.url, source.title)
+        val members = profilesForSubscription(profiles, source.storedIds, source.encodedNames, source.encodedOrder, current)
+        seen.addAll(members.map { it.identity })
+        val groups = SingBoxConfigImporter.decodeGroups(source.encodedGroups)
+        val rows = logicalSubscriptionRows(members, subscriptionListPresentation(members, groups, true, current), source.encodedOrder)
+        rows.mapNotNull { row ->
+            when(row) {
+                is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, source.id, source.url, source.title)
+                is SubscriptionServerRow.Auto -> row.presented.primaryMember()?.takeUnless { row.presented.group.isHeader() }?.let { primary ->
+                    ServerBrowserEntry(primary.withDisplayName(row.presented.group.name), source.id, source.url, source.title, row.presented)
+                }
             }
+        }
     }
     return entries + profiles.filterNot { it.identity in seen }
         .map { ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы") }

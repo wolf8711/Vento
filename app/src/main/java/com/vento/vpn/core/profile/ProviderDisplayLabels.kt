@@ -9,6 +9,12 @@ import java.nio.charset.StandardCharsets
 internal fun isGenericProxyLabel(name: String): Boolean {
     val value = name.trim()
     if (value.isBlank()) return true
+    // Technical Xray tags and provider instructions are not display titles.
+    if (value.matches(Regex("(?i)auto[-_]cdn[-_]wire[-_]\\d+[-_]?"))) return true
+    val normalized = value.lowercase()
+    if (normalized.startsWith("подбирает") || normalized.startsWith("выбирает") ||
+        normalized.startsWith("автоматически подбирает") || normalized.startsWith("selects the") ||
+        normalized.startsWith("chooses the") || normalized.startsWith("automatically selects")) return true
     if (value.matches(Regex("(?i)(?:proxy|vless|vmess|trojan|shadowsocks|hysteria2?|tuic|socks5?|http|wireguard|amneziawg)(?:[-_ #]+(?:[0-9]+|hy|hyw|tcp|udp))*"))) return true
     return value.matches(Regex("(?i)(?:no[ _-]*name|unnamed(?:[ _-]+server)?|untitled|без[ _-]*(?:имени|названия)|null|undefined|n/a|server|node|сервер|узел)(?:[ _#-]*[0-9]+)?"))
 }
@@ -23,16 +29,52 @@ internal val providerLabelFields = listOf(
 )
 
 internal fun providerConfigDescription(document: JSONObject): String? =
-    meaningfulProviderLabel(
+    listOfNotNull(
         document.optJSONObject("meta")?.opt("serverDescription") as? String,
         document.opt("serverDescription") as? String,
         document.opt("description") as? String
-    )
+    ).map(String::trim).firstOrNull { it.isNotBlank() && it.none(Char::isISOControl) && !it.contains('\uFFFD') }
+
+/** The documented JSON server title is remarks/name, not meta.serverDescription. */
+internal fun explicitProviderConfigTitle(document: JSONObject): String? =
+    meaningfulProviderLabel(*providerLabelFields.map { document.opt(it) as? String }.toTypedArray(),
+        *providerLabelFields.map { document.optJSONObject("meta")?.opt(it) as? String }.toTypedArray())
+
+internal fun providerNameHintFromDescription(value: String?): String? =
+    meaningfulProviderLabel(value)?.takeIf { it.length <= 80 && !it.endsWith('.') && !it.endsWith('!') }
 
 internal fun providerConfigTitle(document: JSONObject): String? =
-    meaningfulProviderLabel(*providerLabelFields.map { document.opt(it) as? String }.toTypedArray(),
-        *providerLabelFields.map { document.optJSONObject("meta")?.opt(it) as? String }.toTypedArray(),
-        providerConfigDescription(document))
+    explicitProviderConfigTitle(document) ?: providerNameHintFromDescription(providerConfigDescription(document))
+
+internal fun isAutomaticDocumentTitle(title: String?): Boolean {
+    val label = title.orEmpty().lowercase()
+    return label.contains("авто") || label.contains("auto") || label.contains("минимальный пинг") ||
+        label.contains("самый быстрый") || label.contains("fastest") || label.contains("least ping")
+}
+
+/** Keep the actual provider title in the saved share link, keeping metadata and identity unchanged. */
+internal fun renameImportedEntry(entry: Pair<String, VpnProfile>, label: String): Pair<String, VpnProfile> {
+    val (raw, profile) = entry
+    if (profile.name == label) return entry
+    val named = profile.withDisplayName(label)
+    val escaped = java.net.URLEncoder.encode(label, "UTF-8").replace("+", "%20")
+    val originalFragment = raw.substringAfter('#', "")
+    val metadataStart = Regex("(?i)[?&]serverDescription=").find(originalFragment)?.range?.first
+    val metadata = metadataStart?.let(originalFragment::substring).orEmpty()
+    val candidate = if (raw.startsWith("vmess://", true)) {
+        runCatching {
+            val encoded = raw.substringAfter("://").substringBefore('#')
+                .replace('-', '+').replace('_', '/')
+            val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
+            val json = JSONObject(String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8))
+            json.put("ps", label)
+            "vmess://" + java.util.Base64.getEncoder().withoutPadding().encodeToString(json.toString().toByteArray(Charsets.UTF_8)) +
+                "#" + escaped + metadata
+        }.getOrElse { raw }
+    } else if (raw.contains("://")) raw.substringBefore('#') + "#" + escaped + metadata else "# $label\n$raw"
+    val reparsed = runCatching { VpnShareLinkParser.parse(candidate) }.getOrNull()
+    return if (reparsed != null && reparsed.identity == profile.identity && reparsed.name == label) candidate to named else raw to named
+}
 
 internal fun attachProviderDescription(link: String, description: String?): String {
     if (description.isNullOrBlank() || link.contains("serverDescription=", ignoreCase = true)) return link
@@ -58,3 +100,8 @@ internal fun decodeProviderDescription(value: String?): String? {
 
 internal fun bestProviderLabel(fallback: String, vararg candidates: String?): String =
     meaningfulProviderLabel(*candidates.filterNot { it == fallback }.toTypedArray()) ?: fallback
+
+internal fun isSectionHeaderTitle(title: String?): Boolean {
+    val label = title?.trim().orEmpty()
+    return label.length >= 3 && ((label.startsWith("▼") && label.endsWith("▼")) || (label.startsWith("▲") && label.endsWith("▲")))
+}

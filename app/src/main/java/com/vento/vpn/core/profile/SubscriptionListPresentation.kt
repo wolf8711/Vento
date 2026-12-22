@@ -64,7 +64,7 @@ internal fun subscriptionListPresentation(
     val memberIds = presentedGroups.flatMapTo(hashSetOf()) { row ->
         val hidden = row.group.memberOnlyTags ?: row.group.memberTags
         val ids = resolvedIds(hidden, profiles, currentIdentities)
-        row.members.filter { it.identity in ids }.map { it.identity }
+        ids
     }
     return SubscriptionListPresentation(profiles.filterNot { it.identity in memberIds }, presentedGroups)
 }
@@ -116,3 +116,38 @@ internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lower
     "ping" -> 2
     else -> null
 }
+
+internal fun SingBoxConfigImporter.Group.isHeader(): Boolean = type == "xray-config:header"
+internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
+    type !in setOf("xray-config:header", "xray-config:single", "xray-config:multi")
+
+internal fun PresentedSubscriptionGroup.primaryMember(): VpnProfile? =
+    members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()
+
+/** Search logical entries by title; never expose internal candidates as independent rows. */
+internal fun filterSubscriptionPresentation(
+    presentation: SubscriptionListPresentation,
+    query: String
+): SubscriptionListPresentation {
+    val needle = query.trim()
+    if (needle.isBlank()) return presentation
+    fun VpnProfile.matches(): Boolean = name.contains(needle, true) ||
+        server.contains(needle, true) || protocol.contains(needle, true) ||
+        description?.contains(needle, true) == true
+    return SubscriptionListPresentation(
+        presentation.rootProfiles.filter { it.matches() },
+        presentation.groups.filter { row -> row.group.name.contains(needle, true) || row.members.any { it.matches() } }
+    )
+}
+
+/** Global AUTO/ping must not try section-marker or service-only outbounds. */
+internal fun selectableSubscriptionProfiles(presentation: SubscriptionListPresentation): List<VpnProfile> =
+    (presentation.rootProfiles + presentation.groups.flatMap { row ->
+        when {
+            row.group.isHeader() -> emptyList()
+            row.group.isAutomatic() -> row.members
+            else -> listOfNotNull(row.primaryMember())
+        }
+    }).distinctBy { it.identity }
+
+internal const val SUBSCRIPTION_PRESENTATION_SCHEMA = 4

@@ -342,7 +342,15 @@ fun VentoApp() {
                             modifier = androidx.compose.ui.Modifier.padding(padding),
                             selectionRevision = selectedProfileRevision,
                             onBack = { tab = VentoTab.HOME },
-                            onSelectServer = onServerSelected
+                            onSelectServer = onServerSelected,
+                            onAutoGroupSelected = { url, members ->
+                            context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
+                                .putString("home_expanded_subscription", url)
+                                .putBoolean("home_all_subscriptions_collapsed", false).apply()
+                            tab = VentoTab.HOME
+                            homeRefreshToken++
+                            autoConnectAction(AutoConnectMode.FAST, members)
+                        }
                         )
                     }
                 }

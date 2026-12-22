@@ -457,19 +457,9 @@ object VpnSubscriptionParser {
             if (token !in order) order += token
         }
         fun namedEntry(entry: Pair<String, VpnProfile>, title: String?): Pair<String, VpnProfile> {
-            val (raw, profile) = entry
+            val profile = entry.second
             if (title == null || (!isGenericProxyLabel(profile.name) && profile.name != profile.server)) return entry
-            val named = profile.withDisplayName(title)
-            // Persist the provider's label in the raw representation as well when the
-            // protocol permits it, so local imports survive a restart without NoName.
-            val escaped = java.net.URLEncoder.encode(title, "UTF-8").replace("+", "%20")
-            val originalFragment = raw.substringAfter('#', "")
-            val metadataStart = Regex("(?i)[?&]serverDescription=").find(originalFragment)?.range?.first
-            val metadata = metadataStart?.let(originalFragment::substring).orEmpty()
-            val candidate = if (raw.contains("://"))
-                raw.substringBefore('#') + "#" + escaped + metadata else "# $title\n$raw"
-            val reparsed = runCatching { VpnShareLinkParser.parse(candidate) }.getOrNull()
-            return if (reparsed != null && reparsed.identity == profile.identity && reparsed.name == title) candidate to named else raw to named
+            return renameImportedEntry(entry, title)
         }
         fun addIndependent(entry: Pair<String, VpnProfile>, title: String?): Boolean {
             val named = namedEntry(entry, title)
@@ -500,13 +490,22 @@ object VpnSubscriptionParser {
             val imported = SingBoxConfigImporter.parse(document.toString())
             val title = providerConfigTitle(document)
             val groupOnly = imported.groups.flatMap { it.memberOnlyTags ?: it.memberTags }.toSet()
+            val singleDocumentNames = imported.groups.filter { it.type == "xray-config:single" }
+                .mapNotNull { group -> group.memberTags.singleOrNull()?.let { it to group.name } }.toMap()
             val promotedIds = hashSetOf<String>()
             imported.entries.forEachIndexed { index, entry ->
                 val independent = entry.second.identity !in groupOnly
                 if (independent) {
                     val label = if (imported.entries.size == 1) title else title?.let { "$it · ${index + 1}" }
                     if (addIndependent(entry, label)) promotedIds += entry.second.identity
-                } else entries.putIfAbsent(entry.second.identity, entry)
+                } else {
+                    val named = singleDocumentNames[entry.second.identity]?.let { renameImportedEntry(entry, it) } ?: entry
+                    // Prefer a separately titled single-server document over a generic
+                    // physical candidate, while retaining every logical document row.
+                    if (entry.second.identity !in independentIds && entry.second.identity in singleDocumentNames) {
+                        entries[entry.second.identity] = named
+                    } else entries.putIfAbsent(entry.second.identity, named)
+                }
             }
             skipped += imported.skippedTypes
             val groupTokenMap = linkedMapOf<String, String>()

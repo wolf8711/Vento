@@ -6,6 +6,9 @@ import com.vento.vpn.BuildConfig
 import com.vento.vpn.core.profile.SubscriptionFetchResult
 import com.vento.vpn.core.profile.isDeviceLimitNotice
 import com.vento.vpn.core.profile.isGenericProxyLabel
+import com.vento.vpn.core.profile.subscriptionListPresentation
+import com.vento.vpn.core.profile.isHeader
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VpnSubscriptionParser
@@ -161,6 +164,15 @@ object SubscriptionRequestIdentity {
     )
 
     private fun isPreferred(candidate: VpnSubscriptionParser.ParsedSubscription, current: VpnSubscriptionParser.ParsedSubscription): Boolean {
+        val candidateIds = candidate.entries.mapTo(hashSetOf()) { it.second.identity }
+        val currentIds = current.entries.mapTo(hashSetOf()) { it.second.identity }
+        fun docCount(parsed: VpnSubscriptionParser.ParsedSubscription) =
+            parsed.groups.count { it.type.startsWith("xray-config:") || it.type.startsWith("xray-balancer:") }
+        // When the physical coverage is equal, prefer actual named JSON document
+        // boundaries instead of exposing the same candidates as a flat list.
+        if (candidateIds == currentIds && docCount(candidate) != docCount(current)) {
+            return docCount(candidate) > docCount(current)
+        }
         if (candidate.entries.size != current.entries.size) return candidate.entries.size > current.entries.size
         // At equal node counts, keep the format with usable provider groups.
         fun coverage(parsed: VpnSubscriptionParser.ParsedSubscription): Int {
@@ -252,6 +264,9 @@ object SubscriptionRequestIdentity {
         }, { response, option ->
             SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url, headers(context, option.value))
         }, reuseFirst = reuse).also { result ->
+            val parsed = result.parsed
+            val presentation = subscriptionListPresentation(parsed.entries.map { it.second }, parsed.groups, true)
+            DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} formats=${result.counts}")
             checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result)
         }
     }

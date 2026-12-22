@@ -77,11 +77,11 @@ class ImportedRoutingAndAutoRowsRegressionTest {
         assertEquals("🇩🇪 LTE Germany · Full Provider Name", first.second.name)
         assertEquals(first.second.name, VpnShareLinkParser.parse(first.first).name)
         assertEquals("second.example", second.second.name)
-        val auto = parsed.groups.single()
+        val auto = parsed.groups.first { it.name == "⚡ AUTO LTE" }
         assertEquals("⚡ AUTO LTE", auto.name)
         assertEquals(2, auto.memberTags.size)
         assertEquals(first.second.identity, auto.defaultTag)
-        assertEquals(listOf(second.second.identity), auto.memberOnlyTags)
+        assertEquals(setOf(first.second.identity, second.second.identity), (auto.memberOnlyTags ?: auto.memberTags).toSet())
 
         val persisted = SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups))
         assertEquals(parsed.groups, persisted)
@@ -91,6 +91,9 @@ class ImportedRoutingAndAutoRowsRegressionTest {
         assertEquals(2, rows.size)
         val autoRow = rows[0] as SubscriptionServerRow.Auto
         assertEquals(setOf(first.second.identity, second.second.identity), autoRow.presented.members.map { it.identity }.toSet())
-        assertEquals(first.second.identity, (rows[1] as SubscriptionServerRow.Node).profile.identity)
+        val directRow = rows[1] as SubscriptionServerRow.Auto
+        assertFalse(directRow.presented.group.isAutomatic())
+        assertEquals(first.second.identity, directRow.presented.primaryMember()?.identity)
+        assertEquals("🇩🇪 LTE Germany · Full Provider Name", directRow.presented.group.name)
     }
 }

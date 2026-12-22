@@ -100,6 +100,14 @@ import com.vento.vpn.core.profile.resolveExpandedSubscription
 import com.vento.vpn.core.profile.subscriptionListPresentation
 import com.vento.vpn.core.profile.logicalSubscriptionRows
 import com.vento.vpn.core.profile.SubscriptionServerRow
+import com.vento.vpn.core.profile.filterSubscriptionPresentation
+import com.vento.vpn.core.profile.isHeader
+import com.vento.vpn.core.profile.isAutomatic
+import com.vento.vpn.core.profile.primaryMember
+import com.vento.vpn.core.profile.selectableSubscriptionProfiles
+import com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
+import com.vento.vpn.core.profile.withDisplayName
+import com.vento.vpn.core.profile.providerNameHintFromDescription
 import com.vento.vpn.core.profile.isGenericProxyLabel
 import com.vento.vpn.core.profile.providerSortMode
 import com.vento.vpn.core.profile.profilesByPing
@@ -570,6 +578,25 @@ fun HomeDashboard(
         pingStatus = "TCP-проверка: ${ids.size} серверов…"
         manualPingRequest++
     }
+    fun selectSubscriptionProfile(url: String, profile: VpnProfile) {
+        pingStatus = "Переключаю выбранный сервер…"
+        subscriptionSelectionExecutor.execute {
+            val saved = runCatching { store.select(profile) }
+            Handler(Looper.getMainLooper()).post {
+                saved.onSuccess {
+                    selectedKey = profile.identity
+                    setExpandedSubscription(url, cancelAuto = false)
+                    subscriptionPrefs.edit()
+                        .putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", profile.identity)
+                        .putString("home_expanded_subscription", url)
+                        .putBoolean("home_all_subscriptions_collapsed", false)
+                        .putString("home_last_selected_subscription", url).apply()
+                    pingStatus = "Выбран сервер: ${profile.name}"
+                    onSelectServer(profile)
+                }.onFailure { pingStatus = "Не удалось сохранить сервер: ${it.message}" }
+            }
+        }
+    }
     var autoPingRefreshTick by remember { mutableStateOf(0) }
     LaunchedEffect(homeVisible) {
         if (homeVisible) {
@@ -830,6 +857,7 @@ fun HomeDashboard(
                             .putString("client_counts_$key", download.counts)
                             .putString("client_winner_$key", download.winner)
                             .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                            .putInt("presentation_schema_$key", SUBSCRIPTION_PRESENTATION_SCHEMA)
                             .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
                         fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
@@ -882,6 +910,20 @@ fun HomeDashboard(
                 }
             }, "Vento-home-subscription-refresh").start()
         }
+    }
+
+    // A previous APK stored flattened physical nodes, so upgrading must re-read
+    // the provider document once instead of trying to guess the lost titles.
+    LaunchedEffect(homeVisible, expandedHomeSubscription, autoConnectRunning, profiles) {
+        val url = expandedHomeSubscription ?: return@LaunchedEffect
+        if (!homeVisible || autoConnectRunning || !url.startsWith("https://", true) || profiles.isEmpty()) return@LaunchedEffect
+        val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+        if (!subscriptionPrefs.getBoolean("auto_refresh_$key", true)) return@LaunchedEffect
+        if (subscriptionPrefs.getInt("presentation_schema_$key", 0) >= SUBSCRIPTION_PRESENTATION_SCHEMA ||
+            subscriptionPrefs.getInt("presentation_attempt_$key", 0) >= SUBSCRIPTION_PRESENTATION_SCHEMA) return@LaunchedEffect
+        if (url in refreshingSubscriptionUrls) return@LaunchedEffect
+        subscriptionPrefs.edit().putInt("presentation_attempt_$key", SUBSCRIPTION_PRESENTATION_SCHEMA).apply()
+        refreshHomeSubscription(url)
     }
 
     Column(
@@ -1047,7 +1089,7 @@ fun HomeDashboard(
                                                         val savedProfiles = store.saveAllAndGetProfiles(entries)
                                                             val isRemoteSubscription = fetched != null
                                                             val localGroupSource = "vento-file://${source.hashCode()}"
-                                                            val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
+                                                            val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.any { it.type != "xray-config:single" }
                                                             val storedSource = when {
                                                                 isRemoteSubscription -> source
                                                                 isGroupedLocalConfig -> localGroupSource
@@ -1076,6 +1118,7 @@ fun HomeDashboard(
                                                             .putString("client_counts_$key", download?.counts)
                                                             .putString("client_winner_$key", download?.winner)
                                                                     .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                            .putInt("presentation_schema_$key", SUBSCRIPTION_PRESENTATION_SCHEMA)
                                                                     .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                                     .putStringSet("urls", nextSubscriptions.toSet())
                                                                     .putLong("updated_$key", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
@@ -1209,7 +1252,9 @@ fun HomeDashboard(
                         val openUrl = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
                         val effectiveAllowed = if (openUrl != null) {
                             val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, openUrl)
-                            subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                            val rows = subscriptionListPresentation(homeSubscriptionProfiles[openUrl].orEmpty(),
+                                SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null)), true)
+                            selectableSubscriptionProfiles(rows).mapTo(mutableSetOf()) { it.identity }
                         } else {
                             // Without an expanded subscription, limit AUTO to standalone profiles.
                             standaloneHomeProfiles.map { it.identity }.toSet()
@@ -1320,22 +1365,19 @@ fun HomeDashboard(
                         }
                     }
                     val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
-                    val filteredSourceProfiles = remember(sortedSourceProfiles, subscriptionSearchQuery) {
-                        val query = subscriptionSearchQuery.trim()
-                        if (query.isEmpty()) sortedSourceProfiles else sortedSourceProfiles.filter { profile ->
-                            profile.name.contains(query, ignoreCase = true) ||
-                                profile.server.contains(query, ignoreCase = true) ||
-                                profile.protocol.contains(query, ignoreCase = true)
-                        }
+                    val showGroups = subscriptionGroups.isNotEmpty() && url !in flatHomeUrls
+                    val fullPresentation = remember(sortedSourceProfiles, subscriptionGroups, currentProfileIdentities) {
+                        subscriptionListPresentation(sortedSourceProfiles, subscriptionGroups, true, currentProfileIdentities)
                     }
-                    val showGroups = subscriptionGroups.isNotEmpty() && url !in flatHomeUrls && subscriptionSearchQuery.isBlank()
-                    val presentation = remember(filteredSourceProfiles, subscriptionGroups, showGroups, currentProfileIdentities) {
-                        subscriptionListPresentation(filteredSourceProfiles, subscriptionGroups, showGroups, currentProfileIdentities)
+                    val unfilteredPresentation = if (showGroups) fullPresentation else
+                        subscriptionListPresentation(sortedSourceProfiles, emptyList(), false, currentProfileIdentities)
+                    val presentation = remember(unfilteredPresentation, subscriptionSearchQuery) {
+                        filterSubscriptionPresentation(unfilteredPresentation, subscriptionSearchQuery)
                     }
-                    val displayedSourceProfiles = presentation.rootProfiles
+                    val logicalTotal = fullPresentation.rootProfiles.size + fullPresentation.groups.size
                     val providerOrder = subscriptionPrefs.getString("provider_order_$subscriptionKey", null)
-                    val logicalRows = remember(filteredSourceProfiles, presentation, sortMode, providerOrder) {
-                        logicalSubscriptionRows(filteredSourceProfiles, presentation,
+                    val logicalRows = remember(sortedSourceProfiles, presentation, sortMode, providerOrder) {
+                        logicalSubscriptionRows(sortedSourceProfiles, presentation,
                             encodedProviderOrder = providerOrder.takeIf { sortMode == 0 })
                     }
                     Card(
@@ -1361,7 +1403,7 @@ fun HomeDashboard(
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(displaySubscriptionTitle, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                                         val activeInSource = sourceProfiles.any { it.identity == connectedProfileIdentity && isConnected }
-                                        Text("${sourceProfiles.size} серверов" + if (activeInSource) " · Подключено" else "",
+                                        Text("${logicalTotal} записей" + if (activeInSource) " · Подключено" else "",
                                             color = if (activeInSource) Color(0xFF72E6A2) else Muted, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
@@ -1399,7 +1441,7 @@ fun HomeDashboard(
                                 }
                                 IconButton(
                                     onClick = {
-                                        requestHomePing(sourceProfiles.mapTo(mutableSetOf()) { it.identity })
+                                        requestHomePing(selectableSubscriptionProfiles(fullPresentation).mapTo(mutableSetOf()) { it.identity })
                                     },
                                     enabled = sourceProfiles.isNotEmpty() && pingingKey == null,
                                     modifier = Modifier.size(36.dp).background(Color(0xFF263750).copy(alpha = 0.62f), RoundedCornerShape(9.dp))
@@ -1462,7 +1504,7 @@ fun HomeDashboard(
                                             text = { Text("Проверить TCP") },
                                             leadingIcon = { Icon(Icons.Default.Speed, null) },
                                             onClick = {
-                                                requestHomePing(sourceProfiles.mapTo(mutableSetOf()) { it.identity })
+                                                requestHomePing(selectableSubscriptionProfiles(fullPresentation).mapTo(mutableSetOf()) { it.identity })
                                                 subscriptionMenuFor = null
                                             }
                                         )
@@ -1735,7 +1777,7 @@ fun HomeDashboard(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            if (showGroups) "Вне групп: ${displayedSourceProfiles.size} · всего: ${sourceProfiles.size}" else "Серверов: ${displayedSourceProfiles.size} из ${sourceProfiles.size}",
+                                            if (showGroups) "Записей: ${logicalRows.size} из $logicalTotal" else "Узлов: ${logicalRows.size} из ${sourceProfiles.size}",
                                             color = Muted,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.weight(1f)
@@ -1745,10 +1787,10 @@ fun HomeDashboard(
                                             homeLayoutPrefs.edit().putInt("sort_$subscriptionKey", next).apply()
                                         }
                                     }
-                                    if (subscriptionGroups.isNotEmpty() && subscriptionSearchQuery.isBlank()) {
+                                    if (subscriptionGroups.isNotEmpty()) {
                                         TextButton(onClick = {
                                             flatHomeUrls = if (showGroups) flatHomeUrls + url else flatHomeUrls - url
-                                        }) { Text(if (showGroups) "Все серверы" else "По группам (${subscriptionGroups.size})") }
+                                        }) { Text(if (showGroups) "Физические узлы" else "Список провайдера") }
                                     }
                                     LazyColumn(
                                         // Keep very large subscriptions virtualized; lists up to 32 servers can use combined Home scrolling.
@@ -1762,55 +1804,42 @@ fun HomeDashboard(
                                             is SubscriptionServerRow.Auto -> {
                                                 val group = row.presented.group
                                                 val members = row.presented.members
+                                                val primary = row.presented.primaryMember()
                                                 val active = isConnected && members.any { it.identity == connectedProfileIdentity }
-                                                val enabled = members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
+                                                val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
                                                 Row(
                                                     Modifier.fillMaxWidth()
                                                         .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
                                                         .clickable(enabled = enabled) {
-                                                            onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
+                                                            if (group.isAutomatic()) onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
+                                                            else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
                                                         }
-                                                        .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                                        .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Icon(Icons.Default.AutoAwesome, null, tint = Accent, modifier = Modifier.size(19.dp))
-                                                    Spacer(Modifier.width(6.dp))
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                        Text(group.name, color = Color.White, style = MaterialTheme.typography.titleMedium,
+                                                        Text(group.name, color = if (group.isHeader()) Muted else Color.White,
+                                                            style = MaterialTheme.typography.titleSmall,
                                                             fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
-                                                        Text("AUTO · ${members.size} серверов", color = Muted, style = MaterialTheme.typography.labelSmall)
-                                                        if (active) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
+                                                        if (!group.isHeader() && primary != null) {
+                                                            CompactServerMeta(primary)
+                                                            if (active) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
+                                                        }
                                                     }
-                                                    Icon(Icons.Default.PlayArrow, "Подключить AUTO", tint = if (enabled) Accent else Muted, modifier = Modifier.size(20.dp))
+                                                    if (!group.isHeader() && primary != null) {
+                                                        if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = if (enabled) Accent else Muted, modifier = Modifier.size(19.dp))
+                                                        else HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, pingingKey == null) {
+                                                            requestHomePing(setOf(primary.identity))
+                                                        }
+                                                    }
                                                 }
-
                                             }
                                             is SubscriptionServerRow.Node -> {
                                                 val profile = row.profile
                                         val active = profile.identity == selectedKey
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
-                                                .clickable {
-                                                    pingStatus = "Переключаю выбранный сервер…"
-                                                    subscriptionSelectionExecutor.execute {                                                        val saved = runCatching { store.select(profile) }
-                                                        Handler(Looper.getMainLooper()).post {
-                                                            saved.onSuccess {
-                                                                selectedKey = profile.identity
-                                                                subscriptionPrefs.edit().putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", profile.identity).apply()
-                                                                setExpandedSubscription(url, cancelAuto = false)
-                                                                subscriptionPrefs.edit()
-                                                                    .putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", profile.identity)
-                                                                    .putString("home_expanded_subscription", url)
-                                                                    .putString("home_last_selected_subscription", url)
-                                                                    .apply()
-                                                                pingStatus = "Выбран сервер: ${profile.name}"
-                                                                onSelectServer(profile)
-                                                            }.onFailure {
-                                                                pingStatus = "Не удалось сохранить сервер: ${it.message}"
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                                .clickable(enabled = !autoConnectRunning) { selectSubscriptionProfile(url, profile) }
                                                 .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
                                                 .then(if (active) Modifier.drawBehind {
                                                                                 val radius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
@@ -1987,7 +2016,7 @@ fun HomeDashboard(
                             val editor = subscriptionPrefs.edit()
                                 .putStringSet("urls", nextUrls.toSet())
                             listOf(
-                                "profiles_", "provider_order_", "provider_sort_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
                                 "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
@@ -2148,7 +2177,8 @@ fun ServersHub(
     modifier: Modifier,
     selectionRevision: Int,
     onBack: () -> Unit,
-    onSelectServer: (VpnProfile) -> Unit
+    onSelectServer: (VpnProfile) -> Unit,
+    onAutoGroupSelected: (String, Set<String>) -> Unit
 ) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
@@ -2166,7 +2196,8 @@ fun ServersHub(
                 ?: subscriptionPrefs.getString("title_$key", null)?.takeIf { it.isNotBlank() && !it.startsWith("http", true) && !it.startsWith("base64:", true) }
                 ?: if (url.startsWith("https://", true)) url.substringAfter("://").substringBefore('/') else "Импортированный файл"
             ServerBrowserSource(key, url, title, subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty(),
-                subscriptionPrefs.getString("profile_names_$key", null), subscriptionPrefs.getString("provider_order_$key", null))
+                subscriptionPrefs.getString("profile_names_$key", null), subscriptionPrefs.getString("provider_order_$key", null),
+                subscriptionPrefs.getString("groups_$key", null))
         }
         return serverBrowserEntries(loaded, sources)
     }
@@ -2264,7 +2295,7 @@ fun ServersHub(
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (entries.size > profiles.size) "${profiles.size} узлов · ${entries.size} записей" else "${profiles.size} серверов", fontWeight = FontWeight.SemiBold)
+                Text("${entries.size} серверов", fontWeight = FontWeight.SemiBold)
                 Text("Выберите сервер или найдите его в подписке", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick = { refreshRequest++ }, enabled = !loading) {
@@ -2373,6 +2404,11 @@ fun ServersHub(
                     val pingValue = results[key]
                     Card(
                         onClick = {
+                            val logical = entry.logicalGroup
+                            val source = entry.sourceUrl
+                            if (logical != null && logical.group.isAutomatic() && source != null) {
+                                onAutoGroupSelected(source, logical.members.map { it.identity }.toSet())
+                            } else {
                             status = "Сохраняю выбранный сервер…"
                             Thread({
                                 val saved = runCatching {
@@ -2401,6 +2437,7 @@ fun ServersHub(
                                     }
                                 }
                             }, "Vento-server-select").start()
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -2427,6 +2464,9 @@ fun ServersHub(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 CompactServerMeta(profile, modifier = Modifier.fillMaxWidth())
+                                if (entry.logicalGroup?.group?.isAutomatic() == true) {
+                                    Text("Автовыбор", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
                                 Text(entry.sourceTitle, color = Muted, style = MaterialTheme.typography.labelSmall)
                                 Row(
                                     Modifier.fillMaxWidth(),
@@ -2848,7 +2888,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     importDiagnostics.add("PROFILE_IMPORT store_ms=${SystemClock.elapsedRealtime() - saveStartedAt} total_profiles=${savedProfiles.size}")
                                     val isRemoteSubscription = normalizedSource.startsWith("https://", true)
                                     val localProfileSource = "vento-file://${normalizedSource.hashCode()}"
-                                    val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.isNotEmpty()
+                                    val isGroupedLocalConfig = !isRemoteSubscription && parsedSubscription.groups.any { it.type != "xray-config:single" }
                                     val next = when {
                                         isRemoteSubscription -> (liveUrls + normalizedSource).distinct().sorted()
                                         isGroupedLocalConfig -> (liveUrls + localProfileSource).distinct().sorted()
@@ -2872,6 +2912,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             .putString("client_counts_$storedKey", download?.counts)
                                             .putString("client_winner_$storedKey", download?.winner)
                                             .putString("groups_$storedKey", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                            .putInt("presentation_schema_$storedKey", SUBSCRIPTION_PRESENTATION_SCHEMA)
                                             .putString("runtime_policy_$storedKey", parsedSubscription.runtimePolicy ?: "")
                                             .putStringSet("urls", next.toSet())
                                             .putLong("updated_$storedKey", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
@@ -3081,6 +3122,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                         .putString("client_counts_$key", download.counts)
                                                         .putString("client_winner_$key", download.winner)
                                              .putString("groups_$key", SingBoxConfigImporter.encodeGroups(parsedSubscription.groups))
+                            .putInt("presentation_schema_$key", SUBSCRIPTION_PRESENTATION_SCHEMA)
                                              .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
                                         fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
@@ -3207,7 +3249,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 Spacer(Modifier.width(7.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(providerTitle ?: if (isRemoteSubscription) url.substringAfter("://").take(38) else "Импортированный JSON", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
-                                    Text("${linkedProfiles.size} серверов · ${if (isRemoteSubscription) "HTTPS-подписка" else "локальный JSON"}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    Text("${linkedRows.size} записей · ${if (isRemoteSubscription) "HTTPS-подписка" else "локальный JSON"}", color = Muted, style = MaterialTheme.typography.labelSmall)
                                 }
                                 IconButton(onClick = { expandedSubscription = if (isExpanded) null else url }) {
                                     Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Развернуть серверы", tint = Color.White)
@@ -3423,7 +3465,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     if (linkedGroups.isNotEmpty()) {
                                         TextButton(onClick = {
                                             flatProfileUrls = if (showLinkedGroups) flatProfileUrls + url else flatProfileUrls - url
-                                        }) { Text(if (showLinkedGroups) "Все серверы" else "По группам (${linkedGroups.size})") }
+                                        }) { Text(if (showLinkedGroups) "Физические узлы" else "Список провайдера") }
                                     }
                                     if (linkedProfiles.isEmpty()) {
                                         Text("Серверы пока не загружены. Нажмите «Обновить».", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -3435,23 +3477,33 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                             linkedRows.forEach { row ->
                                                 when (row) {
                                                     is SubscriptionServerRow.Auto -> {
-                                        val group = row.presented.group
-                                        val members = row.presented.members
-                                        Row(
-                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                                .clickable(enabled = members.isNotEmpty()) {
-                                                    onAutoGroupSelected(url, members.map { it.identity }.toSet())
-                                                }.padding(horizontal = 10.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(Icons.Default.AutoAwesome, null, tint = Accent, modifier = Modifier.size(19.dp))
-                                            Spacer(Modifier.width(7.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(group.name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                                                Text("AUTO · ${members.size} серверов", color = Muted, style = MaterialTheme.typography.labelSmall)
-                                            }
-                                            Icon(Icons.Default.PlayArrow, "Подключить AUTO", tint = Accent)
-                                        }
+                                                        val group = row.presented.group
+                                                        val primary = row.presented.primaryMember()
+                                                        val members = row.presented.members
+                                                        Row(
+                                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                                                .clickable(enabled = !group.isHeader() && primary != null) {
+                                                                    if (group.isAutomatic()) onAutoGroupSelected(url, members.map { it.identity }.toSet())
+                                                                    else primary?.let { profile ->
+                                                                        Thread({
+                                                                            val saved = runCatching { store.select(profile) }
+                                                                            Handler(Looper.getMainLooper()).post {
+                                                                                saved.onSuccess {
+                                                                                    selectedKey = profile.identity
+                                                                                    message = "Выбран сервер: ${group.name}"
+                                                                                }.onFailure { message = "Не удалось выбрать сервер" }
+                                                                            }
+                                                                        }, "Vento-profile-select").start()
+                                                                    }
+                                                                }.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(Modifier.weight(1f)) {
+                                                                Text(group.name, color = if (group.isHeader()) Muted else Color.White, fontWeight = FontWeight.SemiBold)
+                                                                if (primary != null) CompactServerMeta(primary)
+                                                            }
+                                                            if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = Accent, modifier = Modifier.size(19.dp))
+                                                        }
                                                     }
                                                     is SubscriptionServerRow.Node -> {
                                                         val profile = row.profile
@@ -3611,7 +3663,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                 val next = currentUrls.filterNot { it == url }
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
-                                    "profiles_", "provider_order_", "provider_sort_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                    "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
                                     "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
@@ -3729,7 +3781,7 @@ private fun VpnProfile.compactServerMeta(): String {
 
 private fun VpnProfile.displayServerTitle(): String {
     val label = name.trim()
-    return if (label.isBlank() || isGenericProxyLabel(label)) description?.trim()?.takeIf { it.isNotBlank() && !isGenericProxyLabel(it) } ?: server else label
+    return if (label.isBlank() || isGenericProxyLabel(label)) providerNameHintFromDescription(description) ?: server else label
 }
 
 private fun VpnProfile.transportLabel(): String = when (this) {

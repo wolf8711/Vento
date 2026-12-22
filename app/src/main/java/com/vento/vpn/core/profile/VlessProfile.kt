@@ -168,7 +168,7 @@ object VlessUriParser {
         val metadata = Regex("(?i)[?&]serverDescription=").find(raw)
         val visibleRaw = if (metadata == null) raw else raw.substring(0, metadata.range.first)
         val visible = decode(visibleRaw)
-        return bestProviderLabel(fallback, visible, *queryLabels.toTypedArray(), description)
+        return bestProviderLabel(fallback, visible, *queryLabels.toTypedArray(), providerNameHintFromDescription(description))
     }
 
     private fun parseServerDescription(rawFragment: String?): String? {

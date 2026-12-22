@@ -34,7 +34,7 @@ object VpnShareLinkParser {
         val query = runCatching { queryMap(value.substringBefore('#').substringAfter('?', "")) }.getOrDefault(emptyMap())
         val queryLabels = providerLabelFields.map { field -> query.entries.firstOrNull { it.key.equals(field, true) }?.value }
         val queryDescription = query.entries.firstOrNull { it.key.equals("serverDescription", true) }?.value?.let(::decodeProviderDescription)
-        val label = bestProviderLabel(profile.server, profile.name, *queryLabels.toTypedArray(), profile.description, queryDescription)
+        val label = bestProviderLabel(profile.server, profile.name, *queryLabels.toTypedArray(), providerNameHintFromDescription(profile.description), providerNameHintFromDescription(queryDescription))
         return if (label == profile.name) profile else profile.withDisplayName(label)
     }
 
@@ -307,7 +307,7 @@ object VpnShareLinkParser {
         val fragment = fragmentDetails(value.substringAfter('#', ""), server)
         val jsonLabels = (listOf("ps") + providerLabelFields.filterNot { it == "ps" }).map { json.opt(it) as? String }
         val description = fragment.description ?: providerConfigDescription(json)
-        val portName = bestProviderLabel(server, *jsonLabels.toTypedArray(), fragment.name, description)
+        val portName = bestProviderLabel(server, *jsonLabels.toTypedArray(), fragment.name, providerNameHintFromDescription(description))
         val path = text("path")
         val host = text("host")
         val serviceName = text("serviceName", "service_name")
@@ -571,7 +571,7 @@ object VpnShareLinkParser {
         val visible = decode(visibleRaw)
         val encodedDescription = metadata?.groupValues?.getOrNull(1)?.takeIf(String::isNotBlank)
         val description = decodeProviderDescription(encodedDescription?.let { runCatching { decode(it) }.getOrDefault(it) })
-        return FragmentDetails(bestProviderLabel(fallback, visible, description), description)
+        return FragmentDetails(bestProviderLabel(fallback, visible, providerNameHintFromDescription(description)), description)
     }
 
     private fun decode(value: String): String =
