@@ -20,6 +20,8 @@ android {
             (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         }
         versionName = releaseVersion
+        val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+        buildConfigField("int", "CI_RUN_NUMBER", ciRunNumber.toString())
     }
 
     // Publish a single ARM64 APK. The supported Samsung SM-A325F uses arm64-v8a.

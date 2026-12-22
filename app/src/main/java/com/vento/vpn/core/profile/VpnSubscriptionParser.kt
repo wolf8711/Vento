@@ -5,6 +5,8 @@ import org.json.JSONObject
 
 /** Plain-text, Base64, sing-box and legacy Xray JSON subscription parser. */
 object VpnSubscriptionParser {
+    data class LinkStats(val rejected: Int, val duplicates: Int)
+
     data class ParsedSubscription(
         val entries: List<Pair<String, VpnProfile>>,
         val groups: List<SingBoxConfigImporter.Group>,
@@ -12,7 +14,8 @@ object VpnSubscriptionParser {
         val metadata: Map<String, String> = emptyMap(),
         val routingLinks: List<String> = emptyList(),
         /** Unsupported or malformed entries summarized without exposing credentials or hosts. */
-        val skippedTypes: List<String> = emptyList()
+        val skippedTypes: List<String> = emptyList(),
+        val linkStats: LinkStats? = null
     )
 
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
@@ -152,6 +155,7 @@ object VpnSubscriptionParser {
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
         val skippedUris = linkedMapOf<String, Int>()
+        var duplicates = 0
         // Consume each scheme so suffixes such as "socks" in "shadowsocks" cannot match twice.
         val uriStart = Regex("(?i)(?:vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|amneziawg|awg|wg|socks5?|http|vpn)://")
         for (candidateText in candidates) {
@@ -181,11 +185,11 @@ object VpnSubscriptionParser {
                 try {
                     if (link.startsWith("vpn://", ignoreCase = true)) {
                         AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
-                            accepted[entry.second.identity] = entry
+                            if (accepted.put(entry.second.identity, entry) != null) duplicates++
                         }
                     } else {
                         val profile = VpnShareLinkParser.parse(link)
-                        accepted[profile.identity] = link to profile
+                        if (accepted.put(profile.identity, link to profile) != null) duplicates++
                     }
                 } catch (error: Exception) {
                     lastError = error
@@ -199,7 +203,8 @@ object VpnSubscriptionParser {
                 lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
         val skipped = skippedUris.entries.map { (type, count) -> "$type:$count" }
-        return ParsedSubscription(entries, emptyList(), metadata = envelope.metadata, routingLinks = envelope.routingLinks, skippedTypes = skipped)
+        return ParsedSubscription(entries, emptyList(), metadata = envelope.metadata, routingLinks = envelope.routingLinks,
+            skippedTypes = skipped, linkStats = LinkStats(skippedUris.values.sum(), duplicates))
     }
 
     private data class NormalizedEnvelope(

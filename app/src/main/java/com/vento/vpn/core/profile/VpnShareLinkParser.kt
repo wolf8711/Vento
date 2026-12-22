@@ -11,12 +11,13 @@ class VpnShareLinkParseException(message: String) : IllegalArgumentException(mes
 /** Dispatches share links without changing the existing VLESS parser. */
 object VpnShareLinkParser {
     fun parse(link: String): VpnProfile {
-        val value = link.trim().removePrefix("\uFEFF").trimStart()
-        require(value.isNotEmpty()) { "Пустая ссылка профиля" }
-        val firstConfigLine = value.lineSequence().map(String::trim)
+        val raw = link.trim().removePrefix("\uFEFF").trimStart()
+        require(raw.isNotEmpty()) { "Пустая ссылка профиля" }
+        val firstConfigLine = raw.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
-        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) return parseWireGuardConfig(value)
-        val scheme = value.substringBefore("://", "").lowercase()
+        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) return parseWireGuardConfig(raw)
+        val scheme = raw.substringBefore("://", "").lowercase()
+        val value = if (scheme == "vless") raw else escapeShareLabel(raw)
         return when (scheme) {
             "vless" -> VlessVpnProfile(VlessUriParser.parse(value))
             "vmess" -> parseVmess(value)

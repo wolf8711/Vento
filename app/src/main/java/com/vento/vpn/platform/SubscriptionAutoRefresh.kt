@@ -9,9 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VpnProfileStore
-import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.profilesToRemoveAfterSubscriptionRefresh
 import java.util.concurrent.TimeUnit
 
@@ -170,12 +168,9 @@ class SubscriptionRefreshWorker(
         return runCatching {
             val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
             val generation = SubscriptionMutationLock.generation(prefs, url)
-            val fetched = VlessSubscriptionClient().downloadWithMetadata(url, SubscriptionRequestIdentity.headers(applicationContext))
-            val parsed = SubscriptionImportPipeline.parseDetailed(
-                fetched.payload,
-                sourceUrl = fetched.effectiveUrl ?: url,
-                requestHeaders = SubscriptionRequestIdentity.headers(applicationContext)
-            )
+            val download = SubscriptionRequestIdentity.load(applicationContext, url, background = true)
+            val fetched = download.fetched
+            val parsed = download.parsed
             SubscriptionMutationLock.withCurrent(prefs, url, generation) {
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
@@ -194,6 +189,8 @@ class SubscriptionRefreshWorker(
             val savedProfiles = store.saveAllAndGetProfiles(entries)
             val editor = prefs.edit()
                 .putStringSet("profiles_$key", newIds)
+                .putString("client_counts_$key", download.counts)
+                .putString("client_winner_$key", download.winner)
                 .putString("profile_names_$key", com.vento.vpn.core.profile.encodeSubscriptionProfileNames(entries))
                 .putString("groups_$key", com.vento.vpn.core.profile.SingBoxConfigImporter.encodeGroups(parsed.groups))
                 .putString("runtime_policy_$key", parsed.runtimePolicy ?: "")

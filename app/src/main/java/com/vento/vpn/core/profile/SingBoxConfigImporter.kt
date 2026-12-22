@@ -274,7 +274,11 @@ object SingBoxConfigImporter {
         val variants = mutableListOf<JSONObject>()
         when (protocol) {
             "vless", "vmess" -> {
-                val servers = settings.optJSONArray("vnext") ?: return emptyList()
+                val servers = settings.optJSONArray("vnext") ?: if (settings.has("address") && settings.has("id")) {
+                    JSONArray().put(JSONObject().put("address", settings.optString("address"))
+                        .put("port", settings.optInt("port"))
+                        .put("users", JSONArray().put(settings)))
+                } else return emptyList()
                 for (serverIndex in 0 until servers.length()) {
                     val server = servers.optJSONObject(serverIndex) ?: continue
                     val users = server.optJSONArray("users") ?: continue
@@ -292,7 +296,8 @@ object SingBoxConfigImporter {
                 }
             }
             "trojan", "shadowsocks", "socks", "http" -> {
-                val servers = settings.optJSONArray("servers") ?: return emptyList()
+                val servers = settings.optJSONArray("servers")
+                    ?: if (settings.has("address")) JSONArray().put(settings) else return emptyList()
                 for (index in 0 until servers.length()) {
                     val server = servers.optJSONObject(index) ?: continue
                     val cloned = JSONObject(o.toString())
@@ -328,11 +333,12 @@ object SingBoxConfigImporter {
                 val user = vnext.optJSONArray("users")?.optJSONObject(0) ?: return null
                 val id = user.optString("id").takeIf(String::isNotBlank) ?: return null
                 if (protocol == "vless") {
+                    if (user.optString("encryption").ifBlank { "none" } != "none") return null
                     params["encryption"] = "none"
                     user.optString("flow").takeIf(String::isNotBlank)?.let { params["flow"] = it }
                     if (security == "reality") {
                         params["security"] = "reality"
-                        reality.optString("publicKey").takeIf(String::isNotBlank)?.let { params["pbk"] = it }
+                        reality.optString("publicKey").ifBlank { reality.optString("password") }.takeIf(String::isNotBlank)?.let { params["pbk"] = it }
                         reality.optString("shortId").takeIf(String::isNotBlank)?.let { params["sid"] = it }
                         reality.optString("spiderX").takeIf(String::isNotBlank)?.let { params["spx"] = it }
                         reality.optString("serverName").takeIf(String::isNotBlank)?.let { params["sni"] = it }
@@ -349,14 +355,20 @@ object SingBoxConfigImporter {
                     when (network) {
                         "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
                             ws.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
-                            ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                            ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }.takeIf(String::isNotBlank)?.let { params["host"] = it }
                         }
                         "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")?.takeIf(String::isNotBlank)?.let { params["serviceName"] = it }
                         "http", "h2" -> stream.optJSONObject("httpSettings")?.let { http ->
                             http.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
                             http.optJSONArray("host")?.optString(0)?.takeIf(String::isNotBlank)?.let { params["host"] = it }
                         }
-                        "xhttp" -> stream.optJSONObject("xhttpSettings")?.let { xhttp ->
+                        "httpupgrade" -> stream.optJSONObject("httpupgradeSettings")?.let { upgrade ->
+                            upgrade.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                            upgrade.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
+                        }
+                        "xhttp", "splithttp" -> (stream.optJSONObject("xhttpSettings")
+                            ?: stream.optJSONObject("splithttpSettings"))?.let { xhttp ->
+                            xhttp.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
                             xhttp.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
                             xhttp.optString("mode").takeIf(String::isNotBlank)?.let { params["mode"] = it }
                             xhttp.opt("extra")?.takeIf { it != JSONObject.NULL }?.let { params["extra"] = if (it is JSONObject || it is JSONArray) it.toString() else it.toString() }
@@ -455,7 +467,7 @@ object SingBoxConfigImporter {
                 when (network) {
                     "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
                         ws.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
-                        ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                        ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }.takeIf(String::isNotBlank)?.let { params["host"] = it }
                     }
                     "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")
                         ?.takeIf(String::isNotBlank)?.let { params["serviceName"] = it }

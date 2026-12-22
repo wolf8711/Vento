@@ -42,7 +42,7 @@ class VlessParseException(message: String) : IllegalArgumentException(message)
 object VlessUriParser {
     // sing-box represents VLESS RAW as the default TCP stream: no transport object.
     // Normalize Xray's explicit "raw" spelling to that canonical internal value.
-    private val supportedNetworks = setOf("tcp", "raw", "ws", "grpc", "http", "httpupgrade", "xhttp")
+    private val supportedNetworks = setOf("tcp", "ws", "grpc", "http", "httpupgrade", "xhttp")
     private val supportedSecurity = setOf("none", "tls", "reality")
 
     fun parse(link: String): VlessProfile {
@@ -50,7 +50,7 @@ object VlessUriParser {
         if (value.isEmpty()) throw VlessParseException("Пустая VLESS-ссылка")
 
         val uri = try {
-            URI(value)
+            URI(escapeShareLabel(value))
         } catch (_: Exception) {
             throw VlessParseException("Некорректный формат ссылки")
         }
@@ -72,11 +72,15 @@ object VlessUriParser {
         if (port !in 1..65535) throw VlessParseException("Некорректный порт сервера")
 
         val query = parseQuery(uri.rawQuery.orEmpty())
-        val rawNetwork = query["type"].orEmpty().ifBlank { "tcp" }.lowercase()
-        if (rawNetwork !in supportedNetworks) {
-            throw VlessParseException("Транспорт $rawNetwork пока не поддерживается импортёром")
+        val network = when (val type = query["type"].orEmpty().ifBlank { "tcp" }.lowercase()) {
+            "raw" -> "tcp"
+            "h2" -> "http"
+            "splithttp" -> "xhttp"
+            else -> type
         }
-        val network = if (rawNetwork == "raw") "tcp" else rawNetwork
+        if (network !in supportedNetworks) {
+            throw VlessParseException("Транспорт $network пока не поддерживается импортёром")
+        }
 
         val security = query["security"].orEmpty().ifBlank { "none" }.lowercase()
         if (security !in supportedSecurity) {
@@ -181,4 +185,22 @@ object VlessUriParser {
 
     private fun decode(value: String): String =
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+}
+/** Repair only a provider's display fragment. Leave authority, query and valid escapes untouched. */
+internal fun escapeShareLabel(link: String): String {
+    val hash = link.indexOf('#')
+    if (hash < 0) return link
+    val label = link.substring(hash + 1)
+    return link.substring(0, hash + 1) + buildString {
+        label.forEachIndexed { index, c ->
+            val literalPercent = c == '%' && (index + 2 >= label.length ||
+                label[index + 1].digitToIntOrNull(16) == null || label[index + 2].digitToIntOrNull(16) == null)
+            when {
+                literalPercent -> append("%25")
+                c.isWhitespace() || c.isISOControl() || c in "#\"<>\\^`{|}" ->
+                    append(java.net.URLEncoder.encode(c.toString(), "UTF-8").replace("+", "%20"))
+                else -> append(c)
+            }
+        }
+    }
 }

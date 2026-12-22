@@ -80,6 +80,38 @@ class VpnSubscriptionParserTest {
         assertEquals("LTE West", node.name)
     }
 
+    @Test fun rawProviderNamesDoNotDiscardServersOrDecodeTwice() {
+        val id = "123e4567-e89b-12d3-a456-426614174001"
+        val body = """
+            vless://$id@one.example:443?security=tls&type=h2&path=%2Fa%26b#🇩🇪 LTE | 100% #1
+            trojan://secret@two.example:443#Auto Игры | A%2BB
+            hy2://secret@three.example:443#Game #2
+        """.trimIndent()
+        val entries = VpnSubscriptionParser.parseEntries(body)
+        assertEquals(listOf("🇩🇪 LTE | 100% #1", "Auto Игры | A+B", "Game #2"), entries.map { it.second.name })
+        val vless = (entries.first().second as VlessVpnProfile).value
+        assertEquals("http", vless.network)
+        assertEquals("/a&b", vless.path)
+        entries.forEach { (raw, profile) -> assertEquals(profile.identity, VpnShareLinkParser.parse(raw).identity) }
+    }
+
+    @Test fun importsFlatXrayRealityAndPreservesSplitHttpHost() {
+        val key = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 5 })
+        val body = """{"remarks":"LTE West","outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{
+             "address":"edge.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174001","encryption":"none"},
+             "streamSettings":{"network":"splithttp","security":"reality",
+             "realitySettings":{"password":"$key","serverName":"server.example"},
+             "splithttpSettings":{"host":"cdn.example","path":"/stream"}}}
+        ]}"""
+        val node = (VpnSubscriptionParser.parseEntries(body).single().second as VlessVpnProfile).value
+        assertEquals("LTE West", node.name)
+        assertEquals("xhttp", node.network)
+        assertEquals("cdn.example", node.hostHeader)
+        assertEquals("/stream", node.path)
+        assertEquals(key, node.publicKey)
+    }
+
     @Test fun importsJsonServersShareLinks() {
         val payload = """{"servers":[
             {"link":"vless://123e4567-e89b-12d3-a456-426614174001@one.example:443?security=tls#LTE-1"},
