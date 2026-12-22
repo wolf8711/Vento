@@ -74,6 +74,8 @@ data class VmessProfile(
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
         append('|').append(network)
         append('|').append(if (tls) "tls" else "none")
+        append("|aid=").append(alterId)
+        appendPart(this, "cipher", cipher)
         appendPart(this, "path", path)
         appendPart(this, "host", host)
         appendPart(this, "svc", serviceName)
@@ -114,6 +116,8 @@ data class TrojanProfile(
         appendPart(this, "svc", serviceName)
         appendPart(this, "sni", serverName)
         appendPart(this, "fp", fingerprint)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+        append("|insecure=").append(allowInsecure)
     }
     override val protocol get() = "Trojan"
     override fun toString() = "TrojanProfile(server=$server, port=$port, name=$name, network=$network, tls=true)"
