@@ -63,10 +63,6 @@ object SubscriptionImportPipeline {
 }
 
 
-/** Only a non-device-identifying User-Agent may be sent to external provider hosts. */
-internal fun safeProviderRequestHeaders(headers: Map<String, String>): Map<String, String> =
-    headers.filterKeys { it.equals("User-Agent", ignoreCase = true) }
-
 /**
  * Resolve provider references against the effective (post-redirect) document URL.
  * Absolute HTTPS URLs also work for pasted/local documents; relative references
