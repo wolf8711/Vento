@@ -129,6 +129,8 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    // AndroidX Test references these compile-time annotations in the optimized test APK.
+    androidTestImplementation("com.google.errorprone:error_prone_annotations:2.36.0")
     // Use a real JSON implementation in local JVM tests; Android SDK org.json stubs throw "Method ... not mocked".
     testImplementation("org.json:json:20250517")
 
