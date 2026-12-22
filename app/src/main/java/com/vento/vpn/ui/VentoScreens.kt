@@ -92,6 +92,7 @@ import com.vento.vpn.core.profile.decodeSubscriptionProfileNames
 import com.vento.vpn.core.profile.withDisplayName
 import com.vento.vpn.core.profile.matchesAnyStoredIdentity
 import com.vento.vpn.core.profile.matchesStoredIdentity
+import com.vento.vpn.core.profile.profilesToRemoveAfterSubscriptionRefresh
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.profile.VmessProfile
 import com.vento.vpn.core.profile.TrojanProfile
@@ -976,7 +977,7 @@ fun HomeDashboard(
                                                             }
                                                             check(editor.commit()) { "Не удалось сохранить источник профилей" }
                                                             if (obsoleteIds.isNotEmpty()) {
-                                                                store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                                                                store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, newIds, otherIds))
                                                             }
                                                             if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, source, fetched?.updateIntervalHours)
                                                         }
@@ -1325,7 +1326,7 @@ fun HomeDashboard(
                                                     check(editor.commit())
                                                     refreshDiagnostics.add("HOME_REFRESH membership_saved source_profiles=${newSubscriptionIds.size} obsolete=${obsoleteIds.size} other_sources=${otherSubscriptionIds.size}")
                                                     if (obsoleteIds.isNotEmpty()) {
-                                                        store.removeAll(saved.filter { it.identity in obsoleteIds })
+                                                        store.removeAll(profilesToRemoveAfterSubscriptionRefresh(saved, obsoleteIds, newSubscriptionIds, otherSubscriptionIds))
                                                     }
                                                     com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
                                                     newSubscriptionIds.size
@@ -2804,7 +2805,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                     check(editor.commit()) { "Не удалось сохранить подписку" }
                                     importDiagnostics.add("PROFILE_IMPORT metadata_ms=${SystemClock.elapsedRealtime() - metadataSaveStartedAt}")
                                     if (obsoleteIds.isNotEmpty()) {
-                                        store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                                        store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, ids, otherIds))
                                     }
                                     if (isRemoteSubscription) com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, normalizedSource, fetched?.updateIntervalHours)
                                 }
@@ -3001,7 +3002,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                         }
                                         check(editor.commit()) { "Не удалось сохранить метаданные подписки" }
                                         if (obsoleteIds.isNotEmpty()) {
-                                            store.removeAll(latestProfiles.filter { it.identity in obsoleteIds })
+                                            store.removeAll(profilesToRemoveAfterSubscriptionRefresh(latestProfiles, obsoleteIds, newIds, otherIds))
                                             latestProfiles = store.profiles()
                                         }
                                         com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, sourceUrl, fetched.updateIntervalHours)
@@ -3254,7 +3255,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                     }
                                                     check(editor.commit()) { "Не удалось сохранить список серверов подписки" }
                                                      val refreshedProfiles = if (obsoleteIds.isNotEmpty()) {
-                                                         store.removeAll(savedProfiles.filter { it.identity in obsoleteIds })
+                                                         store.removeAll(profilesToRemoveAfterSubscriptionRefresh(savedProfiles, obsoleteIds, newIds, otherIds))
                                                          store.profiles()
                                                      } else savedProfiles
                                                      com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context, url, fetched.updateIntervalHours)
