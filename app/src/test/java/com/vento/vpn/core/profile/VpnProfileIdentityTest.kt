@@ -511,6 +511,19 @@ class VpnProfileIdentityTest {
     }
 
     @Test
+    fun legacySubscriptionMembershipMatchesCurrentProfileWithoutRewritingAmbiguousIds() {
+        val profile = VpnShareLinkParser.parse(
+            "vless://$uuid@legacy-membership.example:443?security=tls#Legacy"
+        )
+        val legacyId = requireNotNull(profile.legacyIdentity)
+        assertNotEquals(profile.identity, legacyId)
+        assertTrue(profile.matchesStoredIdentity(legacyId))
+        assertTrue(profile.matchesAnyStoredIdentity(setOf("unrelated", legacyId)))
+        assertFalse(profile.matchesStoredIdentity("unrelated"))
+        assertFalse(profile.matchesAnyStoredIdentity(setOf("unrelated")))
+    }
+
+    @Test
     fun productionMigrationMovesRealLegacyVmessMembershipToCurrentIdentity() {
         val profile = VmessProfile(
             uuid = uuid,
