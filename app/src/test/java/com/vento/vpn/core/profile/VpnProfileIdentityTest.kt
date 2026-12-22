@@ -539,6 +539,22 @@ class VpnProfileIdentityTest {
         assertEquals(legacy, second.legacyIdentity)
         assertNotEquals(first.identity, second.identity)
 
+        val unresolved = profilesToRemoveAfterSubscriptionRefresh(
+            listOf(first, second), setOf(legacy), emptySet(), emptySet()
+        )
+        assertTrue(unresolved.isEmpty())
+
+        val plain = VlessVpnProfile((first as VlessVpnProfile).value.copy(
+            alpn = emptyList(), serverName = null, fingerprint = null,
+            path = null, hostHeader = null, serviceName = null, flow = null,
+            transportMode = null
+        ))
+        val variant = VlessVpnProfile(plain.value.copy(alpn = listOf("h2")))
+        assertEquals(plain.identity, variant.legacyIdentity)
+        assertEquals(listOf(plain), profilesToRemoveAfterSubscriptionRefresh(
+            listOf(plain, variant), setOf(plain.identity), emptySet(), emptySet()
+        ))
+
         val ambiguousOwner = profilesToRemoveAfterSubscriptionRefresh(
             profiles = listOf(first, second),
             obsoleteIds = setOf(legacy),
