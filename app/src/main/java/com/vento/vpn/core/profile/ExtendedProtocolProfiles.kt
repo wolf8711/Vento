@@ -1,13 +1,11 @@
 package com.vento.vpn.core.profile
 
-import java.security.MessageDigest
 
 private fun appendPreviewPart(target: StringBuilder, key: String, value: String?) {
     value?.trim()?.takeIf(String::isNotEmpty)?.let { target.append('|').append(key).append('=').append(it) }
 }
 
-private fun secretDigest(value: String): String =
-    MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+private fun secretDigest(value: String): String = sha256ProfileHex(value)
 
 /** Hash unambiguously framed fields; delimiter characters inside credentials/options are data. */
 private fun encodeIdentityParts(values: List<String>): String =
@@ -32,7 +30,7 @@ data class WireGuardProfile(
     val persistentKeepalive: String?,
     val amneziaOptions: Map<String, String> = emptyMap()
 ) : VpnProfile {
-    override val identity get() = "wireguard:$server:$port:" + identityDigest(listOf(privateKey, peerPublicKey, presharedKey.orEmpty(),
+    override val identity = "wireguard:$server:$port:" + identityDigest(listOf(privateKey, peerPublicKey, presharedKey.orEmpty(),
             encodeIdentityParts(addresses), encodeIdentityParts(allowedIps),
             encodeIdentityParts(dns), mtu?.toString().orEmpty(),
             persistentKeepalive.orEmpty(), encodeIdentityParts(amneziaOptions.toSortedMap().flatMap { listOf(it.key, it.value) })))
@@ -56,7 +54,7 @@ data class ShadowsocksProfile(
     val pluginOptions: String? = null,
     override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "ss:$server:$port:$method:" +
+    override val identity = "ss:$server:$port:$method:" +
         identityDigest(listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()))
     override val legacyIdentity get() = "ss:$server:$port:$method:" +
         secretDigest(
@@ -82,7 +80,7 @@ data class HysteriaProfile(
     val alpn: List<String>,
     override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "hysteria:$server:$port:" + identityDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
+    override val identity = "hysteria:$server:$port:" + identityDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
             downMbps?.toString().orEmpty(), serverName.orEmpty(), fingerprint.orEmpty(),
             insecure.toString(), encodeIdentityParts(alpn)))
 
@@ -119,7 +117,7 @@ data class Hysteria2Profile(
     val hopInterval: String? = null,
     override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "hysteria2:$server:$port:" + identityDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
+    override val identity = "hysteria2:$server:$port:" + identityDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
             fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn),
             encodeIdentityParts(serverPorts), hopInterval.orEmpty()))
 
@@ -157,7 +155,7 @@ data class TuicProfile(
     val alpn: List<String>,
     override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "tuic:$server:$port:" + identityDigest(listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
+    override val identity = "tuic:$server:$port:" + identityDigest(listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
             fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn)))
 
     // Identity written by the previous #21 test build (not used for new imports).
@@ -192,8 +190,7 @@ data class SimpleProxyProfile(
         require(port in 1..65535)
     }
 
-    override val identity: String
-        get() = "$proxyType:$server:$port:" + identityDigest(listOf(username.orEmpty(), password.orEmpty()))
+    override val identity: String = "$proxyType:$server:$port:" + identityDigest(listOf(username.orEmpty(), password.orEmpty()))
     override val legacyIdentity: String
         get() = "$proxyType:$server:$port:" + secretDigest(
             listOf(username.orEmpty(), password.orEmpty()).joinToString("|")

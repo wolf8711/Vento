@@ -80,9 +80,20 @@ private fun appendIdentityPart(target: StringBuilder, key: String, value: String
 private fun encodeIdentityParts(values: List<String>): String =
     buildString { values.forEach { append(it.length).append(':').append(it) } }
 
-private fun digest(value: String): String =
-    MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+/** Identical UTF-8 SHA-256 identity encoding without allocating a Formatter per byte. */
+internal fun sha256ProfileHex(value: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+    val hex = "0123456789abcdef"
+    return buildString(bytes.size * 2) {
+        for (byte in bytes) {
+            val n = byte.toInt() and 0xff
+            append(hex[n ushr 4])
+            append(hex[n and 0x0f])
+        }
+    }
+}
+
+private fun digest(value: String): String = sha256ProfileHex(value)
 
 /**
  * Apply a source-local display label without changing connection identity.
@@ -108,7 +119,7 @@ data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
     override val port get() = value.port
     override val name get() = value.name
     override val description get() = value.description
-    override val identity get() = buildString {
+    override val identity = buildString {
         append("vless:").append(value.id).append('@').append(value.server).append(':').append(value.port)
         append('|').append(value.network).append('|').append(value.security)
         appendIdentityPart(this, "flow", value.flow)
@@ -182,7 +193,7 @@ data class VmessProfile(
     val alpn: List<String>,
     override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = buildString {
+    override val identity = buildString {
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
         append('|').append(network).append('|').append(if (tls) "tls" else "none")
         append("|aid=").append(alterId).append("|cipher=").append(cipher)
@@ -239,7 +250,7 @@ data class TrojanProfile(
     val tlsEnabled: Boolean = true,
     override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = buildString {
+    override val identity = buildString {
         append("trojan:").append(server).append(':').append(port).append(':').append(digest(password))
         append('|').append(network).append('|').append(if (tlsEnabled) "tls" else "none")
         appendIdentityPart(this, "path", path)
@@ -254,11 +265,7 @@ data class TrojanProfile(
     // Identity written by the previous #21 test build (not used for new imports).
     override val previewIdentity get() = buildString {
         append("trojan:").append(server).append(':').append(port).append(':')
-        append(
-            MessageDigest.getInstance("SHA-256")
-                .digest(password.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-        )
+        append(digest(password))
         append('|').append(network)
         append('|').append(if (tlsEnabled) "tls" else "none")
         appendPart(this, "path", path)
@@ -272,8 +279,7 @@ data class TrojanProfile(
 
     override val legacyIdentity get() = buildString {
         append("trojan:").append(server).append(':').append(port).append(':')
-        append(MessageDigest.getInstance("SHA-256").digest(password.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) })
+        append(digest(password))
         append('|').append(network).append('|').append(if (tlsEnabled) "tls" else "none")
         appendPart(this, "path", path)
         appendPart(this, "host", host)

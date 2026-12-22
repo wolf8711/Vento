@@ -22,3 +22,7 @@ The provider's Xray JSON array is a sequence of configurations, not a flat list 
 ## Home scrolling
 
 Combined mode uses one lazy list for the Home controls, subscription headers, provider rows and standalone profiles. Server counts do not override the setting. Separate mode retains the bounded subscription and server scroll areas. The row plan tests cover the 34-entry provider case, 1,000 entries, collapsed subscriptions, standalone rows and both modes. Actual touch/gesture behavior still needs device validation. The layout follows the [Android guidance for same-direction lists](https://developer.android.com/develop/ui/compose/lists#avoid-nesting-scrollable).
+
+## Main AUTO and performance
+
+The main AUTO uses the union of eligible logical subscription candidates and standalone profiles, independently of the expanded folder; a provider AUTO row remains source-scoped. The main coordinator ranks a bounded mixed TCP/UDP shortlist by fresh proxy URL tests where available, then accepts only a service-confirmed real VPN connection. Cached results and the last manual choice do not override a successful current test. The winning service identity and source are reflected on Home; existing provider order is unchanged. The UI pauses invisible animations, coalesces ping updates, reuses profile identities and loads application labels and diagnostic I/O off the main thread. Device speed and real network behavior still need validation.

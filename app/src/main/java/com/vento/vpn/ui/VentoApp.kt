@@ -35,6 +35,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.vento.vpn.core.profile.VpnProfile
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,6 +48,8 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AutoConnectCoordinator
 import com.vento.vpn.platform.AutoConnectMode
+import com.vento.vpn.core.profile.AutoCandidateScope
+import com.vento.vpn.core.profile.subscriptionAutoScope
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PING("Пинг"),
@@ -55,6 +59,10 @@ private enum class VentoTab(val label: String) {
 @Composable
 fun VentoApp() {
     val context = LocalContext.current
+    val uiLogScope = rememberCoroutineScope()
+    fun logUiEvent(message: String) {
+        uiLogScope.launch(Dispatchers.IO) { DiagnosticsStore(context.applicationContext).add(message) }
+    }
     val saveableStateHolder = rememberSaveableStateHolder()
     val navigationPrefs = remember(context) {
         context.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE)
@@ -89,7 +97,7 @@ fun VentoApp() {
     }
     var autoConnectPending by remember { mutableStateOf(false) }
     var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
-    var pendingAutoProfileIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingAutoScope by remember { mutableStateOf(AutoCandidateScope(emptyMap())) }
     var autoConnectRunning by remember { mutableStateOf(false) }
     var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
@@ -128,19 +136,35 @@ fun VentoApp() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    val launchAutoCoordinator: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
+    val launchAutoCoordinator: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
         autoConnectRunning = true
         vpnState = VentoVpnService.STATUS_CONNECTING
         vpnMessage = "Auto: подготовка кандидатов…"
         autoConnectCancel = AutoConnectCoordinator.start(
             context,
             mode = mode,
-            allowedProfileIdentities = profileIdentities,
+            allowedProfileIdentities = scope.identities,
             switchFromActive = true,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
-            onFinished = { _, message ->
+            onFinished = { success, message ->
+                // The service-confirmed active identity is authoritative. Record its actual
+                // source, not the last manually clicked subscription; keep folder visibility independent.
+                val status = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+                if (success) {
+                    val activeId = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+                    if (activeId != null && activeId in scope.candidates) {
+                        val source = scope.candidates[activeId]
+                        val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                        val editor = prefs.edit()
+                        if (source != null) {
+                            editor.putString("home_last_selected_subscription", source)
+                            editor.putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(prefs, source)}", activeId)
+                        } else editor.remove("home_last_selected_subscription")
+                        editor.apply()
+                    }
+                }
                 Handler(Looper.getMainLooper()).post {
                     autoConnectRunning = false
                     autoConnectCancel = null
@@ -148,6 +172,7 @@ fun VentoApp() {
                         .getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                         ?: VentoVpnService.STATUS_DISCONNECTED
                     vpnMessage = message
+                    selectedProfileRevision++
                 }
             }
         )
@@ -158,7 +183,7 @@ fun VentoApp() {
     ) { result ->
         if (autoConnectPending) {
             autoConnectPending = false
-            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode, pendingAutoProfileIdentities)
+            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode, pendingAutoScope)
             else {
                 autoConnectRunning = false
                 vpnState = VentoVpnService.STATUS_FAILED
@@ -183,29 +208,29 @@ fun VentoApp() {
         } else permissionLauncher.launch(permission)
     }
 
-    val beginAutoConnection: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
+    val beginAutoConnection: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
         pendingAutoMode = mode
-        pendingAutoProfileIdentities = profileIdentities
+        pendingAutoScope = scope
         autoConnectPending = true
         autoConnectRunning = true
         val permission = VpnService.prepare(context)
         if (permission == null) {
             autoConnectPending = false
-            launchAutoCoordinator(mode, profileIdentities)
+            launchAutoCoordinator(mode, scope)
         } else permissionLauncher.launch(permission)
     }
-    val autoConnectAction: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
+    val autoConnectAction: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
         if (autoConnectRunning) {
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-        } else beginAutoConnection(mode, profileIdentities)
+        } else beginAutoConnection(mode, scope)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoProfileIdentities) else beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoScope) else beginVpnConnection()
     }
 
     val onServerSelected: (VpnProfile) -> Unit = { profile ->
@@ -232,13 +257,13 @@ fun VentoApp() {
             // the candidate loop to continue with the next server.
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-            DiagnosticsStore(context).add("AUTO: отмена запрошена центральной кнопкой")
+            logUiEvent("AUTO: отмена запрошена центральной кнопкой")
         } else if (connected) {
             // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
             vpnState = VentoVpnService.STATUS_STOPPING
             vpnMessage = "Отключение VPN…"
             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-            DiagnosticsStore(context).add("VPN: запрошена остановка")
+            logUiEvent("VPN: запрошена остановка")
         } else {
             val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -248,7 +273,7 @@ fun VentoApp() {
             } else {
                 beginVpnConnection()
             }
-            DiagnosticsStore(context).add("VPN: запрошено подключение")
+            logUiEvent("VPN: запрошено подключение")
         }
     }
 
@@ -257,7 +282,7 @@ fun VentoApp() {
     }
     val homeVisibility by animateFloatAsState(
         targetValue = if (tab == VentoTab.HOME) 1f else 0f,
-        animationSpec = tween(220),
+        animationSpec = tween(140),
         label = "vento-home-visibility"
     )
 
@@ -277,7 +302,7 @@ fun VentoApp() {
             // Navigation is intentionally kept off the home screen; Settings opens from the gear.
         ) { padding ->
             Box(
-                Modifier.fillMaxSize().clipToBounds().pointerInput(tab, showProfilesOverlay) {
+                Modifier.fillMaxSize().clipToBounds().then(if (tab == VentoTab.HOME && !showProfilesOverlay) Modifier.pointerInput(tab, showProfilesOverlay) {
                     var horizontalDistance = 0f
                     val threshold = 96.dp.toPx()
                     detectHorizontalDragGestures(
@@ -301,7 +326,7 @@ fun VentoApp() {
                         },
                         onDragCancel = { horizontalDistance = 0f }
                     )
-                }
+                } else Modifier)
             ) {
                 // Keep the three frequently revisited screens composed. This preserves their
                 // in-memory lists, scroll positions, and in-flight Ping work across tab changes.
@@ -316,7 +341,7 @@ fun VentoApp() {
                             modifier = androidx.compose.ui.Modifier.padding(padding),
                             refreshFromImport = homeRefreshToken,
                             selectionRevision = selectedProfileRevision,
-                            homeVisible = tab == VentoTab.HOME,
+                            homeVisible = tab == VentoTab.HOME && !showProfilesOverlay,
                             vpnState = vpnState, vpnMessage = vpnMessage,
                             onToggleVpn = toggleVpn,
                             onAutoConnect = autoConnectAction,
@@ -327,10 +352,10 @@ fun VentoApp() {
                             onOpenSettings = { homeTransitionDirection = 1; tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
                             onSubscriptionScopeChanged = {
-                                if (autoConnectRunning) {
+                                if (autoConnectRunning && pendingAutoScope.subscriptionUrl != null) {
                                     autoConnectCancel?.set(true)
                                     vpnMessage = "AUTO отменён: выбрана другая подписка"
-                                    DiagnosticsStore(context).add("AUTO: отмена из-за смены выбранной подписки")
+                                    logUiEvent("AUTO: отмена из-за смены выбранной подписки")
                                 }
                             }
                         )
@@ -349,7 +374,7 @@ fun VentoApp() {
                                 .putBoolean("home_all_subscriptions_collapsed", false).apply()
                             tab = VentoTab.HOME
                             homeRefreshToken++
-                            autoConnectAction(AutoConnectMode.FAST, members)
+                            autoConnectAction(AutoConnectMode.FAST, subscriptionAutoScope(url, members))
                         }
                         )
                     }
@@ -366,7 +391,7 @@ fun VentoApp() {
                 if (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
                     tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES
                 ) {
-                    Crossfade(targetState = tab, animationSpec = tween(220), label = "vento-secondary-tab-transition") { currentTab ->
+                    Crossfade(targetState = tab, animationSpec = tween(140), label = "vento-secondary-tab-transition") { currentTab ->
                         saveableStateHolder.SaveableStateProvider(currentTab.name) {
                             when (currentTab) {
                                 VentoTab.MORE -> SettingsHub(
@@ -399,7 +424,7 @@ fun VentoApp() {
                         showProfilesOverlay = false
                         tab = VentoTab.HOME
                         homeRefreshToken++
-                        autoConnectAction(AutoConnectMode.FAST, members)
+                        autoConnectAction(AutoConnectMode.FAST, subscriptionAutoScope(url, members))
                     }
                 }
             )

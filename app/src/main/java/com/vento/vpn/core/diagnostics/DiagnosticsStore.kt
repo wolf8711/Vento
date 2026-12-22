@@ -11,10 +11,10 @@ class DiagnosticsStore(context: Context) {
 
     fun add(event: String) = synchronized(LOCK) {
         val safe = event
-            .replace(Regex("(?i)(vless|vmess|trojan|ss|ssr|hysteria2?|tuic|wireguard|wg)://[^\\s]+"), "$1://[скрыто]")
-            .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"), "[UUID скрыт]")
+            .replace(SHARE_URI_PATTERN, "$1://[скрыто]")
+            .replace(UUID_PATTERN, "[UUID скрыт]")
             .replace(
-                Regex("(?i)(uuid|password|passwd|token|secret|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie|pbk|sid)([\\s:=]+)([^\\s,;\\\"}]+)"),
+                SECRET_PATTERN,
                 "$1$2<скрыто>"
             )
             .take(240)
@@ -40,6 +40,9 @@ class DiagnosticsStore(context: Context) {
 
     companion object {
         private val LOCK = Any()
+        private val SHARE_URI_PATTERN = Regex("(?i)(vless|vmess|trojan|ss|ssr|hysteria2?|tuic|wireguard|wg)://[^\\s]+")
+        private val UUID_PATTERN = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
+        private val SECRET_PATTERN = Regex("(?i)(uuid|password|passwd|token|secret|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie|pbk|sid)([\\s:=]+)([^\\s,;\\\"}]+)")
         private const val KEY = "events"
         private const val IMPORT_KEY = "import_events"
     }

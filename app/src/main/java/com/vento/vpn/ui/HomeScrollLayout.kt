@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
@@ -38,7 +39,11 @@ internal fun HomeScrollLayout(
     standalone: HomeScrollSection?
 ) {
     val sections = subscriptions + listOfNotNull(standalone)
-    val entries = homeScrollEntries(separate, subscriptions.map { it.keys }, standalone?.keys)
+    val subscriptionKeys = subscriptions.map { it.keys }
+    val standaloneKeys = standalone?.keys
+    val entries = remember(separate, subscriptionKeys, standaloneKeys) {
+        homeScrollEntries(separate, subscriptionKeys, standaloneKeys)
+    }
     // Keep an independent saved position for each mode when returning from Settings.
     val combinedState = rememberLazyListState()
     val separateState = rememberLazyListState()

@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 
 import androidx.compose.runtime.LaunchedEffect
 
@@ -105,6 +106,9 @@ import com.vento.vpn.core.profile.isHeader
 import com.vento.vpn.core.profile.isAutomatic
 import com.vento.vpn.core.profile.primaryMember
 import com.vento.vpn.core.profile.selectableSubscriptionProfiles
+import com.vento.vpn.core.profile.AutoCandidateScope
+import com.vento.vpn.core.profile.globalAutoScope
+import com.vento.vpn.core.profile.subscriptionAutoScope
 import com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
 import com.vento.vpn.core.profile.withDisplayName
 import com.vento.vpn.core.profile.providerNameHintFromDescription
@@ -195,10 +199,11 @@ private fun EnergyPowerButton(
     connected: Boolean,
     connecting: Boolean,
     stopping: Boolean,
+    animate: Boolean = true,
     onClick: () -> Unit
 ) {
-    val transition = rememberInfiniteTransition(label = "vento-energy-button")
-    val rotation by transition.animateFloat(
+    val transition = if (animate) rememberInfiniteTransition(label = "vento-energy-button") else null
+    val rotationState = transition?.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -207,7 +212,7 @@ private fun EnergyPowerButton(
         ),
         label = "vento-energy-ring-rotation"
     )
-    val pulse by transition.animateFloat(
+    val pulseState = transition?.animateFloat(
         initialValue = if (connecting) 0.985f else 0.99f,
         targetValue = when {
             connecting -> 1.025f
@@ -237,6 +242,8 @@ private fun EnergyPowerButton(
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
+                val rotation = rotationState?.value ?: 0f
+                val pulse = pulseState?.value ?: 1f
                 val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
                 val radius = size.minDimension * 0.43f
                 drawCircle(
@@ -278,7 +285,7 @@ private fun EnergyPowerButton(
             Box(
                 modifier = Modifier
                     .size(140.dp)
-                    .graphicsLayer(scaleX = pulse, scaleY = pulse)
+                    .graphicsLayer { val scale = pulseState?.value ?: 1f; scaleX = scale; scaleY = scale }
                     .background(
                         brush = Brush.radialGradient(
                             colors = listOf(coreColor, if (connected || connecting) Color(0xFF91B92A) else Color(0xFF26351D))
@@ -361,7 +368,7 @@ fun HomeDashboard(
     vpnState: String,
     vpnMessage: String,
     onToggleVpn: () -> Unit,
-    onAutoConnect: (AutoConnectMode, Set<String>) -> Unit,
+    onAutoConnect: (AutoConnectMode, AutoCandidateScope) -> Unit,
     autoConnectRunning: Boolean,
     onOpenServers: () -> Unit,
     onOpenProfiles: (String) -> Unit,
@@ -613,6 +620,7 @@ fun HomeDashboard(
     var autoPingRefreshTick by remember { mutableStateOf(0) }
     LaunchedEffect(homeVisible) {
         if (homeVisible) {
+            autoPingRefreshTick++
             while (true) {
                 kotlinx.coroutines.delay(15L * 60L * 1000L)
                 autoPingRefreshTick++
@@ -654,13 +662,13 @@ fun HomeDashboard(
         context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
     }
     // Read the profile confirmed by the VPN service, not merely the profile selected in the UI.
-    val connectedProfileIdentity = remember(vpnState) {
+    val connectedProfileIdentity = remember(vpnState, selectionRevision) {
         if (vpnState == VentoVpnService.STATUS_CONNECTED) {
             vpnStatusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
         } else null
     }
     var connectionElapsedSeconds by remember { mutableStateOf(0L) }
-    LaunchedEffect(isConnected, homeVisible) {
+    LaunchedEffect(isConnected, homeVisible, connectedProfileIdentity) {
         if (isConnected && homeVisible) {
             // Keep the service-owned timestamp; pause UI ticks while Home is not visible.
             val storedConnectedAt = vpnStatusPrefs.getLong(VentoVpnService.KEY_CONNECTED_AT, 0L)
@@ -677,29 +685,10 @@ fun HomeDashboard(
             connectionElapsedSeconds = 0L
         }
     }
-    val connectionTimeLabel = "%02d:%02d:%02d".format(
-        connectionElapsedSeconds / 3600L,
-        (connectionElapsedSeconds % 3600L) / 60L,
-        connectionElapsedSeconds % 60L
-    )
-    val vpnPulseTransition = rememberInfiniteTransition(label = "vento-vpn-live")
-    val vpnPulse by vpnPulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = if (vpnRunning) 1f else 0.35f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(900), repeatMode = RepeatMode.Reverse
-        ),
-        label = "vento-vpn-pulse"
-    )
-    val vpnPulseScale by vpnPulseTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = if (vpnRunning) 1.08f else 0.94f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(900), repeatMode = RepeatMode.Reverse
-        ),
-        label = "vento-vpn-pulse-scale"
-    )
-    val selectedProfile = profiles.firstOrNull { it.identity == selectedKey }
+    val selectedProfile = remember(profiles, connectedProfileIdentity, selectedKey) {
+        profiles.firstOrNull { it.identity == connectedProfileIdentity }
+            ?: profiles.firstOrNull { it.identity == selectedKey }
+    }
     val currentProfileIdentities = remember(profiles) { profiles.mapTo(mutableSetOf()) { it.identity } }
     val homeSubscriptionProfiles = remember(profiles, subscriptionUrls, refreshProfilesRequest) {
         subscriptionUrls.associateWith { url ->
@@ -718,13 +707,26 @@ fun HomeDashboard(
         profiles.filterNot { it.matchesAnyStoredIdentity(homeLinkedProfileIds, currentProfileIdentities) }
     }
 
+    // Main AUTO searches every eligible published server, regardless of which folder is open.
+    // Header/service-only nodes remain excluded; provider AUTO rows retain their own candidates.
+    val sourcePresentations = remember(homeSubscriptionProfiles, refreshProfilesRequest) {
+        homeSubscriptionProfiles.mapValues { (url, sourceProfiles) ->
+            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+            subscriptionListPresentation(sourceProfiles,
+                SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null)), true, currentProfileIdentities)
+        }
+    }
+    val globalAutoCandidates = remember(sourcePresentations, standaloneHomeProfiles) {
+        globalAutoScope(sourcePresentations, standaloneHomeProfiles)
+    }
+
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
-    LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick) {
-        if (!pingHistoryLoaded) return@LaunchedEffect
+    LaunchedEffect(profiles, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick, autoConnectRunning) {
+        if (!pingHistoryLoaded || autoConnectRunning) return@LaunchedEffect
         try {
         val forceAll = manualPingRequest > 0
         // Manual checks remain available; this preference controls only background auto-ping.
-        if (!forceAll && !pingPrefs.getBoolean("auto_ping_enabled", true)) return@LaunchedEffect
+        if (!forceAll && (!homeVisible || !pingPrefs.getBoolean("auto_ping_enabled", true))) return@LaunchedEffect
         val now = System.currentTimeMillis()
         val lastAutomaticPingStartedAt = pingPrefs.getLong("home_auto_ping_last_started_at", 0L)
         if (!forceAll && now - lastAutomaticPingStartedAt < 15L * 60L * 1000L) return@LaunchedEffect
@@ -749,7 +751,7 @@ fun HomeDashboard(
             val checked = withContext(Dispatchers.IO) {
                 val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
                     ?: return@withContext emptyList()
-                val executor = Executors.newFixedThreadPool(32)
+                val executor = Executors.newFixedThreadPool(minOf(16, candidates.size))
                 try {
                     val completion = java.util.concurrent.ExecutorCompletionService<Pair<String, String>>(executor)
                     candidates.forEach { profile ->
@@ -774,36 +776,45 @@ fun HomeDashboard(
                     // instead of keeping the UI blank until the slowest server finishes.
                     val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
                     val results = mutableListOf<Pair<String, String>>()
+                    val pending = ArrayList<Pair<String, String>>(8)
+                    var lastPublished = SystemClock.elapsedRealtime()
+                    suspend fun flushResults() {
+                        if (pending.isEmpty()) return
+                        val batch = pending.toMap()
+                        pending.clear()
+                        val checkedAt = System.currentTimeMillis()
+                        val editor = pingPrefs.edit()
+                        batch.forEach { (identity, value) ->
+                            editor.putString(identity, value).putLong("${identity}:checked_at", checkedAt)
+                        }
+                        editor.apply()
+                        val completed = results.size
+                        withContext(Dispatchers.Main) {
+                            pingResults = pingResults + batch
+                            pingCheckedAt = pingCheckedAt + batch.keys.associateWith { checkedAt }
+                            pingActiveIdentities = pingActiveIdentities - batch.keys
+                            pingStatus = "Проверено: $completed из ${candidates.size}"
+                        }
+                        lastPublished = SystemClock.elapsedRealtime()
+                    }
                     while (results.size < candidates.size) {
+                        coroutineContext.ensureActive()
                         val remaining = deadline - System.nanoTime()
                         if (remaining <= 0L) break
-                        val future = completion.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS) ?: break
-                        val item = runCatching { future.get() }.getOrNull() ?: continue
-                        results += item
-                        val checkedAt = System.currentTimeMillis()
-                        pingPrefs.edit().putString(item.first, item.second)
-                            .putLong("${item.first}:checked_at", checkedAt).apply()
-                        Handler(Looper.getMainLooper()).post {
-                            pingResults = pingResults + (item.first to item.second)
-                            pingCheckedAt = pingCheckedAt + (item.first to checkedAt)
-                            pingActiveIdentities = pingActiveIdentities - item.first
-                            pingStatus = "Проверено: ${results.size} из ${candidates.size}"
+                        val future = completion.poll(minOf(remaining, 120_000_000L), java.util.concurrent.TimeUnit.NANOSECONDS)
+                        val item = future?.let { runCatching { it.get() }.getOrNull() }
+                        if (item != null) {
+                            results += item
+                            pending += item
                         }
+                        if (pending.size >= 8 || SystemClock.elapsedRealtime() - lastPublished >= 120L) flushResults()
                     }
+                    flushResults()
                     results
                 } finally {
                     executor.shutdownNow()
                 }
             }
-            val checkedAt = System.currentTimeMillis()
-            checked.forEach { (identity, value) ->
-                pingPrefs.edit()
-                    .putString(identity, value)
-                    .putLong("${identity}:checked_at", checkedAt)
-                    .apply()
-            }
-            pingResults = pingResults + checked.toMap()
-            pingCheckedAt = pingCheckedAt + checked.associate { it.first to checkedAt }
             pingActiveIdentities = emptySet()
             pingingKey = null
             pingStatus = if (checked.isEmpty()) "Нет доступной Wi-Fi или мобильной сети" else "Проверено: ${checked.size} из ${candidates.size}. TCP-задержка до порта, не ICMP."
@@ -1047,47 +1058,39 @@ fun HomeDashboard(
                     connected = isConnected,
                     connecting = isConnecting,
                     stopping = isStopping,
+                    animate = homeVisible,
                     onClick = onToggleVpn
                 )
                 Button(
                     onClick = {
-                        // AUTO must use only the subscription currently expanded by the user.
-                        // Never reuse a stale subscription target after switching cards.
-                        val openUrl = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
-                        val effectiveAllowed = if (openUrl != null) {
-                            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, openUrl)
-                            val rows = subscriptionListPresentation(homeSubscriptionProfiles[openUrl].orEmpty(),
-                                SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null)), true)
-                            selectableSubscriptionProfiles(rows).mapTo(mutableSetOf()) { it.identity }
-                        } else {
-                            // Without an expanded subscription, limit AUTO to standalone profiles.
-                            standaloneHomeProfiles.map { it.identity }.toSet()
-                        }
-                        onAutoConnect(AutoConnectMode.FAST, effectiveAllowed)
+                        onAutoConnect(AutoConnectMode.FAST, globalAutoCandidates)
                     },
-                    enabled = autoConnectRunning || (!vpnRunning && profiles.isNotEmpty()),
+                    enabled = autoConnectRunning || (globalAutoCandidates.identities.isNotEmpty() && !isConnecting && !isStopping),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 12.sp)
+                    Text(if (autoConnectRunning) "ОТМЕНИТЬ АВТО" else "АВТО · ВСЕ СЕРВЕРЫ", fontSize = 12.sp)
                 }
                 if (autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
-                    vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS")) {
+                    vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
+                    vpnMessage.startsWith("Автоподключение отменено") || vpnMessage.startsWith("AUTO не нашёл") ||
+                    vpnMessage.startsWith("Не удалось подключиться") || vpnMessage.startsWith("Быстрый AUTO")) {
                     Text(vpnMessage, color = if (vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
                 }
                 selectedProfile?.let { profile ->
                     val lastSource = subscriptionPrefs.getString("home_last_selected_subscription", null)
+                    val source = lastSource?.let { sourcePresentations[it] }
                     val displayProfile = lastSource?.let { homeSubscriptionProfiles[it] }?.firstOrNull { it.identity == profile.identity } ?: profile
-                    Text(displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
+                    val logicalTitle = source?.groups?.firstOrNull { !it.group.isAutomatic() &&
+                        !it.group.isHeader() && it.primaryMember()?.identity == profile.identity }?.group?.name
+                        ?: source?.rootProfiles?.firstOrNull { it.identity == profile.identity }?.displayServerTitle()
+                        ?: source?.groups?.firstOrNull { it.group.isAutomatic() &&
+                            it.members.any { member -> member.identity == profile.identity } }?.group?.name
+                    Text(logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                    Text(
-                        if (isConnected) "Время подключения: $connectionTimeLabel" else "Время подключения: —",
-                        color = Color(0xFFC5C9E6),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
+                    HomeConnectionTimer(isConnected) { connectionElapsedSeconds }
                 } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -1132,7 +1135,7 @@ fun HomeDashboard(
                     color = if (pingingKey != null) Accent else Muted,
                     style = MaterialTheme.typography.labelSmall)
                 if (pingActiveIdentities.isNotEmpty()) {
-                    HomePingLiveBars()
+                    if (homeVisible) HomePingLiveBars()
                     Text("${pingActiveIdentities.size}", color = Accent, style = MaterialTheme.typography.labelSmall)
                 }
             }
@@ -1172,14 +1175,12 @@ fun HomeDashboard(
                     val subscriptionTotal = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
                     val subscriptionExpiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
                     val sortMode = homeSubscriptionSort[url] ?: homeLayoutPrefs.getInt("sort_$subscriptionKey", subscriptionPrefs.getInt("provider_sort_$subscriptionKey", 0)).coerceIn(0, 2)
-                    val sortedSourceProfiles = remember(sourceProfiles, pingResults, sortMode, pingingKey) {
-                        when {
-                            sortMode == 0 -> sourceProfiles
-                            sortMode == 1 -> sourceProfiles.sortedBy { it.name.lowercase() }
-                            // Do not reshuffle server cards while ping results arrive one by one.
-                            // Apply latency sorting only after the current batch has completed.
-                            pingingKey != null -> sourceProfiles
-                            else -> profilesByPing(sourceProfiles, pingResults)
+                    val settledPings = if (sortMode == 2 && pingingKey == null) pingResults else emptyMap()
+                    val sortedSourceProfiles = remember(sourceProfiles, sortMode, settledPings) {
+                        when (sortMode) {
+                            1 -> sourceProfiles.sortedBy { it.name.lowercase() }
+                            2 -> if (settledPings.isEmpty()) sourceProfiles else profilesByPing(sourceProfiles, settledPings)
+                            else -> sourceProfiles
                         }
                     }
                     val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
@@ -1187,8 +1188,10 @@ fun HomeDashboard(
                     val fullPresentation = remember(sortedSourceProfiles, subscriptionGroups, currentProfileIdentities) {
                         subscriptionListPresentation(sortedSourceProfiles, subscriptionGroups, true, currentProfileIdentities)
                     }
-                    val unfilteredPresentation = if (showGroups) fullPresentation else
-                        subscriptionListPresentation(sortedSourceProfiles, emptyList(), false, currentProfileIdentities)
+                    val unfilteredPresentation = remember(showGroups, fullPresentation, sortedSourceProfiles, currentProfileIdentities) {
+                        if (showGroups) fullPresentation else
+                            subscriptionListPresentation(sortedSourceProfiles, emptyList(), false, currentProfileIdentities)
+                    }
                     val presentation = remember(unfilteredPresentation, subscriptionSearchQuery) {
                         filterSubscriptionPresentation(unfilteredPresentation, subscriptionSearchQuery)
                     }
@@ -1210,7 +1213,7 @@ fun HomeDashboard(
                                                     Modifier.fillMaxWidth()
                                                         .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
                                                         .clickable(enabled = enabled) {
-                                                            if (group.isAutomatic()) onAutoConnect(AutoConnectMode.FAST, members.map { it.identity }.toSet())
+                                                            if (group.isAutomatic()) onAutoConnect(AutoConnectMode.FAST, subscriptionAutoScope(url, members.map { it.identity }.toSet()))
                                                             else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
                                                         }
                                                         .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
@@ -1701,7 +1704,7 @@ fun HomeDashboard(
             }
             HomeScrollSection(
                 id = "subscription:$subscriptionKey",
-                rowKeys = if (expanded) logicalRows.map { it.key } else emptyList(),
+                rowKeys = remember(expanded, logicalRows) { if (expanded) logicalRows.map { it.key } else emptyList() },
                 header = header,
                 rowContent = { index -> rowContent(logicalRows[index]) },
                 horizontalPadding = 10.dp,
@@ -1775,7 +1778,7 @@ fun HomeDashboard(
         }
         HomeScrollSection(
             id = "standalone",
-            rowKeys = if (standaloneExpanded) standaloneHomeProfiles.map { it.identity } else emptyList(),
+            rowKeys = remember(standaloneExpanded, standaloneHomeProfiles) { if (standaloneExpanded) standaloneHomeProfiles.map { it.identity } else emptyList() },
             header = header,
             rowContent = { index -> rowContent(standaloneHomeProfiles[index]) },
             horizontalPadding = 9.dp,
@@ -2151,6 +2154,14 @@ fun HomeDashboard(
 
 
 @Composable
+private fun HomeConnectionTimer(connected: Boolean, elapsedSeconds: () -> Long) {
+    val elapsed = elapsedSeconds()
+    val label = if (connected) "%02d:%02d:%02d".format(elapsed / 3600L, (elapsed % 3600L) / 60L, elapsed % 60L) else "—"
+    Text("Время подключения: $label", color = Color(0xFFC5C9E6),
+        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+}
+
+@Composable
 private fun PingQualityBars(value: String?) {
     val latency = pingLatencyMs(value)
     val level = when {
@@ -2205,7 +2216,8 @@ private fun HomePingAction(value: String?, checking: Boolean, enabled: Boolean, 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (checking) HomePingLiveBars() else PingQualityBars(value)
+        // A fixed-size indicator avoids four animated layout changes per active row.
+        PingQualityBars(value)
         Text(if (checking) "…" else pingDisplayLabel(value),
             color = if (checking) Accent else if (value == null) Muted else Color.White,
             style = MaterialTheme.typography.labelSmall)
@@ -3913,7 +3925,12 @@ private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
 fun RoutingHub(modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { AppRoutingStore(context) }
-    val apps = remember(context) { loadLaunchableApps(context) }
+    var apps by remember(context) { mutableStateOf(emptyList<LaunchableApp>()) }
+    var appsLoading by remember(context) { mutableStateOf(true) }
+    LaunchedEffect(context) {
+        apps = withContext(Dispatchers.IO) { runCatching { loadLaunchableApps(context) }.getOrDefault(emptyList()) }
+        appsLoading = false
+    }
     var settings by remember { mutableStateOf(store.load()) }
     var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
     var appSearch by remember { mutableStateOf("") }
@@ -4038,7 +4055,9 @@ fun RoutingHub(modifier: Modifier) {
                     Text("Снять выбор")
                 }
             }
-            if (apps.isEmpty()) {
+            if (appsLoading) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            } else if (apps.isEmpty()) {
                 Text("Android не вернул список приложений с ярлыками запуска.", color = Muted)
             } else {
                 LazyColumn(
@@ -4645,21 +4664,32 @@ fun DiagnosticsHub(modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { DiagnosticsStore(context) }
     val clipboard = LocalClipboardManager.current
-    var log by remember { mutableStateOf(store.read()) }
+    val scope = rememberCoroutineScope()
+    var log by remember { mutableStateOf("") }
+    var logLoading by remember { mutableStateOf(true) }
+    LaunchedEffect(store) {
+        log = withContext(Dispatchers.IO) { store.read() }
+        logLoading = false
+    }
     val saveTxt = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         if (uri == null) {
             Toast.makeText(context, "Сохранение отменено", Toast.LENGTH_SHORT).show()
         } else {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
-                    it.write(log)
-                } ?: error("Не удалось открыть TXT-файл")
-            }.onSuccess {
-                Toast.makeText(context, "Журнал сохранён в TXT", Toast.LENGTH_LONG).show()
-            }.onFailure { error ->
-                Toast.makeText(context, "Ошибка сохранения: ${error.localizedMessage ?: "неизвестно"}", Toast.LENGTH_LONG).show()
+            val snapshot = log
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                            it.write(snapshot)
+                        } ?: error("Не удалось открыть TXT-файл")
+                    }
+                }.onSuccess {
+                    Toast.makeText(context, "Журнал сохранён в TXT", Toast.LENGTH_LONG).show()
+                }.onFailure { error ->
+                    Toast.makeText(context, "Ошибка сохранения: ${error.localizedMessage ?: "неизвестно"}", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -4672,7 +4702,13 @@ fun DiagnosticsHub(modifier: Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(onClick = { log = store.read() }) {
+            OutlinedButton(onClick = {
+                logLoading = true
+                scope.launch {
+                    log = withContext(Dispatchers.IO) { store.read() }
+                    logLoading = false
+                }
+            }, enabled = !logLoading) {
                 Icon(Icons.Default.Refresh, null)
                 Spacer(Modifier.width(6.dp))
                 Text("Обновить")
@@ -4702,14 +4738,20 @@ fun DiagnosticsHub(modifier: Modifier) {
                 Text("Журнал событий", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text("${log.lineSequence().count { it.isNotBlank() }} строк", color = Muted, style = MaterialTheme.typography.labelSmall)
                 TextButton(onClick = {
-                    store.clear()
-                    log = ""
-                }) {
+                    logLoading = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) { store.clear() }
+                        log = ""
+                        logLoading = false
+                    }
+                }, enabled = !logLoading) {
                     Icon(Icons.Default.Delete, null)
                     Text("Очистить")
                 }
             }
-            if (log.isBlank()) {
+            if (logLoading) {
+                Text("Загрузка журнала…", color = Muted)
+            } else if (log.isBlank()) {
                 Text("Записей пока нет. Нажмите «Обновить» после попытки подключения VPN.", color = Muted)
             } else {
                 Box(
