@@ -16,6 +16,7 @@ sealed interface VpnProfile {
     val port: Int
     val name: String
     val identity: String
+    val legacyIdentity: String get() = identity
     val protocol: String
 }
 
@@ -31,6 +32,29 @@ data class VlessVpnProfile(val value: VlessProfile) : VpnProfile {
     override val port get() = value.port
     override val name get() = value.name
     override val identity get() = buildString {
+        append("vless:").append(value.id)
+        append('@').append(value.server).append(':').append(value.port)
+        append('|').append(value.network)
+        append('|').append(value.security)
+        appendPart(this, "flow", value.flow)
+        appendPart(this, "path", value.path)
+        appendPart(this, "host", value.hostHeader)
+        appendPart(this, "svc", value.serviceName)
+        appendPart(this, "sni", value.serverName)
+        appendPart(this, "fp", value.fingerprint)
+        appendPart(this, "sid", value.shortId)
+        appendPart(this, "mode", value.transportMode)
+        appendPart(this, "pbk", value.publicKey)
+        appendPart(this, "spx", value.spiderX)
+        if (value.alpn.isNotEmpty()) append("|alpn=").append(value.alpn.joinToString(","))
+        append("|insecure=").append(value.allowInsecure)
+        if (!value.xhttpExtra.isNullOrBlank()) {
+            append("|xhttp=").append(value.xhttpExtra)
+        }
+    }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = buildString {
         append("vless:").append(value.id)
         append('@').append(value.server).append(':').append(value.port)
         append('|').append(value.network)
@@ -70,6 +94,21 @@ data class VmessProfile(
         append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
         append('|').append(network)
         append('|').append(if (tls) "tls" else "none")
+        append("|aid=").append(alterId)
+        appendPart(this, "cipher", cipher)
+        appendPart(this, "path", path)
+        appendPart(this, "host", host)
+        appendPart(this, "svc", serviceName)
+        appendPart(this, "sni", serverName)
+        appendPart(this, "fp", fingerprint)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = buildString {
+        append("vmess:").append(uuid).append('@').append(server).append(':').append(port)
+        append('|').append(network)
+        append('|').append(if (tls) "tls" else "none")
         appendPart(this, "path", path)
         appendPart(this, "host", host)
         appendPart(this, "svc", serviceName)
@@ -97,6 +136,25 @@ data class TrojanProfile(
     val tlsEnabled: Boolean = true
 ) : VpnProfile {
     override val identity get() = buildString {
+        append("trojan:").append(server).append(':').append(port).append(':')
+        append(
+            MessageDigest.getInstance("SHA-256")
+                .digest(password.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        )
+        append('|').append(network)
+        append('|').append(if (tlsEnabled) "tls" else "none")
+        appendPart(this, "path", path)
+        appendPart(this, "host", host)
+        appendPart(this, "svc", serviceName)
+        appendPart(this, "sni", serverName)
+        appendPart(this, "fp", fingerprint)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+        append("|insecure=").append(allowInsecure)
+    }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = buildString {
         append("trojan:").append(server).append(':').append(port).append(':')
         append(
             MessageDigest.getInstance("SHA-256")

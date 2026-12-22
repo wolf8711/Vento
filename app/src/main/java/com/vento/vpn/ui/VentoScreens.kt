@@ -1115,11 +1115,11 @@ fun HomeDashboard(
                             // Do not reshuffle server cards while ping results arrive one by one.
                             // Apply latency sorting only after the current batch has completed.
                             pingingKey != null -> sourceProfiles
-                            else -> sourceProfiles.sortedWith(
-                                compareBy<com.vento.vpn.core.profile.VpnProfile> {
-                                    pingResults[it.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
-                                }.thenBy { it.name.lowercase() }
-                            )
+                            else -> sourceProfiles.withIndex().sortedWith(
+                                compareBy<IndexedValue<com.vento.vpn.core.profile.VpnProfile>> {
+                                    pingResults[it.value.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+                                }.thenBy { it.index }
+                            ).map { it.value }
                         }
                     }
                     val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
@@ -1134,13 +1134,10 @@ fun HomeDashboard(
                     val groupedProfileIds = remember(subscriptionGroups) {
                         subscriptionGroups.flatMap { it.memberTags }.toSet()
                     }
-                    // Keep every subscription server visible while its balancer card is collapsed.
-                    // Hide only the members of the currently expanded balancer to avoid duplicates.
-                    val expandedGroupMemberIds = remember(subscriptionGroups, selectedGroupTag) {
-                        subscriptionGroups.firstOrNull { it.tag == selectedGroupTag }?.memberTags.orEmpty().toSet()
-                    }
-                    val displayedSourceProfiles = remember(filteredSourceProfiles, expandedGroupMemberIds) {
-                        filteredSourceProfiles.filterNot { it.identity in expandedGroupMemberIds }
+                    // A selector/urltest is one logical server row. Its member nodes are
+                    // rendered only inside the group card, never mixed into the root server list.
+                    val displayedSourceProfiles = remember(filteredSourceProfiles, groupedProfileIds) {
+                        filteredSourceProfiles.filterNot { it.identity in groupedProfileIds }
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1717,7 +1714,7 @@ fun HomeDashboard(
                                                                         verticalAlignment = Alignment.CenterVertically
                                                                     ) {
                                                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                            Text(member.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
+                                                                            Text(member.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = if (activeMember) FontWeight.Bold else FontWeight.SemiBold)
                                                                             CompactServerMeta(member)
                                                                         }
                                                                         if (isConnected && member.identity == connectedProfileIdentity) {
@@ -1786,7 +1783,7 @@ fun HomeDashboard(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                                                 CompactServerMeta(profile)
                                                 if (isConnected && profile.identity == connectedProfileIdentity) {
                                                     Text(
@@ -1921,6 +1918,16 @@ fun ServersHub(
                 profile.protocol.contains(query, ignoreCase = true)) &&
                 (selectedProtocolFilter == "Все" || profile.protocolDisplayName() == selectedProtocolFilter)
         }
+    }
+    // Keep provider order for nodes without a measured ping; only move nodes
+    // when both have real measurements. This avoids alphabetical reshuffling
+    // on first open and keeps equal/unmeasured rows stable.
+    val orderedProfiles = remember(filteredProfiles, results) {
+        filteredProfiles.withIndex().sortedWith(
+            compareBy<IndexedValue<VpnProfile>> {
+                results[it.value.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE
+            }.thenBy { it.index }
+        ).map { it.value }
     }
     var status by remember { mutableStateOf("Выберите сервер для подключения. Подробные проверки доступны во вкладке «Пинг».") }
     LaunchedEffect(Unit) {
@@ -2060,7 +2067,7 @@ fun ServersHub(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                items(filteredProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
+                items(orderedProfiles, key = { it.identity }, contentType = { "server" }) { profile ->
                     val key = profile.identity
                     // Cache display strings per immutable profile; selection/ping updates
                     // otherwise rebuild transport and server-detail text for visible rows.
@@ -2106,8 +2113,7 @@ fun ServersHub(
                                     modifier = Modifier.fillMaxWidth(),
                                     color = Color.White,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 CompactServerMeta(profile, modifier = Modifier.fillMaxWidth())
                                 Row(
@@ -3193,7 +3199,7 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 CompactServerMeta(profile)
                                 if (selectedKey == key) Text("Активный профиль", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
                             }
@@ -3336,7 +3342,7 @@ private fun VpnProfile.compactServerMeta(): String {
     return parts.distinctBy { it.lowercase() }.joinToString(" · ")
 }
 
-private fun VpnProfile.displayServerTitle(): String = name.trim()
+private fun VpnProfile.displayServerTitle(): String = name.trim().ifBlank { server }
 
 private fun VpnProfile.transportLabel(): String = when (this) {
     is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"

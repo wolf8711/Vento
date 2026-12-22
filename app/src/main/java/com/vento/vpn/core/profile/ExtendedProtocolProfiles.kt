@@ -5,6 +5,10 @@ import java.security.MessageDigest
 private fun secretDigest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
+private fun appendIdentityPart(target: StringBuilder, key: String, value: String?) {
+    value?.trim()?.takeIf(String::isNotEmpty)?.let { target.append('|').append(key).append('=').append(it) }
+}
+
 data class WireGuardProfile(
     val privateKey: String,
     val addresses: List<String>,
@@ -60,7 +64,17 @@ data class HysteriaProfile(
     val insecure: Boolean,
     val alpn: List<String>
 ) : VpnProfile {
-    override val identity get() = "hysteria:$server:$port:" + secretDigest(
+    override val identity get() = buildString {
+        append("hysteria:$server:$port:").append(secretDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")))
+        appendIdentityPart(this, "sni", serverName)
+        appendIdentityPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        append("|up=").append(upMbps).append("|down=").append(downMbps)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = "hysteria:$server:$port:" + secretDigest(
         if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
         else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
     )
@@ -84,7 +98,16 @@ data class Hysteria2Profile(
     /** Port hopping interval in sing-box duration syntax, e.g. "10s". */
     val hopInterval: String? = null
 ) : VpnProfile {
-    override val identity get() = "hysteria2:$server:$port:" + secretDigest(
+    override val identity get() = buildString {
+        append("hysteria2:$server:$port:").append(secretDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")))
+        appendIdentityPart(this, "sni", serverName)
+        appendIdentityPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = "hysteria2:$server:$port:" + secretDigest(
         if (serverPorts.isEmpty() && hopInterval.isNullOrBlank()) {
             if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
             else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
@@ -108,7 +131,18 @@ data class TuicProfile(
     val insecure: Boolean,
     val alpn: List<String>
 ) : VpnProfile {
-    override val identity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
+    override val identity get() = buildString {
+        append("tuic:$server:$port:$uuid:").append(secretDigest(password))
+        appendIdentityPart(this, "cc", congestionControl)
+        appendIdentityPart(this, "relay", udpRelayMode)
+        appendIdentityPart(this, "sni", serverName)
+        appendIdentityPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
+    // Frozen identity from the previous release, used only to migrate persisted references.
+    override val legacyIdentity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
     override val protocol get() = "TUIC"
     override fun toString() = "TuicProfile(server=$server, port=$port)"
 }
