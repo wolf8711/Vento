@@ -41,7 +41,7 @@ object VpnSubscriptionParser {
         // Already-recognizable URLs and share links are the inner payload, not
         // an encoded outer wrapper. Decoding them would corrupt %2F/%26 inside
         // paths and query values before the protocol parser sees the URI.
-        if (Regex("(?i)^(?:https?|vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|awg|amneziawg|vpn)://")
+        if (Regex("(?i)^(?:https?|vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|wg|socks5?|awg|amneziawg|vpn)://")
                 .containsMatchIn(rawWrapper) ||
             rawWrapper.startsWith("[Interface]", true) ||
             rawWrapper.startsWith("{") || rawWrapper.startsWith("[")) {
@@ -152,15 +152,8 @@ object VpnSubscriptionParser {
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         var lastError: Exception? = null
         val skippedUris = linkedMapOf<String, Int>()
-        // Zero-width Regex.split() does not split at index 0 on the JVM.
-        // Find URI starts explicitly so the first node is retained and every
-        // subsequent URI (including unknown schemes) becomes an independent item.
-        // A provider may concatenate links directly after a fragment (#Namevless://...).
-// The generic scheme regex then consumes "Namevless" as one scheme.
-// Match known import protocols even when glued to the previous fragment.
-val uriStart = Regex(
-    "(?i)(?=(?:vless|vmess|trojan|(?<!vle)(?<!vme)ss|shadowsocks|hysteria2|hysteria|hy2|tuic|wireguard|amneziawg|(?<!amnezia)awg|(?<!a)wg|socks5|socks|http|vpn)://)"
-)
+        // Consume each scheme so suffixes such as "socks" in "shadowsocks" cannot match twice.
+        val uriStart = Regex("(?i)(?:vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|amneziawg|awg|wg|socks5?|http|vpn)://")
         for (candidateText in candidates) {
             // Some providers serialize line breaks as the two-character sequences
             // "\\n"/"\\r" instead of real newlines. Normalize those before
@@ -363,8 +356,15 @@ val uriStart = Regex(
      * valid siblings when one element is unsupported.
      */
     private fun parseJsonSubscription(raw: String): SingBoxConfigImporter.Result {
-        val root: Any = try {
-            if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw)
+        val root = JSONArray()
+        try {
+            val tokens = org.json.JSONTokener(raw)
+            while (tokens.nextClean() != '\u0000') {
+                tokens.back()
+                val item = tokens.nextValue()
+                require(item is JSONObject || item is JSONArray)
+                root.put(item)
+            }
         } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный JSON подписки")
         }
@@ -372,27 +372,27 @@ val uriStart = Regex(
         val documents = mutableListOf<JSONObject>()
         val shareLinks = linkedSetOf<String>()
         val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "socks", "socks5", "http", "vpn")
-        fun collect(value: Any?) {
+        fun addLink(rawLink: String) {
+            val link = rawLink.trim()
+            if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) shareLinks += link
+        }
+        fun collect(value: Any?, depth: Int = 0, linksAllowed: Boolean = true) {
+            if (depth > 64) throw VpnShareLinkParseException("Слишком глубокая вложенность JSON")
             when (value) {
-                is JSONArray -> for (i in 0 until value.length()) collect(value.opt(i))
+                is JSONArray -> for (i in 0 until value.length()) {
+                    val child = value.opt(i)
+                    if (child is String && linksAllowed) addLink(child) else collect(child, depth + 1, linksAllowed)
+                }
                 is JSONObject -> {
-                    value.optJSONArray("servers")?.let { servers ->
-                        for (i in 0 until servers.length()) {
-                            val server = servers.optJSONObject(i) ?: continue
-                            val link = server.optString("link").takeIf(String::isNotBlank)
-                                ?: server.optString("url").takeIf(String::isNotBlank)
-                                ?: continue
-                            if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) {
-                                shareLinks += link.trim()
-                            }
-                        }
-                    }
                     when {
                         value.has("outbounds") || value.has("endpoints") -> documents += value
+                        linksAllowed && (value.has("link") || value.has("url")) -> {
+                            addLink(value.optString("link").ifBlank { value.optString("url") })
+                            value.optJSONArray("servers")?.let { collect(it, depth + 1) }
+                        }
                         value.has("type") || value.has("protocol") ->
                             documents += JSONObject().put("outbounds", JSONArray().put(value))
-                        else -> value.keys().asSequence().filterNot { it == "servers" }
-                            .forEach { key -> collect(value.opt(key)) }
+                        else -> value.keys().asSequence().forEach { key -> collect(value.opt(key), depth + 1, key in setOf("servers", "links", "proxies", "nodes")) }
                     }
                 }
             }
@@ -409,14 +409,23 @@ val uriStart = Regex(
         val runtimePolicies = mutableListOf<String?>()
         documents.forEach { document ->
             val imported = SingBoxConfigImporter.parse(document.toString())
-            imported.entries.forEach { entries.putIfAbsent(it.second.identity, it) }
+            val title = listOf("remarks", "name", "title").mapNotNull { document.opt(it) as? String }
+                .map(String::trim).firstOrNull { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+            imported.entries.forEachIndexed { index, (rawLink, profile) ->
+                val named = if (title != null && profile.name.matches(Regex("(?i)proxy(?:[ #_-]*[0-9]+)*"))) {
+                    profile.withDisplayName(if (imported.entries.size == 1) title else "$title · ${index + 1}")
+                } else profile
+                entries.putIfAbsent(named.identity, rawLink to named)
+            }
             skipped += imported.skippedTypes
             groups += imported.groups
             runtimePolicies += imported.runtimePolicy
         }
         shareLinks.forEach { link ->
-            runCatching { VpnShareLinkParser.parse(link) }
-                .onSuccess { profile -> entries.putIfAbsent(profile.identity, link to profile) }
+            runCatching {
+                if (link.startsWith("vpn://", true)) AmneziaVpnLinkImporter.parseAll(link)
+                else listOf(link to VpnShareLinkParser.parse(link))
+            }.onSuccess { items -> items.forEach { entries.putIfAbsent(it.second.identity, it) } }
                 .onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
         }
         return SingBoxConfigImporter.Result(
