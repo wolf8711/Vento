@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -358,6 +359,7 @@ fun HomeDashboard(
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
+    var homeProfilesLoaded by remember { mutableStateOf(false) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var refreshProfilesRequest by remember { mutableStateOf(0) }
     var addActionsExpanded by remember { mutableStateOf(false) }
@@ -412,6 +414,9 @@ fun HomeDashboard(
         mutableStateOf(subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted())
     }
     var expandedHomeSubscription by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(homeVisible, expandedHomeSubscription) {
+        if (homeVisible) UiFrameSampler.markScreen(if (expandedHomeSubscription == null) "HOME_CLOSED" else "HOME_OPEN")
+    }
     var homeSubscriptionSearch by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var homeSubscriptionSearchOpen by remember { mutableStateOf<Set<String>>(emptySet()) }
     var homeSubscriptionSort by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
@@ -445,7 +450,10 @@ fun HomeDashboard(
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "urls" || key == null ||
                 key.startsWith("profiles_") || key.startsWith("profile_names_") ||
-                key.startsWith("provider_order_") || key.startsWith("provider_sort_") || key.startsWith("groups_") || key.startsWith("client_counts_")
+                key.startsWith("provider_order_") || key.startsWith("provider_sort_") || key.startsWith("groups_") || key.startsWith("client_counts_") ||
+                key.startsWith("updated_") || key.startsWith("upload_") || key.startsWith("download_") ||
+                key.startsWith("total_") || key.startsWith("expire_") || key.startsWith("title_") ||
+                key.startsWith("description_") || key.startsWith("device_limit_message_")
             ) {
                 handler.removeCallbacks(pendingReload)
                 handler.postDelayed(pendingReload, 120L)
@@ -464,6 +472,7 @@ fun HomeDashboard(
         }
         profiles = initial.first
         selectedKey = initial.second
+        homeProfilesLoaded = true
         subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
         val initialProfile = initial.second?.let { id -> initial.first.firstOrNull { it.identity == id } }
         val initialProfileIdentities = initial.first.mapTo(mutableSetOf()) { it.identity }
@@ -676,44 +685,43 @@ fun HomeDashboard(
         profiles.firstOrNull { it.identity == connectedProfileIdentity }
             ?: profiles.firstOrNull { it.identity == selectedKey }
     }
-    val currentProfileIdentities = remember(profiles) { profiles.mapTo(mutableSetOf()) { it.identity } }
-    val homeSubscriptionProfiles = remember(profiles, subscriptionUrls, refreshProfilesRequest) {
-        subscriptionUrls.associateWith { url ->
-            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
-            val ids = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
-            profilesForSubscription(
-                profiles, ids, subscriptionPrefs.getString("profile_names_$key", null),
-                subscriptionPrefs.getString("provider_order_$key", null), currentProfileIdentities
-            )
-        }
+    val catalogRequest = remember(profiles, subscriptionUrls, refreshProfilesRequest, subscriptionSettingsRevision, homeProfilesLoaded) {
+        HomeCatalogRequest(profiles, subscriptionUrls, refreshProfilesRequest, subscriptionSettingsRevision, homeProfilesLoaded)
     }
-    val homeLinkedProfileIds = remember(homeSubscriptionProfiles) {
-        homeSubscriptionProfiles.values.flatten().mapTo(mutableSetOf()) { it.identity }
-    }
-    val standaloneHomeProfiles = remember(profiles, homeLinkedProfileIds) {
-        profiles.filterNot { it.matchesAnyStoredIdentity(homeLinkedProfileIds, currentProfileIdentities) }
-    }
-
-    // Main AUTO follows the currently open subscription, including its provider-defined
-    // normal/LTE rows. Do not select candidates from other sources or the last manual choice.
-    val sourcePresentations = remember(homeSubscriptionProfiles, refreshProfilesRequest) {
-        homeSubscriptionProfiles.mapValues { (url, sourceProfiles) ->
-            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
-            subscriptionListPresentation(sourceProfiles,
-                SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null)), true, currentProfileIdentities)
-        }
-    }
-    val mainAutoCandidates = remember(expandedHomeSubscription, sourcePresentations, homeSubscriptionProfiles,
-        standaloneHomeProfiles, subscriptionUrls, refreshProfilesRequest) {
-        val url = expandedHomeSubscription?.takeIf { it in subscriptionUrls }
-        val openedRows = url?.let { selectedUrl ->
-            sourcePresentations[selectedUrl]?.let { presentation ->
-                val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, selectedUrl)
-                logicalSubscriptionRows(homeSubscriptionProfiles[selectedUrl].orEmpty(), presentation,
-                    encodedProviderOrder = subscriptionPrefs.getString("provider_order_$key", null))
+    // Prepare source membership, provider labels/groups/order and metadata once on a worker.
+    // Keep that snapshot when the user visits Settings or another screen.
+    val preparedCatalog by produceState<HomePreparedCatalog?>(null, catalogRequest) {
+        if (catalogRequest.loaded) {
+            try {
+                value = withContext(Dispatchers.IO) { prepareHomeCatalog(catalogRequest, subscriptionPrefs, homeLayoutPrefs) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                pingStatus = "Не удалось подготовить список серверов: ${error.message.orEmpty()}"
             }
         }
-        openedHomeAutoScope(url, openedRows, subscriptionUrls.isNotEmpty(), standaloneHomeProfiles)
+    }
+    val catalogReady = preparedCatalog?.request === catalogRequest
+    LaunchedEffect(catalogReady) {
+        if (catalogReady && pingStatus == "Подготавливаю список серверов…") pingStatus = ""
+    }
+    val homeSubscriptionProfiles = preparedCatalog?.profilesByUrl.orEmpty()
+    val sourcePresentations = preparedCatalog?.presentationsByUrl.orEmpty()
+    val standaloneHomeProfiles = preparedCatalog?.standalone.orEmpty()
+    val openedSource = expandedHomeSubscription?.let { preparedCatalog?.sources?.get(it) }
+    val mainAutoCandidates = if (catalogReady) {
+        openedSource?.autoScope ?: preparedCatalog?.standaloneAutoScope
+    } else null
+
+    // Only the opened folder needs an alternative (searched/sorted/physical) row list.
+    // The usual provider list is already prepared, and this cache lives outside the
+    // visual Home subtree so changing tabs doesn't rebuild it.
+    val openedSort = openedSource?.let { homeSubscriptionSort[it.url] ?: it.defaultSort } ?: 0
+    val openedFlat = openedSource?.url?.let { it in flatHomeUrls } ?: false
+    val openedQuery = openedSource?.url?.let { homeSubscriptionSearch[it].orEmpty() }.orEmpty()
+    val openedPings = if (openedSort == 2 && pingingKey == null) pingResults else emptyMap()
+    val openedRows = remember(openedSource, openedSort, openedFlat, openedQuery, openedPings) {
+        openedSource?.let { homePreparedRows(it, openedSort, openedFlat, openedQuery, openedPings) }.orEmpty()
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
@@ -1138,6 +1146,7 @@ fun HomeDashboard(
                         val scope = mainAutoCandidates
                         when {
                             autoConnectRunning -> onAutoConnect(AutoConnectMode.FAST, scope ?: AutoCandidateScope(emptyMap()))
+                            !catalogReady -> pingStatus = "Подготавливаю список серверов…"
                             scope == null -> pingStatus = "Откройте нужную подписку для AUTO"
                             scope.identities.isEmpty() -> pingStatus = "В открытой подписке нет серверов для AUTO"
                             else -> onAutoConnect(AutoConnectMode.FAST, scope)
@@ -1211,6 +1220,9 @@ fun HomeDashboard(
                 Text("Управление", fontSize = 12.sp, maxLines = 1)
             }
         }
+        if (preparedCatalog == null && !catalogReady && subscriptionUrls.isNotEmpty()) {
+            Text("Подготавливаю подписки…", color = Muted, style = MaterialTheme.typography.labelSmall)
+        }
         // Keep actual progress/errors, but no idle or duplicate selected-server line.
         if (pingStatus.isNotBlank() || pingActiveIdentities.isNotEmpty()) {
             Row(
@@ -1230,64 +1242,33 @@ fun HomeDashboard(
         }
     }
 
-    val sections = subscriptionUrls.map { url ->
+    val sections = subscriptionUrls.mapNotNull { url ->
+        val prepared = preparedCatalog?.sources?.get(url) ?: return@mapNotNull null
         androidx.compose.runtime.key(url) {
-                    val expanded = expandedHomeSubscription == url
-                    val sourceProfiles = homeSubscriptionProfiles[url].orEmpty()
-                    val subscriptionKey = remember(url) { com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url) }
-                    val subscriptionGroups = remember(url, profiles, refreshProfilesRequest) {
-                        SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$subscriptionKey", null))
-                            
-                    }
-
-                    val subscriptionTitle = subscriptionPrefs.getString("custom_title_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
-                        ?: subscriptionPrefs.getString("title_$subscriptionKey", null)?.takeIf {
-                            it.isNotBlank() && !it.startsWith("base64:", true) && !it.startsWith("http", true)
-                        }
-                    val displaySubscriptionTitle = subscriptionTitle ?: url.substringAfter("://").substringBefore('/').take(34)
-                    val subscriptionDescription = subscriptionPrefs.getString("description_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
-                    val subscriptionDeviceLimitMessage = subscriptionPrefs.getString("device_limit_message_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
-                    val subscriptionSubExpireEnabled = subscriptionPrefs.getBoolean("sub_expire_$subscriptionKey", false)
-                    val subscriptionSubExpireLink = subscriptionPrefs.getString("sub_expire_link_$subscriptionKey", null)
-                    val subscriptionSubInfoText = subscriptionPrefs.getString("sub_info_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() && it != "0" }
-                    val subscriptionSubInfoColor = subscriptionPrefs.getString("sub_info_color_$subscriptionKey", "blue")
-                    val subscriptionSubInfoButtonText = subscriptionPrefs.getString("sub_info_button_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
-                    val subscriptionSubInfoButtonLink = subscriptionPrefs.getString("sub_info_button_link_$subscriptionKey", null)
-                    val subscriptionSupportUrl = subscriptionPrefs.getString("support_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) }
-                    val subscriptionRenewUrl = subscriptionPrefs.getString("renew_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
-                    val subscriptionWebPageUrl = subscriptionPrefs.getString("webpage_$subscriptionKey", null)?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
-                    val subscriptionUpdatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
-                    val subscriptionUpload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
-                    val subscriptionDownload = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
-                    val subscriptionTotal = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
-                    val subscriptionExpiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
-                    val sortMode = homeSubscriptionSort[url] ?: homeLayoutPrefs.getInt("sort_$subscriptionKey", subscriptionPrefs.getInt("provider_sort_$subscriptionKey", 0)).coerceIn(0, 2)
-                    val settledPings = if (sortMode == 2 && pingingKey == null) pingResults else emptyMap()
-                    val sortedSourceProfiles = remember(sourceProfiles, sortMode, settledPings) {
-                        when (sortMode) {
-                            1 -> sourceProfiles.sortedBy { it.name.lowercase() }
-                            2 -> if (settledPings.isEmpty()) sourceProfiles else profilesByPing(sourceProfiles, settledPings)
-                            else -> sourceProfiles
-                        }
-                    }
-                    val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
-                    val showGroups = subscriptionGroups.isNotEmpty() && url !in flatHomeUrls
-                    val fullPresentation = remember(sortedSourceProfiles, subscriptionGroups, currentProfileIdentities) {
-                        subscriptionListPresentation(sortedSourceProfiles, subscriptionGroups, true, currentProfileIdentities)
-                    }
-                    val unfilteredPresentation = remember(showGroups, fullPresentation, sortedSourceProfiles, currentProfileIdentities) {
-                        if (showGroups) fullPresentation else
-                            subscriptionListPresentation(sortedSourceProfiles, emptyList(), false, currentProfileIdentities)
-                    }
-                    val presentation = remember(unfilteredPresentation, subscriptionSearchQuery) {
-                        filterSubscriptionPresentation(unfilteredPresentation, subscriptionSearchQuery)
-                    }
-                    val logicalTotal = fullPresentation.rootProfiles.size + fullPresentation.groups.size
-                    val providerOrder = subscriptionPrefs.getString("provider_order_$subscriptionKey", null)
-                    val logicalRows = remember(sortedSourceProfiles, presentation, sortMode, providerOrder) {
-                        logicalSubscriptionRows(sortedSourceProfiles, presentation,
-                            encodedProviderOrder = providerOrder.takeIf { sortMode == 0 })
-                    }
+            val expanded = expandedHomeSubscription == url
+            val sourceProfiles = prepared.profiles
+            val subscriptionKey = prepared.key
+            val subscriptionGroups = prepared.groups
+            val displaySubscriptionTitle = prepared.title
+            val subscriptionDescription = prepared.string("description")?.takeIf { it.isNotBlank() }
+            val subscriptionDeviceLimitMessage = prepared.string("device_limit_message")?.takeIf { it.isNotBlank() }
+            val subscriptionSubExpireEnabled = prepared.boolean("sub_expire")
+            val subscriptionSubExpireLink = prepared.string("sub_expire_link")
+            val subscriptionSubInfoText = prepared.string("sub_info_text")?.takeIf { it.isNotBlank() && it != "0" }
+            val subscriptionSubInfoColor = prepared.string("sub_info_color") ?: "blue"
+            val subscriptionSubInfoButtonText = prepared.string("sub_info_button_text")?.takeIf { it.isNotBlank() }
+            val subscriptionSubInfoButtonLink = prepared.string("sub_info_button_link")
+            val subscriptionSupportUrl = prepared.string("support")?.takeIf { it.startsWith("https://", true) }
+            val subscriptionRenewUrl = prepared.string("renew")?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+            val subscriptionWebPageUrl = prepared.string("webpage")?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+            val subscriptionTotal = prepared.long("total")
+            val subscriptionExpiresAt = prepared.long("expire")
+            val sortMode = homeSubscriptionSort[url] ?: prepared.defaultSort
+            val subscriptionSearchQuery = homeSubscriptionSearch[url].orEmpty()
+            val showGroups = subscriptionGroups.isNotEmpty() && url !in flatHomeUrls
+            val fullPresentation = prepared.presentation
+            val logicalTotal = prepared.logicalTotal
+            val logicalRows = if (expanded) openedRows else emptyList()
             val rowContent: @Composable (SubscriptionServerRow) -> Unit = { row ->
                                         when (row) {
                                             is SubscriptionServerRow.Auto -> {
@@ -1473,24 +1454,12 @@ fun HomeDashboard(
                                     Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 1.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                val usedBytes = (subscriptionUpload ?: 0L) + (subscriptionDownload ?: 0L)
-                                val updatedLabel = if (subscriptionUpdatedAt > 0L) {
-                                    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
-                                        .format(java.util.Date(subscriptionUpdatedAt))
-                                } else "не обновлялась"
-                                val trafficLabel = if (subscriptionTotal != null && subscriptionTotal > 0L) {
-                                    "${formatTrafficBytes(usedBytes)} / ${formatTrafficBytes(subscriptionTotal)}"
-                                } else "лимит не указан"
-                                val expiryLabel = if (subscriptionExpiresAt != null && subscriptionExpiresAt > 0L) {
-                                    java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT)
-                                        .format(java.util.Date(subscriptionExpiresAt * 1000L))
-                                } else "срок не указан"
-                                val autoRefreshHours = remember(url, subscriptionSettingsRevision, refreshProfilesRequest) {
-                                    subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
-                                }
-                                val autoRefreshEnabled = remember(url, subscriptionSettingsRevision, refreshProfilesRequest) {
-                                    subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
-                                }
+                                val usedBytes = prepared.usedBytes
+                                val updatedLabel = prepared.updatedLabel
+                                val trafficLabel = prepared.trafficLabel
+                                val expiryLabel = prepared.expiryLabel
+                                val autoRefreshHours = prepared.long("interval_hours") ?: 6L
+                                val autoRefreshEnabled = prepared.boolean("auto_refresh", true)
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text("Трафик: $trafficLabel", color = Muted, style = MaterialTheme.typography.labelSmall)
@@ -4864,7 +4833,7 @@ fun DiagnosticsHub(modifier: Modifier) {
     }
 }
 
-private fun formatTrafficBytes(bytes: Long): String = when {
+internal fun formatTrafficBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
     bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)

@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.diagnostics.UiFrameSampler
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AutoConnectCoordinator
 import com.vento.vpn.platform.AutoConnectMode
@@ -80,6 +81,9 @@ fun VentoApp() {
         if (tab == VentoTab.PING) pingVisited = true
     }
     var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(tab, showProfilesOverlay) {
+        UiFrameSampler.markScreen(if (showProfilesOverlay) "PROFILES" else tab.name)
+    }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
     var selectedProfileRevision by remember { mutableIntStateOf(0) }

@@ -50,9 +50,9 @@ class DiagnosticsStore(context: Context) {
             val important = prefs.getString(IMPORT_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
             editor.putString(IMPORT_KEY, (important + line).takeLast(50).joinToString("\n"))
         }
-        if (safe.startsWith("UI_FRAME ")) {
+        if (safe.startsWith("UI_FRAME")) {
             val reports = prefs.getString(FRAME_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
-            editor.putString(FRAME_KEY, (reports + line).takeLast(5).joinToString("\n"))
+            editor.putString(FRAME_KEY, (reports + line).takeLast(30).joinToString("\n"))
         }
         editor.apply()
     }

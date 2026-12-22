@@ -6,17 +6,21 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
 /** A placeholder is not a provider label; never infer country/LTE from endpoint hostnames. */
+private val GENERIC_WIRE_TAG_PATTERN = Regex("(?i)auto[-_]cdn[-_]wire[-_]\\d+[-_]?")
+private val GENERIC_PROTOCOL_TAG_PATTERN = Regex("(?i)(?:proxy|vless|vmess|trojan|shadowsocks|hysteria2?|tuic|socks5?|http|wireguard|amneziawg)(?:[-_ #]+(?:[0-9]+|hy|hyw|tcp|udp))*")
+private val GENERIC_PLACEHOLDER_PATTERN = Regex("(?i)(?:no[ _-]*name|unnamed(?:[ _-]+server)?|untitled|без[ _-]*(?:имени|названия)|null|undefined|n/a|server|node|сервер|узел)(?:[ _#-]*[0-9]+)?")
+
 internal fun isGenericProxyLabel(name: String): Boolean {
     val value = name.trim()
     if (value.isBlank()) return true
     // Technical Xray tags and provider instructions are not display titles.
-    if (value.matches(Regex("(?i)auto[-_]cdn[-_]wire[-_]\\d+[-_]?"))) return true
+    if (value.matches(GENERIC_WIRE_TAG_PATTERN)) return true
     val normalized = value.lowercase()
     if (normalized.startsWith("подбирает") || normalized.startsWith("выбирает") ||
         normalized.startsWith("автоматически подбирает") || normalized.startsWith("selects the") ||
         normalized.startsWith("chooses the") || normalized.startsWith("automatically selects")) return true
-    if (value.matches(Regex("(?i)(?:proxy|vless|vmess|trojan|shadowsocks|hysteria2?|tuic|socks5?|http|wireguard|amneziawg)(?:[-_ #]+(?:[0-9]+|hy|hyw|tcp|udp))*"))) return true
-    return value.matches(Regex("(?i)(?:no[ _-]*name|unnamed(?:[ _-]+server)?|untitled|без[ _-]*(?:имени|названия)|null|undefined|n/a|server|node|сервер|узел)(?:[ _#-]*[0-9]+)?"))
+    if (value.matches(GENERIC_PROTOCOL_TAG_PATTERN)) return true
+    return value.matches(GENERIC_PLACEHOLDER_PATTERN)
 }
 
 internal fun meaningfulProviderLabel(vararg candidates: String?): String? =

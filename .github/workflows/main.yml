@@ -117,7 +117,7 @@ jobs:
           if-no-files-found: ignore
 
   build-debug:
-    name: Build debug APK
+    name: Build installable APK (optimized when signed)
     runs-on: ubuntu-latest
     needs: unit-test
     steps:
@@ -196,7 +196,7 @@ jobs:
               echo "VENTO_KEY_PASSWORD=$KEY_PASSWORD"
             } >> "$GITHUB_ENV"
             echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "Signing secrets present — debug APK will use the persistent keystore."
+            echo "Signing secrets present — optimized release APK will use the persistent keystore."
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
             if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -210,13 +210,20 @@ jobs:
             fi
           fi
 
-      - name: Assemble debug APK (retry Maven rate limits)
+      - name: Assemble installable APK (retry Maven rate limits)
         shell: bash
+        env:
+          SIGNING_AVAILABLE: ${{ steps.signing.outputs.available }}
         run: |
           set +e
+          if [ "$SIGNING_AVAILABLE" = "true" ]; then
+            variant=Release
+          else
+            variant=Debug
+          fi
           for attempt in 1 2 3; do
-            echo "Gradle assembleDebug attempt $attempt/3"
-            gradle --no-daemon :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+            echo "Gradle assemble${variant} attempt $attempt/3"
+            gradle --no-daemon ":app:assemble${variant}" 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
             status=${PIPESTATUS[0]}
             if [ "$status" -eq 0 ]; then
               exit 0
@@ -230,34 +237,65 @@ jobs:
               sleep "$delay"
             fi
           done
-          echo "assembleDebug failed after three retries due to Maven Central HTTP 429."
+          echo "APK build failed after three retries due to Maven Central HTTP 429."
           exit 1
 
-      - name: Summarize APKs
+      - name: Verify and name the APK
         shell: bash
+        env:
+          SIGNING_AVAILABLE: ${{ steps.signing.outputs.available }}
         run: |
           set -euo pipefail
+          if [ "$SIGNING_AVAILABLE" = "true" ]; then
+            variant=release
+            label=optimized
+          else
+            variant=debug
+            label=debug
+          fi
+          mapfile -t apks < <(find "app/build/outputs/apk/$variant" -type f -name '*.apk' -print | sort)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "Expected exactly one ARM64 APK, found ${#apks[@]}"
+            exit 1
+          fi
+          apk="${apks[0]}"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT not set}}"
+          tools="$SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS"
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/vento-apk-badging.txt"
+          grep "^package:" "$RUNNER_TEMP/vento-apk-badging.txt"
+          if [ "$SIGNING_AVAILABLE" = "true" ] && grep -q '^application-debuggable' "$RUNNER_TEMP/vento-apk-badging.txt"; then
+            echo "Expected a non-debuggable optimized APK"
+            exit 1
+          fi
+          mkdir -p dist
+          name="Vento-$GITHUB_RUN_NUMBER-$label-arm64.apk"
+          cp "$apk" "dist/$name"
+          sha256sum "dist/$name"
+          unzip -l "dist/$name" | grep -E 'assets/dexopt/baseline\.prof(m)?$' || true
           {
-            echo "## Debug APKs"
+            echo "## Installable APK"
             echo
-            echo "| File | Size |"
-            echo "| --- | --- |"
-            found=0
-            while IFS= read -r -d '' apk; do
-              found=1
-              size=$(du -h "$apk" | cut -f1)
-              echo "| \`$(basename "$apk")\` | $size |"
-            done < <(find app/build/outputs/apk/debug -type f -name '*.apk' -print0 | sort -z)
-            if [ "$found" -eq 0 ]; then
-              echo "| _(none)_ | — |"
-              exit 1
-            fi
+            echo "| Build | File | Size |"
+            echo "| --- | --- | --- |"
+            size=$(du -h "dist/$name" | cut -f1)
+            echo "| $GITHUB_RUN_NUMBER ($label) | $name | $size |"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload debug APKs
+      - name: Upload optimized APK
+        if: steps.signing.outputs.available == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vento-optimized-apk
+          path: dist/*-optimized-arm64.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload debug APK for unsigned forks
+        if: steps.signing.outputs.available != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: vento-debug-apks
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist/*-debug-arm64.apk
           if-no-files-found: error
           retention-days: 14
