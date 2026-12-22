@@ -159,7 +159,7 @@ object VpnSubscriptionParser {
 // The generic scheme regex then consumes "Namevless" as one scheme.
 // Match known import protocols even when glued to the previous fragment.
 val uriStart = Regex(
-    "(?i)(?=(?:vless|vmess|trojan|(?<!vle)(?<!vme)ss|shadowsocks|hysteria2|hysteria|hy2|tuic|wireguard|amneziawg|(?<!amnezia)awg|(?<!a)wg|vpn)://)"
+    "(?i)(?=(?:vless|vmess|trojan|(?<!vle)(?<!vme)ss|shadowsocks|hysteria2|hysteria|hy2|tuic|wireguard|amneziawg|(?<!amnezia)awg|(?<!a)wg|socks5|socks|http|vpn)://)"
 )
         for (candidateText in candidates) {
             // Some providers serialize line breaks as the two-character sequences
@@ -371,7 +371,7 @@ val uriStart = Regex(
 
         val documents = mutableListOf<JSONObject>()
         val shareLinks = linkedSetOf<String>()
-        val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "vpn")
+        val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "socks", "socks5", "http", "vpn")
         fun collect(value: Any?) {
             when (value) {
                 is JSONArray -> for (i in 0 until value.length()) collect(value.opt(i))
