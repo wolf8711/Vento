@@ -443,22 +443,21 @@ fun HomeDashboard(
         profiles = initial.first
         selectedKey = initial.second
         subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
-        val selectedSubscription = subscriptionUrls.firstOrNull { url ->
+        val initialProfile = initial.second?.let { id -> initial.first.firstOrNull { it.identity == id } }
+        val initialProfileIdentities = initial.first.mapTo(mutableSetOf()) { it.identity }
+        fun isInitialProfileIn(url: String): Boolean {
             val ids = subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
-            initial.second != null && initial.second in ids
+            return initialProfile?.matchesAnyStoredIdentity(ids, initialProfileIdentities) == true
         }
+        val selectedSubscription = subscriptionUrls.firstOrNull(::isInitialProfileIn)
         val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
             ?.takeIf { it in subscriptionUrls }
         // Keep the subscription from which the current server was last selected.
         // A profile may exist in several sources, so first-match lookup is not reliable.
         val lastSelectedSubscription = subscriptionPrefs.getString("home_last_selected_subscription", null)
-            ?.takeIf { url ->
-                url in subscriptionUrls && initial.second != null &&
-                    subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty().contains(initial.second)
-            }
+            ?.takeIf { url -> url in subscriptionUrls && isInitialProfileIn(url) }
         val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
-            initial.second == null ||
-                subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty().contains(initial.second)
+            initialProfile == null || isInitialProfileIn(url)
         }
         expandedHomeSubscription = lastSelectedSubscription
             ?: savedSelectedSubscription
@@ -478,20 +477,19 @@ fun HomeDashboard(
             profiles = refreshed.first
             selectedKey = refreshed.second
             subscriptionUrls = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()
-            val selectedSubscription = subscriptionUrls.firstOrNull { url ->
+            val refreshedProfile = refreshed.second?.let { id -> refreshed.first.firstOrNull { it.identity == id } }
+            val refreshedProfileIdentities = refreshed.first.mapTo(mutableSetOf()) { it.identity }
+            fun isRefreshedProfileIn(url: String): Boolean {
                 val ids = subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
-                refreshed.second != null && refreshed.second in ids
+                return refreshedProfile?.matchesAnyStoredIdentity(ids, refreshedProfileIdentities) == true
             }
+            val selectedSubscription = subscriptionUrls.firstOrNull(::isRefreshedProfileIn)
             val savedExpandedSubscription = subscriptionPrefs.getString("home_expanded_subscription", null)
                 ?.takeIf { it in subscriptionUrls }
             val lastSelectedSubscription = subscriptionPrefs.getString("home_last_selected_subscription", null)
-                ?.takeIf { url ->
-                    url in subscriptionUrls && refreshed.second != null &&
-                        subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty().contains(refreshed.second)
-                }
+                ?.takeIf { url -> url in subscriptionUrls && isRefreshedProfileIn(url) }
             val savedSelectedSubscription = savedExpandedSubscription?.takeIf { url ->
-                refreshed.second == null ||
-                    subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty().contains(refreshed.second)
+                refreshedProfile == null || isRefreshedProfileIn(url)
             }
             expandedHomeSubscription = lastSelectedSubscription
                 ?: savedSelectedSubscription
