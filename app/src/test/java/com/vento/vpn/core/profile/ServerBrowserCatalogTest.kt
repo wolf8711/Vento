@@ -1,0 +1,45 @@
+package com.vento.vpn.core.profile
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ServerBrowserCatalogTest {
+    private val uuid = "123e4567-e89b-12d3-a456-426614174000"
+    private val first = VpnShareLinkParser.parse("vless://$uuid@one.example:443#North%20full%20name")
+    private val second = VpnShareLinkParser.parse("vless://$uuid@two.example:443#South%20full%20name")
+    private val local = VpnShareLinkParser.parse("vless://$uuid@local.example:443#Local")
+
+    @Test fun allServersRetainSourceLabelsProviderOrderAndLocalProfiles() {
+        val firstEntries = listOf("" to first, "" to second)
+        val otherName = first.withDisplayName("LTE from second provider")
+        val secondEntries = listOf("" to otherName)
+        val rows = serverBrowserEntries(
+            listOf(second, otherName, local),
+            listOf(
+                ServerBrowserSource("a", "https://a.example/sub", "Provider A",
+                    firstEntries.map { it.second.identity }.toSet(),
+                    encodeSubscriptionProfileNames(firstEntries), encodeProviderOrder(firstEntries)),
+                ServerBrowserSource("b", "https://b.example/sub", "Provider B",
+                    setOf(first.identity), encodeSubscriptionProfileNames(secondEntries),
+                    encodeProviderOrder(secondEntries))
+            )
+        )
+        assertEquals(listOf("North full name", "South full name", "LTE from second provider", "Local"), rows.map { it.profile.name })
+        assertEquals(4, rows.map { it.key }.distinct().size)
+        assertEquals(3, rows.map { it.profile.identity }.distinct().size)
+        assertEquals(listOf("North full name", "South full name"), filterServerBrowserEntries(rows, "a", "", 0, emptyMap()).map { it.profile.name })
+        assertEquals(listOf("LTE from second provider"), filterServerBrowserEntries(rows, null, "LTE", 0, emptyMap()).map { it.profile.name })
+        assertEquals(listOf("Local"), filterServerBrowserEntries(rows, LOCAL_SERVER_SOURCE, "", 0, emptyMap()).map { it.profile.name })
+        assertEquals(listOf("South full name", "North full name", "LTE from second provider", "Local"),
+            filterServerBrowserEntries(rows, null, "", 2, mapOf(second.identity to "15 ms")).map { it.profile.name })
+        assertEquals(rows, filterServerBrowserEntries(rows, null, "", 2, emptyMap()))
+    }
+
+    @Test fun browsingAndClosingAreIndependentOfSelectedConnection() {
+        val urls = listOf("https://a.example/sub", "https://b.example/sub")
+        assertEquals(urls[1], resolveExpandedSubscription(urls, urls[1], urls[0], false))
+        assertNull(resolveExpandedSubscription(urls, urls[1], urls[0], true))
+        assertEquals(urls[0], resolveExpandedSubscription(urls, "deleted", urls[0], false))
+        assertNull(resolveExpandedSubscription(emptyList(), null, null, false))
+    }
+}

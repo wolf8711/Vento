@@ -325,8 +325,7 @@ fun VentoApp() {
                             onOpenPing = { tab = VentoTab.PING },
                             onOpenSettings = { homeTransitionDirection = 1; tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
-                            onSubscriptionProfileSelected = {
-                                selectedProfileRevision++
+                            onSubscriptionScopeChanged = {
                                 if (autoConnectRunning) {
                                     autoConnectCancel?.set(true)
                                     vpnMessage = "AUTO отменён: выбрана другая подписка"
@@ -341,6 +340,7 @@ fun VentoApp() {
                         ServersHub(
                             modifier = androidx.compose.ui.Modifier.padding(padding),
                             selectionRevision = selectedProfileRevision,
+                            onBack = { tab = VentoTab.HOME },
                             onSelectServer = onServerSelected
                         )
                     }
