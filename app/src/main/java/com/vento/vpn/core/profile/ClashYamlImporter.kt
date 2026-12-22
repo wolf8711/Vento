@@ -273,7 +273,7 @@ object ClashYamlImporter {
             // Register only after the protocol-specific validation above succeeded.
             proxyNamesByTag[tag] = name
             tagsByName.getOrPut(name) { mutableListOf() } += tag
-            proxyTypesByTag[tag] = normalized
+            proxyTypesByTag[tag] = singBoxType
             if (providerName == null) inlineProxyTags += tag
             else providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
 
@@ -608,7 +608,11 @@ object ClashYamlImporter {
         is List<*> -> value.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
         is String -> value.split('|').map(String::trim).filter(String::isNotBlank)
         else -> emptyList()
-    }.map { it.lowercase() }.toSet()
+    }.map { when (val type = it.lowercase()) {
+        "ss" -> "shadowsocks"
+        "socks5" -> "socks"
+        else -> type
+    } }.toSet()
 
     /** Mihomo accepts keywords or regular expressions, separated by triple backticks. */
     private fun matchesClashFilter(name: String, rawFilter: String): Boolean {
