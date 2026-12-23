@@ -36,7 +36,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import com.vento.vpn.platform.VentoApkInstaller
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -70,7 +76,71 @@ fun UpdatesHub(modifier: Modifier) {
     var release by remember { mutableStateOf<VentoRelease?>(null) }
     var status by remember { mutableStateOf("Нажмите «Проверить обновления», чтобы узнать о новой версии.") }
     var busy by remember { mutableStateOf(false) }
-    var downloadedFile by remember { mutableStateOf<File?>(null) }
+    var downloadedFile by remember { mutableStateOf<File?>(VentoApkInstaller.cachedApk(context).takeIf { it.isFile }) }
+    val installState by VentoApkInstaller.state.collectAsState()
+    LaunchedEffect(Unit) {
+        val result = withContext(Dispatchers.IO) { runCatching { VentoApkInstaller.restore(context.applicationContext) } }
+        result.onFailure { status = "Не удалось восстановить сессию установки: ${it.localizedMessage}" }
+    }
+    fun openConfirmation(intent: Intent) {
+        runCatching { context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { status = "Android не открыл окно подтверждения: ${it.localizedMessage}" }
+    }
+    LaunchedEffect(installState.confirmation) {
+        installState.confirmation?.let { openConfirmation(it) }
+    }
+    fun installDownloaded(file: File) {
+        if (busy) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            status = "Разрешите установку APK для Vento, вернитесь и нажмите «Установить скачанный APK»."
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { status = "Не удалось открыть разрешения Android: ${it.localizedMessage}" }
+            return
+        }
+        busy = true
+        status = "Проверяем подпись и готовим установку поверх Vento…"
+        Thread({
+            val result = runCatching { VentoApkInstaller.install(context.applicationContext, file) }
+            Handler(Looper.getMainLooper()).post {
+                busy = false
+                status = result.fold({ "APK передан системному установщику." }, { it.message ?: "Не удалось начать установку." })
+            }
+        }, "Vento-apk-install").start()
+    }
+
+    val chooseApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !busy) {
+            busy = true
+            status = "Проверяем выбранный APK…"
+            Thread({
+                val result = runCatching {
+                    val input = context.contentResolver.openInputStream(uri) ?: error("Не удалось открыть файл.")
+                    input.use { VentoApkInstaller.cache(context.applicationContext, it) }
+                }
+                Handler(Looper.getMainLooper()).post {
+                    busy = false
+                    result.onSuccess {
+                        downloadedFile = it
+                        status = "APK проверен. Нажмите «Установить скачанный APK»."
+                    }.onFailure { status = it.message ?: "Не удалось прочитать APK." }
+                }
+            }, "Vento-apk-copy").start()
+        }
+    }
+
+    fun cancelInstall() {
+        if (busy) return
+        busy = true
+        Thread({
+            val result = runCatching { VentoApkInstaller.cancel(context.applicationContext) }
+            Handler(Looper.getMainLooper()).post {
+                busy = false
+                status = result.fold({ "Можно повторить установку без скачивания." }, { it.message ?: "Android не позволил отменить сессию." })
+            }
+        }, "Vento-apk-cancel").start()
+    }
     val installedInfo = remember {
         runCatching {
             @Suppress("DEPRECATION")
@@ -92,7 +162,6 @@ fun UpdatesHub(modifier: Modifier) {
         if (busy) return
         busy = true
         release = null
-        downloadedFile = null
         status = "Проверяем GitHub Releases…"
         Thread({
             val result = runCatching {
@@ -141,7 +210,6 @@ fun UpdatesHub(modifier: Modifier) {
                 busy = false
                 result.onSuccess {
                     release = it
-                    downloadedFile = null
                     status = if (updateAvailable(it)) {
                         "Доступна версия ${it.version}. Текущая версия: $currentVersion (код $currentVersionCode)"
                     } else {
@@ -170,10 +238,9 @@ fun UpdatesHub(modifier: Modifier) {
                 }
                 try {
                     if (connection.responseCode !in 200..299) throw IllegalStateException("Ошибка загрузки: HTTP ${connection.responseCode}")
-                    val target = File(context.cacheDir, selected.assetName)
-                    connection.inputStream.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
-                    if (target.length() < 1024L * 1024L) throw IllegalStateException("APK загружен не полностью.")
-                    target
+                    connection.inputStream.use { input ->
+                        VentoApkInstaller.cache(context.applicationContext, input, connection.contentLengthLong)
+                    }
                 } finally {
                     connection.disconnect()
                 }
@@ -182,26 +249,8 @@ fun UpdatesHub(modifier: Modifier) {
                 busy = false
                 result.onSuccess { file ->
                     downloadedFile = file
-                    status = "Загрузка завершена. Открываем установщик Android…"
-                    runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                            status = "Разреши Vento устанавливать APK из этого источника в настройках Android, затем снова нажми «Скачать и установить»."
-                            val settingsIntent = Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:${context.packageName}")
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(settingsIntent)
-                        } else {
-                            val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "application/vnd.android.package-archive")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        }
-                    }.onFailure {
-                        status = "APK скачан, но Android не открыл установщик: ${it.localizedMessage}"
-                    }
+                    status = "APK проверен. Готовим установку…"
+                    installDownloaded(file)
                 }.onFailure {
                     status = it.message ?: "Не удалось загрузить APK."
                 }
@@ -224,7 +273,7 @@ fun UpdatesHub(modifier: Modifier) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { checkUpdates() },
-                    enabled = !busy,
+                    enabled = !busy && installState.sessionId == null,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (busy && downloadedFile == null) androidx.compose.material3.Icon(Icons.Default.HourglassEmpty, contentDescription = "Загрузка", modifier = Modifier.size(16.dp))
@@ -234,12 +283,43 @@ fun UpdatesHub(modifier: Modifier) {
                 }
                 Button(
                     onClick = { downloadAndInstall() },
-                    enabled = !busy && release?.let { updateAvailable(it) } == true,
+                    enabled = !busy && installState.sessionId == null && release?.let { updateAvailable(it) } == true,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     androidx.compose.material3.Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(Modifier.size(8.dp))
                     Text("Скачать и установить")
+                }
+                OutlinedButton(
+                    onClick = { chooseApk.launch(arrayOf("*/*")) },
+                    enabled = !busy && installState.sessionId == null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Выбрать APK из файлов")
+                }
+                downloadedFile?.let { file ->
+                    Button(
+                        onClick = { installDownloaded(file) },
+                        enabled = !busy && installState.sessionId == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Установить скачанный APK") }
+                }
+                if (installState.message.isNotBlank()) {
+                    Text(installState.message, color = UpdateMuted, style = MaterialTheme.typography.bodySmall)
+                }
+                installState.confirmation?.let { confirmation ->
+                    OutlinedButton(
+                        onClick = { openConfirmation(confirmation) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Подтвердить установку") }
+                }
+                if (installState.sessionId != null) {
+                    OutlinedButton(
+                        onClick = { cancelInstall() },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Отменить сессию Vento") }
                 }
             }
         }
@@ -251,7 +331,7 @@ fun UpdatesHub(modifier: Modifier) {
             }
         }
         Text(
-            "Для обновления поверх установленной версии APK должен быть подписан тем же ключом. После загрузки Android покажет штатное окно установки. Подписки и настройки сохраняются при обычном обновлении.",
+            "Можно выбрать распакованный APK из GitHub Actions или скачать релиз. Vento проверит пакет и подпись, затем откроет штатное подтверждение Android. Подписки и настройки сохраняются. Если зависла сессия Vento, отмените её и повторите без повторной загрузки.",
             color = UpdateMuted,
             style = MaterialTheme.typography.bodySmall
         )

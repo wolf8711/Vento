@@ -4,3 +4,5 @@
 
 # Also preserve tracing in the instrumentation APK if packaged there.
 -keep class androidx.tracing.** { *; }
+
+-keep class kotlin.** { *; }

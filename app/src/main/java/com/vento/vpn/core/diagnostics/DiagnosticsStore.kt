@@ -51,7 +51,7 @@ class DiagnosticsStore(context: Context) {
             editor.putString(IMPORT_KEY, (important + line).takeLast(50).joinToString("\n"))
         }
         if (safe.startsWith("UI_ACTION") || safe.startsWith("VPN_ACTION") ||
-            safe.startsWith("HOME_PING") || safe.startsWith("AUTO:")) {
+            safe.startsWith("HOME_PING") || safe.startsWith("AUTO:") || safe.startsWith("APK_INSTALL")) {
             val actions = prefs.getString(ACTION_KEY, "").orEmpty().lines().filter { it.isNotBlank() }
             editor.putString(ACTION_KEY, (actions + line).takeLast(70).joinToString("\n"))
         }
@@ -91,7 +91,7 @@ class DiagnosticsStore(context: Context) {
         val frameReports = prefs.getString(FRAME_KEY, "").orEmpty()
         val actions = prefs.getString(ACTION_KEY, "").orEmpty()
         buildString {
-            if (actions.isNotBlank()) append("=== Действия подключения и пинга ===\n$actions\n")
+            if (actions.isNotBlank()) append("=== Действия подключения, пинга и обновления APK ===\n$actions\n")
             if (frameReports.isNotBlank()) append("=== Замеры плавности ===\n$frameReports\n")
             if (recentImports.isNotBlank()) append("=== Последние события импорта ===\n$recentImports\n")
             if (frameReports.isNotBlank() || recentImports.isNotBlank() || actions.isNotBlank()) append("=== Журнал VPN ===\n")

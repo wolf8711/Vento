@@ -261,9 +261,12 @@ jobs:
           apk="${apks[0]}"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT not set}}"
           tools="$SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS"
-          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/vento-apk-signature.txt"
+          if [ "$SIGNING_AVAILABLE" = "true" ]; then
+            grep -Fx "Signer #1 certificate SHA-256 digest: 87b26a914a016b532fa915a571e25cf422cf970d4bee4e7b56dfe64fab1443da" "$RUNNER_TEMP/vento-apk-signature.txt"
+          fi
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/vento-apk-badging.txt"
-          grep "^package:" "$RUNNER_TEMP/vento-apk-badging.txt"
+          grep "^package: name='com.vento.vpn' " "$RUNNER_TEMP/vento-apk-badging.txt"
           if [ "$SIGNING_AVAILABLE" = "true" ] && grep -q '^application-debuggable' "$RUNNER_TEMP/vento-apk-badging.txt"; then
             echo "Expected a non-debuggable optimized APK"
             exit 1
