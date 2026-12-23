@@ -1507,105 +1507,62 @@ internal fun HomeDashboard(
             val showGroups = subscriptionGroups.isNotEmpty() && url !in flatHomeUrls
             val fullPresentation = prepared.presentation
             val logicalTotal = prepared.connectableCount
-            val split = remember(prepared, expanded, openedRows, openedFlat) {
-                networkLists(prepared, if (expanded) openedRows else emptyList(), openedFlat)
-            }
-            var network by remember(prepared.key, expanded, openedFlat) { mutableStateOf(0) }
-            val logicalRows = split.visible(network)
+            // One provider list, not nested Ordinary/LTE tabs. Both sections remain
+            // in the source order; LTE membership is used by AUTO, independently.
+            val logicalRows = if (expanded) openedRows else emptyList()
             val rowContent: @Composable (SubscriptionServerRow) -> Unit = { row ->
-                                        when (row) {
-                                            is SubscriptionServerRow.Auto -> {
-                                                val group = row.presented.group
-                                                val members = row.presented.members
-                                                val primary = row.presented.primaryMember()
-                                                val active = publishedSelection?.first == url && publishedSelection?.second == row.key
-                                                val pending = primary != null && (pendingSelectionId == primary.identity || (isConnecting && selectedKey == primary.identity))
-                                                val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
-                                                Row(
-                                                    Modifier.fillMaxWidth()
-                                                        .then(if (active) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
-                                                        .clickable(enabled = enabled) {
-                                                            if (group.isAutomatic()) {
-                                                                logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} provider_auto_click count=${members.size}")
-                                                                Toast.makeText(context, "AUTO: проверяю серверы группы…", Toast.LENGTH_SHORT).show()
-                                                                onAutoConnect(preferredAutoMode(context), subscriptionAutoScope(url, members.map { it.identity }.toSet(), group.name))
-                                                            } else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
-                                                        }
-                                                        .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                        Text(group.name, color = if (group.isHeader()) Muted else Color.White,
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
-                                                        if (!group.isHeader() && primary != null) CompactServerMeta(primary)
-                                                        group.description?.takeIf { it.isNotBlank() && it != group.name }?.let {
-                                                            Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
-                                                        }
-                                                        if (!group.isHeader() && primary != null) {
-                                                            if (active && isConnected) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
-                                                            else if (pending && !group.isAutomatic()) Text("ПОДКЛЮЧЕНИЕ…", color = Accent, style = MaterialTheme.typography.labelSmall)
-                                                        }
-                                                    }
-                                                    if (!group.isHeader() && primary != null) {
-                                                        if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = if (enabled) Accent else Muted, modifier = Modifier.size(19.dp))
-                                                        else HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, manualPingRequest == 0) {
-                                                            requestHomePing(setOf(primary.identity), url)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            is SubscriptionServerRow.Node -> {
-                                                val profile = row.profile
-                                        val active = publishedSelection?.first == url &&
-                                            (if (openedFlat) profile.identity == highlightedIdentity else publishedSelection?.second == row.key)
-                                        val pending = pendingSelectionId == profile.identity || (isConnecting && active)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth()
-                                                .clickable(enabled = !autoConnectRunning) { selectSubscriptionProfile(url, profile) }
-                                                .padding(start = 18.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
-                                                .then(if (active) Modifier.drawBehind {
-                                                                                val radius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
-                                                                                drawRoundRect(Color.White.copy(alpha = 0.035f), cornerRadius = radius, style = Stroke(width = 5.dp.toPx()))
-                                                                                drawRoundRect(Color.White.copy(alpha = 0.22f), cornerRadius = radius, style = Stroke(width = 1.dp.toPx()))
-                                                                            } else Modifier),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(profile.displayServerTitle(), color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
-                                                CompactServerMeta(profile)
-                                                profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
-                                                    Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
-                                                }
-                                                if (active && isConnected && profile.identity == connectedProfileIdentity) {
-                                                    Text(
-                                                        "ПОДКЛЮЧЕНО",
-                                                        color = Color(0xFF72E6A2),
-                                                        fontWeight = FontWeight.Bold,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        maxLines = 1
-                                                    )
-                                                } else if (pending) {
-                                                    Text("ПОДКЛЮЧЕНИЕ…", color = Accent, style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                            HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, manualPingRequest == 0) {
-                                                requestHomePing(setOf(profile.identity), url)
-                                            }
-                                        }
-                                            }
-                                        }
+                when (row) {
+                    is SubscriptionServerRow.Auto -> {
+                        val group = row.presented.group
+                        val members = row.presented.members
+                        val primary = row.presented.primaryMember()
+                        val active = publishedSelection?.first == url && publishedSelection?.second == row.key
+                        val pending = primary != null && (pendingSelectionId == primary.identity || (isConnecting && selectedKey == primary.identity))
+                        val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
+                        ProviderServerRow(
+                            title = group.name, profile = primary, group = group, description = group.description,
+                            marker = group.isHeader(), selected = active, enabled = enabled,
+                            status = when { active && isConnected -> "Подключено"; pending && !group.isAutomatic() -> "Подключение…"; else -> null },
+                            onClick = {
+                                if (group.isAutomatic()) {
+                                    logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} provider_auto_click count=${members.size}")
+                                    Toast.makeText(context, "AUTO: проверяю серверы группы…", Toast.LENGTH_SHORT).show()
+                                    onAutoConnect(preferredAutoMode(context), subscriptionAutoScope(url, members.map { it.identity }.toSet(), group.name))
+                                } else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
+                            }
+                        ) {
+                            if (group.isAutomatic()) ProviderRowChevron()
+                            else if (primary != null) HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, manualPingRequest == 0) {
+                                requestHomePing(setOf(primary.identity), url)
+                            }
+                        }
+                    }
+                    is SubscriptionServerRow.Node -> {
+                        val profile = row.profile
+                        val active = publishedSelection?.first == url &&
+                            (if (openedFlat) profile.identity == highlightedIdentity else publishedSelection?.second == row.key)
+                        val pending = pendingSelectionId == profile.identity || (isConnecting && active)
+                        ProviderServerRow(title = profile.displayServerTitle(), profile = profile,
+                            description = profile.description, selected = active, enabled = !autoConnectRunning,
+                            status = when { active && isConnected && profile.identity == connectedProfileIdentity -> "Подключено"; pending -> "Подключение…"; else -> null },
+                            onClick = { selectSubscriptionProfile(url, profile) }) {
+                            HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, manualPingRequest == 0) {
+                                requestHomePing(setOf(profile.identity), url)
+                            }
+                        }
+                    }
+                }
             }
             val header: @Composable (Boolean) -> Unit = { includeRows ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = if (!includeRows && expanded && logicalRows.isNotEmpty()) HomeSectionTopShape else RoundedCornerShape(13.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
+                        colors = CardDefaults.cardColors(containerColor = ProviderHeaderBackground),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A3953))
                     ) {
-                        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
@@ -1626,8 +1583,8 @@ internal fun HomeDashboard(
                                             activeInSource -> " · Подключено"
                                             else -> ""
                                         }
-                                        Text("Серверов: $logicalTotal$sourceFeedback",
-                                            color = if (activeInSource) Color(0xFF72E6A2) else Muted, style = MaterialTheme.typography.labelSmall)
+                                        Text(if (expanded) providerHeaderSubtitle(prepared) + sourceFeedback else "Серверов: $logicalTotal$sourceFeedback",
+                                            color = if (activeInSource) Color(0xFF72E6A2) else Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
                                     }
                                 }
                                 SubscriptionToolbarIcon(
@@ -1701,6 +1658,16 @@ internal fun HomeDashboard(
                                             }
                                         )
                                         HorizontalDivider()
+                                        listOf("Как у провайдера", "По имени", "По пингу").forEachIndexed { index, label ->
+                                            DropdownMenuItem(text = { Text(label) },
+                                                leadingIcon = if (index == sortMode) ({ Icon(Icons.Default.Check, null) }) else null,
+                                                onClick = {
+                                                    homeSubscriptionSort = homeSubscriptionSort + (url to index)
+                                                    homeLayoutPrefs.edit().putInt("sort_$subscriptionKey", index).apply()
+                                                    subscriptionMenuFor = null
+                                                })
+                                        }
+                                        HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text("Удалить подписку", color = Color(0xFFFF9A9A)) },
                                             leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF9A9A)) },
@@ -1712,107 +1679,19 @@ internal fun HomeDashboard(
                                     }
                                 }
                             }
-                            if (expanded) {
-                                Column(
-                                    Modifier.fillMaxWidth().padding(start = 25.dp, end = 5.dp, bottom = 1.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                val usedBytes = prepared.usedBytes
-                                val updatedLabel = prepared.updatedLabel
-                                val trafficLabel = prepared.trafficLabel
-                                val expiryLabel = prepared.expiryLabel
-                                val autoRefreshHours = prepared.long("interval_hours") ?: 6L
-                                val autoRefreshEnabled = prepared.boolean("auto_refresh", true)
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        if (prepared.long("upload") != null || prepared.long("download") != null || subscriptionTotal != null) Text("Трафик: $trafficLabel", color = Muted, style = MaterialTheme.typography.labelSmall)
-                                        if (subscriptionExpiresAt != null && subscriptionExpiresAt > 0) Text("До: $expiryLabel", color = Muted, style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    TextButton(onClick = {
-                                        subscriptionDetailsOpen = if (url in subscriptionDetailsOpen) subscriptionDetailsOpen - url else subscriptionDetailsOpen + url
-                                    }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                                        Text(if (url in subscriptionDetailsOpen) "Скрыть" else "Подробнее", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                                if (url in subscriptionDetailsOpen) {
-                                    Text(if (url.startsWith("https://", true)) "Обновлено: $updatedLabel · Авто: ${if (autoRefreshEnabled) "каждые $autoRefreshHours ч" else "выкл"}" else "Импортировано: $updatedLabel",
-                                        color = Muted, style = MaterialTheme.typography.labelSmall)
-                                    Text("TCP — доступность порта; URLTest — ответ через сервер.", color = Muted, style = MaterialTheme.typography.labelSmall)
-                                }
-                                val nowSeconds = System.currentTimeMillis() / 1000L
-                                val secondsToExpire = subscriptionExpiresAt?.minus(nowSeconds)
-                                val expiryNoticeActive = subscriptionSubExpireEnabled && secondsToExpire != null &&
-                                    secondsToExpire <= 3L * 24L * 60L * 60L
-                                if (expiryNoticeActive) {
-                                    val expired = secondsToExpire!! <= 0L
-                                    val days = kotlin.math.ceil(secondsToExpire!!.coerceAtLeast(0L) / 86400.0).toInt()
-                                    Text(
-                                        if (expired) "Подписка закончилась!" else "Подписка заканчивается через $days дн.",
-                                        color = Color(0xFFFF9A9A),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    val renewLink = subscriptionSubExpireLink ?: subscriptionRenewUrl
-                                    if (renewLink != null) {
-                                        TextButton(onClick = {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(renewLink))) }
-                                                .onFailure { Toast.makeText(context, "Не удалось открыть страницу продления", Toast.LENGTH_LONG).show() }
-                                        }) { Text("Продлить") }
-                                    }
-                                }
-                                if (!expiryNoticeActive && subscriptionSubInfoText != null) {
-                                    val infoColor = when (subscriptionSubInfoColor) {
-                                        "red" -> Color(0xFFFF8B8B)
-                                        "green" -> Color(0xFF75D9A5)
-                                        else -> Color(0xFF8DBBFF)
-                                    }
-                                    Text(subscriptionSubInfoText, color = infoColor, style = MaterialTheme.typography.bodySmall)
-                                    if (subscriptionSubInfoButtonText != null && subscriptionSubInfoButtonLink != null) {
-                                        TextButton(onClick = {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(subscriptionSubInfoButtonLink))) }
-                                                .onFailure { Toast.makeText(context, "Не удалось открыть ссылку провайдера", Toast.LENGTH_LONG).show() }
-                                        }) { Text(subscriptionSubInfoButtonText) }
-                                    }
-                                }
-                                subscriptionDeviceLimitMessage?.let {
-                                    Text(it, color = Color(0xFFFF9A9A), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                }
-                                if (subscriptionDescription != null) {
-                                    Text(subscriptionDescription, color = Muted, style = MaterialTheme.typography.bodySmall)
-                                }
-                                if (subscriptionExpiresAt != null && subscriptionExpiresAt > 0L && subscriptionExpiresAt * 1000L <= System.currentTimeMillis()) {
-                                    val paymentUrl = subscriptionRenewUrl ?: subscriptionWebPageUrl ?: subscriptionSupportUrl
-                                    Text("Срок подписки истёк", color = Color(0xFFFF9A9A), style = MaterialTheme.typography.labelSmall)
-                                    if (paymentUrl != null) {
-                                        TextButton(onClick = {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(paymentUrl))) }
-                                                .onFailure { Toast.makeText(context, "Не удалось открыть страницу продления", Toast.LENGTH_LONG).show() }
-                                        }) { Text("Продлить / оплатить") }
-                                    } else {
-                                        Text("Ссылка на оплату не предоставлена провайдером", color = Muted, style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                                if (subscriptionTotal != null && subscriptionTotal > 0L) {
-                                    LinearProgressIndicator(
-                                        progress = { (usedBytes.toFloat() / subscriptionTotal.toFloat()).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth().height(3.dp)
-                                    )
-                                }
-                                }
-                            }
+                            if (expanded) ProviderSubscriptionInfo(prepared)
                             if (expanded) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    NetworkChoices(split, network) { network = it }
                                     if (url in homeSubscriptionSearchOpen) {
                                         OutlinedTextField(
                                             value = subscriptionSearchQuery,
                                             onValueChange = { value ->
                                                 homeSubscriptionSearch = homeSubscriptionSearch + (url to value.take(100))
                                             },
-                                            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 4.dp),
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                                             singleLine = true,
                                             placeholder = { Text("Найти сервер…") },
                                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -1827,8 +1706,8 @@ internal fun HomeDashboard(
                                             }
                                         )
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp),
+                                    if (!showGroups && subscriptionGroups.isNotEmpty() || subscriptionSearchQuery.isNotBlank() || sortMode != 0) Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (!showGroups && subscriptionGroups.isNotEmpty()) {
@@ -1841,7 +1720,7 @@ internal fun HomeDashboard(
                                         } else if (subscriptionSearchQuery.isNotBlank()) {
                                             Text("Найдено: ${logicalRows.size} из $logicalTotal",
                                                 color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                                        } else Spacer(Modifier.weight(1f))
+                                        } else Text("$logicalTotal записей", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                                         ServerSortMenu(sortMode, compact = true) { next ->
                                             homeSubscriptionSort = homeSubscriptionSort + (url to next)
                                             homeLayoutPrefs.edit().putInt("sort_$subscriptionKey", next).apply()
@@ -1850,8 +1729,8 @@ internal fun HomeDashboard(
                                     if (includeRows) {
                                         LazyColumn(
                                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                            contentPadding = PaddingValues(vertical = 6.dp)
+                                            verticalArrangement = Arrangement.spacedBy(0.dp),
+                                            contentPadding = PaddingValues(0.dp)
                                         ) {
                                             items(logicalRows, key = { it.key }, contentType = { "server" }) { row ->
                                                 rowContent(row)
@@ -1868,8 +1747,8 @@ internal fun HomeDashboard(
                 rowKeys = remember(expanded, logicalRows) { if (expanded) logicalRows.map { it.key } else emptyList() },
                 header = header,
                 rowContent = { index -> rowContent(logicalRows[index]) },
-                horizontalPadding = 10.dp,
-                verticalPadding = 6.dp
+                horizontalPadding = 0.dp,
+                verticalPadding = 0.dp
             )
         }
     }
@@ -2465,18 +2344,23 @@ internal fun ServerSortMenu(mode: Int, compact: Boolean = false, onSort: (Int) -
 
 @Composable
 internal fun HomePingAction(value: String?, checking: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val label = pingDisplayLabel(value)
+    val main = when { checking -> "…"; value.isNullOrBlank() || value.startsWith("UDP", true) -> "—"; else -> label.substringBefore(" · ") }
+    val method = when { checking -> "Проверка"; value.isNullOrBlank() -> "нет замера"; value.startsWith("UDP", true) -> "UDP"; else -> label.substringAfter(" · ", "") }
     Row(
-        Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled && !checking, onClickLabel = "Проверить пинг", onClick = onClick)
-            .padding(horizontal = 5.dp),
+        Modifier.widthIn(min = 60.dp, max = 98.dp).heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = enabled && !checking, onClickLabel = "Проверить пинг: $label", onClick = onClick)
+            .padding(horizontal = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        // A fixed-size indicator avoids four animated layout changes per active row.
         PingQualityBars(value)
-        Text(if (checking) "…" else pingDisplayLabel(value),
-            color = if (checking) Accent else if (value == null) Muted else Color.White,
-            style = MaterialTheme.typography.labelSmall)
+        Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f, fill = false)) {
+            Text(main, color = if (checking) Accent else if (value == null) Muted else Color.White,
+                fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (method.isNotEmpty()) Text(method, color = Muted, fontSize = 9.sp, lineHeight = 11.sp, maxLines = 1)
+        }
     }
 }
 
@@ -2938,217 +2822,106 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                     val allLinkedRows = remember(isExpanded, prepared, showLinkedGroups, linkedSortMode, query, settled) {
                         if (isExpanded) homePreparedRows(prepared, linkedSortMode, !showLinkedGroups, query, settled) else emptyList()
                     }
-                    val split = remember(prepared, allLinkedRows, showLinkedGroups) {
-                        networkLists(prepared, allLinkedRows, !showLinkedGroups)
+                    val linkedRows = allLinkedRows
+                    var sourceMenu by remember(url) { mutableStateOf(false) }
+                    var searchOpen by remember(url) { mutableStateOf(false) }
+                    if (intervalMenuFor == url) {
+                        val providerHours = subscriptionPrefs.getLong("provider_interval_hours_$subscriptionKey", 0L)
+                        SubscriptionAutoRefreshDialog(
+                            initialEnabled = subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true),
+                            initialHours = subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L),
+                            initialCustom = subscriptionPrefs.getBoolean("custom_interval_hours_$subscriptionKey", false),
+                            providerHours = providerHours,
+                            onDismiss = { intervalMenuFor = null },
+                            onApply = { enabled, hours, custom ->
+                                subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", enabled)
+                                    .putBoolean("custom_interval_hours_$subscriptionKey", custom)
+                                    .putLong("interval_hours_$subscriptionKey", hours).apply()
+                                profileSettingsRevision++
+                                intervalMenuFor = null
+                                profileUiScope.launch(Dispatchers.IO) {
+                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, hours)
+                                }
+                            }
+                        )
                     }
-                    var network by remember(url, isExpanded, showLinkedGroups) { mutableStateOf(0) }
-                    val linkedRows = split.visible(network)
-                    val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
-                    val upload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
-                    val download = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
-                    val total = if (subscriptionPrefs.contains("total_$subscriptionKey")) subscriptionPrefs.getLong("total_$subscriptionKey", 0L) else null
-                    val expiresAt = if (subscriptionPrefs.contains("expire_$subscriptionKey")) subscriptionPrefs.getLong("expire_$subscriptionKey", 0L) else null
-                    val providerDescription = subscriptionPrefs.getString("description_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
-                    val deviceLimitMessage = subscriptionPrefs.getString("device_limit_message_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
-                    val subExpireEnabled = subscriptionPrefs.getBoolean("sub_expire_$subscriptionKey", false)
-                    val subExpireLink = subscriptionPrefs.getString("sub_expire_link_$subscriptionKey", null)
-                    val subInfoText = subscriptionPrefs.getString("sub_info_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() && it != "0" }
-                    val subInfoButtonText = subscriptionPrefs.getString("sub_info_button_text_$subscriptionKey", null)?.takeIf { it.isNotBlank() }
-                    val subInfoButtonLink = subscriptionPrefs.getString("sub_info_button_link_$subscriptionKey", null)
-                    val renewLink = subExpireLink ?: subscriptionPrefs.getString("renew_$subscriptionKey", null)
-                    val webPageLink = subscriptionPrefs.getString("webpage_$subscriptionKey", null)
-                    val supportLink = subscriptionPrefs.getString("support_$subscriptionKey", null)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF17243A)),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isExpanded) Accent.copy(alpha = 0.65f) else Color(0xFF2A3953))
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(containerColor = ProviderHeaderBackground),
+                        border = androidx.compose.foundation.BorderStroke(.5.dp, Color(0xFF3A4658))
                     ) {
-                        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(Modifier.fillMaxWidth().combinedClickable(
-                                onClick = { expandedSubscription = if (isExpanded) null else url },
-                                onLongClick = { if (!loading) pendingDeleteSubscription = url }
-                            ), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.RssFeed, null, tint = Accent, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(7.dp))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(prepared.title, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                                    Text("Серверов: ${prepared.connectableCount} · ${if (isRemoteSubscription) "Подписка" else "Файл"}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.weight(1f).combinedClickable(
+                                    onClick = { expandedSubscription = if (isExpanded) null else url },
+                                    onLongClick = { if (!loading) pendingDeleteSubscription = url }
+                                ).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (isExpanded) "Свернуть серверы" else "Развернуть серверы", tint = Accent, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(prepared.title, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                        Text(if (isExpanded) providerHeaderSubtitle(prepared) else "Серверов: ${prepared.connectableCount}",
+                                            color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                    }
                                 }
-                                IconButton(onClick = { if (library.manual) library.cancelPing() else library.ping(prepared.autoScope.identities, url) }) {
-                                    Icon(if (library.manual) Icons.Default.Stop else Icons.Default.Speed, if (library.manual) "Остановить пинг" else "Проверить пинг подписки")
-                                }
-                                IconButton(onClick = { expandedSubscription = if (isExpanded) null else url }) {
-                                    Icon(if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Развернуть серверы", tint = Color.White)
+                                SubscriptionToolbarIcon(if (searchOpen) Icons.Default.Close else Icons.Default.Search, "Поиск серверов",
+                                    selected = searchOpen, onClick = {
+                                        if (!isExpanded) expandedSubscription = url
+                                        searchOpen = !searchOpen
+                                        if (!searchOpen) subscriptionQueries.remove(url)
+                                    })
+                                if (isRemoteSubscription) SubscriptionToolbarIcon(Icons.Default.Refresh, "Обновить подписку",
+                                    enabled = !loading && !library.bulkRunning && url !in library.refreshing,
+                                    running = url in library.refreshing, onClick = { library.refresh(url) })
+                                SubscriptionToolbarIcon(if (library.manual) Icons.Default.Stop else Icons.Default.Speed,
+                                    if (library.manual) "Остановить пинг" else "Проверить пинг подписки",
+                                    enabled = linkedProfiles.isNotEmpty(), running = library.manual,
+                                    onClick = { if (library.manual) library.cancelPing() else library.ping(prepared.autoScope.identities, url) })
+                                Box {
+                                    SubscriptionToolbarIcon(Icons.Default.MoreVert, "Настройки подписки", selected = sourceMenu, onClick = { sourceMenu = true })
+                                    DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                                        if (isRemoteSubscription) DropdownMenuItem(text = { Text("Автообновление") },
+                                            leadingIcon = { Icon(Icons.Default.Autorenew, null) },
+                                            onClick = { sourceMenu = false; intervalMenuFor = url })
+                                        if (linkedGroups.isNotEmpty()) DropdownMenuItem(
+                                            text = { Text(if (showLinkedGroups) "Физические узлы" else "Список провайдера") },
+                                            onClick = { sourceMenu = false; expandedSubscription = url
+                                                flatProfileUrls = if (showLinkedGroups) flatProfileUrls + url else flatProfileUrls - url })
+                                        HorizontalDivider()
+                                        listOf("Как у провайдера", "По имени", "По пингу").forEachIndexed { index, label ->
+                                            DropdownMenuItem(text = { Text(label) },
+                                                leadingIcon = if (index == linkedSortMode) ({ Icon(Icons.Default.Check, null) }) else null,
+                                                onClick = {
+                                                    profileSort[url] = index
+                                                    orderPrefs.edit().putInt("sort_$subscriptionKey", index).apply()
+                                                    sourceMenu = false
+                                                })
+                                        }
+                                        HorizontalDivider()
+                                        DropdownMenuItem(text = { Text("Удалить подписку", color = Color(0xFFFF9A9A)) },
+                                            leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                                            enabled = !loading, onClick = { sourceMenu = false; pendingDeleteSubscription = url })
+                                    }
                                 }
                             }
                             if (isExpanded) {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    if (updatedAt > 0L) "Обновлено: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(updatedAt))}" else "Подписка ещё не обновлялась",
-                                    color = Muted, style = MaterialTheme.typography.labelSmall
-                                )
-                                if (total != null && total > 0L) {
-                                    val used = (upload ?: 0L) + (download ?: 0L)
-                                    val fraction = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-                                }
-                                if (upload != null || download != null || total != null) Text("Трафик: ${providerTrafficLabel(upload, download, total)}", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                                if (expiresAt != null && expiresAt > 0L) {
-                                    val expiryDate = java.util.Date(expiresAt * 1000L)
-                                    val remaining = expiresAt - System.currentTimeMillis() / 1000L
-                                    Text("${java.text.DateFormat.getDateInstance().format(expiryDate)} · ${remainingSubscriptionTime(remaining)}",
-                                        color = if (remaining > 0) Muted else Color(0xFFFF9A9A), style = MaterialTheme.typography.labelSmall)
-                                }
-                                val nowSeconds = System.currentTimeMillis() / 1000L
-                                val secondsToExpire = expiresAt?.minus(nowSeconds)
-                                val expiryNoticeActive = subExpireEnabled && secondsToExpire != null && secondsToExpire <= 3L * 86400L
-                                if (expiryNoticeActive) {
-                                    val expired = secondsToExpire!! <= 0L
-                                    val days = kotlin.math.ceil(secondsToExpire!!.coerceAtLeast(0L) / 86400.0).toInt()
-                                    Text(if (expired) "Подписка закончилась!" else "Подписка заканчивается через $days дн.",
-                                        color = Color(0xFFFF9A9A), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
-                                    val actionUrl = renewLink ?: webPageLink ?: supportLink
-                                    if (actionUrl != null) {
-                                        TextButton(onClick = {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(actionUrl))) }
-                                                .onFailure { message = "Не удалось открыть ссылку провайдера" }
-                                        }) { Text("Продлить") }
-                                    }
-                                }
-                                if (!expiryNoticeActive && subInfoText != null) {
-                                    val infoColor = when (subscriptionPrefs.getString("sub_info_color_$subscriptionKey", null)) {
-                                        "red" -> Color(0xFFFF8B8B)
-                                        "green" -> Color(0xFF75D9A5)
-                                        else -> Color(0xFF8DBBFF)
-                                    }
-                                    Text(subInfoText, color = infoColor, style = MaterialTheme.typography.bodySmall)
-                                    if (subInfoButtonText != null && subInfoButtonLink != null) {
-                                        TextButton(onClick = {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(subInfoButtonLink))) }
-                                                .onFailure { message = "Не удалось открыть ссылку провайдера" }
-                                        }) { Text(subInfoButtonText) }
-                                    }
-                                }
-                                deviceLimitMessage?.let { Text(it, color = Color(0xFFFF9A9A), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall) }
-                                providerDescription?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
-                            }
-                            if (isRemoteSubscription) {
-                            val autoRefreshEnabled = remember(url, profileSettingsRevision, sourceRefreshRequest, prepared) {
-                                subscriptionPrefs.getBoolean("auto_refresh_$subscriptionKey", true)
-                            }
-                            val refreshIntervalHours = remember(url, profileSettingsRevision, sourceRefreshRequest, prepared) {
-                                subscriptionPrefs.getLong("interval_hours_$subscriptionKey", 6L)
-                            }
-                            val providerIntervalHours = if (subscriptionPrefs.contains("provider_interval_hours_$subscriptionKey")) {
-                                subscriptionPrefs.getLong("provider_interval_hours_$subscriptionKey", 6L)
-                            } else null
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text("Автообновление", color = Color.White, style = MaterialTheme.typography.bodySmall)
-                                    Text(
-                                        if (providerIntervalHours != null) "Интервал провайдера: $providerIntervalHours ч" else "По умолчанию: 6 ч",
-                                        color = Muted, style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                                Box {
-                                    TextButton(
-                                        enabled = isRemoteSubscription,
-                                        onClick = { intervalMenuFor = url },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text("$refreshIntervalHours ч", color = Accent, style = MaterialTheme.typography.labelMedium)
-                                        Icon(Icons.Default.ArrowDropDown, null, tint = Accent)
-                                    }
-                                    DropdownMenu(
-                                        expanded = intervalMenuFor == url,
-                                        onDismissRequest = { intervalMenuFor = null }
-                                    ) {
-                                        DropdownMenuItem(
-                                    text = { Text(if (providerIntervalHours == null) "По умолчанию · 6 ч" else "Как у провайдера · $providerIntervalHours ч") },
-                                    onClick = {
-                                        val hours = providerIntervalHours ?: 6L
-                                        subscriptionPrefs.edit().putBoolean("custom_interval_hours_$subscriptionKey", false)
-                                            .putLong("interval_hours_$subscriptionKey", hours).apply()
-                                        profileSettingsRevision++
-                                        intervalMenuFor = null
-                                        profileUiScope.launch(Dispatchers.IO) {
-                                            com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, hours)
-                                        }
-                                    }
-                                )
-                                listOf(1L, 3L, 6L, 12L, 24L).forEach { hours ->
-                                            DropdownMenuItem(
-                                                text = { Text("Каждые $hours ч") },
-                                                onClick = {
-                                                    subscriptionPrefs.edit()
-                                                        .putBoolean("custom_interval_hours_$subscriptionKey", true)
-                                                        .putLong("interval_hours_$subscriptionKey", hours)
-                                                        .apply()
-                                                    profileSettingsRevision++
-                                                    profileUiScope.launch(Dispatchers.IO) {
-                                                        com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, hours)
-                                                    }
-                                                    intervalMenuFor = null
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                                Switch(
-                                    enabled = isRemoteSubscription,
-                                    checked = autoRefreshEnabled,
-                                    onCheckedChange = { enabled ->
-                                        subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", enabled).apply()
-                                        profileSettingsRevision++
-                                        profileUiScope.launch(Dispatchers.IO) {
-                                            com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, refreshIntervalHours)
-                                        }
-                                    }
-                                )
-                            }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (isRemoteSubscription) OutlinedButton(
-                                    onClick = { library.refresh(url) },
-                                    enabled = !loading && !library.bulkRunning && url !in library.refreshing,
-                                    modifier = Modifier.weight(1f).heightIn(min = 34.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(if (url in library.refreshing) "Обновление…" else "Обновить")
-                                }
-                                OutlinedButton(
-                                    onClick = { pendingDeleteSubscription = url },
-                                    enabled = !loading,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9A9A))
-                                ) {
-                                    Icon(Icons.Default.DeleteOutline, null, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Удалить")
-                                }
-                            }
-                                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    HorizontalDivider(color = Color(0xFF30415D))
-                                    NetworkChoices(split, network) { network = it }
-                                    OutlinedTextField(value = query, onValueChange = { subscriptionQueries[url] = it.take(160) },
-                                        singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Поиск сервера") },
+                                ProviderSubscriptionInfo(prepared)
+                                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                    if (searchOpen || query.isNotBlank()) OutlinedTextField(
+                                        value = query, onValueChange = { subscriptionQueries[url] = it.take(160) },
+                                        singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                        placeholder = { Text("Поиск сервера") },
                                         trailingIcon = { if (query.isNotBlank()) IconButton(onClick = { subscriptionQueries.remove(url) }) {
                                             Icon(Icons.Default.Close, "Очистить поиск")
                                         } })
-                                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                                    if (query.isNotBlank() || linkedSortMode != 0 || !showLinkedGroups && linkedGroups.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (query.isNotBlank()) "Найдено: ${linkedRows.size}" else "${prepared.connectableCount} записей",
+                                            modifier = Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.labelSmall)
                                         ServerSortMenu(linkedSortMode, compact = true) { mode ->
                                             profileSort[url] = mode
                                             orderPrefs.edit().putInt("sort_$subscriptionKey", mode).apply()
                                         }
-                                        if (linkedGroups.isNotEmpty()) TextButton(onClick = {
-                                            flatProfileUrls = if (showLinkedGroups) flatProfileUrls + url else flatProfileUrls - url
-                                        }) { Text(if (showLinkedGroups) "Физические узлы" else "Список провайдера") }
                                     }
                                     if (linkedRows.isEmpty() && query.isNotBlank()) {
                                         Text("Нет совпадений", color = Muted)
@@ -3157,67 +2930,40 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                     } else {
                                         LazyColumn(
                                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            verticalArrangement = Arrangement.spacedBy(0.dp)
                                         ) {
                                             items(linkedRows, key = { it.key }) { row ->
-                                        val chosen = library.publishedRow
-                                        val highlighted = chosen?.first == url &&
-                                            (if (showLinkedGroups) chosen?.second == row.key
-                                                else (row as? SubscriptionServerRow.Node)?.profile?.identity == (library.active ?: selectedKey))
+                                                val chosen = library.publishedRow
+                                                val highlighted = chosen?.first == url &&
+                                                    (if (showLinkedGroups) chosen?.second == row.key
+                                                        else (row as? SubscriptionServerRow.Node)?.profile?.identity == (library.active ?: selectedKey))
+                                                val status = if (highlighted) if (library.active != null) "Подключено" else "Выбран" else null
                                                 when (row) {
                                                     is SubscriptionServerRow.Auto -> {
                                                         val group = row.presented.group
                                                         val primary = row.presented.primaryMember()
                                                         val members = row.presented.members
-                                                        Row(
-                                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                                                .clickable(enabled = !group.isHeader() && primary != null) {
-                                                                    if (group.isAutomatic()) onAutoGroupSelected(url, members.map { it.identity }.toSet(), group.name)
-                                                                    else primary?.let { library.select(url, it.withDisplayName(group.name)) }
-                                                                }.padding(horizontal = 10.dp, vertical = 7.dp),
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            Column(Modifier.weight(1f)) {
-                                                                Text(group.name, color = if (group.isHeader()) Muted else Color.White, fontWeight = FontWeight.SemiBold)
-                                                                if (highlighted) Text(if (library.active != null) "Подключено" else "Выбран", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
-                                                    if (!group.isHeader() && primary != null && !group.isAutomatic()) CompactServerMeta(primary)
-                                                                group.description?.takeIf { it.isNotBlank() && it != group.name }?.let {
-                                                                    Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
-                                                                }
-                                                            }
-                                                            if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = Accent, modifier = Modifier.size(19.dp))
-                                                            else if (!group.isHeader() && primary != null) {
-                                                                HomePingAction(pingResults[primary.identity], primary.identity in library.checking, !library.manual) {
-                                                                    library.ping(setOf(primary.identity), url)
-                                                                }
+                                                        ProviderServerRow(group.name, primary, group, group.description,
+                                                            marker = group.isHeader(), selected = highlighted, status = status,
+                                                            enabled = !group.isHeader() && primary != null,
+                                                            onClick = {
+                                                                if (group.isAutomatic()) onAutoGroupSelected(url, members.map { it.identity }.toSet(), group.name)
+                                                                else primary?.let { library.select(url, it.withDisplayName(group.name)) }
+                                                            }) {
+                                                            if (group.isAutomatic()) ProviderRowChevron()
+                                                            else if (primary != null) HomePingAction(pingResults[primary.identity], primary.identity in library.checking, !library.manual) {
+                                                                library.ping(setOf(primary.identity), url)
                                                             }
                                                         }
                                                     }
                                                     is SubscriptionServerRow.Node -> {
                                                         val profile = row.profile
-                                            val ping = pingResults[profile.identity]
-                                            Card(
-                                                onClick = { library.select(url, profile) },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(14.dp),
-                                                colors = CardDefaults.cardColors(containerColor = if (highlighted) Color(0xFF263B59) else Color(0xFF101B2D))
-                                            ) {
-                                                Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Text(profile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold)
-                                                    CompactServerMeta(profile)
-                                                    profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
-                                                        Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
-                                                    }
-                                                    }
-                                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Icon(if (highlighted) Icons.Default.CheckCircle else Icons.Default.Dns, null, tint = if (highlighted) Color(0xFF62E0CF) else Accent)
-                                                    HomePingAction(ping, profile.identity in library.checking, !library.manual) {
-                                                        library.ping(setOf(profile.identity), url)
-                                                    }
-                                                    }
-                                                }
-                                            }
+                                                        ProviderServerRow(profile.displayServerTitle(), profile, description = profile.description,
+                                                            selected = highlighted, status = status, onClick = { library.select(url, profile) }) {
+                                                            HomePingAction(pingResults[profile.identity], profile.identity in library.checking, !library.manual) {
+                                                                library.ping(setOf(profile.identity), url)
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3391,59 +3137,12 @@ internal fun VpnProfile.protocolDisplayName(): String = when (this) {
     is SimpleProxyProfile -> if (proxyType == "socks") "SOCKS5" else "HTTP"
 }
 
-// Labels are static and shared by many rows; keep a bounded cache across LazyColumn recycling.
-private val compactMetaCache by lazy { android.util.LruCache<Pair<String, String>, AnnotatedString>(128) }
-
+/** Source protocol/transport metadata in the same compact typography in every screen. */
 @Composable
 internal fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier) {
-    val protocol = profile.protocolDisplayName()
-    val transport = profile.transportLabel()
-    val annotated = remember(protocol, transport) {
-        val key = protocol to transport
-        compactMetaCache.get(key) ?: buildCompactMeta(protocol, transport).also { compactMetaCache.put(key, it) }
-    }
-    Text(
-        text = annotated,
-        modifier = modifier,
-        style = MaterialTheme.typography.bodySmall,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1
-    )
-}
-
-private fun buildCompactMeta(protocol: String, transport: String): AnnotatedString {
-    val parts = (listOf(protocol) + transport.split(" · ").map { it.trim() }.filter { it.isNotBlank() })
-        .distinctBy { it.lowercase() }
-    return androidx.compose.ui.text.buildAnnotatedString {
-        parts.forEachIndexed { index, part ->
-            if (index > 0) {
-                pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF8293A9)))
-                append(" · ")
-                pop()
-            }
-            val tint = when (part.uppercase()) {
-                "VLESS" -> Color(0xFF8FE0B2)
-                "VMESS" -> Color(0xFFFFD18A)
-                "TROJAN" -> Color(0xFFFFAD91)
-                "SHADOWSOCKS" -> Color(0xFF83DCC4)
-                "HYSTERIA" -> Color(0xFFA9D7E8)
-                "HYSTERIA2" -> Color(0xFFC2D99A)
-                "TUIC" -> Color(0xFFF0B0B9)
-                "WIREGUARD", "AMNEZIAWG" -> Color(0xFF9FE0A8)
-                "REALITY" -> Color(0xFF82DCC8)
-                "TLS" -> Color(0xFFF3D28D)
-                "WS" -> Color(0xFF9DD6B8)
-                "GRPC" -> Color(0xFFB8CDA3)
-                "XHTTP", "HTTP", "HTTPUPGRADE" -> Color(0xFFB6D3E5)
-                "UDP", "QUIC" -> Color(0xFFE6B77D)
-                "TCP" -> Color(0xFFC5D0DF)
-                else -> Color(0xFFD0DCEB)
-            }
-            pushStyle(androidx.compose.ui.text.SpanStyle(color = tint, fontWeight = FontWeight.SemiBold))
-            append(part)
-            pop()
-        }
-    }
+    val line = remember(profile.protocol, profile.transportLabel()) { providerProtocolLine(profile) }
+    Text(line, modifier = modifier, color = Muted, fontSize = 10.sp, lineHeight = 12.sp,
+        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
 }
 
 private fun VpnProfile.compactServerMeta(): String {
@@ -3457,7 +3156,7 @@ private fun VpnProfile.displayServerTitle(): String {
     return label.ifBlank { server }
 }
 
-private fun VpnProfile.transportLabel(): String = when (this) {
+internal fun VpnProfile.transportLabel(): String = when (this) {
     is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"
     is VmessProfile -> "${network.uppercase()} · ${if (tls) "TLS" else "без TLS"}"
     is TrojanProfile -> "${network.uppercase()} · ${if (tlsEnabled) "TLS" else "без TLS"}"

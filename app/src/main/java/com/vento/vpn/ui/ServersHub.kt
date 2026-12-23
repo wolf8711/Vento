@@ -108,7 +108,7 @@ internal fun ServersHub(
             IconButton(onClick = onManage) { Icon(Icons.Default.FolderOpen, "Управление подписками") }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = state,
-            contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
             item("controls") {
                 OutlinedTextField(value = query, onValueChange = { query = it.take(160) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -166,55 +166,33 @@ internal fun ServersHub(
                     }
                 }
             }
-            val firstMobile = shown.firstOrNull { it.cellular }?.key
-        items(shown, key = { it.key }, contentType = { "server" }) { entry ->
-            if (entry.key == firstMobile && network == 0) {
-                Text("LTE · ${shown.count { it.cellular }}", color = Live,
-                    modifier = Modifier.padding(vertical = 8.dp), fontWeight = FontWeight.SemiBold)
-            }
+            items(shown, key = { it.key }, contentType = { "server" }) { entry ->
                 val isSelected = selected == entry.key
                 val id = entry.profile.identity
                 val favorite = entry.favoriteId in favorites
-                Card(onClick = {
-                    if (entry.automatic) entry.sourceUrl?.let { onAutoGroupSelected(it, entry.probeIds, entry.profile.name) }
-                    else library.select(entry.sourceUrl, entry.profile)
-                }, enabled = library.pending == null,
-                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
-                    border = if (isSelected) BorderStroke(1.dp, Live.copy(alpha = .46f)) else null,
-                    colors = CardDefaults.cardColors(containerColor = if (isSelected) Color(0xFF16313B) else Color(0xFF152238))) {
-                    Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.profile.name, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
-                                if (entry.automatic) Text("AUTO · ${entry.probeIds.size} кандидатов", color = Live, style = MaterialTheme.typography.labelSmall)
-                                else CompactServerMeta(entry.profile)
-                            }
-                            IconToggleButton(checked = favorite, onCheckedChange = { add ->
-                                favorites = if (add) favorites + entry.favoriteId else favorites - entry.favoriteId
-                                prefs.edit().putStringSet("starred_rows", favorites).apply()
-                            }) {
-                                Icon(if (favorite) Icons.Default.Star else Icons.Default.StarBorder,
-                                    if (favorite) "Удалить из избранного" else "В избранное",
-                                    tint = if (favorite) Color(0xFFFFCE68) else Subtle, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        val caption = if (entry.logicalGroup == null) entry.profile.description else entry.logicalGroup.group.description
-                        caption?.takeIf { it.isNotBlank() && it != entry.profile.name }?.let {
-                            Text(it, color = Subtle, style = MaterialTheme.typography.labelSmall)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.sourceTitle, color = Subtle, style = MaterialTheme.typography.labelSmall)
-                                if (isSelected) Text(if (activeId != null) "Подключено" else "Выбран",
-                                    color = Live, style = MaterialTheme.typography.labelSmall)
-                            }
-                            if (entry.automatic) TextButton(enabled = !library.manual, onClick = {
-                                library.ping(entry.probeIds, entry.sourceUrl)
-                            }) { Text("Пинг группы") }
-                            else HomePingAction(pings[id], id in library.checking, !library.manual) {
-                                library.ping(setOf(id), entry.sourceUrl)
-                            }
-                        }
+                val caption = if (entry.logicalGroup == null) entry.profile.description else entry.logicalGroup.group.description
+                ProviderServerRow(
+                    title = entry.profile.name, profile = entry.profile, group = entry.logicalGroup?.group,
+                    description = caption, selected = isSelected, enabled = library.pending == null,
+                    status = if (isSelected) if (activeId != null) "Подключено" else "Выбран" else null,
+                    sourceLabel = if (filter == null) entry.sourceTitle else null,
+                    onClick = {
+                        if (entry.automatic) entry.sourceUrl?.let { onAutoGroupSelected(it, entry.probeIds, entry.profile.name) }
+                        else library.select(entry.sourceUrl, entry.profile)
+                    }
+                ) {
+                    if (entry.automatic) SubscriptionToolbarIcon(Icons.Default.Speed, "Пинг группы", enabled = !library.manual,
+                        onClick = { library.ping(entry.probeIds, entry.sourceUrl) })
+                    else HomePingAction(pings[id], id in library.checking, !library.manual) {
+                        library.ping(setOf(id), entry.sourceUrl)
+                    }
+                    IconToggleButton(checked = favorite, onCheckedChange = { add ->
+                        favorites = if (add) favorites + entry.favoriteId else favorites - entry.favoriteId
+                        prefs.edit().putStringSet("starred_rows", favorites).apply()
+                    }, modifier = Modifier.size(32.dp)) {
+                        Icon(if (favorite) Icons.Default.Star else Icons.Default.StarBorder,
+                            if (favorite) "Удалить из избранного" else "В избранное",
+                            tint = if (favorite) Color(0xFFFFCE68) else Subtle, modifier = Modifier.size(17.dp))
                     }
                 }
             }

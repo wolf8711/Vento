@@ -76,12 +76,12 @@ internal fun HomeScrollLayout(
                     Box(
                         Modifier.fillMaxWidth()
                             .then(if (last) Modifier.clip(HomeSectionBottomShape) else Modifier)
-                            .background(Color(0xFF17243A))
+                            .background(if (section.id.startsWith("subscription:")) ProviderRowBackground else Color(0xFF17243A))
                             .padding(
                                 start = section.horizontalPadding,
                                 end = section.horizontalPadding,
-                                top = if (first) section.verticalPadding else 1.dp,
-                                bottom = if (last) section.verticalPadding else 1.dp
+                                top = if (first) section.verticalPadding else 0.dp,
+                                bottom = if (last) section.verticalPadding else 0.dp
                             )
                     ) {
                         section.rowContent(entry.rowIndex)

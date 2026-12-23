@@ -146,3 +146,8 @@ system_upgrade in-app-previous-build
 phase current-seed seed
 system_upgrade in-app-current-build
 echo "PASS: real upgrade over #2053, real in-app PackageInstaller confirmation, UID and subscription data preserved; no reboot during either upgrade." | tee "$out/PASS.txt"
+
+# Capture the actual minified user interface from the same API 33 emulator.
+phase provider-layout layout
+timeout 15 adb pull /data/local/tmp/vento-provider-layout.png "$out/provider-layout.png"
+timeout 15 adb pull /data/local/tmp/vento-provider-lte.png "$out/provider-lte.png"

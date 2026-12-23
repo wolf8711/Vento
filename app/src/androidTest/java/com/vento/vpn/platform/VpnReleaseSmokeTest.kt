@@ -207,7 +207,7 @@ class VpnReleaseSmokeTest {
         assertTrue(device.wait(Until.hasObject(By.text("2 из 2")), 8_000))
         assertEquals(b.identity, store.selected()?.identity)
         clickDescription("Управление подписками")
-        clickDescription("Развернуть серверы")
+        if (!device.hasObject(By.desc("Свернуть серверы"))) clickDescription("Развернуть серверы")
         scrollToDescription("Проверить пинг подписки")
         device.pressBack()
         assertTrue(device.wait(Until.hasObject(By.desc("Только избранные")), 8_000))

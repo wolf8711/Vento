@@ -39,6 +39,7 @@ class VentoUpgradeTransactionTest {
         assumeTrue("Only the external upgrade harness runs this test", phase != null)
         when (phase) {
             "seed" -> seed()
+            "layout" -> layoutFixture()
             "commit" -> commit(args.getString("apkBytes")!!.toLong())
             "verify" -> verify(args.getString("expectedVersion")!!.toLong(),
                 args.getString("confirmationRequired") == "true")
@@ -65,6 +66,82 @@ class VentoUpgradeTransactionTest {
             .putInt("uid", app.applicationInfo.uid)
             .putString("profile", profile.identity).putString("sentinel", "preserve-settings")
             .putBoolean("confirmationSeen", false).commit())
+    }
+
+    /** Sanitized provider-style fixture: no private subscription or actual VPN connection. */
+    private fun layoutFixture() {
+        val prefs = app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        app.getSharedPreferences("vento_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).edit().clear()
+            .putBoolean("auto_ping_enabled", false).commit()
+        val store = VpnProfileStore(app)
+        fun save(link: String, title: String) = store.save(link + "#" +
+            java.net.URLEncoder.encode(title, "UTF-8").replace("+", "%20"))
+        val uuid = "123e4567-e89b-12d3-a456-426614174000"
+        val auto = save("hysteria2://fixture@192.0.2.1:443", "🇪🇺 🚀 Автовыбор · Самый быстрый")
+        val fi = save("hysteria2://fixture@192.0.2.2:443", "🇫🇮 Финляндия #2")
+        val lte = save("vless://$uuid@192.0.2.3:443?security=tls&type=ws", "🇪🇪 Обход LTE · Эстония")
+        val pl = save("vless://$uuid@192.0.2.4:443?security=tls&type=tcp", "🇵🇱 Польша #2")
+        val de = save("hysteria2://fixture@192.0.2.5:443", "🇩🇪 Германия #1")
+        val groups = org.json.JSONArray()
+        val order = org.json.JSONArray()
+        fun document(tag: String, title: String, type: String, ids: List<String>) {
+            groups.put(org.json.JSONObject().put("tag", tag).put("name", title).put("type", type)
+                .put("members", org.json.JSONArray(ids)).put("default", ids.firstOrNull() ?: org.json.JSONObject.NULL))
+            order.put("@group:$tag")
+        }
+        // Deliberately interleave a labelled LTE entry in the incoming list.
+        document("auto", auto.name, "xray-config:auto", listOf(auto.identity))
+        document("fi", fi.name, "xray-config:single", listOf(fi.identity))
+        document("lte", lte.name, "xray-config:single", listOf(lte.identity))
+        document("pl", pl.name, "xray-config:single", listOf(pl.identity))
+        document("de", de.name, "xray-config:single", listOf(de.identity))
+        document("mobile-start", "▼ Белые списки ▼", "xray-config:header", emptyList())
+        document("mobile-end", "▲ Только мобильный интернет ▲", "xray-config:header", emptyList())
+        val source = "https://layout-fixture.invalid/sub"
+        val key = SubscriptionKey.key(prefs, source)
+        assertTrue(prefs.edit().putStringSet("urls", setOf(source))
+            .putStringSet("profiles_$key", setOf(auto.identity, fi.identity, lte.identity, pl.identity, de.identity))
+            .putString("custom_title_$key", "Provider · CI")
+            .putString("groups_$key", groups.toString())
+            .putString("provider_order_$key", order.toString())
+            .putString("description_$key", "Не работает — обновите подписку и смените сервер\nМобильный не грузит — вниз «Обход LTE»")
+            .putLong("download_$key", 64L * 1024L * 1024L * 1024L)
+            .putLong("total_$key", 0L)
+            .putLong("expire_$key", System.currentTimeMillis() / 1000L + 28L * 86400L)
+            .putLong("updated_$key", System.currentTimeMillis())
+            .putLong("interval_hours_$key", 1L)
+            .putBoolean("auto_refresh_$key", false)
+            .putString("home_expanded_subscription", source)
+            .putBoolean("home_all_subscriptions_collapsed", false)
+            .putInt("presentation_schema_$key", 100).commit())
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertTrue(device.wait(Until.hasObject(By.desc("Настройки")), 15_000))
+        fun scrollUntil(label: String) {
+            repeat(12) {
+                if (device.wait(Until.hasObject(By.text(label)), 500)) return
+                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
+                    device.displayWidth / 2, device.displayHeight * 3 / 5, 25)
+                device.waitForIdle()
+            }
+            fail("Provider row missing: $label")
+        }
+        fun capture(path: String) {
+            val fd = instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$path")
+            ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes() }
+        }
+        scrollUntil("Финляндия #2")
+        assertTrue("Actual JSON protocol caption missing", device.hasObject(By.text("HYSTERIA2 / QUIC / TLS / JSON")))
+        assertFalse("Nested network tab unexpectedly shown", device.hasObject(By.text("Обычные")))
+        capture("vento-provider-layout.png")
+        scrollUntil("Обход LTE · Эстония")
+        val mobile = device.findObject(By.text("Обход LTE · Эстония"))
+        val ordinary = device.findObject(By.text("Германия #1"))
+        if (ordinary != null) assertTrue(ordinary.visibleBounds.top < mobile.visibleBounds.top)
+        capture("vento-provider-lte.png")
     }
 
     private fun scrollToText(label: String) {
