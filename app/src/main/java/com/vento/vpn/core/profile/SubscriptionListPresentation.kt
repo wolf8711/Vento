@@ -103,7 +103,13 @@ internal fun logicalSubscriptionRows(
         position to SubscriptionServerRow.Auto(group)
     }
     val nodes = presentation.rootProfiles.map { profile ->
-        (positions[profile.identity] ?: Int.MAX_VALUE) to SubscriptionServerRow.Node(profile)
+        val row = if (isSectionHeaderTitle(profile.name)) {
+            // Plain URI feeds can publish dummy endpoints as headings too.
+            SubscriptionServerRow.Auto(PresentedSubscriptionGroup(
+                SingBoxConfigImporter.Group("uri-marker:${profile.identity}", profile.name,
+                    "xray-config:header", emptyList(), null), emptyList()))
+        } else SubscriptionServerRow.Node(profile)
+        (positions[profile.identity] ?: Int.MAX_VALUE) to row
     }
     // Stable sort preserves provider order, with AUTO before an overlapping separately published node.
     return (logical + nodes).sortedBy { it.first }.map { it.second }
@@ -117,9 +123,10 @@ internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lower
     else -> null
 }
 
-internal fun SingBoxConfigImporter.Group.isHeader(): Boolean = type == "xray-config:header"
+internal fun SingBoxConfigImporter.Group.isHeader(): Boolean =
+    type == "xray-config:header" || isSectionHeaderTitle(name)
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
-    type !in setOf("xray-config:header", "xray-config:single", "xray-config:multi")
+    !isHeader() && type !in setOf("xray-config:single", "xray-config:multi")
 
 internal fun PresentedSubscriptionGroup.primaryMember(): VpnProfile? =
     members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()
@@ -142,7 +149,7 @@ internal fun filterSubscriptionPresentation(
 
 /** Global AUTO/ping must not try section-marker or service-only outbounds. */
 internal fun selectableSubscriptionProfiles(presentation: SubscriptionListPresentation): List<VpnProfile> =
-    (presentation.rootProfiles + presentation.groups.flatMap { row ->
+    (presentation.rootProfiles.filterNot { isSectionHeaderTitle(it.name) } + presentation.groups.flatMap { row ->
         when {
             row.group.isHeader() -> emptyList()
             row.group.isAutomatic() -> row.members

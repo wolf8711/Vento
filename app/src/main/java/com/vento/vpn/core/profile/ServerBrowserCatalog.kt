@@ -18,7 +18,8 @@ internal data class ServerBrowserEntry(
     val sourceId: String,
     val sourceUrl: String?,
     val sourceTitle: String,
-    val logicalGroup: PresentedSubscriptionGroup? = null
+    val logicalGroup: PresentedSubscriptionGroup? = null,
+    val cellular: Boolean = false
 ) {
     val key: String get() = "$sourceId:" + (logicalGroup?.let { "group:${it.group.tag}" } ?: profile.identity)
 }
@@ -35,17 +36,18 @@ internal fun serverBrowserEntries(
         seen.addAll(members.map { it.identity })
         val groups = SingBoxConfigImporter.decodeGroups(source.encodedGroups)
         val rows = logicalSubscriptionRows(members, subscriptionListPresentation(members, groups, true, current), source.encodedOrder)
-        rows.mapNotNull { row ->
-            when(row) {
-                is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, source.id, source.url, source.title)
-                is SubscriptionServerRow.Auto -> row.presented.primaryMember()?.takeUnless { row.presented.group.isHeader() }?.let { primary ->
-                    ServerBrowserEntry(primary.withDisplayName(row.presented.group.name), source.id, source.url, source.title, row.presented)
+        networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }.sortedBy { it.section.ordinal }.mapNotNull { marked ->
+            when(val row = marked.row) {
+                is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, source.id, source.url, source.title, cellular = marked.mobile)
+                is SubscriptionServerRow.Auto -> row.presented.primaryMember()?.let { primary ->
+                    ServerBrowserEntry(primary.withDisplayName(row.presented.group.name), source.id, source.url, source.title, row.presented, marked.mobile)
                 }
             }
         }
     }
-    return entries + profiles.filterNot { it.identity in seen }
-        .map { ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы") }
+    return entries + profiles.filterNot { it.identity in seen || isSectionHeaderTitle(it.name) }
+        .map { ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы", cellular = isCellularServerLabel(it.name)) }
+        .sortedBy { it.cellular }
 }
 
 internal fun filterServerBrowserEntries(
@@ -66,8 +68,9 @@ internal fun filterServerBrowserEntries(
             )
     }
     return when (sortMode) {
-        1 -> filtered.sortedBy { it.profile.name.lowercase() }
-        2 -> filtered.sortedBy { pings[it.profile.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE }
+        1 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { it.profile.name.lowercase() })
+        2 -> if (filtered.none { pings[it.profile.identity]?.substringBefore(" ")?.toLongOrNull() != null }) filtered
+            else filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { pings[it.profile.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE })
         else -> filtered
     }
 }

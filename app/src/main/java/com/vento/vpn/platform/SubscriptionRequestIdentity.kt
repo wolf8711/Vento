@@ -7,6 +7,9 @@ import com.vento.vpn.core.profile.SubscriptionFetchResult
 import com.vento.vpn.core.profile.isDeviceLimitNotice
 import com.vento.vpn.core.profile.isGenericProxyLabel
 import com.vento.vpn.core.profile.subscriptionListPresentation
+import com.vento.vpn.core.profile.logicalSubscriptionRows
+import com.vento.vpn.core.profile.encodeProviderOrder
+import com.vento.vpn.core.profile.globalAutoScope
 import com.vento.vpn.core.profile.isHeader
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
@@ -160,6 +163,23 @@ object SubscriptionRequestIdentity {
             return docCount(candidate) > docCount(current)
         }
         if (candidate.entries.size != current.entries.size) return candidate.entries.size > current.entries.size
+        // Equal physical coverage: don't pick a format that loses the provider's
+        // labelled mobile publications simply because a flat response arrived first.
+        if (candidateIds == currentIds) {
+            fun mobileCoverage(parsed: VpnSubscriptionParser.ParsedSubscription): Set<String> {
+                val profiles = parsed.entries.map { it.second }
+                val rows = logicalSubscriptionRows(profiles,
+                    subscriptionListPresentation(profiles, parsed.groups, true),
+                    encodeProviderOrder(parsed.entries, parsed.providerOrder))
+                return globalAutoScope(mapOf("source" to rows), emptyList()).cellularCandidates.keys
+            }
+            val candidateMobile = mobileCoverage(candidate)
+            val currentMobile = mobileCoverage(current)
+            if (candidateMobile != currentMobile) {
+                if (candidateMobile.containsAll(currentMobile)) return true
+                if (currentMobile.containsAll(candidateMobile)) return false
+            }
+        }
         // At equal node counts, keep the format with usable provider groups.
         fun coverage(parsed: VpnSubscriptionParser.ParsedSubscription): Int {
             val ids = parsed.entries.mapTo(hashSetOf()) { it.second.identity }

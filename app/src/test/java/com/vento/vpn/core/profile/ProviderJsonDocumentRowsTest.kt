@@ -55,6 +55,7 @@ class ProviderJsonDocumentRowsTest {
                 is SubscriptionServerRow.Node -> it.profile.name
             }
         })
+        assertEquals(rows, orderNetworkRows(rows))
         assertTrue(presentation.rootProfiles.isEmpty())
         val auto = (rows.first() as SubscriptionServerRow.Auto).presented
         assertTrue(auto.group.isAutomatic())

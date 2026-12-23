@@ -27,6 +27,7 @@ internal class HomePreparedSource(
     val identities: Set<String>,
     val autoScope: AutoCandidateScope
 ) {
+    val orderedProviderRows = orderNetworkRows(providerRows)
     val logicalTotal = presentation.rootProfiles.size + presentation.groups.size
     val usedBytes = (long("upload") ?: 0L) + (long("download") ?: 0L)
     val updatedLabel = long("updated")?.takeIf { it > 0L }?.let {
@@ -103,7 +104,7 @@ internal fun homePreparedRows(
     query: String,
     settledPings: Map<String, String>
 ): List<SubscriptionServerRow> {
-    if (sortMode == 0 && !flat && query.isBlank()) return source.providerRows
+    if (sortMode == 0 && !flat && query.isBlank()) return source.orderedProviderRows
     val sorted = when (sortMode) {
         1 -> source.profiles.sortedBy { it.name.lowercase() }
         2 -> if (settledPings.isEmpty()) source.profiles else profilesByPing(source.profiles, settledPings)
@@ -112,6 +113,7 @@ internal fun homePreparedRows(
     val presentation = if (flat) SubscriptionListPresentation(sorted, emptyList())
         else if (sorted === source.profiles) source.presentation
         else subscriptionListPresentation(sorted, source.groups, true, source.identities)
-    return logicalSubscriptionRows(sorted, filterSubscriptionPresentation(presentation, query),
+    val visible = logicalSubscriptionRows(sorted, filterSubscriptionPresentation(presentation, query),
         encodedProviderOrder = source.providerOrder.takeIf { sortMode == 0 })
+    return orderNetworkRows(source.providerRows, visible, source.autoScope)
 }

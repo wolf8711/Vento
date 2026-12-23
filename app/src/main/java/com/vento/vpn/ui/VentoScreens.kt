@@ -96,6 +96,7 @@ import com.vento.vpn.core.profile.filterServerBrowserEntries
 import com.vento.vpn.core.profile.resolveExpandedSubscription
 import com.vento.vpn.core.profile.subscriptionListPresentation
 import com.vento.vpn.core.profile.logicalSubscriptionRows
+import com.vento.vpn.core.profile.orderNetworkRows
 import com.vento.vpn.core.profile.SubscriptionServerRow
 import com.vento.vpn.core.profile.filterSubscriptionPresentation
 import com.vento.vpn.core.profile.isHeader
@@ -3396,8 +3397,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                     val orderedPresentation = remember(orderedLinkedProfiles, linkedGroups, showLinkedGroups, currentProfileIdentities) {
                         subscriptionListPresentation(orderedLinkedProfiles, linkedGroups, showLinkedGroups, currentProfileIdentities)
                     }
-                    val linkedRows = remember(orderedLinkedProfiles, orderedPresentation, linkedProviderOrder, linkedSortMode) {
-                        logicalSubscriptionRows(orderedLinkedProfiles, orderedPresentation, linkedProviderOrder.takeIf { linkedSortMode == 0 })
+                    val linkedRows = remember(linkedProfiles, linkedGroups, orderedLinkedProfiles, orderedPresentation, linkedProviderOrder, linkedSortMode, currentProfileIdentities) {
+                        val providerRows = logicalSubscriptionRows(linkedProfiles,
+                            subscriptionListPresentation(linkedProfiles, linkedGroups, true, currentProfileIdentities), linkedProviderOrder)
+                        val visibleRows = logicalSubscriptionRows(orderedLinkedProfiles, orderedPresentation,
+                            linkedProviderOrder.takeIf { linkedSortMode == 0 })
+                        orderNetworkRows(providerRows, visibleRows, openedHomeAutoScope(url, providerRows, true, emptyList()))
                     }
                     val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
                     val upload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null

@@ -54,27 +54,65 @@ private fun VpnProfile.hasMobileLabel(): Boolean {
     return isCellularServerLabel(hint)
 }
 
-private data class NetworkMarkedRow(val row: SubscriptionServerRow, val mobile: Boolean)
+/** A marker is a label, not a selectable or pingable endpoint. */
+internal fun SubscriptionServerRow.isSectionMarker(): Boolean = when (this) {
+    is SubscriptionServerRow.Node -> isSectionHeaderTitle(profile.name)
+    is SubscriptionServerRow.Auto -> presented.group.isHeader() || isSectionHeaderTitle(presented.group.name)
+}
 
-/** Interpret the provider's source order, including explicit start/end section separators. */
-private fun networkMarkedRows(rows: List<SubscriptionServerRow>): List<NetworkMarkedRow> = buildList {
+internal enum class SubscriptionNetworkSection { ORDINARY, MOBILE_START, MOBILE, MOBILE_END }
+
+internal data class NetworkMarkedRow(val row: SubscriptionServerRow, val section: SubscriptionNetworkSection) {
+    val mobile get() = section == SubscriptionNetworkSection.MOBILE
+}
+
+/** Interpret the original provider order before any UI sorting or filtering. */
+internal fun networkMarkedRows(rows: List<SubscriptionServerRow>): List<NetworkMarkedRow> = buildList {
     var mobileSection = false
     for (row in rows) {
         val title = when (row) {
             is SubscriptionServerRow.Node -> row.profile.name
             is SubscriptionServerRow.Auto -> row.presented.group.name
         }
-        val header = (row is SubscriptionServerRow.Auto && row.presented.group.isHeader()) || isSectionHeaderTitle(title)
-        if (header) {
-            mobileSection = !title.trim().startsWith("▲") && isCellularServerLabel(title)
+        if (row.isSectionMarker()) {
+            val closing = sectionMarkerDirection(title) == '▲'
+            val role = when {
+                closing && (mobileSection || isCellularServerLabel(title)) -> SubscriptionNetworkSection.MOBILE_END
+                !closing && isCellularServerLabel(title) -> SubscriptionNetworkSection.MOBILE_START
+                else -> SubscriptionNetworkSection.ORDINARY
+            }
+            mobileSection = role == SubscriptionNetworkSection.MOBILE_START
+            add(NetworkMarkedRow(row, role))
             continue
         }
         val mobile = mobileSection || when (row) {
             is SubscriptionServerRow.Node -> row.profile.hasMobileLabel()
             is SubscriptionServerRow.Auto -> isCellularServerLabel(title)
         }
-        add(NetworkMarkedRow(row, mobile))
+        add(NetworkMarkedRow(row, if (mobile) SubscriptionNetworkSection.MOBILE else SubscriptionNetworkSection.ORDINARY))
     }
+}
+
+/**
+ * Keep a single contiguous mobile section, preserving relative order inside each
+ * category. Classify from the unfiltered provider rows, never from ping/name sort
+ * order (which can separate a section's markers from its members).
+ */
+internal fun orderNetworkRows(
+    providerRows: List<SubscriptionServerRow>,
+    visibleRows: List<SubscriptionServerRow> = providerRows,
+    scope: AutoCandidateScope? = null
+): List<SubscriptionServerRow> {
+    val sections = networkMarkedRows(providerRows).associate { it.row.key to it.section }
+    fun section(row: SubscriptionServerRow): SubscriptionNetworkSection = sections[row.key] ?: when (row) {
+        is SubscriptionServerRow.Node -> if (row.profile.hasMobileLabel() ||
+            (scope != null && row.profile.identity in scope.cellularCandidates &&
+                row.profile.identity !in scope.ordinaryCandidates)) SubscriptionNetworkSection.MOBILE
+            else SubscriptionNetworkSection.ORDINARY
+        is SubscriptionServerRow.Auto -> if (isCellularServerLabel(row.presented.group.name))
+            SubscriptionNetworkSection.MOBILE else SubscriptionNetworkSection.ORDINARY
+    }
+    return visibleRows.sortedBy { section(it).ordinal }
 }
 
 /**
@@ -97,20 +135,25 @@ internal fun globalAutoScope(
     }
 
     subscriptions.forEach { (url, rows) ->
-        val marked = networkMarkedRows(rows)
+        val marked = networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }
         // Each separate provider publication is authoritative. Capture these before
         // expanding generic AUTO candidates, even when AUTO is first in provider order.
         val explicit = linkedMapOf<String, MutableMap<Boolean, String>>()
         marked.forEach { entry ->
-            val profile = when (val row = entry.row) {
-                is SubscriptionServerRow.Node -> row.profile
-                is SubscriptionServerRow.Auto -> if (!row.presented.group.isAutomatic()) row.presented.primaryMember() else null
-            }
-            if (profile != null) {
-                val title = when (val row = entry.row) {
-                    is SubscriptionServerRow.Node -> row.profile.name
-                    is SubscriptionServerRow.Auto -> row.presented.group.name
+            val row = entry.row
+            val profiles = when (row) {
+                is SubscriptionServerRow.Node -> listOf(row.profile)
+                is SubscriptionServerRow.Auto -> when {
+                    !row.presented.group.isAutomatic() -> listOfNotNull(row.presented.primaryMember())
+                    entry.mobile -> row.presented.members // An explicitly mobile selector is a publication too.
+                    else -> emptyList()
                 }
+            }
+            val title = when (row) {
+                is SubscriptionServerRow.Node -> row.profile.name
+                is SubscriptionServerRow.Auto -> row.presented.group.name
+            }
+            profiles.forEach { profile ->
                 val titles = explicit.getOrPut(profile.identity) { linkedMapOf() }
                 if (entry.mobile !in titles) titles[entry.mobile] = title
             }

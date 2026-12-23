@@ -66,6 +66,48 @@ class GlobalAutoScopeTest {
         assertTrue(scope.candidatesFor(AutoUpstream.UNAVAILABLE).isEmpty())
     }
 
+    @Test fun explicitMobileSelectorDoesNotLeakItsMembersIntoGenericAuto() {
+        val normal = server("normal.example")
+        val mobileOne = server("node-one.example")
+        val mobileTwo = server("node-two.example")
+        val rows = listOf(
+            group("auto", "Автовыбор", "urltest", listOf(normal, mobileOne, mobileTwo)),
+            group("mobile", "LTE", "selector", listOf(mobileOne, mobileTwo))
+        )
+        val scope = globalAutoScope(mapOf("source" to rows), emptyList())
+        assertEquals(setOf(normal.identity), scope.candidatesFor(AutoUpstream.WIFI).keys)
+        assertEquals(setOf(mobileOne.identity, mobileTwo.identity), scope.candidatesFor(AutoUpstream.CELLULAR).keys)
+    }
+
+    @Test fun mixedPlainFeedRemainsSeparatedAfterSortAndSearchWithoutChangingProviderOrder() {
+        val names = listOf("France", "LTE 1", "Germany", "🌐 ▼ Белые списки ▼", "Finland", "▲ Только мобильный интернет ▲", "Japan", "LTE 2")
+        val payload = names.mapIndexed { i, name ->
+            "socks5://node$i.example:1080#" + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+        }.joinToString("\n")
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        val profiles = parsed.entries.map { it.second }
+        val presentation = subscriptionListPresentation(profiles, parsed.groups, true)
+        val rows = logicalSubscriptionRows(profiles, presentation, encodeProviderOrder(parsed.entries, parsed.providerOrder))
+        fun title(row: SubscriptionServerRow) = when (row) {
+            is SubscriptionServerRow.Node -> row.profile.name
+            is SubscriptionServerRow.Auto -> row.presented.group.name
+        }
+        assertEquals(names, rows.map(::title))
+        val separated = orderNetworkRows(rows)
+        assertEquals(listOf("France", "Germany", "Japan", names[3], "LTE 1", "Finland", "LTE 2", names[5]), separated.map(::title))
+        assertEquals(2, separated.count { it.isSectionMarker() })
+        assertTrue(separated.filter { it.isSectionMarker() }.all { it is SubscriptionServerRow.Auto && it.presented.primaryMember() == null })
+        assertEquals(6, selectableSubscriptionProfiles(presentation).size)
+        val scope = globalAutoScope(mapOf("source" to rows), emptyList())
+        assertEquals(setOf("node0.example", "node2.example", "node6.example"),
+            profiles.filter { it.identity in scope.ordinaryCandidates }.map { it.server }.toSet())
+        assertEquals(setOf("node1.example", "node4.example", "node7.example"),
+            profiles.filter { it.identity in scope.cellularCandidates }.map { it.server }.toSet())
+        val filtered = rows.filter { title(it) in listOf("Germany", "Finland", "LTE 2") }.reversed()
+        assertEquals(listOf("Germany", "LTE 2", "Finland"), orderNetworkRows(rows, filtered).map(::title))
+        assertEquals(names, rows.map(::title))
+    }
+
     @Test fun sourceSpecificClassificationAndManualGroupIsolation() {
         val shared = server("shared.example")
         val mobile = server("mobile.example").withDisplayName("Обход БС")

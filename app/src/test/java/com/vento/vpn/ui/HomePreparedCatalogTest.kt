@@ -25,7 +25,8 @@ class HomePreparedCatalogTest {
             "Provider", emptyMap(), identities, scope)
 
         // The common Home path does no new Group/JSON/sort work when returning from another tab.
-        assertSame(rows, homePreparedRows(source, 0, false, "", emptyMap()))
+        assertSame(source.orderedProviderRows, homePreparedRows(source, 0, false, "", emptyMap()))
+        assertEquals(listOf("node:${a.identity}", "group:lte-doc"), source.orderedProviderRows.map { it.key })
         assertEquals(2, source.logicalTotal)
         assertTrue(rows.first() is SubscriptionServerRow.Auto)
         val filtered = homePreparedRows(source, 0, false, "LTE", emptyMap())
@@ -33,6 +34,8 @@ class HomePreparedCatalogTest {
         assertTrue(filtered.single() is SubscriptionServerRow.Auto)
         assertEquals(setOf(b.identity), source.autoScope.candidatesFor(AutoUpstream.CELLULAR).keys)
         assertEquals(setOf(a.identity), source.autoScope.candidatesFor(AutoUpstream.WIFI).keys)
-        assertEquals(2, homePreparedRows(source, 0, true, "", emptyMap()).size)
+        assertEquals(listOf("node:${a.identity}", "node:${b.identity}"), homePreparedRows(source, 0, true, "", emptyMap()).map { it.key })
+        val fastLte = mapOf(a.identity to "180 ms", b.identity to "2 ms")
+        assertEquals(source.orderedProviderRows.map { it.key }, homePreparedRows(source, 2, false, "", fastLte).map { it.key })
     }
 }

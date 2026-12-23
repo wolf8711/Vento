@@ -30,9 +30,28 @@ class ServerBrowserCatalogTest {
         assertEquals(listOf("North full name", "South full name"), filterServerBrowserEntries(rows, "a", "", 0, emptyMap()).map { it.profile.name })
         assertEquals(listOf("LTE from second provider"), filterServerBrowserEntries(rows, null, "LTE", 0, emptyMap()).map { it.profile.name })
         assertEquals(listOf("Local"), filterServerBrowserEntries(rows, LOCAL_SERVER_SOURCE, "", 0, emptyMap()).map { it.profile.name })
-        assertEquals(listOf("South full name", "North full name", "LTE from second provider", "Local"),
+        assertEquals(listOf("South full name", "North full name", "Local", "LTE from second provider"),
             filterServerBrowserEntries(rows, null, "", 2, mapOf(second.identity to "15 ms")).map { it.profile.name })
         assertEquals(rows, filterServerBrowserEntries(rows, null, "", 2, emptyMap()))
+    }
+
+    @Test fun mixedFlatProviderKeepsLteTogetherInEveryBrowserSort() {
+        val ordinaryA = first.withDisplayName("Z Germany")
+        val ordinaryB = second.withDisplayName("A France")
+        val mobileA = VpnShareLinkParser.parse("socks5://mobile-a.example:1080#LTE%20Belgium")
+        val mobileB = VpnShareLinkParser.parse("socks5://mobile-b.example:1080#LTE%20Austria")
+        val published = listOf(ordinaryA, mobileA, ordinaryB, mobileB)
+        val pairs = published.map { "" to it }
+        val source = ServerBrowserSource("a", "https://a.example/sub", "Provider",
+            published.map { it.identity }.toSet(), encodeSubscriptionProfileNames(pairs), encodeProviderOrder(pairs))
+        val rows = serverBrowserEntries(published, listOf(source))
+        assertEquals(listOf(ordinaryA, ordinaryB, mobileA, mobileB).map { it.name }, rows.map { it.profile.name })
+        assertEquals(listOf(false, false, true, true), rows.map { it.cellular })
+        val alpha = filterServerBrowserEntries(rows, "a", "", 1, emptyMap())
+        assertEquals(listOf(ordinaryB, ordinaryA, mobileB, mobileA).map { it.name }, alpha.map { it.profile.name })
+        val fastMobile = mapOf(mobileA.identity to "1 ms", ordinaryB.identity to "50 ms", ordinaryA.identity to "90 ms", mobileB.identity to "2 ms")
+        val ping = filterServerBrowserEntries(rows, "a", "", 2, fastMobile)
+        assertEquals(listOf(ordinaryB, ordinaryA, mobileA, mobileB).map { it.name }, ping.map { it.profile.name })
     }
 
     @Test fun browsingAndClosingAreIndependentOfSelectedConnection() {

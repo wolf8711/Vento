@@ -105,7 +105,12 @@ internal fun decodeProviderDescription(value: String?): String? {
 internal fun bestProviderLabel(fallback: String, vararg candidates: String?): String =
     meaningfulProviderLabel(*candidates.filterNot { it == fallback }.toTypedArray()) ?: fallback
 
-internal fun isSectionHeaderTitle(title: String?): Boolean {
-    val label = title?.trim().orEmpty()
-    return label.length >= 3 && ((label.startsWith("▼") && label.endsWith("▼")) || (label.startsWith("▲") && label.endsWith("▲")))
+/** Provider separators sometimes include a globe/flag or emoji variation selector. */
+internal fun sectionMarkerDirection(title: String?): Char? {
+    val label = title.orEmpty().replace("\uFE0F", "").replace("\uFE0E", "").trim()
+    val start = label.indexOfFirst { it == '▼' || it == '▲' }
+    if (start < 0 || label.length - start < 3 || label.take(start).any { it.isLetterOrDigit() }) return null
+    return label[start].takeIf { label.last() == it }
 }
+
+internal fun isSectionHeaderTitle(title: String?): Boolean = sectionMarkerDirection(title) != null
