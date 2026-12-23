@@ -40,6 +40,10 @@ class VentoUpgradeTransactionTest {
         when (phase) {
             "seed" -> seed()
             "layout" -> layoutFixture()
+            "walkthrough" -> {
+                layoutFixture()
+                walkthrough()
+            }
             "commit" -> commit(args.getString("apkBytes")!!.toLong())
             "verify" -> verify(args.getString("expectedVersion")!!.toLong(),
                 args.getString("confirmationRequired") == "true")
@@ -160,6 +164,61 @@ class VentoUpgradeTransactionTest {
         val ordinary = device.findObject(By.text("Германия #1"))
         if (ordinary != null) assertTrue(ordinary.visibleBounds.top < mobile.visibleBounds.top)
         capture("vento-provider-lte.png")
+    }
+
+    /** A slow, real UI walkthrough intended for human review, not a rendered mockup. */
+    private fun walkthrough() {
+        fun pause() = SystemClock.sleep(1800L)
+        fun tap(label: String, description: Boolean = false, upward: Boolean = false) {
+            val selector = if (description) By.desc(label) else By.text(label)
+            repeat(10) { step ->
+                val node = device.wait(Until.findObject(selector), 500)
+                if (node != null) {
+                    node.click()
+                    device.waitForIdle()
+                    pause()
+                    return
+                }
+                val top = device.displayHeight / 3
+                val bottom = device.displayHeight * 4 / 5
+                val up = upward && step < 7
+                device.swipe(device.displayWidth / 2, if (up) top else bottom, device.displayWidth / 2,
+                    if (up) bottom else top, 30)
+                device.waitForIdle()
+            }
+            val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+            fail("Walkthrough action absent: $label; ${hierarchy.toString("UTF-8").take(12000)}")
+        }
+        // Start on the opened provider list, with its LTE section visible.
+        pause()
+        repeat(2) {
+            device.swipe(device.displayWidth / 2, device.displayHeight / 4,
+                device.displayWidth / 2, device.displayHeight * 4 / 5, 35)
+            device.waitForIdle()
+        }
+        pause()
+        tap("Настройки", description = true, upward = true)
+        tap("Подключение")
+        tap("TUN")
+        pause()
+        device.pressBack()
+        device.waitForIdle()
+        tap("Назад", description = true)
+        tap("Параметры Ping")
+        pause()
+        tap("Назад", description = true)
+        tap("Основные")
+        pause()
+        tap("Назад", description = true)
+        tap("Назад", description = true)
+        tap("Все серверы")
+        tap("LTE")
+        pause()
+        tap("Вся сеть")
+        tap("Управление подписками", description = true)
+        if (device.hasObject(By.desc("Развернуть серверы"))) tap("Развернуть серверы", description = true)
+        pause()
+        pause()
     }
 
     private fun scrollToText(label: String) {

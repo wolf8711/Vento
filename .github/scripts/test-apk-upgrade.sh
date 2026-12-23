@@ -64,6 +64,8 @@ export ANDROID_SERIAL=emulator-5580
     -gpu swiftshader_indirect -wipe-data > "$out/emulator.log" 2>&1 &
 emu_pid=$!
 cleanup() {
+  timeout 10 adb shell 'pkill -INT screenrecord' >/dev/null 2>&1 || true
+  timeout 20 adb pull /data/local/tmp/vento-walkthrough.mp4 "$out/vento-walkthrough.mp4" >/dev/null 2>&1 || true
   # Keep the actual screen even if a visual assertion fails.
   timeout 10 adb pull /data/local/tmp/vento-provider-layout.png "$out/provider-layout.png" >/dev/null 2>&1 || true
   timeout 10 adb pull /data/local/tmp/vento-provider-lte.png "$out/provider-lte.png" >/dev/null 2>&1 || true
@@ -151,7 +153,15 @@ phase current-seed seed
 system_upgrade in-app-current-build
 echo "PASS: real upgrade over #2053, real in-app PackageInstaller confirmation, UID and subscription data preserved; no reboot during either upgrade." | tee "$out/PASS.txt"
 
-# Capture the actual minified user interface from the same API 33 emulator.
-phase provider-layout layout
+# Record actual Android pixels while the instrumented user journey runs.
+timeout 95 adb shell screenrecord --size 720x1280 --bit-rate 2000000 --time-limit 80 \
+    /data/local/tmp/vento-walkthrough.mp4 > "$out/screenrecord.txt" 2>&1 &
+recorder=$!
+sleep 1
+phase provider-layout walkthrough
+timeout 10 adb shell 'pkill -INT screenrecord' || true
+wait "$recorder" || true
+timeout 25 adb pull /data/local/tmp/vento-walkthrough.mp4 "$out/vento-walkthrough.mp4"
+test -s "$out/vento-walkthrough.mp4"
 timeout 15 adb pull /data/local/tmp/vento-provider-layout.png "$out/provider-layout.png"
 timeout 15 adb pull /data/local/tmp/vento-provider-lte.png "$out/provider-lte.png"
