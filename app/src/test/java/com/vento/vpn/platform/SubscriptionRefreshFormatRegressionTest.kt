@@ -4,13 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SubscriptionRefreshFormatRegressionTest {
-    @Test fun ordinaryRefreshReusesKnownPreviousWinnerButExplicitModeDoesNot() {
-        val known = SubscriptionRequestIdentity.userAgentOptions().first { it.label.startsWith("Happ") }
-        val automatic = SubscriptionRequestIdentity.refreshCandidates("@auto", known.value, explicitMode = false)
-        assertEquals(known.value, automatic.first().value)
-        val explicit = SubscriptionRequestIdentity.refreshCandidates("@auto", known.value, explicitMode = true)
-        assertFalse(explicit.any { it.value == known.value })
-        val unknown = SubscriptionRequestIdentity.refreshCandidates("@auto", "unknown", explicitMode = false)
-        assertEquals(explicit, unknown)
+    @Test fun ordinaryRefreshReusesNativeWinnerAndNeverReusesOldImpersonatedClient() {
+        val automatic = SubscriptionRequestIdentity.refreshCandidates("@auto", "@json", explicitMode = false)
+        assertEquals("@json", automatic.first().value)
+        val explicit = SubscriptionRequestIdentity.refreshCandidates("@auto", "@json", explicitMode = true)
+        assertEquals("@vento", explicit.first().value)
+        listOf("Happ/4.13.0", "INCY/4.0.8/android", "sing-box/1.14.7", "unknown").forEach { old ->
+            assertEquals(explicit, SubscriptionRequestIdentity.refreshCandidates("@auto", old, explicitMode = false))
+            assertEquals("@auto", SubscriptionRequestIdentity.normalizeMode(old))
+        }
+        assertEquals("@auto", SubscriptionRequestIdentity.normalizeMode("@compare"))
+        assertEquals("@vento", SubscriptionRequestIdentity.normalizeMode("@vento"))
     }
 }

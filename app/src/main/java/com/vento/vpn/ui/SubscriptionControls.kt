@@ -127,19 +127,19 @@ internal fun SubscriptionFormatDialog(
                 Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text("Только для этой подписки. Новый формат будет применён при обновлении.",
+                Text("Во всех режимах провайдер видит Vento. Авто сравнивает доступные форматы и сохраняет полный список; прежние серверы не теряются при неполном ответе.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(6.dp))
                 Text("Автоматически", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                options.take(2).forEachIndexed { index, (label, value) ->
+                options.take(1).forEach { (label, value) ->
                     SubscriptionChoiceRow(label, selected == value,
-                        subtitle = if (index == 0) "Два формата" else "До четырёх форматов",
+                        subtitle = "До четырёх форматов под именем Vento",
                         enabled = !updating,
                         onClick = { selected = value })
                 }
                 HorizontalDivider(Modifier.padding(vertical = 5.dp))
                 Text("Ручной выбор", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                options.drop(2).forEach { (label, value) ->
+                options.drop(1).forEach { (label, value) ->
                     SubscriptionChoiceRow(label, selected == value, enabled = !updating, onClick = { selected = value })
                 }
             }

@@ -9,11 +9,31 @@ import org.junit.Test
 
 class SubscriptionRequestIdentityTest {
     @Test
-    fun offersCurrentProviderCompatibleUserAgents() {
-        val values = SubscriptionRequestIdentity.userAgentOptions().map { it.value }
+    fun everyFormatAndOldAgentUsesOnlyVentoIdentity() {
+        val actual = SubscriptionRequestIdentity.nativeAgent()
+        assertTrue(actual.startsWith("Vento/"))
+        assertEquals(listOf(actual), SubscriptionRequestIdentity.userAgentOptions().map { it.value })
+        val modes = SubscriptionRequestIdentity.sourceOptions().map { it.value } +
+            listOf("@compare", "Happ/4.13.0", "INCY/4.0.8/android", "sing-box/1.14.7")
+        modes.forEach { mode ->
+            val headers = SubscriptionRequestIdentity.formatHeaders(mode)
+            assertEquals(actual, headers["User-Agent"])
+            assertTrue(headers.keys.none { it.equals("x-client", true) })
+            assertTrue(SubscriptionRequestIdentity.candidates(mode).all {
+                SubscriptionRequestIdentity.formatHeaders(it.value)["User-Agent"] == actual
+            })
+        }
+    }
 
-        assertTrue(values.contains("INCY/4.0.8/android"))
-        assertTrue(values.contains("mihomo/1.19.35"))
+    @Test fun explicitFormatRoutesKeepOriginalOriginAndEncodedSubscriptionToken() {
+        val url = "https://sub.example/sub/abc%2Fdef?token=abc%2Bdef&v=1"
+        assertEquals(url, SubscriptionRequestIdentity.formatUrl(url, "@vento"))
+        assertEquals("https://sub.example/sub/abc%2Fdef/json?token=abc%2Bdef&v=1",
+            SubscriptionRequestIdentity.formatUrl(url, "@json"))
+        assertEquals("https://sub.example/sub/abc%2Fdef/singbox?token=abc%2Bdef&v=1",
+            SubscriptionRequestIdentity.formatUrl(SubscriptionRequestIdentity.formatUrl(url, "@json"), "@singbox"))
+        assertEquals("https://sub.example/sub/abc%2Fdef/mihomo?token=abc%2Bdef&v=1",
+            SubscriptionRequestIdentity.formatUrl(url, "@mihomo"))
     }
 
     private fun response(payload: String, title: String = "source") = SubscriptionFetchResult(
@@ -37,7 +57,8 @@ class SubscriptionRequestIdentityTest {
         }, { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
         assertEquals(22, result.parsed.entries.size)
         assertEquals("full", result.fetched.title)
-        assertEquals("Vento: 13 · sing-box: 22", result.counts)
+        assertTrue(result.counts.contains("Как у провайдера: 13"))
+        assertTrue(result.counts.contains("Xray JSON: 22"))
         assertEquals("LTE 22", result.parsed.entries.last().second.name)
         assertTrue(result.parsed.entries.all { it.second.server.startsWith("edge") })
     }
@@ -46,21 +67,43 @@ class SubscriptionRequestIdentityTest {
         val result = SubscriptionRequestIdentity.choose(auto, 0, { option ->
             response(links(8) + "\nsnell://ignored\nsocks5://host1.example:1080#Copy", option.label)
         }, { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
-        assertEquals("Vento", result.fetched.title)
+        assertEquals(auto.first().label, result.fetched.title)
         assertEquals(8, result.parsed.entries.size)
         assertEquals(1, result.parsed.linkStats?.duplicates)
         assertEquals(1, result.parsed.linkStats?.rejected)
         assertTrue(!result.counts.contains("example"))
     }
 
-    @Test fun expandedComparisonCanRecoverThirtySixNodesAndManualChoiceIsSingle() {
-        val options = SubscriptionRequestIdentity.candidates(SubscriptionRequestIdentity.sourceOptions()[1].value)
-        val result = SubscriptionRequestIdentity.choose(options, 8, { option ->
-            response(links(if (option.value.startsWith("INCY/")) 36 else 8))
+    @Test fun nativeJsonCanRecoverThirtySixNodesAndManualChoiceIsSingle() {
+        val result = SubscriptionRequestIdentity.choose(auto, 8, { option ->
+            response(links(if (option.value == "@json") 36 else 8))
         }, { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
         assertEquals(36, result.parsed.entries.size)
+        assertEquals("@json", result.winner)
         assertEquals(1, SubscriptionRequestIdentity.candidates(result.winner).size)
-        assertTrue(auto.none { it.value.startsWith("INCY/") || it.value.startsWith("Happ/") })
+        assertTrue(auto.all { it.value.startsWith("@") })
+    }
+
+    @Test fun optionalUnavailableFormatCanTryNextButDeviceDenialCannot() {
+        var requests = 0
+        val result = SubscriptionRequestIdentity.choose(auto, 13, { option ->
+            requests++
+            when (option.value) {
+                "@json" -> throw com.vento.vpn.core.profile.SubscriptionHttpException(404, "Not found")
+                "@singbox" -> response(links(31))
+                else -> response(links(13))
+            }
+        }, { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
+        assertEquals(31, result.parsed.entries.size)
+        assertEquals(4, requests)
+        requests = 0
+        assertThrows(IllegalStateException::class.java) {
+            SubscriptionRequestIdentity.choose(auto, 31, {
+                if (++requests == 1) response(links(13))
+                else throw com.vento.vpn.core.profile.SubscriptionHttpException(404, "Device limit", true)
+            }, { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
+        }
+        assertEquals(2, requests)
     }
 
     @Test fun failedAlternateNeverShrinksPreviousListAndDenialIsNotRetried() {
@@ -90,7 +133,7 @@ class SubscriptionRequestIdentityTest {
         assertEquals(1, requests)
         requests = 0
         assertEquals(22, refresh(13).parsed.entries.size)
-        assertEquals(2, requests)
+        assertEquals(4, requests)
     }
 
     @Test fun deviceLimitDoesNotReplaceSubscriptionWithNoticeNode() {
@@ -129,7 +172,7 @@ class SubscriptionRequestIdentityTest {
         val result = choose(plain)
         assertEquals(19, result.parsed.entries.size)
         assertEquals("LTE", result.parsed.groups.single().name)
-        assertEquals(auto.last().value, result.winner)
+        assertEquals(auto[1].value, result.winner)
         assertEquals(20, choose(links(20)).parsed.entries.size)
         assertTrue(choose(links(20)).parsed.groups.isEmpty())
     }

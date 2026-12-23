@@ -2050,13 +2050,13 @@ fun HomeDashboard(
                     }
                     if (remote) {
                         SubscriptionDiagnosticAction(Icons.Default.Language, "Формат подписки",
-                            subtitle = "Совместимость с провайдером",
+                            subtitle = "Формат данных · имя Vento",
                             enabled = url !in refreshingSubscriptionUrls) {
                             subscriptionDiagnosticsUrl = null
                             clientDialogUrl = url
                         }
                         SubscriptionDiagnosticAction(Icons.Default.CompareArrows, "Сравнить форматы",
-                            subtitle = "Сравнить и обновить подписку",
+                            subtitle = "Запросить форматы как Vento",
                             enabled = url !in refreshingSubscriptionUrls) {
                             subscriptionDiagnosticsUrl = null
                             refreshHomeSubscription(url, SubscriptionRequestIdentity.COMPARE)

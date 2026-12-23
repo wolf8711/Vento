@@ -12,7 +12,8 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VpnSubscriptionParser
-import java.util.Locale
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.vento.vpn.core.profile.SubscriptionHttpException
 import java.util.UUID
 
 /**
@@ -24,104 +25,101 @@ import java.util.UUID
 object SubscriptionRequestIdentity {
     private const val PREFS = "vento_subscription_identity"
     private const val KEY_HWID = "hwid"
-    private const val INCY_COMPAT_VERSION = "4.0.8"
+    private const val AUTO = "@auto"
+    internal const val COMPARE = AUTO
+    private const val NATIVE = "@vento"
+    private const val XRAY = "@json"
+    private const val SINGBOX = "@singbox"
+    private const val MIHOMO = "@mihomo"
 
+    /** The actual app identity never changes when requesting a different format. */
     data class UserAgentOption(val label: String, val value: String)
+    internal fun nativeAgent(): String = "Vento/${BuildConfig.VERSION_NAME}"
 
-    fun userAgentOptions(): List<UserAgentOption> = listOf(
-        UserAgentOption("Только Vento", "Vento-android/${BuildConfig.VERSION_NAME}"),
-        UserAgentOption("v2rayNG", "v2rayNG/1.10.0"),
-        UserAgentOption("Happ (совместимость)", "Happ/4.13.0"),
-        UserAgentOption("INCY (совместимость)", "INCY/$INCY_COMPAT_VERSION/android"),
-        UserAgentOption("Hiddify", "Hiddify/2.5.7"),
-        UserAgentOption("Karing", "Karing/1.1"),
-        UserAgentOption("Streisand", "Streisand"),
-        UserAgentOption("sing-box", "sing-box/1.12.0"),
-        UserAgentOption("Mihomo / Clash", "mihomo/1.19.35")
+    fun userAgentOptions(): List<UserAgentOption> = listOf(UserAgentOption("Vento", nativeAgent()))
+    fun userAgent(context: Context): String = nativeAgent()
+    fun userAgentLabel(context: Context): String = "Vento"
+    fun setUserAgent(context: Context, value: String) {
+        require(value == nativeAgent()) { "Vento использует только собственное имя приложения." }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove("user_agent").apply()
+    }
+
+    private val formatOptions = listOf(
+        UserAgentOption("Как у провайдера", NATIVE),
+        UserAgentOption("Xray JSON", XRAY),
+        UserAgentOption("sing-box JSON", SINGBOX),
+        UserAgentOption("Mihomo / Clash YAML", MIHOMO)
     )
 
-    fun userAgent(context: Context): String {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val selected = prefs.getString("user_agent", null)
-        val options = userAgentOptions()
-        // Preserve the user's INCY compatibility choice across the UA format/version update.
-        val migratedSelection = if (selected == "INCY/3.3.1") {
-            options.first { it.label.startsWith("INCY") }.value
-        } else selected
-        return options.firstOrNull { it.value == migratedSelection }?.value
-            ?: options.first().value
+    fun sourceOptions(): List<UserAgentOption> =
+        listOf(UserAgentOption("Авто · полный список", AUTO)) + formatOptions
+
+    internal fun normalizeMode(mode: String?): String =
+        if (mode == NATIVE || mode == XRAY || mode == SINGBOX || mode == MIHOMO) mode else AUTO
+
+    fun sourceMode(context: Context, url: String): String {
+        val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+        val mode = prefs.getString("client_mode_${SubscriptionKey.key(prefs, url)}", null)
+        // Old @compare, Happ, INCY, engine and other agents all migrate to
+        // native auto-format discovery, not to another application's identity.
+        return normalizeMode(mode)
     }
 
-    fun userAgentLabel(context: Context): String {
-        val value = userAgent(context)
-        return userAgentOptions().firstOrNull { it.value == value }?.label ?: "Vento"
-    }
+    internal fun storedMode(mode: String): String = normalizeMode(mode)
 
-    fun setUserAgent(context: Context, value: String) {
-        val allowed = userAgentOptions().any { it.value == value }
-        require(allowed) { "Неизвестный User-Agent" }
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString("user_agent", value).apply()
-    }
+    internal fun formatHeaders(mode: String): Map<String, String> = linkedMapOf(
+        "User-Agent" to nativeAgent(),
+        "Accept" to when (mode) {
+            XRAY, SINGBOX -> "application/json, text/plain;q=0.8, */*;q=0.1"
+            MIHOMO -> "application/x-yaml, text/yaml, application/yaml, text/plain;q=0.8, */*;q=0.1"
+            else -> "application/json, application/x-yaml, text/plain, */*;q=0.1"
+        }
+    )
 
     @Synchronized
-    fun headers(context: Context, selectedAgent: String = userAgent(context)): Map<String, String> {
+    fun headers(context: Context, selectedAgent: String = NATIVE): Map<String, String> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val hwid = prefs.getString(KEY_HWID, null)
             ?.takeIf { runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false) }
             ?: UUID.randomUUID().toString().lowercase().also {
-                prefs.edit().putString(KEY_HWID, it).apply()
+                // Commit before issuing concurrent requests: never create a second
+                // device identity when the app is killed immediately after import.
+                check(prefs.edit().putString(KEY_HWID, it).commit()) { "Не удалось сохранить ID устройства" }
             }
-        val result = linkedMapOf("User-Agent" to selectedAgent)
-        // Device metadata is opt-out and uses only a random install UUID plus
-        // non-unique Android model/version fields. Locale is device metadata too.
-        val sendDeviceMetadata = prefs.getBoolean("send_hwid", true)
-        if (sendDeviceMetadata) {
+        val result = formatHeaders(selectedAgent).toMutableMap()
+        if (prefs.getBoolean("send_hwid", true)) {
             result["x-hwid"] = hwid
             result["x-device-os"] = "android"
             result["x-ver-os"] = Build.VERSION.RELEASE.orEmpty().take(100)
             result["x-device-model"] = Build.MODEL.orEmpty().take(100)
-            if (selectedAgent.startsWith("INCY/", ignoreCase = true)) {
-                // INCY documents X-Device-ID as an Android alias for x-hwid.
-                result["X-Device-ID"] = hwid
-            }
         }
-        if (selectedAgent.startsWith("INCY/", ignoreCase = true)) {
-            result["x-app-version"] = INCY_COMPAT_VERSION
-            result["x-client"] = "INCY"
-            // Locale is device metadata too; honor the same opt-out as HWID/model headers.
-            if (sendDeviceMetadata) {
-                val locale = Locale.getDefault().toLanguageTag().take(35)
-                result["Accept-Language"] = locale
-                result["x-device-locale"] = locale
-            }
-        }
+        // Never send another application's x-client, x-app-version or HWID alias.
         return result
     }
 
-    private const val AUTO = "@auto"
-    internal const val COMPARE = "@compare"
-    private val ENGINE = "sing-box/1.14.7 Vento-android/${BuildConfig.VERSION_NAME}"
-
-    fun sourceOptions() = listOf(
-        UserAgentOption("Авто · Vento и sing-box", AUTO),
-        UserAgentOption("Сравнить также Happ и INCY", COMPARE)
-    ) + userAgentOptions()
-
-    fun sourceMode(context: Context, url: String): String {
-        val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
-        val mode = prefs.getString("client_mode_${SubscriptionKey.stable(url)}", null)
-        if (mode == "@vento") return userAgentOptions().first().value
-        if (mode != null && sourceOptions().any { it.value == mode }) return mode
-        val legacy = userAgent(context)
-        return if (legacy == userAgentOptions().first().value) AUTO else legacy
+    /** Format routes are public Remnawave subscription paths, not fake client identities.
+     * Keep the original URL's encoded path, query and origin; don't modify credentials.
+     * For explicit format URLs do not append another suffix.
+     */
+    internal fun formatUrl(address: String, mode: String): String {
+        val suffix = when (mode) {
+            XRAY -> "json"
+            SINGBOX -> "singbox"
+            MIHOMO -> "mihomo"
+            else -> return address
+        }
+        val url = address.toHttpUrlOrNull() ?: return address
+        require(url.isHttps && url.username.isEmpty() && url.password.isEmpty()) { "Некорректный адрес подписки" }
+        val path = url.encodedPath.trimEnd('/')
+        val knownSuffixes = setOf("json", "v2ray-json", "singbox", "mihomo", "clash", "stash")
+        val base = if (url.encodedPathSegments.count { it.isNotBlank() } > 1 &&
+            path.substringAfterLast('/') in knownSuffixes) path.substringBeforeLast('/') else path
+        return url.newBuilder().encodedPath("$base/$suffix").fragment(null).build().toString()
     }
 
-    internal fun storedMode(mode: String): String =
-        if (mode == userAgentOptions().first().value) "@vento" else mode
-
     internal class SmallerSubscriptionException(previous: Int, received: Int) :
-        IllegalStateException("Получено $received вместо $previous. Сохранены прежний формат и список серверов.")
+        IllegalStateException("Vento получил $received вместо $previous. Прежний полный список серверов сохранён; доступность форматов зависит от провайдера.")
 
     internal fun checkReplacement(
         previousSize: Int, previousWinner: String?, changingMode: Boolean, result: Download
@@ -132,27 +130,15 @@ object SubscriptionRequestIdentity {
         }
     }
 
-    internal fun candidates(mode: String): List<UserAgentOption> {
-        val options = userAgentOptions()
-        val native = UserAgentOption("Vento", options.first().value)
-        val engine = UserAgentOption("sing-box", ENGINE)
-        return when (mode) {
-            AUTO -> listOf(native, engine)
-            COMPARE -> listOf(native, engine) + options.filter {
-                it.value.startsWith("Happ/") || it.value.startsWith("INCY/")
-            }
-            else -> listOf(options.first { it.value == mode })
-        }
-    }
+    internal fun candidates(mode: String): List<UserAgentOption> =
+        if (normalizeMode(mode) == AUTO) formatOptions else listOf(formatOptions.first { it.value == mode })
 
-    /** On an ordinary refresh, retry the previously successful, known format first.
-     * An explicit user mode change must never silently use the old format.
-     */
+    /** Only previously successful native formats may be reused. Legacy user agents
+     * are never reused, including when a scheduled refresh has an old cached winner. */
     internal fun refreshCandidates(mode: String, previousWinner: String?, explicitMode: Boolean): List<UserAgentOption> {
         val options = candidates(mode)
         if (explicitMode || previousWinner == null) return options
         val cached = options.firstOrNull { it.value == previousWinner }
-            ?: if (mode == AUTO) userAgentOptions().firstOrNull { it.value == previousWinner } else null
         return if (cached == null) options else listOf(cached) + options.filterNot { it.value == cached.value }
     }
 
@@ -202,11 +188,19 @@ object SubscriptionRequestIdentity {
         var best: Download? = null
         var firstFailure: Exception? = null
         for (format in formats) {
-            val label = format.label.substringBefore(" (").removePrefix("Только ")
+            val label = format.label
             val response = try {
                 fetch(format)
             } catch (error: Exception) {
-                // Do not retry a transport error, denial or rate limit with other identities.
+                // A missing optional format is not a reason to identify as another app.
+                // Base denial, rate limits, device-limit signals and transport errors stop discovery.
+                val absentFormat = formats.size > 1 && format.value != NATIVE &&
+                    error is SubscriptionHttpException && error.isOptionalFormatUnavailable
+                if (absentFormat) {
+                    results += "$label — недоступен"
+                    firstFailure = firstFailure ?: error
+                    continue
+                }
                 if (best == null) throw error
                 results += "$label — ошибка"
                 firstFailure = firstFailure ?: error
@@ -234,7 +228,7 @@ object SubscriptionRequestIdentity {
             if (current == null || isPreferred(parsed, current.parsed)) {
                 best = Download(response, parsed, format.value, "")
             }
-            if (reuseFirst && firstFailure == null && count >= previousSize) break
+            if (reuseFirst && format == formats.first() && firstFailure == null && count >= previousSize) break
         }
         val selected = best ?: throw (firstFailure ?: IllegalArgumentException("Подписка пуста"))
         if (firstFailure != null && selected.parsed.entries.size < previousSize) {
@@ -252,22 +246,31 @@ object SubscriptionRequestIdentity {
         val key = SubscriptionKey.key(prefs, url)
         val currentMode = sourceMode(context, url)
         val winner = prefs.getString("client_winner_$key", null)
-        val options = refreshCandidates(requestedMode ?: currentMode, winner, requestedMode != null)
+        val options = refreshCandidates(requestedMode ?: currentMode, winner, requestedMode != null || !background)
         val cached = options.firstOrNull { it.value == winner }
-        // A shorter cached response can indicate a provider falling back to plain URI mode.
-        val reuse = background && cached != null
+        // A smaller cached response triggers a fresh comparison with the other native formats.
+        val reuse = background && requestedMode == null && cached != null
         val formats = if (reuse) options.sortedBy { it != cached } else options
         val client = VlessSubscriptionClient()
         val previous = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().size
         return choose(formats, previous, { option ->
-            client.downloadWithMetadata(url, headers(context, option.value))
+            client.downloadWithMetadata(formatUrl(url, option.value), headers(context, option.value))
         }, { response, option ->
             SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url, headers(context, option.value))
         }, reuseFirst = reuse).also { result ->
             val parsed = result.parsed
             val presentation = subscriptionListPresentation(parsed.entries.map { it.second }, parsed.groups, true)
-            DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} formats=${result.counts}")
+            DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} identity=Vento format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} formats=${result.counts}")
             checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result)
+            // During the one-time migration from impersonated clients, don't silently
+            // flatten existing provider AUTO/LTE documents even at equal node counts.
+            if (winner != null && formatOptions.none { it.value == winner }) {
+                val previousGroups = com.vento.vpn.core.profile.SingBoxConfigImporter.decodeGroups(
+                    prefs.getString("groups_$key", null))
+                if (previousGroups.size > parsed.groups.size && parsed.entries.size <= previous) {
+                    error("Vento получил неполную структуру групп. Прежние группы и серверы сохранены.")
+                }
+            }
         }
     }
 }

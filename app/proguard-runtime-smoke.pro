@@ -16,3 +16,5 @@
 -keep class com.vento.vpn.core.profile.VpnProfileStore { *; }
 -keep interface com.vento.vpn.core.profile.VpnProfile { *; }
 -keep class com.vento.vpn.core.profile.SimpleProxyProfile { *; }
+
+-keep class com.vento.vpn.platform.SubscriptionRequestIdentity { *; }

@@ -126,6 +126,16 @@ data class SubscriptionFetchResult(
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
 }
 
+/** Status is available to native format negotiation without inspecting provider text or retrying denial. */
+internal class SubscriptionHttpException(
+    val statusCode: Int,
+    message: String,
+    val deviceRestricted: Boolean = false
+) : IllegalStateException(message) {
+    val isOptionalFormatUnavailable: Boolean
+        get() = !deviceRestricted && (statusCode == 404 || statusCode == 406)
+}
+
 /** HTTPS-only subscription downloader. Reads standard subscription-userinfo metadata when supplied. */
 class VlessSubscriptionClient {
     private companion object {
@@ -172,7 +182,7 @@ class VlessSubscriptionClient {
             val requestBuilder = Request.Builder()
                 .url(current)
                 .get()
-                .header("User-Agent", "Vento-android/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "Vento/${BuildConfig.VERSION_NAME}")
                 .header("Accept", "*/*")
             activeRequestHeaders.forEach { (name, value) ->
                 if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) &&
@@ -198,6 +208,17 @@ class VlessSubscriptionClient {
                     current = redirected
                 } else {
                     val body = response.body
+                    // Standard device-limit headers can accompany a 200 notice or
+                    // a 404 response. Treat them as denial; don't try another format.
+                    fun flag(name: String) = response.header(name)?.trim()?.equals("true", true) == true
+                    if (flag("x-hwid-max-devices-reached") || flag("x-hwid-limit")) {
+                        throw SubscriptionHttpException(code,
+                            "Достигнут максимальный лимит устройств у провайдера. Список не изменён.", true)
+                    }
+                    if (flag("x-hwid-not-supported")) {
+                        throw SubscriptionHttpException(code,
+                            "Провайдер требует ID устройства. Проверьте отправку данных устройства в Vento.", true)
+                    }
                     if (code !in 200..299) {
                         val errorBody = runCatching {
                             response.peekBody(1200L).string()
@@ -213,12 +234,14 @@ class VlessSubscriptionClient {
                         }
                         val notice = providerNotice ?: bodyNotice ?: plainError
                         val deviceLimit = notice?.let(::isDeviceLimitNotice) == true || isDeviceLimitNotice(errorBody)
-                        error(
+                        throw SubscriptionHttpException(
+                            code,
                             when {
                                 deviceLimit -> "Достигнут максимальный лимит устройств у провайдера. Удалите лишнее устройство в личном кабинете и повторите импорт."
                                 !notice.isNullOrBlank() -> notice
                                 else -> "Сервер подписки ответил HTTP $code"
-                            }
+                            },
+                            deviceRestricted = deviceLimit
                         )
                     }
                     val bytes = body?.byteStream()?.use { readBounded(it, MAX_SUBSCRIPTION_BYTES) }
