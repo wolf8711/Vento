@@ -188,8 +188,8 @@ internal fun globalAutoScope(
     return AutoCandidateScope(all, ordinaryCandidates = ordinary, cellularCandidates = cellular)
 }
 
-internal fun subscriptionAutoScope(url: String, identities: Set<String>): AutoCandidateScope =
-    AutoCandidateScope(identities.associateWith { AutoCandidateChoice(url, null) }, subscriptionUrl = url)
+internal fun subscriptionAutoScope(url: String, identities: Set<String>, title: String? = null): AutoCandidateScope =
+    AutoCandidateScope(identities.associateWith { AutoCandidateChoice(url, title) }, subscriptionUrl = url)
 
 /** The main button follows the currently opened subscription, never a previously selected source. */
 internal fun openedHomeAutoScope(

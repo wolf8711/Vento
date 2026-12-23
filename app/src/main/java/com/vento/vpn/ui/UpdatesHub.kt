@@ -1,5 +1,8 @@
 package com.vento.vpn.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -256,7 +259,7 @@ fun UpdatesHub(modifier: Modifier) {
     }
 
     Column(
-        modifier = modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -22,6 +22,7 @@ internal data class ServerBrowserEntry(
     val cellular: Boolean = false
 ) {
     val key: String get() = "$sourceId:" + (logicalGroup?.let { "group:${it.group.tag}" } ?: profile.identity)
+    val favoriteId: String by lazy { sha256ProfileHex(key) }
 }
 
 /** Each subscription gets its own display name and order; unrelated local nodes are retained. */
@@ -36,18 +37,38 @@ internal fun serverBrowserEntries(
         seen.addAll(members.map { it.identity })
         val groups = SingBoxConfigImporter.decodeGroups(source.encodedGroups)
         val rows = logicalSubscriptionRows(members, subscriptionListPresentation(members, groups, true, current), source.encodedOrder)
-        networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }.mapNotNull { marked ->
-            when(val row = marked.row) {
-                is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, source.id, source.url, source.title, cellular = marked.mobile)
-                is SubscriptionServerRow.Auto -> row.presented.primaryMember()?.let { primary ->
-                    ServerBrowserEntry(primary.withDisplayName(row.presented.group.name), source.id, source.url, source.title, row.presented, marked.mobile)
-                }
-            }
-        }
+        browserRows(rows, source.id, source.url, source.title)
     }
     return entries + profiles.filterNot { it.identity in seen || isSectionHeaderTitle(it.name) }
         .map { ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы", cellular = isCellularServerLabel(it.name)) }
 
+}
+
+internal fun browserRows(rows: List<SubscriptionServerRow>, id: String, url: String, title: String): List<ServerBrowserEntry> =
+    networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }.mapNotNull { marked ->
+            when(val row = marked.row) {
+                is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, id, url, title, cellular = marked.mobile)
+                is SubscriptionServerRow.Auto -> row.presented.primaryMember()?.let { primary ->
+                    ServerBrowserEntry(primary.withDisplayName(row.presented.group.name), id, url, title, row.presented, marked.mobile)
+                }
+            }
+        }
+
+internal val ServerBrowserEntry.automatic: Boolean get() = logicalGroup?.group?.isAutomatic() == true
+internal val ServerBrowserEntry.probeIds: Set<String> get() =
+    if (automatic) logicalGroup!!.members.mapTo(linkedSetOf()) { it.identity } else setOf(profile.identity)
+
+internal fun browserSelection(
+    entries: List<ServerBrowserEntry>, id: String?, url: String?, title: String?
+): String? {
+    if (id == null) return null
+    val candidates = entries.filter { row ->
+        if (row.automatic) row.logicalGroup!!.members.any { it.identity == id }
+        else row.profile.identity == id
+    }
+    val scoped = candidates.filter { it.sourceUrl == url }.ifEmpty { candidates }
+    return (scoped.firstOrNull { it.profile.name == title } ?: scoped.firstOrNull { !it.automatic }
+        ?: scoped.firstOrNull())?.key
 }
 
 internal fun filterServerBrowserEntries(
@@ -64,14 +85,19 @@ internal fun filterServerBrowserEntries(
                 row.profile.server.contains(needle, ignoreCase = true) ||
                 row.profile.protocol.contains(needle, ignoreCase = true) ||
                 row.logicalGroup?.group?.description?.contains(needle, ignoreCase = true) == true ||
+                (row.automatic && row.logicalGroup!!.members.any { member ->
+                    member.name.contains(needle, true) || member.server.contains(needle, true) || member.protocol.contains(needle, true)
+                }) ||
                 (row.logicalGroup == null && row.profile.description?.contains(needle, ignoreCase = true) == true) ||
                 row.sourceTitle.contains(needle, ignoreCase = true)
             )
     }
+    fun latency(row: ServerBrowserEntry): Long? =
+        if (row.automatic) null else pings[row.profile.identity]?.substringBefore(" ")?.toLongOrNull()?.takeIf { it > 0 }
     return when (sortMode) {
         1 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { it.profile.name.lowercase() })
-        2 -> if (filtered.none { pings[it.profile.identity]?.substringBefore(" ")?.toLongOrNull() != null }) filtered
-            else filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { pings[it.profile.identity]?.substringBefore(" ")?.toLongOrNull() ?: Long.MAX_VALUE })
+        2 -> if (filtered.none { latency(it) != null }) filtered
+            else filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { latency(it) ?: Long.MAX_VALUE })
         else -> filtered
     }
 }

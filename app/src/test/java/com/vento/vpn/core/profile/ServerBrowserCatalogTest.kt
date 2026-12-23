@@ -61,4 +61,20 @@ class ServerBrowserCatalogTest {
         assertEquals(urls[0], resolveExpandedSubscription(urls, "deleted", urls[0], false))
         assertNull(resolveExpandedSubscription(emptyList(), null, null, false))
     }
+
+    @Test fun autoIsOneRowWithItsOwnFavoriteAndOnlyItsOwnPingTargets() {
+        val group = SingBoxConfigImporter.Group("g", "AUTO", "selector", listOf(first.identity, second.identity), first.identity)
+        val rows = browserRows(listOf(
+            SubscriptionServerRow.Auto(PresentedSubscriptionGroup(group, listOf(first, second))),
+            SubscriptionServerRow.Node(first), SubscriptionServerRow.Node(local)
+        ), "source", "url", "Provider")
+        assertEquals(3, rows.size)
+        assertEquals(3, rows.map { it.favoriteId }.distinct().size)
+        assertEquals(setOf(first.identity, second.identity), rows.first().probeIds)
+        assertEquals(setOf(first.identity), rows[1].probeIds)
+        assertEquals(rows[1].key, browserSelection(rows, first.identity, "url", first.name))
+        assertEquals(rows.first().key, browserSelection(rows, second.identity, "url", "AUTO"))
+        assertEquals(listOf(rows.first()), filterServerBrowserEntries(rows, null, "South", 0, emptyMap()))
+        assertEquals(rows[1], filterServerBrowserEntries(rows, null, "", 2, mapOf(first.identity to "18 мс")).first())
+    }
 }

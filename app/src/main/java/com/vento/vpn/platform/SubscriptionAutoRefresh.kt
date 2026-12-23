@@ -221,18 +221,7 @@ class SubscriptionRefreshWorker(
             fetched.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
             fetched.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
             fetched.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
-            if (fetched.updateIntervalHours != null) {
-                // Provider metadata is untrusted: keep the stored value consistent
-                // with WorkManager's supported 1..720 hour scheduling range.
-                val providerInterval = fetched.updateIntervalHours.coerceIn(1L, 720L)
-                editor.putLong("provider_interval_hours_$key", providerInterval)
-                if (!prefs.getBoolean("custom_interval_hours_$key", false)) {
-                    editor.putLong("interval_hours_$key", providerInterval)
-                }
-            } else if (!prefs.getBoolean("custom_interval_hours_$key", false)) {
-                editor.remove("provider_interval_hours_$key")
-                editor.putLong("interval_hours_$key", 6L)
-            }
+            recordProviderInterval(prefs, editor, key, fetched.updateIntervalHours)
             check(editor.commit()) { "Не удалось сохранить обновлённую подписку" }
             if (obsoleteIds.isNotEmpty()) {
                 // Remove only profiles no longer referenced by this or another subscription.

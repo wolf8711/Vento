@@ -16,6 +16,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
@@ -73,14 +75,10 @@ fun VentoApp() {
             }.getOrDefault(VentoTab.HOME)
         )
     }
-    var serversVisited by rememberSaveable { mutableStateOf(tab == VentoTab.SERVERS) }
-    var pingVisited by rememberSaveable { mutableStateOf(tab == VentoTab.PING) }
-    LaunchedEffect(tab) {
-        navigationPrefs.edit().putString("last_tab", tab.name).apply()
-        if (tab == VentoTab.SERVERS) serversVisited = true
-        if (tab == VentoTab.PING) pingVisited = true
-    }
-    var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
+    val library = remember { LibrarySession() }
+    var pingOrigin by rememberSaveable { mutableStateOf(VentoTab.HOME) }
+    LaunchedEffect(tab) { navigationPrefs.edit().putString("last_tab", tab.name).apply() }
+    var showProfilesOverlay by remember { mutableStateOf(false) }
     LaunchedEffect(tab, showProfilesOverlay) {
         UiFrameSampler.markScreen(if (showProfilesOverlay) "PROFILES" else tab.name)
     }
@@ -305,11 +303,27 @@ fun VentoApp() {
         }
     }
 
-    BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) {
+    fun goBack() {
         if (showProfilesOverlay) {
             showProfilesOverlay = false
             homeRefreshToken++
-        } else tab = VentoTab.HOME
+        } else tab = when (tab) {
+            VentoTab.PING -> pingOrigin
+            VentoTab.DIAGNOSTICS, VentoTab.UPDATES, VentoTab.ROUTING -> VentoTab.MORE
+            else -> VentoTab.HOME
+        }
+    }
+    BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) { goBack() }
+    val startGroup: (String, Set<String>, String) -> Unit = { url, members, title ->
+        if (members.isNotEmpty()) {
+            context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
+                .putString("home_expanded_subscription", url)
+                .putBoolean("home_all_subscriptions_collapsed", false).apply()
+            showProfilesOverlay = false
+            tab = VentoTab.HOME
+            homeRefreshToken++
+            autoConnectAction(AutoConnectMode.FAST, subscriptionAutoScope(url, members, title))
+        }
     }
 
     MaterialTheme(
@@ -330,7 +344,7 @@ fun VentoApp() {
             Box(
                 Modifier.fillMaxSize().clipToBounds().then(if (tab == VentoTab.HOME && !showProfilesOverlay) Modifier.pointerInput(tab, showProfilesOverlay) {
                     var horizontalDistance = 0f
-                    val threshold = 96.dp.toPx()
+                    val threshold = 68.dp.toPx()
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { change, dragAmount ->
                             horizontalDistance += dragAmount
@@ -341,9 +355,8 @@ fun VentoApp() {
                                 when {
                                     horizontalDistance >= threshold -> { tab = VentoTab.MORE }
                                     horizontalDistance <= -threshold -> {
-                                        // A swipe must not open the modal Profiles manager accidentally.
-                                        // Keep profile management behind its explicit button.
-                                        tab = VentoTab.SERVERS
+                                        profileImportAction = "manage"
+                                        showProfilesOverlay = true
                                     }
                                 }
                             }
@@ -353,13 +366,13 @@ fun VentoApp() {
                     )
                 } else Modifier)
             ) {
-                // Keep the three frequently revisited screens composed. This preserves their
-                // in-memory lists, scroll positions, and in-flight Ping work across tab changes.
-                Box(
+                // Keep one catalog and one list-ping controller across destinations.
+            Box(
                     Modifier.fillMaxSize()
                 ) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.HOME.name) {
                         HomeDashboard(
+                            library = library,
                             modifier = androidx.compose.ui.Modifier.padding(padding),
                             refreshFromImport = homeRefreshToken,
                             selectionRevision = selectedProfileRevision,
@@ -370,7 +383,7 @@ fun VentoApp() {
                             autoConnectRunning = autoConnectRunning,
                             onOpenServers = { tab = VentoTab.SERVERS },
                             onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
-                            onOpenPing = { tab = VentoTab.PING },
+                            onOpenPing = { pingOrigin = tab; tab = VentoTab.PING },
                             onOpenSettings = { tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
                             onSubscriptionScopeChanged = {
@@ -383,71 +396,52 @@ fun VentoApp() {
                         )
                     }
                 }
-                if (tab == VentoTab.SERVERS) {
+                if (!showProfilesOverlay && tab == VentoTab.SERVERS) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.SERVERS.name) {
                         ServersHub(
-                            modifier = androidx.compose.ui.Modifier.padding(padding),
-                            selectionRevision = selectedProfileRevision,
-                            onBack = { tab = VentoTab.HOME },
-                            onSelectServer = onServerSelected,
-                            onAutoGroupSelected = { url, members ->
-                            context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
-                                .putString("home_expanded_subscription", url)
-                                .putBoolean("home_all_subscriptions_collapsed", false).apply()
-                            tab = VentoTab.HOME
-                            homeRefreshToken++
-                            autoConnectAction(AutoConnectMode.FAST, subscriptionAutoScope(url, members))
+                            modifier = Modifier.padding(padding), library = library, onBack = { goBack() },
+                            onManage = { profileImportAction = "manage"; showProfilesOverlay = true },
+                            onAutoGroupSelected = startGroup
+                        )
+                    }
+                }
+                if (!showProfilesOverlay && tab in setOf(VentoTab.PING, VentoTab.ROUTING, VentoTab.DIAGNOSTICS, VentoTab.UPDATES)) {
+                    Column(Modifier.fillMaxSize().padding(padding)) {
+                        TextButton(onClick = { goBack() }) {
+                            Icon(Icons.Default.ArrowBack, "Назад")
+                            Text(if (tab == VentoTab.PING && pingOrigin == VentoTab.HOME) "Главная" else "Настройки")
                         }
-                        )
-                    }
-                }
-                if (tab == VentoTab.PING) {
-                    saveableStateHolder.SaveableStateProvider(VentoTab.PING.name) {
-                        PingHub(
-                            modifier = androidx.compose.ui.Modifier.padding(padding),
-                            selectionRevision = selectedProfileRevision,
-                            onSelectServer = onServerSelected
-                        )
-                    }
-                }
-                if (!showProfilesOverlay && (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
-                    tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES)
-                ) {
-                    val currentTab = tab
-                        saveableStateHolder.SaveableStateProvider(currentTab.name) {
-                            when (currentTab) {
-                                VentoTab.MORE -> SettingsHub(
-                                    modifier = androidx.compose.ui.Modifier.padding(padding),
-                                    onOpenProfiles = { profileImportAction = "manage"; showProfilesOverlay = true },
-                                    onOpenPing = { tab = VentoTab.PING },
-                                    onOpenRouting = { tab = VentoTab.ROUTING },
-                                    onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
-                                    onOpenUpdates = { tab = VentoTab.UPDATES },
-                                    onBack = { tab = VentoTab.HOME },
-                                )
-                                VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                                VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                                VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                                else -> Unit
+                        Box(Modifier.weight(1f)) {
+                            saveableStateHolder.SaveableStateProvider(tab.name) {
+                                when (tab) {
+                                    VentoTab.PING -> PingHub(Modifier, selectedProfileRevision, onServerSelected)
+                                    VentoTab.ROUTING -> RoutingHub(Modifier)
+                                    VentoTab.DIAGNOSTICS -> DiagnosticsHub(Modifier)
+                                    VentoTab.UPDATES -> UpdatesHub(Modifier)
+                                    else -> Unit
+                                }
                             }
                         }
+                    }
+                }
+                if (!showProfilesOverlay && tab == VentoTab.MORE) {
+                    saveableStateHolder.SaveableStateProvider(VentoTab.MORE.name) {
+                        SettingsHub(
+                            modifier = Modifier.padding(padding),
+                            onOpenProfiles = { profileImportAction = "manage"; showProfilesOverlay = true },
+                            onOpenPing = { pingOrigin = tab; tab = VentoTab.PING },
+                            onOpenRouting = { tab = VentoTab.ROUTING },
+                            onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
+                            onOpenUpdates = { tab = VentoTab.UPDATES },
+                            onBack = { tab = VentoTab.HOME }
+                        )
+                    }
                 }
             }
             if (showProfilesOverlay) ProfilesHub(
-                modifier = androidx.compose.ui.Modifier.padding(padding),
-                onDismiss = { showProfilesOverlay = false; homeRefreshToken++ },
-                initialAction = profileImportAction,
-                onAutoGroupSelected = { url, members ->
-                    if (members.isNotEmpty()) {
-                        context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
-                            .putString("home_expanded_subscription", url)
-                            .putBoolean("home_all_subscriptions_collapsed", false).apply()
-                        showProfilesOverlay = false
-                        tab = VentoTab.HOME
-                        homeRefreshToken++
-                        autoConnectAction(AutoConnectMode.FAST, subscriptionAutoScope(url, members))
-                    }
-                }
+                modifier = Modifier.padding(padding), library = library,
+                onDismiss = { goBack() }, initialAction = profileImportAction,
+                onAutoGroupSelected = startGroup
             )
         }
     }

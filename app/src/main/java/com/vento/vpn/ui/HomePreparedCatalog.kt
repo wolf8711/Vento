@@ -28,6 +28,7 @@ internal class HomePreparedSource(
     val autoScope: AutoCandidateScope
 ) {
     val orderedProviderRows = providerRows
+    val connectableCount = providerRows.count { !it.isSectionMarker() }
     val logicalTotal = presentation.rootProfiles.size + presentation.groups.size
     val usedBytes = (long("upload") ?: 0L) + (long("download") ?: 0L)
     val updatedLabel = long("updated")?.takeIf { it > 0L }?.let {
@@ -134,4 +135,11 @@ internal fun providerTrafficLabel(upload: Long?, download: Long?, total: Long?):
         limitLabel != null -> "лимит: $limitLabel"
         else -> "нет данных провайдера"
     }
+}
+
+internal fun remainingSubscriptionTime(seconds: Long): String = when {
+    seconds <= 0L -> "срок истёк"
+    seconds < 3600L -> "осталось ${(seconds + 59L) / 60L} мин"
+    seconds < 86400L -> "осталось ${seconds / 3600L} ч"
+    else -> "осталось ${seconds / 86400L} дн."
 }

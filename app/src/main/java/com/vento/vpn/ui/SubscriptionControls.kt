@@ -165,7 +165,7 @@ internal fun SubscriptionAutoRefreshDialog(
     val initialChoice = initialHours.takeIf { initialCustom }
     var enabled by remember(initialEnabled) { mutableStateOf(initialEnabled) }
     var choice by remember(initialChoice) { mutableStateOf(initialChoice) }
-    val defaultHours = if (providerHours > 0) providerHours else initialHours
+    val defaultHours = if (providerHours > 0) providerHours else 6L
     val manualHours = (listOf(1L, 3L, 6L, 12L, 24L) + listOfNotNull(initialChoice)).distinct().sorted()
     AlertDialog(
         onDismissRequest = onDismiss,

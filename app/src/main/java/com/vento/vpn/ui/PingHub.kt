@@ -1,6 +1,9 @@
 package com.vento.vpn.ui
 
 import android.os.Handler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import android.os.Looper
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -207,7 +210,7 @@ fun PingHub(
     var status by remember { mutableStateOf("Выбранный режим Ping задаётся в общих настройках Vento.") }
 
     Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
+        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Пинг", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -318,7 +321,7 @@ fun PingHub(
                         }.onFailure { status = "Не удалось обновить список: ${it.message}" }
                     }
                 }, "Vento-ping-list-refresh").start()
-            }) { Text("Обновить") }
+            }) { Text("Перечитать") }
             Button(
                 onClick = {
                     if (!directTesting && profiles.isNotEmpty()) {
@@ -664,7 +667,7 @@ fun PingHub(
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Проверка через активный VPN · $proxyMethod", fontWeight = FontWeight.SemiBold)
-                Text("Режим берётся из Настройки → Тип пинга. GET проверяет тело ответа, HEAD — доступность по заголовкам. Это проверка выбранного активного туннеля, а не всех серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("Режим берётся из Настройки → Параметры Ping. GET проверяет тело ответа, HEAD — доступность по заголовкам. Это проверка выбранного активного туннеля, а не всех серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val selected = profiles.firstOrNull { it.identity == selectedKey }
@@ -742,7 +745,7 @@ fun PingHub(
                     Text(if (sortByLatency) "По задержке" else "По списку")
                 }
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filteredProfiles, key = { it.identity }) { profile ->
                     val key = profile.identity
                     Card(

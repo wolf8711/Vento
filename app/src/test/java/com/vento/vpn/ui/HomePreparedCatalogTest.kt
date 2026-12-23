@@ -46,4 +46,12 @@ class HomePreparedCatalogTest {
         val fastLte = mapOf(a.identity to "180 ms", b.identity to "2 ms")
         assertEquals(listOf("node:${a.identity}", "group:lte-doc"), homePreparedRows(source, 2, false, "", fastLte).map { it.key })
     }
+
+    @Test fun expiryDoesNotRoundAnExpiredSubscriptionBackToToday() {
+        assertEquals("срок истёк", remainingSubscriptionTime(-1))
+        assertEquals("срок истёк", remainingSubscriptionTime(0))
+        assertEquals("осталось 1 мин", remainingSubscriptionTime(30))
+        assertEquals("осталось 23 ч", remainingSubscriptionTime(86399))
+        assertEquals("осталось 1 дн.", remainingSubscriptionTime(86400))
+    }
 }
