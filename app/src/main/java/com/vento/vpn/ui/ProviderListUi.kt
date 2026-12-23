@@ -25,9 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vento.vpn.core.profile.*
 
-internal val ProviderRowBackground = Color(0xFF182234)
-internal val ProviderHeaderBackground = Color(0xFF252F40)
-private val ProviderLine = Color(0xFF3A4658)
+internal val ProviderRowBackground = Color(0xFF24262A)
+internal val ProviderHeaderBackground = Color(0xFF33353B)
+private val ProviderLine = Color(0xFF454950)
 private val ProviderMuted = Color(0xFFA9B9CB)
 private val ProviderSelected = Color(0xFF9DADC1)
 private val ProviderAccent = Color(0xFFA7B0FE)
@@ -109,11 +109,9 @@ internal fun ProviderServerRow(
                     fontWeight = if (selected || marker) FontWeight.SemiBold else FontWeight.Medium)
                 if (!marker && profile != null) {
                     val line = remember(profile.protocol, profile.transportLabel(), group?.type) { providerProtocolLine(profile, group) }
-                    Text(line + sourceLabel?.let { " · $it" }.orEmpty(), color = ProviderMuted, fontSize = 10.sp, lineHeight = 12.sp,
+                    Text(line + sourceLabel?.let { " · $it" }.orEmpty() + status?.let { " · $it" }.orEmpty(), color = ProviderMuted, fontSize = 10.sp, lineHeight = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (!marker && status != null) Text(status, color = ProviderAccent,
-                    style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 if (marker || details) caption?.let { Text(it, color = ProviderMuted, style = MaterialTheme.typography.labelSmall) }
             }
             if (!marker) trailing()
@@ -173,7 +171,7 @@ internal fun ProviderSubscriptionInfo(source: HomePreparedSource) {
         }
     }
     if (expireNotice || subInfo != null || announcement != null || deviceNotice != null) {
-        Column(Modifier.fillMaxWidth().background(Color(0xFF293345))
+        Column(Modifier.fillMaxWidth().background(Color(0xFF30313A))
             .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (expireNotice) {

@@ -120,22 +120,40 @@ class VentoUpgradeTransactionTest {
             .putInt("presentation_schema_$key", 100).commit())
         app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         assertTrue(device.wait(Until.hasObject(By.desc("Настройки")), 15_000))
-        fun scrollUntil(label: String) {
-            repeat(12) {
-                if (device.wait(Until.hasObject(By.text(label)), 500)) return
-                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                    device.displayWidth / 2, device.displayHeight * 3 / 5, 25)
-                device.waitForIdle()
-            }
-            fail("Provider row missing: $label")
-        }
         fun capture(path: String) {
             val fd = instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/$path")
             ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes() }
         }
+        fun scrollUntil(label: String) {
+            repeat(18) { step ->
+                if (device.wait(Until.hasObject(By.text(label)), 500)) return
+                val direction = if (step < 13) androidx.test.uiautomator.Direction.DOWN else androidx.test.uiautomator.Direction.UP
+                val scroller = device.findObjects(By.scrollable(true)).maxByOrNull {
+                    val bounds = it.visibleBounds
+                    bounds.width() * bounds.height()
+                }
+                val scrolled = scroller?.let { runCatching { it.scroll(direction, 0.55f) }.getOrDefault(false) } == true
+                if (!scrolled) {
+                    val from = if (step < 13) device.displayHeight * 4 / 5 else device.displayHeight / 3
+                    val to = if (step < 13) device.displayHeight / 3 else device.displayHeight * 4 / 5
+                    device.swipe(device.displayWidth / 2, from, device.displayWidth / 2, to, 30)
+                }
+                device.waitForIdle()
+            }
+            capture("vento-provider-failure.png")
+            val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+            fail("Provider row missing: $label; ${hierarchy.toString("UTF-8").take(18000)}")
+        }
         scrollUntil("Финляндия #2")
         assertTrue("Actual JSON protocol caption missing", device.hasObject(By.text("HYSTERIA2 / QUIC / TLS / JSON")))
         assertFalse("Nested network tab unexpectedly shown", device.hasObject(By.text("Обычные")))
+        // Capture the source header and several rows rather than the power button when possible.
+        val header = device.findObject(By.text("Provider · CI"))
+        if (header != null && header.visibleBounds.top > device.displayHeight / 3) {
+            device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                device.displayWidth / 2, device.displayHeight / 3, 25)
+            device.waitForIdle()
+        }
         capture("vento-provider-layout.png")
         scrollUntil("Обход LTE · Эстония")
         val mobile = device.findObject(By.text("Обход LTE · Эстония"))

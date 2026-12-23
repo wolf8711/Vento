@@ -64,6 +64,10 @@ export ANDROID_SERIAL=emulator-5580
     -gpu swiftshader_indirect -wipe-data > "$out/emulator.log" 2>&1 &
 emu_pid=$!
 cleanup() {
+  # Keep the actual screen even if a visual assertion fails.
+  timeout 10 adb pull /data/local/tmp/vento-provider-layout.png "$out/provider-layout.png" >/dev/null 2>&1 || true
+  timeout 10 adb pull /data/local/tmp/vento-provider-lte.png "$out/provider-lte.png" >/dev/null 2>&1 || true
+  timeout 10 adb pull /data/local/tmp/vento-provider-failure.png "$out/provider-failure.png" >/dev/null 2>&1 || true
   timeout 10 adb logcat -d -t 2000 > "$out/logcat.txt" 2>&1 || true
   timeout 10 adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
   timeout 10 adb emu kill >/dev/null 2>&1 || true
