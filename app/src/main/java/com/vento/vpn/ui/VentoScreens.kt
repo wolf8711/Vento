@@ -567,6 +567,21 @@ fun HomeDashboard(
         }
     }
     var pingingKey by remember { mutableStateOf<String?>(null) }
+    // A real proxy test performed on the Ping screen must also be visible on Home.
+    // Read once on return; don't restart a scan or invalidate the catalog.
+    LaunchedEffect(homeVisible) {
+        if (homeVisible && pingHistoryLoaded && pingingKey == null) {
+            val history = withContext(Dispatchers.IO) {
+                profiles.mapNotNull { profile ->
+                    readListPing(pingPrefs, profile)?.let { profile.identity to it }
+                }.toMap()
+            }
+            if (pingingKey == null) {
+                pingResults = history.mapValues { it.value.first }
+                pingCheckedAt = history.mapValues { it.value.second }
+            }
+        }
+    }
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var manualPingSource by remember { mutableStateOf<String?>(null) }
@@ -1407,11 +1422,11 @@ fun HomeDashboard(
                                                         Text(group.name, color = if (group.isHeader()) Muted else Color.White,
                                                             style = MaterialTheme.typography.titleSmall,
                                                             fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
+                                                        if (!group.isHeader() && primary != null) CompactServerMeta(primary)
+                                                        group.description?.takeIf { it.isNotBlank() && it != group.name }?.let {
+                                                            Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
+                                                        }
                                                         if (!group.isHeader() && primary != null) {
-                                                            CompactServerMeta(primary)
-                                                            group.description?.takeIf { it.isNotBlank() && it != group.name }?.let {
-                                                                Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
-                                                            }
                                                             if (active) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
                                                             else if (pending && !group.isAutomatic()) Text("ПОДКЛЮЧЕНИЕ…", color = Accent, style = MaterialTheme.typography.labelSmall)
                                                         }
@@ -2420,8 +2435,14 @@ fun ServersHub(
         listOf("Все") + protocolCounts.keys.sorted()
     }
     val effectiveProtocol = selectedProtocolFilter.takeIf { it in availableProtocolFilters } ?: "Все"
-    val orderedEntries = remember(entries, effectiveSourceFilter, searchQuery, sortMode, results, effectiveProtocol) {
-        filterServerBrowserEntries(entries, effectiveSourceFilter, searchQuery, sortMode, results).filter {
+    val listPings = remember(profiles, results, proxyResults) {
+        profiles.mapNotNull { profile ->
+            listPingMeasurement(results[profile.identity], proxyResults[profile.identity], isUdpAutoProtocol(profile.protocol))
+                ?.let { profile.identity to it }
+        }.toMap()
+    }
+    val orderedEntries = remember(entries, effectiveSourceFilter, searchQuery, sortMode, listPings, effectiveProtocol) {
+        filterServerBrowserEntries(entries, effectiveSourceFilter, searchQuery, sortMode, listPings).filter {
             effectiveProtocol == "Все" || it.profile.protocolDisplayName() == effectiveProtocol
         }
     }
@@ -2599,7 +2620,7 @@ fun ServersHub(
                     val profile = entry.profile
                     val key = profile.identity
                     val isSelected = selectedEntryKey == entry.key
-                    val pingValue = results[key]
+                    val pingValue = listPings[key]
                     Card(
                         onClick = {
                             val logical = entry.logicalGroup
@@ -2695,13 +2716,13 @@ fun ServersHub(
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 }
-                                val proxyValue = proxyResults[key]
+                                val proxyValue = proxyResults[key]?.takeUnless { isUdpAutoProtocol(profile.protocol) }
                                 val httpsValue = httpsResults[key]
                                 if (proxyValue != null || httpsValue != null) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         proxyValue?.let {
                                             Text(
-                                                "Proxy: $it",
+                                                pingDisplayLabel(if (it.contains("URLTest OK")) it else "Нет ответа · URLTest"),
                                                 modifier = Modifier.weight(1f, fill = false),
                                                 color = if (it.contains("URLTest OK")) Color(0xFF62E0CF) else Muted,
                                                 style = MaterialTheme.typography.labelSmall,
@@ -3744,6 +3765,12 @@ fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String
                                                                 }
                                                             }
                                                             if (group.isAutomatic()) Icon(Icons.Default.AutoAwesome, "Автовыбор", tint = Accent, modifier = Modifier.size(19.dp))
+                                                            else if (!group.isHeader() && primary != null) {
+                                                                val ping = pingResults[primary.identity]
+                                                                PingQualityBars(ping)
+                                                                Spacer(Modifier.width(4.dp))
+                                                                Text(pingDisplayLabel(ping), color = if (ping == null) Muted else Color.White, style = MaterialTheme.typography.labelSmall)
+                                                            }
                                                         }
                                                     }
                                                     is SubscriptionServerRow.Node -> {

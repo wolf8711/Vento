@@ -143,7 +143,7 @@ internal fun filterSubscriptionPresentation(
         description?.contains(needle, true) == true
     return SubscriptionListPresentation(
         presentation.rootProfiles.filter { it.matches() },
-        presentation.groups.filter { row -> row.group.name.contains(needle, true) || row.members.any { it.matches() } }
+        presentation.groups.filter { row -> row.group.name.contains(needle, true) || row.group.description?.contains(needle, true) == true || row.members.any { it.matches() } }
     )
 }
 

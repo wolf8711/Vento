@@ -63,7 +63,8 @@ internal fun filterServerBrowserEntries(
             needle.isEmpty() || row.profile.name.contains(needle, ignoreCase = true) ||
                 row.profile.server.contains(needle, ignoreCase = true) ||
                 row.profile.protocol.contains(needle, ignoreCase = true) ||
-                row.profile.description?.contains(needle, ignoreCase = true) == true ||
+                row.logicalGroup?.group?.description?.contains(needle, ignoreCase = true) == true ||
+                (row.logicalGroup == null && row.profile.description?.contains(needle, ignoreCase = true) == true) ||
                 row.sourceTitle.contains(needle, ignoreCase = true)
             )
     }

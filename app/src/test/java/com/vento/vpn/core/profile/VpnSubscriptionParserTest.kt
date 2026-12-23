@@ -1044,13 +1044,14 @@ class VpnSubscriptionParserTest {
         assertEquals(listOf("443:443", "8443:8445"), hysteria2.serverPorts)
         assertEquals("15s", hysteria2.hopInterval)
     }
-    @Test fun stripsBomAndKeepsLatestNameWhenDeduplicatingSameEndpoint() {
+    @Test fun stripsBomAndKeepsBothProviderNamesWhenDeduplicatingSameEndpoint() {
         val id = "123e4567-e89b-12d3-a456-426614174000"
         val payload = "\uFEFFvless://$id@same.example:443?security=tls#First\n" +
             "vless://$id@same.example:443?security=tls#Renamed"
-        val entries = VpnSubscriptionParser.parseDetailed(payload).entries
-        assertEquals(1, entries.size)
-        assertEquals("Renamed", entries.single().second.name)
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        assertEquals(1, parsed.entries.size)
+        assertEquals("First", parsed.entries.single().second.name)
+        assertEquals(listOf("First", "Renamed"), parsed.groups.map { it.name })
     }
 
     @Test fun importsSingBoxOutboundJsonArray() {
