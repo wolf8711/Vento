@@ -17,14 +17,15 @@ import org.json.JSONObject
 internal object VentoProbeConfig {
     const val OUTBOUND_TAG = "proxy"
 
-    fun create(profile: VpnProfile, runtimePolicy: String? = null, detailedLogging: Boolean = false): String {
-        val root = JSONObject(
+    fun create(profile: VpnProfile, runtimePolicy: String? = null, detailedLogging: Boolean = false,
+               options: com.vento.vpn.core.protocol.TunnelOptions = com.vento.vpn.core.protocol.TunnelOptions()): String {
+        val root = JSONObject(options.applyTo(
             ProtocolSingBoxConfig.create(
                 profile = profile,
                 fullRoute = false,
                 runtimePolicy = runtimePolicy
             )
-        )
+        ))
 
         // Headless short tests do not need per-packet debug output either.
         NativeLogPolicy.applyTo(root, detailed = detailedLogging)

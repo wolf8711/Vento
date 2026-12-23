@@ -71,7 +71,9 @@ internal class SingBoxEngine(
         upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
         val detailed = diagnosticLog.detailedNativeLogs()
-        val config = NativeLogPolicy.configure(VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy), detailed)
+        val config = NativeLogPolicy.configure(vpnService.tunnelOptions().applyTo(
+            VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy)
+        ), detailed)
         diagnosticLog.add("sing-box: уровень журнала ${NativeLogPolicy.level(detailed)}")
         SingBoxConfigValidator.requireValid(config)
         if (profile.network == "xhttp") {
@@ -114,20 +116,9 @@ internal class SingBoxEngine(
         check(!started) { "sing-box уже запущен" }
         stopping = false
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val connectionPrefs = vpnService.getSharedPreferences("vento_connection_settings", android.content.Context.MODE_PRIVATE)
-        val muxEnabled = connectionPrefs.getBoolean("mux_enabled", false)
-        val tlsRecordFragment = connectionPrefs.getBoolean("tls_record_fragment_enabled", false)
-        val tunMtu = connectionPrefs.getInt("tun_mtu", 1500).coerceIn(576, 9000)
-        val quicProcessing = connectionPrefs.getString("quic_processing", "allow") ?: "allow"
-        val dnsStrategy = connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4"
         val detailed = diagnosticLog.detailedNativeLogs()
-        val config = NativeLogPolicy.configure(ProtocolSingBoxConfig.create(
-            profile, fullRoute, appRouting, runtimePolicy,
-            muxEnabled = muxEnabled,
-            tlsRecordFragment = tlsRecordFragment,
-            tunMtu = tunMtu,
-            quicProcessing = quicProcessing,
-            dnsStrategy = dnsStrategy
+        val config = NativeLogPolicy.configure(vpnService.tunnelOptions().applyTo(
+            ProtocolSingBoxConfig.create(profile, fullRoute, appRouting, runtimePolicy)
         ), detailed)
         diagnosticLog.add("sing-box: уровень журнала ${NativeLogPolicy.level(detailed)}")
         SingBoxConfigValidator.requireValid(config)

@@ -19,7 +19,14 @@ object ProtocolSingBoxConfig {
         tlsRecordFragment: Boolean = false,
         tunMtu: Int = 1500,
         quicProcessing: String = "allow",
-        dnsStrategy: String = "prefer_ipv4"
+        dnsStrategy: String? = null
+    ): String {
+        val options = TunnelOptions(tunMtu, dnsStrategy, quicProcessing == "reject", muxEnabled, tlsRecordFragment)
+        return options.applyTo(baseConfig(profile, fullRoute, appRouting, runtimePolicy))
+    }
+
+    private fun baseConfig(
+        profile: VpnProfile, fullRoute: Boolean, appRouting: AppRoutingSettings, runtimePolicy: String?
     ): String {
         if (profile is VlessVpnProfile) {
             return VlessSingBoxConfig.create(profile.value, fullRoute, appRouting, runtimePolicy = runtimePolicy)
@@ -41,7 +48,7 @@ object ProtocolSingBoxConfig {
             .put("address", JSONArray().put("172.19.0.1/30").apply {
                 if (fullRoute) put("fdfe:dcba:9876::1/126")
             })
-            .put("mtu", tunMtu.coerceIn(576, 9000)).put("auto_route", true).put("strict_route", true)
+            .put("mtu", 1500).put("auto_route", true).put("strict_route", true)
             .put("route_address", if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0")
                 else JSONArray().put("1.1.1.1/32"))
         when (appRouting.mode) {
@@ -61,26 +68,10 @@ object ProtocolSingBoxConfig {
             .put("detour", "proxy")
         val route = JSONObject().put("final", "proxy").put("auto_detect_interface", true)
         CidrRouting.appendRules(route, appRouting)
-        if (quicProcessing == "reject") {
-            val rules = route.optJSONArray("rules") ?: JSONArray()
-            rules.put(0, JSONObject()
-                .put("network", "udp")
-                .put("port", JSONArray().put(443))
-                .put("action", "reject"))
-            route.put("rules", rules)
-        }
-        if (tlsRecordFragment) outbound.optJSONObject("tls")?.put("record_fragment", true)
-        if (muxEnabled && outbound.optString("type") in setOf("vmess", "trojan", "shadowsocks")) {
-            outbound.put("multiplex", JSONObject()
-                .put("enabled", true)
-                .put("protocol", "h2mux")
-                .put("max_connections", 4)
-                .put("min_streams", 4))
-        }
         val config = JSONObject()
             .put("log", JSONObject().put("level", "debug").put("timestamp", true))
             .put("dns", JSONObject().put("servers", JSONArray().put(bootstrap).put(remoteDns))
-                .put("final", "remote-dns").put("strategy", dnsStrategy.takeIf { it in setOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only") } ?: "prefer_ipv4"))
+                .put("final", "remote-dns").put("strategy", "prefer_ipv4"))
             .put("inbounds", JSONArray().put(tun).put(JSONObject()
                 .put("type", "mixed").put("tag", "vento-self-test")
                 .put("listen", "127.0.0.1").put("listen_port", 20808)))
