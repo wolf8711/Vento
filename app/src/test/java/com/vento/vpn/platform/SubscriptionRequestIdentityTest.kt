@@ -161,14 +161,15 @@ class SubscriptionRequestIdentityTest {
     }
 
     @Test fun sameEndpointsPreferNativeFeedThatKeepsMobileLabels() {
-        val plain = links(4)
-        val titled = plain.replace("#Node 2", "#LTE Germany").replace("#Node 4", "#LTE France")
+        val plain = links(4).replace("#Node 1", "#Netherlands").replace("#Node 2", "#Germany")
+            .replace("#Node 3", "#Japan").replace("#Node 4", "#France")
+        val titled = plain.replace("#Germany", "#LTE Germany").replace("#France", "#LTE France")
         val result = SubscriptionRequestIdentity.choose(auto, 4, { option ->
             response(if (option.value == "@json") titled else plain)
         }, { fetched, _ -> SubscriptionImportPipeline.parseDetailed(fetched.payload) })
         assertEquals("@json", result.winner)
         assertEquals(4, result.parsed.entries.size)
-        assertEquals(listOf("Node 1", "LTE Germany", "Node 3", "LTE France"), result.parsed.entries.map { it.second.name })
+        assertEquals(listOf("Netherlands", "LTE Germany", "Japan", "LTE France"), result.parsed.entries.map { it.second.name })
     }
 
     @Test fun equalCountPrefersProviderGroupsAndNeverSacrificesLargerList() {
