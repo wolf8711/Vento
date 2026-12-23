@@ -2,7 +2,6 @@ package com.vento.vpn.ui
 
 import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.platform.isUdpAutoProtocol
-import com.vento.vpn.platform.TunTrafficStats
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.VentoProbeSession
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
@@ -539,11 +538,13 @@ internal fun HomeDashboard(
     }
     var showServers by remember { mutableStateOf(true) }
     val homeLayoutPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
+    var showLiveTraffic by remember { mutableStateOf(homeLayoutPrefs.getBoolean("live_traffic", true)) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     // Home remains composed while Settings is open. Re-read the shared preference when returning,
     // otherwise the toggle in Settings changes disk state but the live Home UI keeps stale state.
     LaunchedEffect(homeVisible) {
         if (homeVisible) {
+            showLiveTraffic = homeLayoutPrefs.getBoolean("live_traffic", true)
             separateSubscriptionScroll = homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)
             homeSubscriptionSort = subscriptionUrls.mapNotNull { url ->
                 val key = com.vento.vpn.platform.SubscriptionKey.stable(url)
@@ -1417,6 +1418,7 @@ internal fun HomeDashboard(
                     Text(autoTitle ?: selectedTitle ?: logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
                     HomeConnectionTimer(isConnected) { connectionElapsedSeconds }
+                    if (showLiveTraffic && isConnected) LiveTraffic(connectedProfileIdentity)
                 } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -3518,7 +3520,7 @@ private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
 }
 
 @Composable
-fun RoutingHub(modifier: Modifier) {
+fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
     val context = LocalContext.current
     val store = remember { AppRoutingStore(context) }
     var apps by remember(context) { mutableStateOf(emptyList<LaunchableApp>()) }
@@ -3542,6 +3544,8 @@ fun RoutingHub(modifier: Modifier) {
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
     var proxyCidrText by remember { mutableStateOf(settings.proxyCidrs.joinToString("\n")) }
     var directCidrText by remember { mutableStateOf(settings.directCidrs.joinToString("\n")) }
+    val proxyError = remember(proxyCidrText) { runCatching { CidrRouting.parseLines(proxyCidrText) }.exceptionOrNull()?.message }
+    val directError = remember(directCidrText) { runCatching { CidrRouting.parseLines(directCidrText) }.exceptionOrNull()?.message }
     val filteredApps = remember(apps, appSearch, selectedOnly, settings.packages) {
         val query = appSearch.trim()
         val visible = if (selectedOnly) apps.filter { it.packageName in settings.packages } else apps
@@ -3599,12 +3603,15 @@ fun RoutingHub(modifier: Modifier) {
                 Text("Выберите хотя бы одно приложение. С пустым белым списком VPN не запустится.", color = Color(0xFFFFB68A))
             }
             Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
-            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text(proxyError ?: directError ?: message, color = Muted, style = MaterialTheme.typography.bodySmall)
+            if (onApplyVpn != null) ApplyVpnSettingsButton(onApplyVpn,
+                enabled = proxyError == null && directError == null && (settings.mode != AppRoutingMode.INCLUDE || settings.packages.isNotEmpty()))
         }
         PanelCard {
             Text("Маршрутизация по IP / CIDR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text("Укажите подсети через VPN или напрямую. Поддерживаются IPv4 и IPv6, по одной записи на строку.", color = Muted, style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(
+                isError = proxyError != null,
                 value = proxyCidrText,
                 onValueChange = { raw ->
                     proxyCidrText = raw
@@ -3619,6 +3626,7 @@ fun RoutingHub(modifier: Modifier) {
                 supportingText = { Text("Например: 10.20.0.0/16 или 2001:db8::/32") }
             )
             OutlinedTextField(
+                isError = directError != null,
                 value = directCidrText,
                 onValueChange = { raw ->
                     directCidrText = raw
@@ -3633,7 +3641,7 @@ fun RoutingHub(modifier: Modifier) {
                 supportingText = { Text("Например: 192.168.0.0/16 или fd00::/8") }
             )
             Text("При совпадении подсетей приоритет у правила «напрямую». Остальной трафик идёт по основному режиму VPN.", color = Muted, style = MaterialTheme.typography.bodySmall)
-            Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text(proxyError ?: directError ?: message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         PanelCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3707,6 +3715,7 @@ fun RoutingHub(modifier: Modifier) {
 @Composable
 fun SettingsHub(
     modifier: Modifier,
+    onApplyVpn: (() -> Unit)? = null,
     onOpenProfiles: () -> Unit,
     onOpenPing: () -> Unit,
     onOpenRouting: () -> Unit,
@@ -3755,6 +3764,7 @@ fun SettingsHub(
     LaunchedEffect(selectedSettingsTab, selectedConnectionSection) { settingsList.scrollToItem(0) }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
+    var showLiveTraffic by remember { mutableStateOf(homeLayoutPrefs.getBoolean("live_traffic", true)) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     LazyColumn(
         state = settingsList,
@@ -4068,6 +4078,7 @@ fun SettingsHub(
                     }
                 }
                 Text("Настройки применятся при следующем подключении.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                if (onApplyVpn != null) ApplyVpnSettingsButton(onApplyVpn)
             }
             }
         }
@@ -4177,6 +4188,15 @@ fun SettingsHub(
         item {
             if (selectedSettingsTab == "main") {
                 SettingsGroup(title = "ГЛАВНЫЙ ЭКРАН") {
+                    SettingsSwitchRow(
+                        title = "Скорость на главной",
+                        detail = "Показывать приём и передачу во время подключения. Если счётчики TUN недоступны, показывается трафик приложения.",
+                        checked = showLiveTraffic,
+                        onCheckedChange = { enabled ->
+                            showLiveTraffic = enabled
+                            homeLayoutPrefs.edit().putBoolean("live_traffic", enabled).apply()
+                        }
+                    )
                     SettingsSwitchRow(
                         icon = Icons.Default.Tune,
                         iconTint = Color(0xFF8A65FF),
@@ -4522,3 +4542,18 @@ private fun pingIndicatorColor(value: String?): Color {
     }
 }
 
+
+@Composable
+private fun ApplyVpnSettingsButton(apply: () -> Unit, enabled: Boolean = true) {
+    var confirm by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { confirm = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Text("Применить и переподключиться")
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Переподключить VPN?") },
+        text = { Text("Сохранённые сетевые настройки и маршруты применятся к текущему серверу. Во время перезапуска туннеля связь через VPN прервётся.") },
+        confirmButton = { TextButton(enabled = enabled, onClick = { confirm = false; apply() }) { Text("Переподключить") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } }
+    )
+}

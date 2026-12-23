@@ -35,6 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.XrayRuntimePolicyStore
+import com.vento.vpn.core.routing.AppRoutingStore
+import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
+import com.vento.vpn.core.protocol.SingBoxConfigValidator
+import com.vento.vpn.platform.tunnelOptions
 import com.vento.vpn.core.profile.VpnProfile
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -303,6 +310,47 @@ fun VentoApp() {
         }
     }
 
+    var validatingChanges by remember { mutableStateOf(false) }
+    // Validate the effective profile before asking the service to tear down a working TUN.
+    val applyVpnChanges: (() -> Unit)? = if (vpnState != VentoVpnService.STATUS_CONNECTED ||
+        autoConnectRunning || validatingChanges || library.pending != null) null else ({
+        if (!validatingChanges) {
+            validatingChanges = true
+            val status = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+            val generation = status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
+            val active = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+            uiLogScope.launch {
+                try {
+                    val ready = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val profile = checkNotNull(VpnProfileStore(context).selected())
+                            check(active != null && active == profile.identity)
+                            val routing = AppRoutingStore(context).load()
+                            val policy = XrayRuntimePolicyStore(context).forProfile(profile)
+                            val config = ProtocolSingBoxConfig.create(profile, fullRoute = true, appRouting = routing, runtimePolicy = policy)
+                            SingBoxConfigValidator.requireValid(context.tunnelOptions().applyTo(config))
+                        }.isSuccess
+                    }
+                    if (!ready || autoConnectRunning || library.pending != null ||
+                        status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != generation ||
+                        status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != active ||
+                        status.getString(VentoVpnService.KEY_STATE, null) != VentoVpnService.STATUS_CONNECTED ||
+                        VpnService.prepare(context) != null) {
+                        android.widget.Toast.makeText(context, "Перезапуск отменён. Проверьте текущий сервер, маршруты и разрешение VPN.", android.widget.Toast.LENGTH_LONG).show()
+                    } else {
+                        runCatching {
+                            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                        }.onSuccess {
+                            requestVpnStart("Применение настроек…")
+                            tab = VentoTab.HOME
+                        }.onFailure(::reportCommandFailure)
+                    }
+                } finally { validatingChanges = false }
+            }
+        }
+        Unit
+    })
+
     fun goBack() {
         if (showProfilesOverlay) {
             showProfilesOverlay = false
@@ -414,8 +462,8 @@ fun VentoApp() {
                         Box(Modifier.weight(1f)) {
                             saveableStateHolder.SaveableStateProvider(tab.name) {
                                 when (tab) {
-                                    VentoTab.PING -> PingHub(Modifier, selectedProfileRevision, onServerSelected)
-                                    VentoTab.ROUTING -> RoutingHub(Modifier)
+                                    VentoTab.PING -> PingHub(Modifier, selectedProfileRevision, library, autoConnectRunning)
+                                    VentoTab.ROUTING -> RoutingHub(Modifier, applyVpnChanges)
                                     VentoTab.DIAGNOSTICS -> DiagnosticsHub(Modifier)
                                     VentoTab.UPDATES -> UpdatesHub(Modifier)
                                     else -> Unit
@@ -427,6 +475,7 @@ fun VentoApp() {
                 if (!showProfilesOverlay && tab == VentoTab.MORE) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.MORE.name) {
                         SettingsHub(
+                            onApplyVpn = applyVpnChanges,
                             modifier = Modifier.padding(padding),
                             onOpenProfiles = { profileImportAction = "manage"; showProfilesOverlay = true },
                             onOpenPing = { pingOrigin = tab; tab = VentoTab.PING },

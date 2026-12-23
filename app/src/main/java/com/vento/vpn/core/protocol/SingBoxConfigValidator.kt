@@ -25,6 +25,19 @@ object SingBoxConfigValidator {
             return Result(false, listOf("невалидный JSON: ${e.message ?: "parse error"}"))
         }
 
+        // A modern WireGuard/AmneziaWG profile routes to an endpoint. Its only outbound
+        // is direct. Require a real peer and an explicit route, not merely an endpoints key.
+        val finalTag = root.optJSONObject("route")?.optString("final").orEmpty()
+        val endpoints = root.optJSONArray("endpoints")
+        val routedEndpoint = endpoints != null && finalTag.isNotBlank() && finalTag != "direct" &&
+            (0 until endpoints.length()).any { i ->
+                val wg = endpoints.optJSONObject(i) ?: return@any false
+                val peer = wg.optJSONArray("peers")?.optJSONObject(0) ?: return@any false
+                wg.optString("type") == "wireguard" && wg.optString("tag") == finalTag &&
+                    wg.optString("private_key").isNotBlank() && (wg.optJSONArray("address")?.length() ?: 0) > 0 &&
+                    peer.optString("address").isNotBlank() && peer.optInt("port") in 1..65535 &&
+                    peer.optString("public_key").isNotBlank()
+            }
         val outbounds = root.optJSONArray("outbounds")
         if (outbounds == null || outbounds.length() == 0) {
             errors += "нет outbounds"
@@ -39,7 +52,7 @@ object SingBoxConfigValidator {
                     if (!o.has("tag")) errors += "outbound[$i] ($type) без tag"
                 }
             }
-            if (!hasProxy) errors += "нет proxy outbound"
+            if (!hasProxy && !routedEndpoint) errors += "нет proxy outbound или выбранного WireGuard endpoint"
         }
 
         val inbounds = root.optJSONArray("inbounds")

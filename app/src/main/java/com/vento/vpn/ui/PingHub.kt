@@ -53,10 +53,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 @Composable
-fun PingHub(
+internal fun PingHub(
     modifier: Modifier = Modifier,
     selectionRevision: Int,
-    onSelectServer: (com.vento.vpn.core.profile.VpnProfile) -> Unit
+    library: LibrarySession,
+    autoConnectRunning: Boolean
 ) {
     val context = LocalContext.current
     val store = remember { VpnProfileStore(context) }
@@ -71,48 +72,54 @@ fun PingHub(
     var httpsCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var speedHistory by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var speedCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
-    LaunchedEffect(Unit) {
-        val initial = withContext(Dispatchers.IO) {
-            val loadedProfiles = store.profiles()
-            val savedPings = loadedProfiles.mapNotNull { profile ->
-                pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
-            }.toMap()
-            val savedTimes = loadedProfiles.mapNotNull { profile ->
-                val checked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
-                if (checked > 0L) profile.identity to checked else null
-            }.toMap()
-            Triple(loadedProfiles, store.selected()?.identity, savedPings) to savedTimes
+    var reload by remember { mutableStateOf(0) }
+    var reading by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf("Загружаю список серверов…") }
+    LaunchedEffect(reload) {
+        reading = true
+        val latest = withContext(Dispatchers.IO) {
+            runCatching {
+                val nodes = store.profiles().filterNot { com.vento.vpn.core.profile.isSectionHeaderTitle(it.name) }
+                val all = pingPrefs.all
+                val ids = nodes.map { it.identity }
+                fun labels(suffix: String) = ids.mapNotNull { id ->
+                    (all[id + suffix] as? String)?.let { id to it }
+                }.toMap()
+                fun times(suffix: String) = ids.mapNotNull { id ->
+                    (all[id + suffix] as? Long)?.takeIf { it > 0L }?.let { id to it }
+                }.toMap()
+                SavedPingState(nodes, store.selected()?.identity, labels(""), times(":checked_at"),
+                    labels(":https_result"), times(":https_checked_at"),
+                    labels(":outbound_probe_result"), times(":outbound_probe_checked_at"),
+                    labels(":speed_result"), times(":speed_checked_at"))
+            }
         }
-        profiles = initial.first.first
-        selectedKey = initial.first.second
-        directResults = initial.first.third
-        checkedAt = initial.second
-        httpsHistory = initial.first.first.mapNotNull { profile ->
-            pingPrefs.getString("${profile.identity}:https_result", null)?.let { profile.identity to it }
-        }.toMap()
-        outboundHistory = initial.first.first.mapNotNull { profile ->
-            pingPrefs.getString("${profile.identity}:outbound_probe_result", null)?.let { profile.identity to it }
-        }.toMap()
-        outboundCheckedAt = initial.first.first.mapNotNull { profile ->
-            val checked = pingPrefs.getLong("${profile.identity}:outbound_probe_checked_at", 0L)
-            if (checked > 0L) profile.identity to checked else null
-        }.toMap()
-        httpsCheckedAt = initial.first.first.mapNotNull { profile ->
-            val checked = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
-            if (checked > 0L) profile.identity to checked else null
-        }.toMap()
-        speedHistory = initial.first.first.mapNotNull { profile ->
-            pingPrefs.getString("${profile.identity}:speed_result", null)?.let { profile.identity to it }
-        }.toMap()
-        speedCheckedAt = initial.first.first.mapNotNull { profile ->
-            val checked = pingPrefs.getLong("${profile.identity}:speed_checked_at", 0L)
-            if (checked > 0L) profile.identity to checked else null
-        }.toMap()
+        latest.onSuccess {
+            profiles = it.nodes
+            selectedKey = it.selected
+            directResults = it.direct
+            checkedAt = it.directTimes
+            httpsHistory = it.https
+            httpsCheckedAt = it.httpsTimes
+            outboundHistory = it.outbound
+            outboundCheckedAt = it.outboundTimes
+            speedHistory = it.speeds
+            speedCheckedAt = it.speedTimes
+            status = "Загружено серверов: ${profiles.size}"
+        }.onFailure { status = "Не удалось загрузить список серверов" }
+        reading = false
     }
-    LaunchedEffect(selectionRevision) {
-        if (selectionRevision > 0) {
-            selectedKey = withContext(Dispatchers.IO) { store.selected()?.identity }
-        }
+    LaunchedEffect(selectionRevision, library.selected) {
+        library.selected?.let { selectedKey = it }
+    }
+    fun selectServer(profile: com.vento.vpn.core.profile.VpnProfile) {
+        val sources = library.catalog?.sources.orEmpty()
+        val previous = context.getSharedPreferences("vento_subscriptions", android.content.Context.MODE_PRIVATE)
+            .getString("home_last_selected_subscription", null)
+        val source = sources[previous]?.takeIf { profile.identity in it.autoScope.identities }
+            ?: sources.values.firstOrNull { profile.identity in it.autoScope.identities }
+        val display = source?.profiles?.firstOrNull { it.identity == profile.identity } ?: profile
+        library.select(source?.url, display)
     }
     var directTesting by remember { mutableStateOf(false) }
     val directScanGeneration = remember { java.util.concurrent.atomic.AtomicLong() }
@@ -127,7 +134,6 @@ fun PingHub(
     var scanTotal by remember { mutableStateOf(0) }
     var sortByLatency by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
-    var selectingFastest by remember { mutableStateOf(false) }
     val fastestProfile = remember(profiles, directResults, checkedAt, httpsHistory, httpsCheckedAt, outboundHistory, outboundCheckedAt) {
         val freshnessLimit = System.currentTimeMillis() - 15L * 60L * 1000L
         profiles.mapNotNull { profile ->
@@ -207,7 +213,32 @@ fun PingHub(
         )
     }
     val proxyMethod = if (selectedPingMode == "proxy_head") "HEAD" else "GET"
-    var status by remember { mutableStateOf("Выбранный режим Ping задаётся в общих настройках Vento.") }
+    val listBusy = library.manual || library.checking.isNotEmpty()
+    var waitingForList by remember { mutableStateOf(false) }
+    LaunchedEffect(listBusy) {
+        if (listBusy) waitingForList = true else if (waitingForList) {
+            waitingForList = false
+            reload++
+        }
+    }
+    val idle = !reading && !autoConnectRunning && !listBusy &&
+        library.pending == null && !directTesting && !outboundTesting && !batchTesting && !tunnelTesting
+    fun stopScan() {
+        directScanGeneration.incrementAndGet()
+        directTesting = false
+        scanningKeys = emptySet()
+        activeScanKeys = emptySet()
+        status = "Проверка TCP остановлена"
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            directScanGeneration.incrementAndGet()
+            batchCancel?.set(true)
+            outboundCancel?.set(true)
+            val run = outboundActiveRunId.getAndSet(-1L)
+            if (run >= 0L) VentoProbeSession.cancel(run)
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
@@ -215,6 +246,10 @@ fun PingHub(
     ) {
         Text("Пинг", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Задержка серверов и проверка реального трафика через VPN", color = Color(0xFF9EABC2))
+        if (listBusy) {
+            Text(library.message.ifBlank { "Завершается проверка списка серверов…" })
+            if (library.manual) OutlinedButton(onClick = { library.cancelPing() }) { Text("Остановить пинг списка") }
+        }
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF17243D))
@@ -222,9 +257,15 @@ fun PingHub(
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("Сохранённые серверы", fontWeight = FontWeight.SemiBold)
-                    Text("${profiles.size} узлов · ${directResults.size} результатов", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                    Text("Серверов: ${profiles.size} · Замеров: ${directResults.size}", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 }
-                Text(if (directTesting) "ПРОВЕРКА" else "ГОТОВО", color = if (directTesting) Color(0xFF9A8CFF) else Color(0xFF62E0CF), fontWeight = FontWeight.Bold)
+                Text(when {
+                    reading -> "ЗАГРУЗКА"
+                    autoConnectRunning -> "AUTO"
+                    library.pending != null -> "ВЫБОР"
+                    !idle -> "ПРОВЕРКА"
+                    else -> "ГОТОВО"
+                }, color = if (!idle) Color(0xFF9A8CFF) else Color(0xFF62E0CF), fontWeight = FontWeight.Bold)
             }
         }
         Card(
@@ -260,71 +301,12 @@ fun PingHub(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                status = "Обновляю список серверов…"
-                Thread({
-                    val latest = runCatching {
-                        val loadedProfiles = store.profiles()
-                        val savedPings = loadedProfiles.mapNotNull { profile ->
-                            pingPrefs.getString(profile.identity, null)?.let { profile.identity to it }
-                        }.toMap()
-                        val savedTimes = loadedProfiles.mapNotNull { profile ->
-                            val checked = pingPrefs.getLong("${profile.identity}:checked_at", 0L)
-                            if (checked > 0L) profile.identity to checked else null
-                        }.toMap()
-                        val savedHttps = loadedProfiles.mapNotNull { profile ->
-                            pingPrefs.getString("${profile.identity}:https_result", null)?.let { profile.identity to it }
-                        }.toMap()
-                        val savedHttpsTimes = loadedProfiles.mapNotNull { profile ->
-                            val checked = pingPrefs.getLong("${profile.identity}:https_checked_at", 0L)
-                            if (checked > 0L) profile.identity to checked else null
-                        }.toMap()
-                        val savedOutbound = loadedProfiles.mapNotNull { profile ->
-                            pingPrefs.getString("${profile.identity}:outbound_probe_result", null)?.let { profile.identity to it }
-                        }.toMap()
-                        val savedOutboundTimes = loadedProfiles.mapNotNull { profile ->
-                            val checked = pingPrefs.getLong("${profile.identity}:outbound_probe_checked_at", 0L)
-                            if (checked > 0L) profile.identity to checked else null
-                        }.toMap()
-                        val savedSpeeds = loadedProfiles.mapNotNull { profile ->
-                            pingPrefs.getString("${profile.identity}:speed_result", null)?.let { profile.identity to it }
-                        }.toMap()
-                        val savedSpeedTimes = loadedProfiles.mapNotNull { profile ->
-                            val checked = pingPrefs.getLong("${profile.identity}:speed_checked_at", 0L)
-                            if (checked > 0L) profile.identity to checked else null
-                        }.toMap()
-                        data class SavedPingState(
-                            val directTimes: Map<String, Long>,
-                            val https: Map<String, String>,
-                            val httpsTimes: Map<String, Long>,
-                            val outbound: Map<String, String>,
-                            val outboundTimes: Map<String, Long>,
-                            val speeds: Map<String, String>,
-                            val speedTimes: Map<String, Long>
-                        )
-                        Triple(loadedProfiles, store.selected()?.identity, savedPings) to
-                            SavedPingState(savedTimes, savedHttps, savedHttpsTimes, savedOutbound, savedOutboundTimes, savedSpeeds, savedSpeedTimes)
-                    }
-                    Handler(Looper.getMainLooper()).post {
-                        latest.onSuccess {
-                            profiles = it.first.first
-                            selectedKey = it.first.second
-                            directResults = it.first.third
-                            checkedAt = it.second.directTimes
-                            httpsHistory = it.second.https
-                            httpsCheckedAt = it.second.httpsTimes
-                            outboundHistory = it.second.outbound
-                            outboundCheckedAt = it.second.outboundTimes
-                            speedHistory = it.second.speeds
-                            speedCheckedAt = it.second.speedTimes
-                            status = "Список обновлён: ${it.first.first.size} серверов"
-                        }.onFailure { status = "Не удалось обновить список: ${it.message}" }
-                    }
-                }, "Vento-ping-list-refresh").start()
+            Button(enabled = idle, onClick = {
+                reload++
             }) { Text("Перечитать") }
             Button(
                 onClick = {
-                    if (!directTesting && profiles.isNotEmpty()) {
+                    if (directTesting) stopScan() else if (idle && profiles.isNotEmpty()) {
                         val generation = directScanGeneration.incrementAndGet()
                         val snapshot = profiles.toList()
                         directTesting = true
@@ -338,7 +320,7 @@ fun PingHub(
                             // The first tap starts the scan and is not discarded when the network is briefly unavailable.
                             var network: android.net.Network? = null
                             val deadline = android.os.SystemClock.elapsedRealtime() + 10_000L
-                            while (network == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                            while (network == null && directScanGeneration.get() == generation && android.os.SystemClock.elapsedRealtime() < deadline) {
                                 network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
                                 if (network == null) {
                                     try { Thread.sleep(300L) } catch (_: InterruptedException) {
@@ -350,6 +332,7 @@ fun PingHub(
                             val physicalNetwork = network
                             if (physicalNetwork == null) {
                                 Handler(Looper.getMainLooper()).post {
+                                    if (directScanGeneration.get() != generation) return@post
                                     directTesting = false
                                     scanningKeys = emptySet()
                                     activeScanKeys = emptySet()
@@ -358,7 +341,7 @@ fun PingHub(
                                 return@Thread
                             }
                             Handler(Looper.getMainLooper()).post {
-                                status = "Проверяю ${snapshot.size} серверов через физическую сеть…"
+                                if (directScanGeneration.get() == generation) status = "Проверяю ${snapshot.size} серверов через физическую сеть…"
                             }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
@@ -403,6 +386,7 @@ fun PingHub(
                             }
                             snapshot.forEach { profile ->
                                 executor.execute {
+                                    if (directScanGeneration.get() != generation) return@execute
                                     val key = profile.identity
                                     activeKeys.add(key)
                                     publishBatch()
@@ -439,8 +423,9 @@ fun PingHub(
                                         onFailure = { if (it.message?.contains("DNS timeout") == true) "Нет ответа · DNS" else "Нет ответа · TCP" }
                                     )
                                     activeKeys.remove(key)
+                                    if (directScanGeneration.get() != generation) return@execute
                                     val checkedTime = System.currentTimeMillis()
-                                    val done = synchronized(persistLock) {
+                                    synchronized(persistLock) {
                                         pendingResults[key] = value
                                         pendingTimes[key] = checkedTime
                                         persistBuffer[key] = value to checkedTime
@@ -456,20 +441,24 @@ fun PingHub(
                                             persistBuffer.clear()
                                             lastPersisted = android.os.SystemClock.elapsedRealtime()
                                         }
-                                        count
                                     }
                                     publishBatch()
-                                    if (done == snapshot.size) {
-                                        executor.shutdown()
-                                        dnsExecutor.shutdownNow()
-                                    }
                                 }
+                            }
+                            executor.shutdown()
+                            try {
+                                while (!executor.awaitTermination(150, TimeUnit.MILLISECONDS)) {
+                                    if (generation != directScanGeneration.get()) break
+                                }
+                            } finally {
+                                executor.shutdownNow()
+                                dnsExecutor.shutdownNow()
                             }
                         }, "Vento-ping-scan-start").start()
                     }
                 },
-                enabled = !directTesting && profiles.isNotEmpty()
-            ) { Text(if (directTesting) "Проверка…" else "Запустить TCP") }
+                enabled = directTesting || (idle && profiles.isNotEmpty())
+            ) { Text(if (directTesting) "Стоп" else "Запустить TCP") }
                 }
             }
         }
@@ -548,7 +537,7 @@ fun PingHub(
                                 }
                             }
                         },
-                        enabled = !outboundTesting && !directTesting && !batchTesting && !tunnelTesting && profiles.isNotEmpty()
+                        enabled = idle && profiles.isNotEmpty()
                     ) { Text(if (outboundTesting) "Проверка…" else "Проверить все серверы") }
                     if (outboundTesting) OutlinedButton(onClick = {
                         outboundCancel?.set(true)
@@ -617,48 +606,35 @@ fun PingHub(
                                         }
                                         httpsHistory = httpsHistory + outcomes.associate { it.identity to it.label }
                                         httpsCheckedAt = httpsCheckedAt + outcomes.associate { it.identity to it.checkedAt }
-                                        selectedKey = runCatching { store.selected()?.identity }.getOrNull()
+                                        reload++
                                         batchTesting = false
                                         batchCancel = null
                                         batchProgress = (if (cancelled) "Отменено. " else "Готово. ") + outcomes.count { it.label.startsWith("HTTPS OK") } + " успешных из " + outcomes.size
                                     } })
                             }
                         }
-                    }, enabled = !batchTesting && !outboundTesting && !directTesting && !tunnelTesting && profiles.isNotEmpty()) {
+                    }, enabled = idle && profiles.isNotEmpty()) {
                         Text(if (batchTesting) "Проверка…" else "Проверить до 5 серверов")
                     }
                     if (batchTesting) OutlinedButton(onClick = { batchCancel?.set(true) }) { Text("Отмена") }
                 }
                 Text("Быстрый выбор", fontWeight = FontWeight.SemiBold)
                 Text(
-                    fastestProfile?.let { "Проверенный сервер: ${it.name} · TCP ${directResults[it.identity]} · ${httpsHistory[it.identity]}" }
+                    fastestProfile?.let { best ->
+                        val evidence = outboundHistory[best.identity]?.takeIf { it.contains("URLTest OK") }
+                            ?: listOfNotNull(directResults[best.identity], httpsHistory[best.identity]).joinToString(" · ")
+                        "Проверенный сервер: ${best.name} · $evidence"
+                    }
                         ?: "Для TCP нужны успешные TCP и HTTPS; для UDP (Hysteria/TUIC/WireGuard) — успешный Proxy URLTest через этот профиль. Результаты действуют 15 минут.",
                     color = Color(0xFF9EABC2),
                     style = MaterialTheme.typography.bodySmall
                 )
                 Button(
                     onClick = {
-                        val candidate = fastestProfile
-                        if (candidate != null && !selectingFastest) {
-                            selectingFastest = true
-                            status = "Сохраняю сервер с подтверждённым TCP и HTTPS…"
-                            Thread({
-                                val saved = runCatching { store.select(candidate) }
-                                Handler(Looper.getMainLooper()).post {
-                                    selectingFastest = false
-                                    saved.onSuccess {
-                                        selectedKey = candidate.identity
-                                        status = "Выбран сервер с подтверждённой проверкой ${candidate.protocol}: ${candidate.name}."
-                                        onSelectServer(candidate)
-                                    }.onFailure {
-                                        status = "Не удалось выбрать сервер: ${it.message}"
-                                    }
-                                }
-                            }, "Vento-ping-fastest-select").start()
-                        }
+                        fastestProfile?.let(::selectServer)
                     },
-                    enabled = fastestProfile != null && !directTesting && !selectingFastest
-                ) { Text(if (selectingFastest) "Сохраняю…" else "Выбрать проверенный сервер") }
+                    enabled = fastestProfile != null && idle
+                ) { Text(if (library.pending != null) "Сохраняю…" else "Выбрать проверенный сервер") }
             }
         }
         Card(
@@ -667,7 +643,7 @@ fun PingHub(
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Проверка через активный VPN · $proxyMethod", fontWeight = FontWeight.SemiBold)
-                Text("Режим берётся из Настройки → Параметры Ping. GET проверяет тело ответа, HEAD — доступность по заголовкам. Это проверка выбранного активного туннеля, а не всех серверов.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
+                Text("GET загружает ответ, HEAD проверяет заголовки. Для режима TCP эта отдельная кнопка использует GET через активный туннель.", color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val selected = profiles.firstOrNull { it.identity == selectedKey }
@@ -706,7 +682,7 @@ fun PingHub(
                             }
                         }
                     },
-                    enabled = selectedPingMode in setOf("proxy_get", "proxy_head") && !tunnelTesting && profiles.isNotEmpty()
+                    enabled = idle && profiles.isNotEmpty()
                 ) { Text(if (tunnelTesting) "Проверка…" else "Запустить $proxyMethod") }
                 Text(tunnelResult, color = if (tunnelResult.startsWith("HTTPS OK")) Color(0xFF62E0CF) else if (tunnelResult.startsWith("HTTPS FAIL")) Color(0xFFFF8A80) else Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 profiles.firstOrNull { it.identity == selectedKey }?.let { activeProfile ->
@@ -750,19 +726,9 @@ fun PingHub(
                     val key = profile.identity
                     Card(
                         onClick = {
-                            selectedKey = key
-                            status = "Сохраняю выбранный сервер…"
-                            Thread({
-                                val saved = runCatching { store.select(profile) }
-                                Handler(Looper.getMainLooper()).post {
-                                    status = saved.fold(
-                                        onSuccess = { "Выбран сервер: ${profile.name}" },
-                                        onFailure = { "Не удалось сохранить выбор: ${it.message}" }
-                                    )
-                                    if (saved.isSuccess) onSelectServer(profile)
-                                }
-                            }, "Vento-ping-select").start()
+                            selectServer(profile)
                         },
+                        enabled = idle,
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = if (selectedKey == key) Color(0xFF243451) else Color(0xFF17243D))
                     ) {
@@ -904,3 +870,17 @@ private fun PingLiveBars() {
         }
     }
 }
+
+
+private class SavedPingState(
+    val nodes: List<com.vento.vpn.core.profile.VpnProfile>,
+    val selected: String?,
+    val direct: Map<String, String>,
+    val directTimes: Map<String, Long>,
+    val https: Map<String, String>,
+    val httpsTimes: Map<String, Long>,
+    val outbound: Map<String, String>,
+    val outboundTimes: Map<String, Long>,
+    val speeds: Map<String, String>,
+    val speedTimes: Map<String, Long>
+)
