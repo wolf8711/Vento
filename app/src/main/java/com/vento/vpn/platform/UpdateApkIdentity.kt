@@ -10,3 +10,18 @@ internal fun updateApkProblem(installed: UpdateApkIdentity, candidate: UpdateApk
     candidate.versionCode < installed.versionCode -> "APK старее установленной версии."
     else -> null
 }
+
+/** Release tags advertise semantic versions; Android package codes track source builds. */
+internal fun isNewReleaseVersion(installed: String, offered: String): Boolean {
+    fun parts(value: String): List<Long>? {
+        val match = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:[+-].*)?$", RegexOption.IGNORE_CASE)
+            .matchEntire(value.trim()) ?: return null
+        return match.groupValues.drop(1).map { it.toLongOrNull() ?: return null }
+    }
+    val current = parts(installed) ?: return false
+    val next = parts(offered) ?: return false
+    for (index in current.indices) {
+        if (next[index] != current[index]) return next[index] > current[index]
+    }
+    return false
+}

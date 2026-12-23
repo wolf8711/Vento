@@ -1,8 +1,19 @@
+import java.time.Instant
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Android upgrade identity follows the source revision, not repeated semantic version names.
+val buildEpoch = System.getenv("VENTO_BUILD_EPOCH_SECONDS")?.toLongOrNull() ?: runCatching {
+    providers.exec {
+        commandLine("git", "show", "-s", "--format=%ct", "HEAD")
+    }.standardOutput.asText.get().trim().toLong()
+}.getOrElse { Instant.now().epochSecond }
+val buildVersionCode = buildEpoch - 1577836800L // 2020-01-01 UTC
+require(buildVersionCode in 1L..2_100_000_000L) { "Invalid Vento build version code: $buildVersionCode" }
 
 // CI emulator installs a separate x86_64, release-optimized test APK; the shipped APK stays ARM64.
 val runtimeSmoke = System.getenv("VENTO_RUNTIME_SMOKE") == "true"
@@ -33,12 +44,7 @@ android {
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val releaseVersion = System.getenv("VENTO_VERSION_NAME") ?: "0.1.3"
-        val versionParts = releaseVersion.split(".").mapNotNull { it.toIntOrNull() }
-        versionCode = if (versionParts.size >= 3) {
-            versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]
-        } else {
-            (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        }
+        versionCode = buildVersionCode.toInt()
         versionName = releaseVersion
         val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
         buildConfigField("int", "CI_RUN_NUMBER", ciRunNumber.toString())

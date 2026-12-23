@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Real replacements on a disposable Android 13 AOSP emulator. No user device is touched.
+set -euo pipefail
+
+root="$(pwd)"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+tools="$sdk/build-tools/$ANDROID_BUILD_TOOLS"
+sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+baseline_sha="a3b79f82a9fda78c0c7d973797615ebb22d74fe2"
+baseline="$RUNNER_TEMP/vento-upgrade-baseline"
+out="$RUNNER_TEMP/vento-upgrade-results"
+mkdir -p "$out"
+
+one_apk() {
+  local dir="$1"
+  local -a found
+  mapfile -t found < <(find "$dir" -type f -name '*.apk' -print | sort)
+  if [[ "${#found[@]}" -ne 1 ]]; then
+    echo "Expected exactly one APK in $dir, found ${#found[@]}" >&2
+    return 1
+  fi
+  printf '%s\n' "${found[0]}"
+}
+new_apk="$(one_apk "$root/app/build/outputs/apk/release")"
+test_apk="$(one_apk "$root/app/build/outputs/apk/androidTest/release")"
+
+# Compile the actual prior #2053 source for the CI emulator ABI, with the same
+# local test signing key. The distributed ARM64 APK separately verifies the
+# persistent production signing fingerprint.
+git fetch --depth=1 origin "$baseline_sha"
+git worktree add --detach "$baseline" "$baseline_sha"
+mkdir -p "$baseline/app/libs"
+cp "$root/app/libs/libbox-1.14.7-lx.48.aar" "$baseline/app/libs/"
+GITHUB_RUN_NUMBER=2053 VENTO_RUNTIME_SMOKE=true gradle -p "$baseline" --no-daemon :app:assembleRelease
+old_apk="$(one_apk "$baseline/app/build/outputs/apk/release")"
+
+version_code() {
+  "$tools/aapt" dump badging "$1" | sed -n "s/^package:.* versionCode='\([^']*\)'.*/\1/p"
+}
+old_code="$(version_code "$old_apk")"
+new_code="$(version_code "$new_apk")"
+[[ "$old_code" == "1003" && "$new_code" =~ ^[0-9]+$ && "$new_code" -gt "$old_code" ]]
+echo "Testing Android package replacement $old_code -> $new_code" | tee "$out/versions.txt"
+"$tools/apksigner" verify --print-certs "$old_apk" > "$out/old-cert.txt"
+"$tools/apksigner" verify --print-certs "$new_apk" > "$out/new-cert.txt"
+diff <(grep -F 'Signer #1 certificate SHA-256 digest:' "$out/old-cert.txt") \
+     <(grep -F 'Signer #1 certificate SHA-256 digest:' "$out/new-cert.txt")
+
+"$sdkmanager" --install "system-images;android-33;default;x86_64"
+echo no | "$avdmanager" create avd --force --name vento_upgrade_api33 --package "system-images;android-33;default;x86_64" --device pixel_2
+export ANDROID_SERIAL=emulator-5580
+"$sdk/emulator/emulator" -avd vento_upgrade_api33 -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim \
+    -gpu swiftshader_indirect -wipe-data > "$out/emulator.log" 2>&1 &
+emu_pid=$!
+cleanup() {
+  adb logcat -d -t 2000 > "$out/logcat.txt" 2>&1 || true
+  adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
+  adb emu kill >/dev/null 2>&1 || true
+  kill "$emu_pid" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+timeout 240 adb wait-for-device
+for attempt in $(seq 1 120); do
+  [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]] && break
+  sleep 2
+done
+[[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
+adb shell wm dismiss-keyguard
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
+
+runner="com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner"
+test_class="com.vento.vpn.platform.VentoUpgradeTransactionTest#upgradePhase"
+bytes="$(stat -c %s "$new_apk")"
+phase() {
+  local label="$1" phase_name="$2"; shift 2
+  timeout 120 adb shell am instrument -w -e class "$test_class" -e upgradePhase "$phase_name" "$@" "$runner" \
+      | tee "$out/$label.txt"
+  grep -F 'OK (1 test)' "$out/$label.txt"
+}
+read_installed_code() {
+  adb shell dumpsys package com.vento.vpn | tr -d '\r' | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -n 1
+}
+read_installed_update_time() {
+  adb shell dumpsys package com.vento.vpn | tr -d '\r' | sed -n 's/.*lastUpdateTime=\(.*\)/\1/p' | head -n 1
+}
+install_baseline() {
+  adb install -t "$old_apk"
+  adb install -r -t "$test_apk"
+  [[ "$(read_installed_code)" == "$old_code" ]]
+}
+system_upgrade() {
+  local label="$1" before updated
+  before="$(read_installed_update_time)"
+  [[ -n "$before" ]]
+  # PackageManager dumps timestamps to seconds, so guarantee a distinct value.
+  sleep 2
+  adb shell appops set --user 0 com.vento.vpn REQUEST_INSTALL_PACKAGES allow
+  adb push "$new_apk" /data/local/tmp/vento-upgrade.apk
+  # The old process may be killed during the click. Its instrumentation exit
+  # is not proof of success; the fresh process must verify the transaction.
+  timeout 120 adb shell am instrument -w -e class "$test_class" -e upgradePhase commit \
+      -e apkBytes "$bytes" "$runner" | tee "$out/$label-confirmation.txt" || true
+  for attempt in $(seq 1 45); do
+    updated="$(read_installed_update_time)"
+    [[ "$(read_installed_code)" == "$new_code" && -n "$updated" && "$updated" != "$before" ]] && break
+    sleep 2
+  done
+  [[ "$(read_installed_code)" == "$new_code" && "$(read_installed_update_time)" != "$before" ]]
+  sleep 3
+  phase "$label-verify" verify -e expectedVersion "$new_code" -e confirmationRequired true
+}
+
+# Standard Android install-over: real previous package, actual data and UID retained.
+install_baseline
+phase external-seed seed
+adb install -r -t "$new_apk" | tee "$out/external-install.txt"
+[[ "$(read_installed_code)" == "$new_code" ]]
+phase external-verify verify -e expectedVersion "$new_code" -e confirmationRequired false
+
+# Fresh fixture for the second path ONLY (not a workaround on the user's phone).
+adb uninstall com.vento.vpn
+install_baseline
+phase in-app-seed seed
+system_upgrade in-app-previous-build
+
+# Also exercise the updated installer itself, including its real UI/confirmation.
+phase current-seed seed
+system_upgrade in-app-current-build
+echo "PASS: real upgrade over #2053, real in-app PackageInstaller confirmation, UID and subscription data preserved; no reboot during either upgrade." | tee "$out/PASS.txt"

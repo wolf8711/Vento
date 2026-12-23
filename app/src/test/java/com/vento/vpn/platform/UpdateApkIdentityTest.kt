@@ -10,6 +10,14 @@ class UpdateApkIdentityTest {
         assertNull(updateApkProblem(installed, installed.copy()))
         assertNull(updateApkProblem(installed, installed.copy(versionCode = 1004)))
     }
+    @Test fun releaseTagComparisonDoesNotDependOnAndroidBuildCode() {
+        assertTrue(isNewReleaseVersion("0.1.3", "v0.1.4"))
+        assertTrue(isNewReleaseVersion("0.1.9", "0.1.10"))
+        assertTrue(isNewReleaseVersion("0.1.999", "0.2.0"))
+        assertFalse(isNewReleaseVersion("0.1.3", "v0.1.3"))
+        assertFalse(isNewReleaseVersion("0.1.3", "0.1.2"))
+        assertFalse(isNewReleaseVersion("0.1.3", "unknown"))
+    }
     @Test fun rejectsOtherPackageEvenWithSameCertificate() {
         assertNotNull(updateApkProblem(installed, installed.copy(packageName = "com.vento.other")))
     }

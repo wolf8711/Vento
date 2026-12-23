@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.io.File
 import java.io.FileOutputStream
@@ -31,6 +32,8 @@ internal object VentoApkInstaller {
     private const val PREFS = "vento_apk_install"
     private const val SESSION = "session"
     private const val MESSAGE = "message"
+    private const val TARGET_VERSION = "target_version"
+    private const val PREVIOUS_UPDATE_TIME = "previous_update_time"
     private const val ACTION_RESULT = "com.vento.vpn.UPDATE_INSTALL_RESULT"
     private const val MAX_BYTES = 256L * 1024 * 1024
     private val mutableState = MutableStateFlow(ApkInstallState())
@@ -65,14 +68,18 @@ internal object VentoApkInstaller {
     }
 
     @Suppress("DEPRECATION")
-    fun validate(context: Context, apk: File) {
+    fun validate(context: Context, apk: File): UpdateApkIdentity {
         check(apk.isFile && apk.length() in 1..MAX_BYTES) { "Файл APK не найден или повреждён." }
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val candidate = pm.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: error("Не удалось прочитать APK. Распакуйте ZIP и выберите файл .apk.")
         val installed = pm.getPackageInfo(context.packageName, flags)
-        updateApkProblem(identity(installed), identity(candidate))?.let { error(it) }
+        val currentIdentity = identity(installed)
+        val candidateIdentity = identity(candidate)
+        updateApkProblem(currentIdentity, candidateIdentity)?.let { error(it) }
+        DiagnosticsStore(context).add("APK_INSTALL validated installed=${currentIdentity.versionCode} candidate=${candidateIdentity.versionCode}")
+        return candidateIdentity
     }
 
     @Suppress("DEPRECATION")
@@ -90,9 +97,11 @@ internal object VentoApkInstaller {
     private fun ownSessions(context: Context) = context.packageManager.packageInstaller.mySessions
         .filter { it.appPackageName == context.packageName }
 
-    private fun publish(context: Context, value: ApkInstallState) {
-        prefs(context).edit().putInt(SESSION, value.sessionId ?: -1).putString(MESSAGE, value.message).commit()
+    private fun publish(context: Context, value: ApkInstallState): Boolean {
+        val persisted = prefs(context).edit().putInt(SESSION, value.sessionId ?: -1)
+            .putString(MESSAGE, value.message).commit()
         mutableState.value = value
+        return persisted
     }
 
     // On app restart, recover only our own install session. An external installer's
@@ -108,8 +117,18 @@ internal object VentoApkInstaller {
             publish(context, ApkInstallState(pending.sessionId,
                 "Незавершённая установка. Если окно не открывается, отмените сессию и повторите."))
         } else {
-            val message = if (storedId >= 0) "Сессия установки завершена. Проверьте текущую версию."
-                else saved.getString(MESSAGE, "").orEmpty()
+            val message = if (storedId >= 0) {
+                val expected = saved.getLong(TARGET_VERSION, -1L)
+                val before = saved.getLong(PREVIOUS_UPDATE_TIME, -1L)
+                @Suppress("DEPRECATION")
+                val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                @Suppress("DEPRECATION")
+                val actual = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                if (expected >= 0 && before >= 0 && actual == expected && info.lastUpdateTime > before) {
+                    DiagnosticsStore(context).add("APK_INSTALL recovered success version=$actual")
+                    "Обновление Vento подтверждено Android (код $actual)."
+                } else "Сессия закрыта, успешное обновление не подтверждено. Можно повторить."
+            } else saved.getString(MESSAGE, "").orEmpty()
             publish(context, ApkInstallState(message = message))
         }
     }
@@ -137,6 +156,19 @@ internal object VentoApkInstaller {
         }
     }
 
+    /** The APK is local and verified. Release our VPN/core before asking Android to replace this process. */
+    private fun stopVpnForUpdate(app: Context) {
+        VentoVpnService.reconcileOrphanedStatus(app)
+        if (VentoVpnService.serviceLive) {
+            DiagnosticsStore(app).add("APK_INSTALL stopping VPN before update")
+            app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            while (VentoVpnService.serviceLive && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100L)
+            check(!VentoVpnService.serviceLive) { "VPN ещё останавливается. Отключите его и повторите установку." }
+        }
+        VentoProbeSession.stop()
+    }
+
     /** Call on a worker thread; all APK IO and signature verification happen off Main. */
     @Synchronized
     fun install(context: Context, apk: File) {
@@ -145,12 +177,20 @@ internal object VentoApkInstaller {
         if (Build.VERSION.SDK_INT >= 26) check(pm.canRequestPackageInstalls()) { "Разрешите установку APK для Vento." }
         restore(app)
         check(ownSessions(app).isEmpty()) { "Сначала отмените незавершённую сессию Vento." }
-        validate(app, apk)
+        val target = validate(app, apk)
+        stopVpnForUpdate(app)
+        @Suppress("DEPRECATION")
+        val previousUpdateTime = pm.getPackageInfo(app.packageName, 0).lastUpdateTime
         val id = createStagedSession(app, apk)
         val installer = pm.packageInstaller
         try {
+            // Persist the target and previous installation time before committing.
+            check(prefs(app).edit().putLong(TARGET_VERSION, target.versionCode)
+                .putLong(PREVIOUS_UPDATE_TIME, previousUpdateTime).commit()) { "Не удалось сохранить состояние обновления." }
             // Save the ID before commit; callbacks may arrive immediately, even after restart.
-            publish(app, ApkInstallState(id, "APK подготовлен. Ожидаю подтверждения Android…"))
+            check(publish(app, ApkInstallState(id, "APK подготовлен. Ожидаю подтверждения Android…"))) {
+                "Не удалось сохранить ID установки."
+            }
             val callback = Intent(app, VentoUpdateInstallReceiver::class.java).setAction(ACTION_RESULT)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
             val result = PendingIntent.getBroadcast(app, id, callback, flags)
@@ -168,8 +208,14 @@ internal object VentoApkInstaller {
     fun cancel(context: Context) {
         val installer = context.packageManager.packageInstaller
         val sessions = ownSessions(context)
-        sessions.forEach { installer.abandonSession(it.sessionId) }
-        publish(context, ApkInstallState(message = "Сессия Vento отменена. Можно повторить установку."))
+        sessions.forEach { session -> runCatching { installer.abandonSession(session.sessionId) } }
+        val remaining = ownSessions(context)
+        if (remaining.isNotEmpty()) {
+            publish(context, ApkInstallState(remaining.first().sessionId,
+                "Android ещё обрабатывает установку. Сессия не отменена; не запускайте вторую."))
+            error("Android ещё обрабатывает установку.")
+        }
+        publish(context, ApkInstallState(message = "Сессия Vento закрыта. Можно повторить установку."))
         DiagnosticsStore(context).add("APK_INSTALL cancelled count=${sessions.size}")
     }
 

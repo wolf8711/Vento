@@ -41,6 +41,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import com.vento.vpn.platform.VentoApkInstaller
+import com.vento.vpn.platform.isNewReleaseVersion
+import com.vento.vpn.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -100,7 +102,7 @@ fun UpdatesHub(modifier: Modifier) {
             return
         }
         busy = true
-        status = "Проверяем подпись и готовим установку поверх Vento…"
+        status = "Проверяем подпись, останавливаем VPN и готовим обновление…"
         Thread({
             val result = runCatching { VentoApkInstaller.install(context.applicationContext, file) }
             Handler(Looper.getMainLooper()).post {
@@ -150,13 +152,8 @@ fun UpdatesHub(modifier: Modifier) {
     val currentVersion = installedInfo?.versionName ?: "неизвестно"
     @Suppress("DEPRECATION")
     val currentVersionCode = installedInfo?.versionCode ?: 0
-    fun releaseVersionCode(version: String): Int {
-        val parts = version.trimStart('v').split(".").mapNotNull { it.toIntOrNull() }
-        return if (parts.size >= 3) parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2] else 0
-    }
     fun updateAvailable(candidate: VentoRelease): Boolean =
-        releaseVersionCode(candidate.version) > currentVersionCode ||
-            (releaseVersionCode(candidate.version) == 0 && candidate.version.trimStart('v') != currentVersion.trimStart('v'))
+        isNewReleaseVersion(currentVersion, candidate.version)
 
     fun checkUpdates() {
         if (busy) return
@@ -269,6 +266,7 @@ fun UpdatesHub(modifier: Modifier) {
         UpdatePanelCard {
             Text("Текущая версия", fontWeight = FontWeight.SemiBold)
             Text(currentVersion, color = UpdateAccent, style = MaterialTheme.typography.titleLarge)
+            Text("Сборка ${BuildConfig.CI_RUN_NUMBER} · код $currentVersionCode", color = UpdateMuted, style = MaterialTheme.typography.labelSmall)
             Text(status, color = UpdateMuted, style = MaterialTheme.typography.bodySmall)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
@@ -331,7 +329,7 @@ fun UpdatesHub(modifier: Modifier) {
             }
         }
         Text(
-            "Можно выбрать распакованный APK из GitHub Actions или скачать релиз. Vento проверит пакет и подпись, затем откроет штатное подтверждение Android. Подписки и настройки сохраняются. Если зависла сессия Vento, отмените её и повторите без повторной загрузки.",
+            "Выберите распакованный APK или скачайте релиз. После проверки подписи Vento остановит свой VPN на время обновления и откроет подтверждение Android. Удалять приложение не нужно. Если зависла сессия Vento, отмените её и повторите без скачивания.",
             color = UpdateMuted,
             style = MaterialTheme.typography.bodySmall
         )

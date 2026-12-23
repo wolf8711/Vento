@@ -307,7 +307,7 @@ jobs:
     name: Android 13 release runtime smoke
     runs-on: ubuntu-latest
     needs: unit-test
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       VENTO_RUNTIME_SMOKE: "true"
     steps:
@@ -368,6 +368,11 @@ jobs:
           gradle --no-daemon :app:smokeApi33ReleaseAndroidTest \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect 2>&1 | tee "$RUNNER_TEMP/vento-smoke-gradle.txt"
 
+      - name: Verify actual APK replacement and subscription preservation
+        timeout-minutes: 20
+        shell: bash
+        run: bash .github/scripts/test-apk-upgrade.sh
+
       - name: Upload smoke test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -377,4 +382,5 @@ jobs:
             app/build/outputs/androidTest-results/**
             app/build/reports/androidTests/**
             ${{ runner.temp }}/vento-smoke-gradle.txt
+            ${{ runner.temp }}/vento-upgrade-results/**
           if-no-files-found: ignore
