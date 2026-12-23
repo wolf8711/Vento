@@ -37,13 +37,13 @@ data class AutoCandidateScope(
 // Use provider-facing labels, not the hostname, IP address or proxy protocol.
 // Word boundaries must also work for Cyrillic and labels joined by hyphens.
 private val cellularLabelPattern = Regex(
-    "(?iu)(?<![\\p{L}\\p{N}])(?:lte|4g|5g|cellular|mobile|бс|мобильн\\p{L}*|whitelists?|white[\\s_-]*lists?|бел\\p{L}*\\s+спис\\p{L}*)(?![\\p{L}\\p{N}])"
+    "(?iu)(?<![\\p{L}\\p{N}])(?:lte[0-9]*|лте[0-9]*|4g|5g|cellular|mobile|бс|мобильн\\p{L}*|whitelists?|white[\\s_-]*lists?|бел\\p{L}*\\s+спис\\p{L}*)(?![\\p{L}\\p{N}])"
 )
 
 internal fun isCellularServerLabel(label: String?): Boolean =
     label != null && cellularLabelPattern.containsMatchIn(label)
 
-private fun VpnProfile.hasMobileLabel(): Boolean {
+internal fun VpnProfile.hasMobileLabel(): Boolean {
     if (!name.equals(server, true) && !isGenericProxyLabel(name) && isCellularServerLabel(name)) return true
     val hint = description?.trim()?.takeIf { it.length <= 64 } ?: return false
     // A general provider instruction such as "если мобильный не грузит — вниз LTE"

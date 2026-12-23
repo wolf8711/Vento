@@ -31,7 +31,7 @@ private val Live = Color(0xFF76E1BD)
 internal fun HomePreparedCatalog.browserEntries(): List<ServerBrowserEntry> =
     sources.values.flatMap { browserRows(it.providerRows, it.key, it.url, it.title) } +
         standalone.filterNot { isSectionHeaderTitle(it.name) }.map {
-            ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы", cellular = isCellularServerLabel(it.name))
+            ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы", cellular = it.hasMobileLabel())
         }
 
 @Composable
@@ -166,7 +166,12 @@ internal fun ServersHub(
                     }
                 }
             }
-            items(shown, key = { it.key }, contentType = { "server" }) { entry ->
+            val firstMobile = shown.firstOrNull { it.cellular }?.key
+        items(shown, key = { it.key }, contentType = { "server" }) { entry ->
+            if (entry.key == firstMobile && network == 0) {
+                Text("LTE · ${shown.count { it.cellular }}", color = Live,
+                    modifier = Modifier.padding(vertical = 8.dp), fontWeight = FontWeight.SemiBold)
+            }
                 val isSelected = selected == entry.key
                 val id = entry.profile.identity
                 val favorite = entry.favoriteId in favorites

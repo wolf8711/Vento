@@ -1,5 +1,6 @@
 package com.vento.vpn.ui
 
+import com.vento.vpn.core.profile.isSectionMarker
 import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.platform.isUdpAutoProtocol
 import com.vento.vpn.platform.VentoVpnService
@@ -1506,7 +1507,11 @@ internal fun HomeDashboard(
             val showGroups = subscriptionGroups.isNotEmpty() && url !in flatHomeUrls
             val fullPresentation = prepared.presentation
             val logicalTotal = prepared.connectableCount
-            val logicalRows = if (expanded) openedRows else emptyList()
+            val split = remember(prepared, expanded, openedRows, openedFlat) {
+                networkLists(prepared, if (expanded) openedRows else emptyList(), openedFlat)
+            }
+            var network by remember(prepared.key, expanded, openedFlat) { mutableStateOf(0) }
+            val logicalRows = split.visible(network)
             val rowContent: @Composable (SubscriptionServerRow) -> Unit = { row ->
                                         when (row) {
                                             is SubscriptionServerRow.Auto -> {
@@ -1800,6 +1805,7 @@ internal fun HomeDashboard(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
+                                    NetworkChoices(split, network) { network = it }
                                     if (url in homeSubscriptionSearchOpen) {
                                         OutlinedTextField(
                                             value = subscriptionSearchQuery,
@@ -2429,7 +2435,7 @@ private fun PingBarsCanvas(level: Int, activeColor: Color, baseHeight: Int = 4) 
 
 @Composable
 internal fun ServerSortMenu(mode: Int, compact: Boolean = false, onSort: (Int) -> Unit) {
-    val labels = listOf("Как у провайдера", "По имени", "По пингу")
+    val labels = listOf("По сети", "По имени", "По пингу")
     var open by remember { mutableStateOf(false) }
     Box {
         if (compact) {
@@ -2929,9 +2935,14 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                     val linkedSortMode = profileSort[url] ?: orderPrefs.getInt("sort_$subscriptionKey", prepared.defaultSort)
                     val query = subscriptionQueries[url].orEmpty()
                     val settled = if (linkedSortMode == 2 && library.checking.isEmpty()) pingResults else emptyMap()
-                    val linkedRows = remember(isExpanded, prepared, showLinkedGroups, linkedSortMode, query, settled) {
+                    val allLinkedRows = remember(isExpanded, prepared, showLinkedGroups, linkedSortMode, query, settled) {
                         if (isExpanded) homePreparedRows(prepared, linkedSortMode, !showLinkedGroups, query, settled) else emptyList()
                     }
+                    val split = remember(prepared, allLinkedRows, showLinkedGroups) {
+                        networkLists(prepared, allLinkedRows, !showLinkedGroups)
+                    }
+                    var network by remember(url, isExpanded, showLinkedGroups) { mutableStateOf(0) }
+                    val linkedRows = split.visible(network)
                     val updatedAt = subscriptionPrefs.getLong("updated_$subscriptionKey", 0L)
                     val upload = if (subscriptionPrefs.contains("upload_$subscriptionKey")) subscriptionPrefs.getLong("upload_$subscriptionKey", 0L) else null
                     val download = if (subscriptionPrefs.contains("download_$subscriptionKey")) subscriptionPrefs.getLong("download_$subscriptionKey", 0L) else null
@@ -3124,6 +3135,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                             }
                                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                     HorizontalDivider(color = Color(0xFF30415D))
+                                    NetworkChoices(split, network) { network = it }
                                     OutlinedTextField(value = query, onValueChange = { subscriptionQueries[url] = it.take(160) },
                                         singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Поиск сервера") },
                                         trailingIcon = { if (query.isNotBlank()) IconButton(onClick = { subscriptionQueries.remove(url) }) {
@@ -4556,4 +4568,33 @@ private fun ApplyVpnSettingsButton(apply: () -> Unit, enabled: Boolean = true) {
         confirmButton = { TextButton(enabled = enabled, onClick = { confirm = false; apply() }) { Text("Переподключить") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } }
     )
+}
+
+private class NetworkLists(
+    val all: List<SubscriptionServerRow>,
+    val regular: List<SubscriptionServerRow>,
+    val mobile: List<SubscriptionServerRow>
+) {
+    val mixed get() = regular.isNotEmpty() && mobile.isNotEmpty()
+    fun visible(mode: Int) = when {
+        !mixed -> all
+        mode == 1 -> regular
+        mode == 2 -> mobile
+        else -> all
+    }
+}
+
+private fun networkLists(source: HomePreparedSource, rows: List<SubscriptionServerRow>, flat: Boolean): NetworkLists {
+    val (mobile, regular) = rows.filterNot { it.isSectionMarker() }.partition { source.mobile(it, flat) }
+    return NetworkLists(rows, regular, mobile)
+}
+
+@Composable
+private fun NetworkChoices(rows: NetworkLists, mode: Int, choose: (Int) -> Unit) {
+    if (!rows.mixed) return
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("Все", "Обычные · ${rows.regular.size}", "LTE · ${rows.mobile.size}").forEachIndexed { index, label ->
+            FilterChip(mode == index, { choose(index) }, { Text(label) })
+        }
+    }
 }

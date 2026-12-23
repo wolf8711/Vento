@@ -34,7 +34,8 @@ class HomePreparedCatalogTest {
 
         // The common Home path does no new Group/JSON/sort work when returning from another tab.
         assertSame(source.orderedProviderRows, homePreparedRows(source, 0, false, "", emptyMap()))
-        assertEquals(listOf("group:lte-doc", "node:${a.identity}"), source.orderedProviderRows.map { it.key })
+        assertEquals(listOf("group:lte-doc", "node:${a.identity}"), source.providerRows.map { it.key })
+        assertEquals(listOf("node:${a.identity}", "group:lte-doc"), source.orderedProviderRows.map { it.key })
         assertEquals(2, source.logicalTotal)
         assertTrue(rows.first() is SubscriptionServerRow.Auto)
         val filtered = homePreparedRows(source, 0, false, "LTE", emptyMap())
@@ -45,6 +46,23 @@ class HomePreparedCatalogTest {
         assertEquals(listOf("node:${a.identity}", "node:${b.identity}"), homePreparedRows(source, 0, true, "", emptyMap()).map { it.key })
         val fastLte = mapOf(a.identity to "180 ms", b.identity to "2 ms")
         assertEquals(listOf("node:${a.identity}", "group:lte-doc"), homePreparedRows(source, 2, false, "", fastLte).map { it.key })
+    }
+
+    @Test fun mixedFeedKeepsMobileRowsTogetherAcrossViewsAndWhilePingIsPending() {
+        val profiles = listOf("France", "LTE1", "Berlin", "LTE-2", "Poland", "ЛТЕ3").mapIndexed { i, name ->
+            profile("host$i.example", "node").withDisplayName(name)
+        }
+        val ids = profiles.mapTo(hashSetOf()) { it.identity }
+        val presentation = subscriptionListPresentation(profiles, emptyList(), true, ids)
+        val rows = logicalSubscriptionRows(profiles, presentation)
+        val scope = openedHomeAutoScope("source", rows, true, emptyList())!!
+        val source = HomePreparedSource("source", "key", profiles, emptyList(), presentation, rows,
+            null, 0, "Provider", emptyMap(), ids, scope)
+        for (flat in listOf(false, true)) for (sort in listOf(0, 2)) {
+            val result = homePreparedRows(source, sort, flat, "", emptyMap())
+            assertEquals(listOf(0,2,4,1,3,5).map { rows[it].key }, result.map { it.key })
+        }
+        assertFalse(isCellularServerLabel("filter"))
     }
 
     @Test fun expiryDoesNotRoundAnExpiredSubscriptionBackToToday() {

@@ -32,7 +32,7 @@ class ServerBrowserCatalogTest {
         assertEquals(listOf("Local"), filterServerBrowserEntries(rows, LOCAL_SERVER_SOURCE, "", 0, emptyMap()).map { it.profile.name })
         assertEquals(listOf("South full name", "North full name", "Local", "LTE from second provider"),
             filterServerBrowserEntries(rows, null, "", 2, mapOf(second.identity to "15 ms")).map { it.profile.name })
-        assertEquals(rows, filterServerBrowserEntries(rows, null, "", 2, emptyMap()))
+        assertEquals(rows.sortedBy { it.cellular }, filterServerBrowserEntries(rows, null, "", 2, emptyMap()))
     }
 
     @Test fun providerOrderIsExactAndExplicitSortsKeepLteTogether() {
@@ -47,6 +47,10 @@ class ServerBrowserCatalogTest {
         val rows = serverBrowserEntries(published, listOf(source))
         assertEquals(published.map { it.name }, rows.map { it.profile.name })
         assertEquals(listOf(false, true, false, true), rows.map { it.cellular })
+        for (mode in listOf(0, 2)) {
+            assertEquals(listOf(ordinaryA, ordinaryB, mobileA, mobileB).map { it.name },
+                filterServerBrowserEntries(rows, null, "", mode, emptyMap()).map { it.profile.name })
+        }
         val alpha = filterServerBrowserEntries(rows, "a", "", 1, emptyMap())
         assertEquals(listOf(ordinaryB, ordinaryA, mobileB, mobileA).map { it.name }, alpha.map { it.profile.name })
         val fastMobile = mapOf(mobileA.identity to "1 ms", ordinaryB.identity to "50 ms", ordinaryA.identity to "90 ms", mobileB.identity to "2 ms")

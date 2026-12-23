@@ -27,7 +27,14 @@ internal class HomePreparedSource(
     val identities: Set<String>,
     val autoScope: AutoCandidateScope
 ) {
-    val orderedProviderRows = providerRows
+    private val mobileKeys = networkMarkedRows(providerRows).filter { it.mobile }.mapTo(hashSetOf()) { it.row.key }
+    fun mobile(row: SubscriptionServerRow, flat: Boolean): Boolean {
+        if (!flat || row !is SubscriptionServerRow.Node) return row.key in mobileKeys
+        val id = row.profile.identity
+        return row.key in mobileKeys || row.profile.hasMobileLabel() ||
+            (id in autoScope.cellularCandidates && id !in autoScope.ordinaryCandidates)
+    }
+    val orderedProviderRows = orderNetworkRows(providerRows, providerRows, autoScope)
     val connectableCount = providerRows.count { !it.isSectionMarker() }
     val logicalTotal = presentation.rootProfiles.size + presentation.groups.size
     val usedBytes = (long("upload") ?: 0L) + (long("download") ?: 0L)
@@ -88,6 +95,7 @@ internal fun prepareHomeCatalog(
     }
     val linkedIds = sources.values.flatMapTo(hashSetOf()) { source -> source.profiles.map { it.identity } }
     val standalone = request.profiles.filterNot { it.matchesAnyStoredIdentity(linkedIds, identities) }
+        .sortedBy { it.hasMobileLabel() }
     return HomePreparedCatalog(request, sources, standalone,
         openedHomeAutoScope(null, null, request.urls.isNotEmpty(), standalone))
 }
@@ -125,7 +133,7 @@ internal fun homePreparedRows(
             profile?.let { settledPings[it.identity] }?.substringBefore(" ")?.toLongOrNull()
                 ?.takeIf { it > 0L } ?: Long.MAX_VALUE
         }
-        else -> return visible
+        else -> visible
     }
     return orderNetworkRows(source.providerRows, sorted, source.autoScope)
 }

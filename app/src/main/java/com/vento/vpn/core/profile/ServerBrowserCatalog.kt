@@ -40,7 +40,7 @@ internal fun serverBrowserEntries(
         browserRows(rows, source.id, source.url, source.title)
     }
     return entries + profiles.filterNot { it.identity in seen || isSectionHeaderTitle(it.name) }
-        .map { ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы", cellular = isCellularServerLabel(it.name)) }
+        .map { ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы", cellular = it.hasMobileLabel()) }
 
 }
 
@@ -96,9 +96,8 @@ internal fun filterServerBrowserEntries(
         if (row.automatic) null else pings[row.profile.identity]?.substringBefore(" ")?.toLongOrNull()?.takeIf { it > 0 }
     return when (sortMode) {
         1 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { it.profile.name.lowercase() })
-        2 -> if (filtered.none { latency(it) != null }) filtered
-            else filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { latency(it) ?: Long.MAX_VALUE })
-        else -> filtered
+        2 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { latency(it) ?: Long.MAX_VALUE })
+        else -> filtered.sortedBy { it.cellular }
     }
 }
 
