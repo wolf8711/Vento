@@ -57,14 +57,19 @@ internal fun subscriptionListPresentation(
     currentIdentities: Set<String> = profiles.mapTo(hashSetOf()) { it.identity }
 ): SubscriptionListPresentation {
     if (!grouped) return SubscriptionListPresentation(profiles, emptyList())
-    val presentedGroups = groups.distinctBy { it.tag }.map { group ->
-        val ids = resolvedIds(group.memberTags, profiles, currentIdentities)
-        PresentedSubscriptionGroup(group, profiles.filter { it.identity in ids })
+    if (groups.isEmpty()) return SubscriptionListPresentation(profiles, emptyList())
+    // Resolve only the IDs in a group. Keep source order even for unordered/legacy member lists.
+    val positions = profiles.withIndex().associate { it.value.identity to it.index }
+    val replacements by lazy(LazyThreadSafetyMode.NONE) { priorIdentityReplacements(profiles) }
+    fun resolve(ids: Collection<String>): Set<String> = ids.flatMapTo(linkedSetOf()) { id ->
+        if (id in currentIdentities) listOf(id)
+        else migrateLegacyIdentityReference(id, currentIdentities, replacements)
     }
-    val memberIds = presentedGroups.flatMapTo(hashSetOf()) { row ->
-        val hidden = row.group.memberOnlyTags ?: row.group.memberTags
-        val ids = resolvedIds(hidden, profiles, currentIdentities)
-        ids
+    val memberIds = hashSetOf<String>()
+    val presentedGroups = groups.distinctBy { it.tag }.map { group ->
+        val ids = resolve(group.memberTags)
+        memberIds.addAll(group.memberOnlyTags?.let(::resolve) ?: ids)
+        PresentedSubscriptionGroup(group, ids.mapNotNull { positions[it] }.sorted().map { profiles[it] })
     }
     return SubscriptionListPresentation(profiles.filterNot { it.identity in memberIds }, presentedGroups)
 }

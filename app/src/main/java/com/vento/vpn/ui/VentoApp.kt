@@ -322,7 +322,7 @@ fun VentoApp() {
             showProfilesOverlay = false
             tab = VentoTab.HOME
             homeRefreshToken++
-            autoConnectAction(AutoConnectMode.FAST, subscriptionAutoScope(url, members, title))
+            autoConnectAction(preferredAutoMode(context), subscriptionAutoScope(url, members, title))
         }
     }
 
@@ -446,3 +446,8 @@ fun VentoApp() {
         }
     }
 }
+
+
+internal fun preferredAutoMode(context: Context): AutoConnectMode =
+    if (context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).getBoolean("precise_auto", false))
+        AutoConnectMode.FASTEST else AutoConnectMode.FAST

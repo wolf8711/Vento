@@ -104,17 +104,30 @@ internal fun homePreparedRows(
     settledPings: Map<String, String>
 ): List<SubscriptionServerRow> {
     if (sortMode == 0 && !flat && query.isBlank()) return source.orderedProviderRows
+    val presentation = if (flat) SubscriptionListPresentation(source.profiles, emptyList()) else source.presentation
+    val visible = if (!flat && query.isBlank()) source.providerRows else
+        logicalSubscriptionRows(source.profiles, filterSubscriptionPresentation(presentation, query),
+            encodedProviderOrder = source.providerOrder)
+    // Sort what is actually displayed. A private AUTO member must not rename, move or
+    // change the default endpoint of its provider row.
     val sorted = when (sortMode) {
-        1 -> source.profiles.sortedBy { it.name.lowercase() }
-        2 -> if (settledPings.isEmpty()) source.profiles else profilesByPing(source.profiles, settledPings)
-        else -> source.profiles
+        1 -> visible.sortedBy { row ->
+            when (row) {
+                is SubscriptionServerRow.Node -> row.profile.name
+                is SubscriptionServerRow.Auto -> row.presented.group.name
+            }.lowercase()
+        }
+        2 -> if (settledPings.isEmpty()) visible else visible.sortedBy { row ->
+            val profile = when (row) {
+                is SubscriptionServerRow.Node -> row.profile
+                is SubscriptionServerRow.Auto -> row.presented.takeUnless { it.group.isAutomatic() }?.primaryMember()
+            }
+            profile?.let { settledPings[it.identity] }?.substringBefore(" ")?.toLongOrNull()
+                ?.takeIf { it > 0L } ?: Long.MAX_VALUE
+        }
+        else -> return visible
     }
-    val presentation = if (flat) SubscriptionListPresentation(sorted, emptyList())
-        else if (sorted === source.profiles) source.presentation
-        else subscriptionListPresentation(sorted, source.groups, true, source.identities)
-    val visible = logicalSubscriptionRows(sorted, filterSubscriptionPresentation(presentation, query),
-        encodedProviderOrder = source.providerOrder.takeIf { sortMode == 0 })
-    return if (sortMode == 0) visible else orderNetworkRows(source.providerRows, visible, source.autoScope)
+    return orderNetworkRows(source.providerRows, sorted, source.autoScope)
 }
 
 /** A missing field is not a zero-byte value; zero total is the explicit unlimited quota. */
@@ -142,4 +155,29 @@ internal fun remainingSubscriptionTime(seconds: Long): String = when {
     seconds < 3600L -> "осталось ${(seconds + 59L) / 60L} мин"
     seconds < 86400L -> "осталось ${seconds / 3600L} ч"
     else -> "осталось ${seconds / 86400L} дн."
+}
+
+/** One identity may be listed on its own and in several AUTO groups or subscriptions. */
+internal fun HomePreparedCatalog.selectedPublishedRow(
+    identity: String?, source: String?, title: String?
+): Pair<String, String>? {
+    if (identity == null) return null
+    val preferred = sources[source]?.takeIf { it.profiles.any { p -> p.identity == identity } }
+        ?: sources.values.firstOrNull { it.profiles.any { p -> p.identity == identity } } ?: return null
+    val rows = preferred.providerRows.filter { row ->
+        when (row) {
+            is SubscriptionServerRow.Node -> row.profile.identity == identity
+            is SubscriptionServerRow.Auto -> !row.presented.group.isHeader() &&
+                if (row.presented.group.isAutomatic()) row.presented.members.any { it.identity == identity }
+                else row.presented.primaryMember()?.identity == identity
+        }
+    }
+    val match = rows.firstOrNull { row ->
+        when (row) {
+            is SubscriptionServerRow.Node -> row.profile.name == title
+            is SubscriptionServerRow.Auto -> row.presented.group.name == title
+        }
+    } ?: rows.firstOrNull { it is SubscriptionServerRow.Node || (it is SubscriptionServerRow.Auto && !it.presented.group.isAutomatic()) }
+        ?: rows.firstOrNull() ?: return null
+    return preferred.url to match.key
 }

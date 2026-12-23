@@ -129,11 +129,8 @@ import com.vento.vpn.platform.SubscriptionRequestIdentity
 import com.vento.vpn.platform.recordProviderInterval
 import androidx.activity.compose.BackHandler
 import com.vento.vpn.core.profile.VlessSubscriptionParser
-import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import org.json.JSONArray
-import org.json.JSONObject
 
 private val Panel = Color(0xFF121D31)
 private val Muted = Color(0xFF9EABC2)
@@ -464,10 +461,19 @@ internal fun HomeDashboard(
                 handler.postDelayed(pendingReload, 120L)
             }
         }
+        val profilePrefs = context.getSharedPreferences("vento_profiles", Context.MODE_PRIVATE)
+        val profileListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "profiles" || key == null) {
+                handler.removeCallbacks(pendingReload)
+                handler.postDelayed(pendingReload, 120L)
+            }
+        }
+        profilePrefs.registerOnSharedPreferenceChangeListener(profileListener)
         subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose {
             handler.removeCallbacks(pendingReload)
             subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+            profilePrefs.unregisterOnSharedPreferenceChangeListener(profileListener)
         }
     }
     LaunchedEffect(Unit) {
@@ -760,6 +766,16 @@ internal fun HomeDashboard(
                 pingStatus = "Не удалось подготовить список серверов: ${error.message.orEmpty()}"
             }
         }
+    }
+    val highlightedIdentity = connectedProfileIdentity ?: selectedKey
+    val publishedSelection = remember(preparedCatalog, highlightedIdentity, selectionRevision, pendingSelectionId) {
+        val title = when (highlightedIdentity) {
+            subscriptionPrefs.getString("home_auto_title_id", null) -> subscriptionPrefs.getString("home_auto_title", null)
+            subscriptionPrefs.getString("selected_row_id", null) -> subscriptionPrefs.getString("selected_row_title", null)
+            else -> null
+        }
+        preparedCatalog?.selectedPublishedRow(highlightedIdentity,
+            subscriptionPrefs.getString("home_last_selected_subscription", null), title)
     }
     val catalogReady = preparedCatalog?.request === catalogRequest
     LaunchedEffect(catalogReady) {
@@ -1195,6 +1211,7 @@ internal fun HomeDashboard(
     androidx.compose.runtime.SideEffect {
         library.catalog = sessionCatalog
         library.selected = sessionSelection
+        library.publishedRow = publishedSelection
         library.active = connectedProfileIdentity
         library.pending = sessionPending
         library.pings = sessionPings
@@ -1343,7 +1360,7 @@ internal fun HomeDashboard(
                         val scope = mainAutoCandidates
                         logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} auto_click ready=$catalogReady count=${scope?.identities?.size ?: 0}")
                         when {
-                            autoConnectRunning -> onAutoConnect(AutoConnectMode.FAST, scope ?: AutoCandidateScope(emptyMap()))
+                            autoConnectRunning -> onAutoConnect(preferredAutoMode(context), scope ?: AutoCandidateScope(emptyMap()))
                             !catalogReady -> {
                                 pingStatus = "Подготавливаю список серверов…"
                                 Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
@@ -1356,7 +1373,7 @@ internal fun HomeDashboard(
                                 pingStatus = "В открытой подписке нет серверов для AUTO"
                                 Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
                             }
-                            else -> onAutoConnect(AutoConnectMode.FAST, scope)
+                            else -> onAutoConnect(preferredAutoMode(context), scope)
                         }
                     },
                     enabled = autoConnectRunning || (profiles.isNotEmpty() && !isConnecting && !isStopping),
@@ -1494,7 +1511,7 @@ internal fun HomeDashboard(
                                                 val group = row.presented.group
                                                 val members = row.presented.members
                                                 val primary = row.presented.primaryMember()
-                                                val active = isConnected && members.any { it.identity == connectedProfileIdentity }
+                                                val active = publishedSelection?.first == url && publishedSelection?.second == row.key
                                                 val pending = primary != null && (pendingSelectionId == primary.identity || (isConnecting && selectedKey == primary.identity))
                                                 val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
                                                 Row(
@@ -1504,7 +1521,7 @@ internal fun HomeDashboard(
                                                             if (group.isAutomatic()) {
                                                                 logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} provider_auto_click count=${members.size}")
                                                                 Toast.makeText(context, "AUTO: проверяю серверы группы…", Toast.LENGTH_SHORT).show()
-                                                                onAutoConnect(AutoConnectMode.FAST, subscriptionAutoScope(url, members.map { it.identity }.toSet(), group.name))
+                                                                onAutoConnect(preferredAutoMode(context), subscriptionAutoScope(url, members.map { it.identity }.toSet(), group.name))
                                                             } else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
                                                         }
                                                         .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
@@ -1519,7 +1536,7 @@ internal fun HomeDashboard(
                                                             Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
                                                         }
                                                         if (!group.isHeader() && primary != null) {
-                                                            if (active) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
+                                                            if (active && isConnected) Text("ПОДКЛЮЧЕНО", color = Color(0xFF72E6A2), style = MaterialTheme.typography.labelSmall)
                                                             else if (pending && !group.isAutomatic()) Text("ПОДКЛЮЧЕНИЕ…", color = Accent, style = MaterialTheme.typography.labelSmall)
                                                         }
                                                     }
@@ -1533,7 +1550,8 @@ internal fun HomeDashboard(
                                             }
                                             is SubscriptionServerRow.Node -> {
                                                 val profile = row.profile
-                                        val active = profile.identity == selectedKey
+                                        val active = publishedSelection?.first == url &&
+                                            (if (openedFlat) profile.identity == highlightedIdentity else publishedSelection?.second == row.key)
                                         val pending = pendingSelectionId == profile.identity || (isConnecting && active)
                                         Row(
                                             modifier = Modifier.fillMaxWidth()
@@ -1552,7 +1570,7 @@ internal fun HomeDashboard(
                                                 profile.description?.takeIf { it.isNotBlank() && it != profile.name }?.let {
                                                     Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
                                                 }
-                                                if (isConnected && profile.identity == connectedProfileIdentity) {
+                                                if (active && isConnected && profile.identity == connectedProfileIdentity) {
                                                     Text(
                                                         "ПОДКЛЮЧЕНО",
                                                         color = Color(0xFF72E6A2),
@@ -2551,7 +2569,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
     val profileSort = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
     val orderPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     LaunchedEffect(library.selected) { selectedKey = library.selected }
-    val subscriptionWarnings = subscriptions.mapNotNull { url ->
+    val subscriptionWarnings = remember(catalog, subscriptions) { subscriptions.mapNotNull { url ->
         val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
         val expires = if (subscriptionPrefs.contains("expire_$key")) subscriptionPrefs.getLong("expire_$key", 0L) else 0L
         val total = if (subscriptionPrefs.contains("total_$key")) subscriptionPrefs.getLong("total_$key", 0L) else 0L
@@ -2565,6 +2583,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
             total > 0L && (total - used).toDouble() / total <= 0.10 -> "$label · осталось менее 10% трафика"
             else -> null
         }
+    }
     }
     val subscriptionAlertText = subscriptionWarnings.joinToString("\n")
     val standaloneProfiles = catalog?.standalone.orEmpty()
@@ -2615,6 +2634,8 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
             }
         }
     }
+    var showExport by remember { mutableStateOf(false) }
+    if (showExport) ProfileExportDialog(profiles) { showExport = false }
     var initialActionHandled by remember { mutableStateOf(false) }
     LaunchedEffect(initialAction, profilesLoaded) {
         // JSON export needs the complete profile snapshot; don't race the IO load.
@@ -2630,23 +2651,8 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
             "subscription" -> Toast.makeText(context, "Вставьте HTTPS-ссылку подписки в поле ниже", Toast.LENGTH_SHORT).show()
             "qr" -> startProfileQrScan()
             "file" -> fileImportLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
-            "export" -> {
-                runCatching {
-                    val outbounds = JSONArray()
-                    profiles.forEach { profile ->
-                        val config = JSONObject(ProtocolSingBoxConfig.create(profile))
-                        val items = config.optJSONArray("outbounds") ?: JSONArray()
-                        for (index in 0 until items.length()) {
-                            val outbound = items.optJSONObject(index) ?: continue
-                            if (outbound.optString("tag") == "proxy") outbounds.put(outbound)
-                        }
-                    }
-                    require(outbounds.length() > 0) { "Нет профилей для экспорта" }
-                    outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
-                    JSONObject().put("outbounds", outbounds).toString(2)
-                }.onSuccess { clipboard.setText(AnnotatedString(it)); Toast.makeText(context, "JSON скопирован", Toast.LENGTH_SHORT).show() }
-                 .onFailure { Toast.makeText(context, it.message ?: "Не удалось сформировать JSON", Toast.LENGTH_LONG).show() }
-            }
+            "export" -> if (profiles.isNotEmpty()) showExport = true
+                else Toast.makeText(context, "Нет серверов для экспорта", Toast.LENGTH_SHORT).show()
             else -> if (initialAction.startsWith("subscription|")) {
                 input = initialAction.substringAfter("subscription|")
             }
@@ -2702,28 +2708,10 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                         input = clipboard.getText()?.text.orEmpty()
                         if (input.isBlank()) Toast.makeText(context, "В буфере обмена нет JSON", Toast.LENGTH_SHORT).show()
                     })
-                    DropdownMenuItem(text = { Text("Копировать JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = {
+                    DropdownMenuItem(text = { Text("Экспорт JSON") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                        enabled = profiles.isNotEmpty() && !loading, onClick = {
                         addMenuExpanded = false
-                        val exported = runCatching {
-                            val outbounds = JSONArray()
-                            profiles.forEach { profile ->
-                                val config = JSONObject(ProtocolSingBoxConfig.create(profile))
-                                val items = config.optJSONArray("outbounds") ?: JSONArray()
-                                for (index in 0 until items.length()) {
-                                    val outbound = items.optJSONObject(index) ?: continue
-                                    if (outbound.optString("tag") == "proxy") outbounds.put(outbound)
-                                }
-                            }
-                            require(outbounds.length() > 0) { "Нет профилей для экспорта" }
-                            outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
-                            JSONObject().put("outbounds", outbounds).toString(2)
-                        }
-                        exported.onSuccess {
-                            clipboard.setText(AnnotatedString(it))
-                            Toast.makeText(context, "JSON скопирован: ${profiles.size} профилей", Toast.LENGTH_LONG).show()
-                        }.onFailure {
-                            Toast.makeText(context, it.message ?: "Не удалось сформировать JSON", Toast.LENGTH_LONG).show()
-                        }
+                        showExport = true
                     })
                 }
             }
@@ -3158,6 +3146,10 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             items(linkedRows, key = { it.key }) { row ->
+                                        val chosen = library.publishedRow
+                                        val highlighted = chosen?.first == url &&
+                                            (if (showLinkedGroups) chosen?.second == row.key
+                                                else (row as? SubscriptionServerRow.Node)?.profile?.identity == (library.active ?: selectedKey))
                                                 when (row) {
                                                     is SubscriptionServerRow.Auto -> {
                                                         val group = row.presented.group
@@ -3173,7 +3165,8 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                         ) {
                                                             Column(Modifier.weight(1f)) {
                                                                 Text(group.name, color = if (group.isHeader()) Muted else Color.White, fontWeight = FontWeight.SemiBold)
-                                                                if (!group.isHeader() && primary != null && !group.isAutomatic()) CompactServerMeta(primary)
+                                                                if (highlighted) Text(if (library.active != null) "Подключено" else "Выбран", color = Color(0xFF62E0CF), style = MaterialTheme.typography.labelSmall)
+                                                    if (!group.isHeader() && primary != null && !group.isAutomatic()) CompactServerMeta(primary)
                                                                 group.description?.takeIf { it.isNotBlank() && it != group.name }?.let {
                                                                     Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
                                                                 }
@@ -3193,7 +3186,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                 onClick = { library.select(url, profile) },
                                                 modifier = Modifier.fillMaxWidth(),
                                                 shape = RoundedCornerShape(14.dp),
-                                                colors = CardDefaults.cardColors(containerColor = if (selectedKey == profile.identity) Color(0xFF263B59) else Color(0xFF101B2D))
+                                                colors = CardDefaults.cardColors(containerColor = if (highlighted) Color(0xFF263B59) else Color(0xFF101B2D))
                                             ) {
                                                 Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -3204,7 +3197,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                     }
                                                     }
                                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Icon(if (selectedKey == profile.identity) Icons.Default.CheckCircle else Icons.Default.Dns, null, tint = if (selectedKey == profile.identity) Color(0xFF62E0CF) else Accent)
+                                                        Icon(if (highlighted) Icons.Default.CheckCircle else Icons.Default.Dns, null, tint = if (highlighted) Color(0xFF62E0CF) else Accent)
                                                     HomePingAction(ping, profile.identity in library.checking, !library.manual) {
                                                         library.ping(setOf(profile.identity), url)
                                                     }
@@ -3546,11 +3539,13 @@ fun RoutingHub(modifier: Modifier) {
     }
     var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
     var appSearch by remember { mutableStateOf("") }
+    var selectedOnly by rememberSaveable { mutableStateOf(false) }
     var proxyCidrText by remember { mutableStateOf(settings.proxyCidrs.joinToString("\n")) }
     var directCidrText by remember { mutableStateOf(settings.directCidrs.joinToString("\n")) }
-    val filteredApps = remember(apps, appSearch) {
+    val filteredApps = remember(apps, appSearch, selectedOnly, settings.packages) {
         val query = appSearch.trim()
-        if (query.isEmpty()) apps else apps.filter {
+        val visible = if (selectedOnly) apps.filter { it.packageName in settings.packages } else apps
+        if (query.isEmpty()) visible else visible.filter {
             it.label.contains(query, ignoreCase = true) ||
                 it.packageName.contains(query, ignoreCase = true)
         }
@@ -3574,7 +3569,7 @@ fun RoutingHub(modifier: Modifier) {
         Header("Маршрутизация", "Выберите приложения, трафик которых проходит через VPN")
         PanelCard {
             Text("Режим маршрутизации", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(
                     selected = settings.mode == AppRoutingMode.ALL,
                     onClick = { save(settings.copy(mode = AppRoutingMode.ALL)) },
@@ -3600,6 +3595,9 @@ fun RoutingHub(modifier: Modifier) {
                 color = Muted,
                 style = MaterialTheme.typography.bodySmall
             )
+            if (settings.mode == AppRoutingMode.INCLUDE && settings.packages.isEmpty()) {
+                Text("Выберите хотя бы одно приложение. С пустым белым списком VPN не запустится.", color = Color(0xFFFFB68A))
+            }
             Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
             Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
@@ -3638,7 +3636,10 @@ fun RoutingHub(modifier: Modifier) {
             Text(message, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         PanelCard {
-            Text("Приложения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Приложения", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                FilterChip(selectedOnly, { selectedOnly = !selectedOnly }, { Text("Выбранные") })
+            }
             OutlinedTextField(
                 value = appSearch,
                 onValueChange = { appSearch = it },
@@ -3677,23 +3678,19 @@ fun RoutingHub(modifier: Modifier) {
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(filteredApps, key = { it.packageName }) { app ->
+                        val checked = app.packageName in settings.packages
+                        val togglePackage = {
+                            save(settings.copy(packages = if (checked) settings.packages - app.packageName else settings.packages + app.packageName))
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = togglePackage).padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(app.label, fontWeight = FontWeight.Medium)
                                 Text(app.packageName, color = Muted, style = MaterialTheme.typography.labelSmall)
                             }
-                            Checkbox(
-                                checked = app.packageName in settings.packages,
-                                onCheckedChange = { checked ->
-                                    val nextPackages = settings.packages.toMutableSet().apply {
-                                        if (checked) add(app.packageName) else remove(app.packageName)
-                                    }
-                                    save(settings.copy(packages = nextPackages))
-                                }
-                            )
+                            Checkbox(checked = checked, onCheckedChange = { togglePackage() })
                         }
                         Divider(color = Color(0xFF26334A))
                     }
@@ -3727,6 +3724,7 @@ fun SettingsHub(
     val connectionPrefs = remember(context) {
         context.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
     }
+    var preciseAuto by remember { mutableStateOf(preferredAutoMode(context) == AutoConnectMode.FASTEST) }
     var pingOnImport by remember { mutableStateOf(pingPrefs.getBoolean("ping_on_import", true)) }
     var udpChecks by remember { mutableStateOf(pingPrefs.getBoolean("list_udp_checks", true)) }
     var pingInterval by remember { mutableStateOf(pingPrefs.getInt("list_interval_minutes", 15)) }
@@ -4124,6 +4122,16 @@ fun SettingsHub(
                 }
             }
             SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
+                    SettingsSwitchRow(
+                        title = "Расширенная проверка AUTO",
+                        detail = if (preciseAuto) "До 6 проверок через прокси перед подключением. Поиск может занять больше времени."
+                            else "Быстрый режим. До 3 проверок через прокси перед подключением.",
+                        checked = preciseAuto,
+                        onCheckedChange = {
+                            preciseAuto = it
+                            pingPrefs.edit().putBoolean("precise_auto", it).apply()
+                        }
+                    )
                     SettingsSwitchRow(
                         icon = Icons.Default.Speed,
                         iconTint = Color(0xFF43D982),

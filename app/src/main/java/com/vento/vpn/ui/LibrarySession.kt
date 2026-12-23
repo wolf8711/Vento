@@ -8,6 +8,7 @@ import com.vento.vpn.core.profile.VpnProfile
 internal class LibrarySession {
     var catalog by mutableStateOf<HomePreparedCatalog?>(null)
     var selected by mutableStateOf<String?>(null)
+    var publishedRow by mutableStateOf<Pair<String, String>?>(null)
     var active by mutableStateOf<String?>(null)
     var pending by mutableStateOf<String?>(null)
     var pings by mutableStateOf<Map<String, String>>(emptyMap())

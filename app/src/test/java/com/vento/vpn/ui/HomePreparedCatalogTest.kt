@@ -54,4 +54,31 @@ class HomePreparedCatalogTest {
         assertEquals("осталось 23 ч", remainingSubscriptionTime(86399))
         assertEquals("осталось 1 дн.", remainingSubscriptionTime(86400))
     }
+
+    @Test fun sortingUsesThePublishedRowAndDoesNotChangeInternalGroupSelection() {
+        val a = profile("one.example", "AAA")
+        val b = profile("two.example", "BBB")
+        val c = profile("three.example", "CCC")
+        val profiles = listOf(a,b,c)
+        val ids = profiles.mapTo(hashSetOf()) { it.identity }
+        val group = SingBoxConfigImporter.Group("my-auto", "Zurich", "urltest",
+            listOf(c.identity, a.identity), null)
+        val groups = listOf(group)
+        val presentation = subscriptionListPresentation(profiles, groups, true, ids)
+        val rows = logicalSubscriptionRows(profiles, presentation)
+        val scope = openedHomeAutoScope("source", rows, true, emptyList())!!
+        val source = HomePreparedSource("source", "key", profiles, groups, presentation, rows,
+            null, 0, "Provider", emptyMap(), ids, scope)
+        val catalog = HomePreparedCatalog(HomeCatalogRequest(profiles, listOf("source"), 0, 0, true),
+            mapOf("source" to source), emptyList(), null)
+        assertEquals("source" to "group:my-auto", catalog.selectedPublishedRow(c.identity, "source", "Zurich"))
+        assertEquals("source" to "node:${b.identity}", catalog.selectedPublishedRow(b.identity, null, null))
+        assertNull(catalog.selectedPublishedRow("missing", null, null))
+        for (sort in listOf(1, 2)) {
+            val result = homePreparedRows(source, sort, false, "",
+                mapOf(a.identity to "30 ms", b.identity to "70 ms", c.identity to "10 ms"))
+            assertEquals(listOf("node:${b.identity}", "group:my-auto"), result.map { it.key })
+            assertEquals(a.identity, (result.last() as SubscriptionServerRow.Auto).presented.primaryMember()?.identity)
+        }
+    }
 }
