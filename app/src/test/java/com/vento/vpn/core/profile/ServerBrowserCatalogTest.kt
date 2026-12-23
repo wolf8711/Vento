@@ -35,7 +35,7 @@ class ServerBrowserCatalogTest {
         assertEquals(rows, filterServerBrowserEntries(rows, null, "", 2, emptyMap()))
     }
 
-    @Test fun mixedFlatProviderKeepsLteTogetherInEveryBrowserSort() {
+    @Test fun providerOrderIsExactAndExplicitSortsKeepLteTogether() {
         val ordinaryA = first.withDisplayName("Z Germany")
         val ordinaryB = second.withDisplayName("A France")
         val mobileA = VpnShareLinkParser.parse("socks5://mobile-a.example:1080#LTE%20Belgium")
@@ -45,8 +45,8 @@ class ServerBrowserCatalogTest {
         val source = ServerBrowserSource("a", "https://a.example/sub", "Provider",
             published.map { it.identity }.toSet(), encodeSubscriptionProfileNames(pairs), encodeProviderOrder(pairs))
         val rows = serverBrowserEntries(published, listOf(source))
-        assertEquals(listOf(ordinaryA, ordinaryB, mobileA, mobileB).map { it.name }, rows.map { it.profile.name })
-        assertEquals(listOf(false, false, true, true), rows.map { it.cellular })
+        assertEquals(published.map { it.name }, rows.map { it.profile.name })
+        assertEquals(listOf(false, true, false, true), rows.map { it.cellular })
         val alpha = filterServerBrowserEntries(rows, "a", "", 1, emptyMap())
         assertEquals(listOf(ordinaryB, ordinaryA, mobileB, mobileA).map { it.name }, alpha.map { it.profile.name })
         val fastMobile = mapOf(mobileA.identity to "1 ms", ordinaryB.identity to "50 ms", ordinaryA.identity to "90 ms", mobileB.identity to "2 ms")

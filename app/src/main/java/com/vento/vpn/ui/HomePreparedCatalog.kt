@@ -27,15 +27,13 @@ internal class HomePreparedSource(
     val identities: Set<String>,
     val autoScope: AutoCandidateScope
 ) {
-    val orderedProviderRows = orderNetworkRows(providerRows)
+    val orderedProviderRows = providerRows
     val logicalTotal = presentation.rootProfiles.size + presentation.groups.size
     val usedBytes = (long("upload") ?: 0L) + (long("download") ?: 0L)
     val updatedLabel = long("updated")?.takeIf { it > 0L }?.let {
         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it))
     } ?: "не обновлялась"
-    val trafficLabel = long("total")?.takeIf { it > 0L }?.let {
-        "${formatTrafficBytes(usedBytes)} / ${formatTrafficBytes(it)}"
-    } ?: "лимит не указан"
+    val trafficLabel = providerTrafficLabel(long("upload"), long("download"), long("total"))
     val expiryLabel = long("expire")?.takeIf { it > 0L }?.let {
         java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT).format(java.util.Date(it * 1000L))
     } ?: "срок не указан"
@@ -115,5 +113,25 @@ internal fun homePreparedRows(
         else subscriptionListPresentation(sorted, source.groups, true, source.identities)
     val visible = logicalSubscriptionRows(sorted, filterSubscriptionPresentation(presentation, query),
         encodedProviderOrder = source.providerOrder.takeIf { sortMode == 0 })
-    return orderNetworkRows(source.providerRows, visible, source.autoScope)
+    return if (sortMode == 0) visible else orderNetworkRows(source.providerRows, visible, source.autoScope)
+}
+
+/** A missing field is not a zero-byte value; zero total is the explicit unlimited quota. */
+internal fun providerTrafficLabel(upload: Long?, download: Long?, total: Long?): String {
+    val used = if (upload == null && download == null) null else
+        (upload ?: 0L).coerceAtLeast(0L).let { up ->
+            up + (download ?: 0L).coerceIn(0L, Long.MAX_VALUE - up)
+        }
+    val usedLabel = used?.let(::formatTrafficBytes)
+    val limitLabel = when {
+        total == null || total < 0L -> null
+        total == 0L -> "∞"
+        else -> formatTrafficBytes(total)
+    }
+    return when {
+        usedLabel != null && limitLabel != null -> "$usedLabel / $limitLabel"
+        usedLabel != null -> "$usedLabel · лимит не указан"
+        limitLabel != null -> "лимит: $limitLabel"
+        else -> "нет данных провайдера"
+    }
 }

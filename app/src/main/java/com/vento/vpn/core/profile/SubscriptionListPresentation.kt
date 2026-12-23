@@ -126,7 +126,7 @@ internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lower
 internal fun SingBoxConfigImporter.Group.isHeader(): Boolean =
     type == "xray-config:header" || isSectionHeaderTitle(name)
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
-    !isHeader() && type !in setOf("xray-config:single", "xray-config:multi")
+    !isHeader() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single")
 
 internal fun PresentedSubscriptionGroup.primaryMember(): VpnProfile? =
     members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()

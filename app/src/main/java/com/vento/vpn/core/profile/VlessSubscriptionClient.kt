@@ -257,10 +257,10 @@ class VlessSubscriptionClient {
                         totalBytes = info["total"],
                         expiresAtEpochSeconds = info["expire"],
                         title = firstHeader(response.headers, "profile-title", "subscription-name", "x-subscription-name")
-                            ?.let(::cleanMetadataValue) ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"]
+                            ?.let { cleanMetadataValue(it) } ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"]
                             ?: contentDispositionName(firstHeader(response.headers, "content-disposition")),
                         description = firstHeader(response.headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
-                            ?.let(::cleanMetadataValue) ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
+                            ?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
                         supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
                         webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
                         renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
@@ -269,10 +269,10 @@ class VlessSubscriptionClient {
                             ?: metadata["profile-update-interval"]),
                         subExpireEnabled = parseEnabled(firstHeader(response.headers, "sub-expire") ?: metadata["sub-expire"]),
                         subExpireButtonLink = safeWebUrl(firstHeader(response.headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
-                        subInfoText = firstHeader(response.headers, "sub-info-text") ?: metadata["sub-info-text"],
+                        subInfoText = firstHeader(response.headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
                         subInfoColor = (firstHeader(response.headers, "sub-info-color") ?: metadata["sub-info-color"])
                             ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
-                        subInfoButtonText = (firstHeader(response.headers, "sub-info-button-text") ?: metadata["sub-info-button-text"])?.take(25),
+                        subInfoButtonText = (firstHeader(response.headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
                         subInfoButtonLink = safeWebUrl(firstHeader(response.headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
                         deviceLimitMessage = firstHeader(response.headers, "device-limit-message", "device-limit", "hwid-message")
                             ?: metadata["device-limit-message"] ?: metadata["device-limit"],
@@ -353,23 +353,26 @@ class VlessSubscriptionClient {
         return VpnSubscriptionParser.countUriSchemes(decoded)
     }
 
-    private fun cleanMetadataValue(raw: String): String? {
-        val value = raw.trim().removePrefix("\\uFEFF").trim()
-        if (value.isBlank() || value.length > 500) return null
-        if (value.startsWith("base64:", true)) {
-            val encoded = value.substringAfter(':').trim()
-            val decoded = runCatching {
-                String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8).trim()
-            }.getOrNull()
-            return decoded?.takeIf { it.isNotBlank() && it.length <= 120 && it.none(Char::isISOControl) }
-        }
-        if (value.startsWith("http://") || value.startsWith("https://")) return null
-        if (value.startsWith("vless://") || value.startsWith("vmess://") || value.startsWith("trojan://")) return null
-        return value.takeIf { it.length <= 160 && it.none(Char::isISOControl) }
+    private fun cleanMetadataValue(raw: String, multiline: Boolean = false): String? {
+        val value = raw.trim().removePrefix("\uFEFF").trim()
+        if (value.isBlank() || value.length > 8192) return null
+        val decoded = if (value.startsWith("base64:", true)) {
+            val encoded = value.substringAfter(':').trim().replace('-', '+').replace('_', '/')
+            runCatching {
+                val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
+                String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+            }.getOrNull() ?: return null
+        } else value
+        val clean = if (multiline) decoded.replace("\\r\\n", "\n").replace("\\n", "\n")
+            .replace("\r\n", "\n").replace('\r', '\n').trim() else decoded.trim()
+        if (!multiline && (clean.startsWith("http://") || clean.startsWith("https://"))) return null
+        if (listOf("vless://", "vmess://", "trojan://", "ss://", "hysteria2://").any { clean.startsWith(it, true) }) return null
+        return clean.takeIf { it.isNotBlank() && it.length <= 2048 && !it.contains('\uFFFD') &&
+            it.none { ch -> ch.isISOControl() && !(multiline && (ch == '\n' || ch == '\t')) } }
     }
 
-    /** Reads provider metadata comments from the first ten lines, before the server list. */
-    private fun extractPayloadMetadata(payload: String): Map<String, String> {
+    /** Read explicit metadata directives from all supported envelopes, not just ten lines. */
+    internal fun extractPayloadMetadata(payload: String): Map<String, String> {
         val candidates = ArrayList<String>()
         candidates += payload
         val compact = payload.trim()
@@ -385,8 +388,15 @@ class VlessSubscriptionClient {
             "device-limit", "device-limit-message", "subscriptions-sort-type"
         )
         val result = linkedMapOf<String, String>()
+        fun clean(key: String, rawValue: String): String? =
+            if (key.endsWith("-url") || key.endsWith("-link")) {
+                rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+            } else cleanMetadataValue(rawValue, multiline = key in setOf("announce", "profile-description", "subscription-description", "sub-info-text"))
+        VpnSubscriptionParser.subscriptionMetadata(payload).forEach { (key, rawValue) ->
+            if (key in allowed) clean(key, rawValue)?.let { result[key] = it }
+        }
         for (candidate in candidates) {
-            for (line in candidate.lineSequence().take(10)) {
+            for (line in candidate.lineSequence().take(128)) {
                 val trimmed = line.trim().removePrefix("\\uFEFF")
                 val comment = trimmed.removePrefix("#").removePrefix(";").removePrefix("//").trim()
                 val separator = comment.indexOfAny(charArrayOf('=', ':'))
@@ -394,9 +404,7 @@ class VlessSubscriptionClient {
                 val key = comment.substring(0, separator).trim().lowercase()
                 if (key !in allowed || key in result) continue
                 val rawValue = comment.substring(separator + 1).trim()
-                val value = if (key.endsWith("-url") || key.endsWith("-link")) {
-                    rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
-                } else cleanMetadataValue(rawValue)
+                val value = clean(key, rawValue)
                 if (value != null) result[key] = value
             }
         }
@@ -436,7 +444,7 @@ class VlessSubscriptionClient {
             if (parts.size != 2) return@mapNotNull null
             val key = parts[0].trim().lowercase()
             if (key !in setOf("upload", "download", "total", "expire")) return@mapNotNull null
-            parts[1].trim().toLongOrNull()?.let { key to it }
+            parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }?.let { key to it }
         }.toMap()
     }
 }

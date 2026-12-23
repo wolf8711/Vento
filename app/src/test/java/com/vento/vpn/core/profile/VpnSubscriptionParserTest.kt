@@ -139,10 +139,39 @@ class VpnSubscriptionParserTest {
             vless://$id@same.example:443?security=tls#Primary
             vless://$id@same.example:443?security=tls#Duplicate
         """.trimIndent()
-        val entries = VpnSubscriptionParser.parseEntries(payload)
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        val entries = parsed.entries
         assertEquals(1, entries.size)
-        assertEquals("Duplicate", entries.single().second.name)
+        assertEquals("Primary", entries.single().second.name)
+        assertEquals(listOf("Primary", "Duplicate"), parsed.groups.map { it.name })
+        assertEquals(1, parsed.linkStats?.duplicates)
     }
+    @Test fun duplicateEndpointWithProviderLteAliasKeepsBothLogicalRowsInOriginalPositions() {
+        val id = "123e4567-e89b-12d3-a456-426614174001"
+        val payload = """
+            vless://$id@same.example:443?security=tls#France
+            vless://$id@other.example:443?security=tls#Germany
+            vless://$id@same.example:443?security=tls#LTE%20France
+            vless://$id@same.example:443?security=tls#LTE%20France
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(payload)
+        val profiles = parsed.entries.map { it.second }
+        val rows = logicalSubscriptionRows(profiles, subscriptionListPresentation(profiles, parsed.groups, true),
+            encodeProviderOrder(parsed.entries, parsed.providerOrder))
+        assertEquals(2, profiles.size)
+        assertEquals(listOf("France", "Germany", "LTE France"), rows.map {
+            when (it) {
+                is SubscriptionServerRow.Node -> it.profile.name
+                is SubscriptionServerRow.Auto -> it.presented.group.name
+            }
+        })
+        val scope = globalAutoScope(mapOf("source" to rows), emptyList())
+        val same = profiles.first().identity
+        assertTrue(same in scope.candidatesFor(AutoUpstream.WIFI))
+        assertTrue(same in scope.candidatesFor(AutoUpstream.CELLULAR))
+        assertTrue(parsed.groups.all { !it.isAutomatic() })
+    }
+
     @Test fun importsHttpAndSocks5ShareLinksAndBuildsWorkingOutbounds() {
         val payload = """
             socks5://alice:secret@proxy.example:1080#SOCKS

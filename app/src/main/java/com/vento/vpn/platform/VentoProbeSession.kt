@@ -98,6 +98,13 @@ internal object VentoProbeSession : CommandServerHandler {
         }
     }
 
+    /** UI list checks never interrupt AUTO or another diagnostic session. */
+    fun startIfIdle(context: Context, profile: com.vento.vpn.core.profile.VpnProfile): Long? = synchronized(lock) {
+        if (active.get() != null || isVpnRunning(context)) null else start(context, profile)
+    }
+
+    fun owns(runId: Long): Boolean = active.get()?.let { it.id == runId && !it.cancelled.get() } == true
+
     fun test(runId: Long, outboundTag: String = VentoProbeConfig.OUTBOUND_TAG, url: String, timeoutMillis: Int = 5_000): Result {
         val session = active.get() ?: return Result(0, "probe session not running")
         if (session.id != runId || session.cancelled.get()) return Result(0, "stale or cancelled probe run")

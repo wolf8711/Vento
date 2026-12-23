@@ -157,7 +157,7 @@ object ClashYamlImporter {
             val sourceName = p.str("name", "remarks", "ps", "tag", "title")
             // Preserve the original YAML selector name for group references/filters.
             val selectorName = sourceName.ifBlank { server }
-            val description = meaningfulProviderLabel(p.str("serverDescription", "server-description", "description"))
+            val description = cleanProviderDescription(p.str("serverDescription", "server-description", "description"))
             val name = bestProviderLabel(server, *providerLabelFields.map { p.str(it) }.toTypedArray(), p.str("tag"), description)
             val type = p.str("type").lowercase()
             val normalized = if (type == "ss") "shadowsocks" else type
@@ -415,7 +415,9 @@ object ClashYamlImporter {
             val members = resolveGroupMembers(groupName)
             if (members.isNotEmpty()) {
                 val groupTag = unique(groupName, used)
-                outbounds.put(JSONObject().put("type", type).put("tag", groupTag).put("outbounds", JSONArray(members)))
+                val out = JSONObject().put("type", type).put("tag", groupTag).put("display_name", groupName).put("outbounds", JSONArray(members))
+                cleanProviderDescription(g.str("serverDescription", "server-description", "description"))?.let { out.put("description", it) }
+                outbounds.put(out)
             } else {
                 skipped += "proxy-group-empty:$groupName"
             }

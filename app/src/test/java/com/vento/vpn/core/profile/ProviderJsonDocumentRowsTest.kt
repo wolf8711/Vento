@@ -59,6 +59,8 @@ class ProviderJsonDocumentRowsTest {
         assertTrue(presentation.rootProfiles.isEmpty())
         val auto = (rows.first() as SubscriptionServerRow.Auto).presented
         assertTrue(auto.group.isAutomatic())
+        assertEquals("Подбирает лучший сервер сам", auto.group.description)
+        assertEquals(auto.group.description, SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)).first().description)
         assertEquals(4, auto.members.size)
         assertEquals("Hysteria2", auto.primaryMember()?.protocol)
         assertEquals(2, presentation.groups.count { it.group.isHeader() })
@@ -81,6 +83,16 @@ class ProviderJsonDocumentRowsTest {
             SingBoxConfigImporter.encodeGroups(parsed.groups))
         val catalog = serverBrowserEntries(physical, listOf(source))
         assertEquals(expected.filterNot(::isSectionHeaderTitle), catalog.map { it.profile.name })
+    }
+
+    @Test fun eachProviderDocumentKeepsOwnDescriptionEvenWithSharedEndpoint() {
+        val first = document("France", vless("proxy", "shared.example"), description = "Инструкция\nстрока 2")
+        val second = document("LTE France", vless("proxy", "shared.example"), description = "Только мобильная сеть")
+        val parsed = VpnSubscriptionParser.parseDetailed(JSONArray().put(first).put(second).toString())
+        assertEquals(1, parsed.entries.size)
+        val groups = SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups))
+        assertEquals(listOf("France", "LTE France"), groups.map { it.name })
+        assertEquals(listOf("Инструкция\nстрока 2", "Только мобильная сеть"), groups.map { it.description })
     }
 
     @Test fun descriptionNeverReplacesMissingAuthoritativeTitleWithInstruction() {

@@ -37,7 +37,7 @@ internal fun providerConfigDescription(document: JSONObject): String? =
         document.optJSONObject("meta")?.opt("serverDescription") as? String,
         document.opt("serverDescription") as? String,
         document.opt("description") as? String
-    ).map(String::trim).firstOrNull { it.isNotBlank() && it.none(Char::isISOControl) && !it.contains('\uFFFD') }
+    ).mapNotNull(::cleanProviderDescription).firstOrNull()
 
 /** The documented JSON server title is remarks/name, not meta.serverDescription. */
 internal fun explicitProviderConfigTitle(document: JSONObject): String? =
@@ -46,6 +46,12 @@ internal fun explicitProviderConfigTitle(document: JSONObject): String? =
 
 internal fun providerNameHintFromDescription(value: String?): String? =
     meaningfulProviderLabel(value)?.takeIf { it.length <= 80 && !it.endsWith('.') && !it.endsWith('!') }
+
+internal fun cleanProviderDescription(value: String?): String? =
+    value?.replace("\r\n", "\n")?.replace('\r', '\n')?.trim()?.takeIf {
+        it.isNotBlank() && it.length <= 2048 &&
+            it.none { ch -> ch.isISOControl() && ch != '\n' && ch != '\t' } && !it.contains('\uFFFD')
+    }
 
 internal fun providerConfigTitle(document: JSONObject): String? =
     explicitProviderConfigTitle(document) ?: providerNameHintFromDescription(providerConfigDescription(document))
@@ -96,10 +102,7 @@ internal fun decodeProviderDescription(value: String?): String? {
         StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
     }.getOrNull()
-    fun valid(text: String?): String? = text?.trim()?.takeIf {
-        it.isNotBlank() && it.length <= 2048 && it.none(Char::isISOControl) && !it.contains('\uFFFD')
-    }
-    return valid(decoded) ?: valid(raw)
+    return cleanProviderDescription(decoded) ?: cleanProviderDescription(raw)
 }
 
 internal fun bestProviderLabel(fallback: String, vararg candidates: String?): String =

@@ -36,7 +36,7 @@ internal fun serverBrowserEntries(
         seen.addAll(members.map { it.identity })
         val groups = SingBoxConfigImporter.decodeGroups(source.encodedGroups)
         val rows = logicalSubscriptionRows(members, subscriptionListPresentation(members, groups, true, current), source.encodedOrder)
-        networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }.sortedBy { it.section.ordinal }.mapNotNull { marked ->
+        networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }.mapNotNull { marked ->
             when(val row = marked.row) {
                 is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, source.id, source.url, source.title, cellular = marked.mobile)
                 is SubscriptionServerRow.Auto -> row.presented.primaryMember()?.let { primary ->
@@ -47,7 +47,7 @@ internal fun serverBrowserEntries(
     }
     return entries + profiles.filterNot { it.identity in seen || isSectionHeaderTitle(it.name) }
         .map { ServerBrowserEntry(it, LOCAL_SERVER_SOURCE, null, "Отдельные серверы", cellular = isCellularServerLabel(it.name)) }
-        .sortedBy { it.cellular }
+
 }
 
 internal fun filterServerBrowserEntries(

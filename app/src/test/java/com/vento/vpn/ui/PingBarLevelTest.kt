@@ -4,6 +4,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PingBarLevelTest {
+    @Test fun labelsDistinguishNotMeasuredTcpAndRealProxyChecks() {
+        assertEquals("Не проверен", pingDisplayLabel(null))
+        assertEquals("UDP · нужен URLTest", pingDisplayLabel("UDP · TCP не применяется"))
+        assertEquals("Нет ответа · TCP", pingDisplayLabel("— · TCP"))
+        assertEquals("Нет ответа · DNS", pingDisplayLabel("Нет ответа · DNS"))
+        assertEquals("81 мс · TCP", pingDisplayLabel("81 мс · TCP"))
+        assertEquals("95 мс · URLTest", pingDisplayLabel("95 мс · URLTest OK"))
+        assertEquals("Нет ответа · URLTest", pingDisplayLabel("Нет ответа · URLTest"))
+        assertEquals("UDP · TCP не применяется", listPingMeasurement("— · TCP", null, true))
+        assertEquals("95 мс · URLTest OK", listPingMeasurement("UDP · TCP не применяется", "95 мс · URLTest OK", true))
+        assertEquals("Нет ответа · URLTest", listPingMeasurement("UDP", "Нет ответа · timeout", true))
+        assertEquals("81 мс · TCP", listPingMeasurement("81 мс · TCP", "95 мс · URLTest OK", false))
+    }
+
     @Test fun preservesSignalTiersAndUnsupportedUdp() {
         val cases = listOf(
             null to 0, "" to 0, "UDP" to 0, "Ошибка" to 1, "unknown" to 1,

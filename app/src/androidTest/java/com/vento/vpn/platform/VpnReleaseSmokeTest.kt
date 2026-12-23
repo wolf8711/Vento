@@ -76,6 +76,8 @@ class VpnReleaseSmokeTest {
             val profile = SimpleProxyProfile("socks", "127.0.0.1", listener.localPort, "CI URLTest")
             val runId = VentoProbeSession.start(app, profile)
             try {
+                assertNull("A list check must not replace the active native session", VentoProbeSession.startIfIdle(app, profile))
+                assertTrue(VentoProbeSession.owns(runId))
                 assertFalse("Failed VPN left desired=true", prefs.getBoolean(VentoVpnService.KEY_DESIRED, true))
                 val result = VentoProbeSession.test(runId, url = "http://192.0.2.1/generate_204", timeoutMillis = 6_000)
                 assertEquals("Native URLTest error", "", result.error)

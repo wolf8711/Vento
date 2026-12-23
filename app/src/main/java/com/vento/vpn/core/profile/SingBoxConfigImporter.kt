@@ -18,7 +18,8 @@ object SingBoxConfigImporter {
         val memberTags: List<String>,
         val defaultTag: String?,
         /** Null means all members are internal; explicit empty means all are also standalone. */
-        val memberOnlyTags: List<String>? = null
+        val memberOnlyTags: List<String>? = null,
+        val description: String? = null
     )
 
     data class Result(
@@ -39,6 +40,7 @@ object SingBoxConfigImporter {
                 .put("members", JSONArray(group.memberTags))
                 .put("default", group.defaultTag ?: JSONObject.NULL)
             group.memberOnlyTags?.let { encoded.put("member_only", JSONArray(it)) }
+            group.description?.let { encoded.put("description", it) }
             array.put(encoded)
         }
         return array.toString()
@@ -60,7 +62,8 @@ object SingBoxConfigImporter {
                     defaultTag = item.optString("default").takeIf { it.isNotBlank() && it != "null" },
                     memberOnlyTags = item.optJSONArray("member_only")?.let { array ->
                         (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
-                    }
+                    },
+                    description = (item.opt("description") as? String)?.takeIf(String::isNotBlank)
                 )
             }
         }.getOrDefault(emptyList())
@@ -99,7 +102,8 @@ object SingBoxConfigImporter {
                         name = meaningfulProviderLabel(providerConfigTitle(outbound), tag) ?: "AUTO",
                         type = type,
                         memberTags = members,
-                        defaultTag = outbound.optString("default").takeIf(String::isNotBlank)
+                        defaultTag = outbound.optString("default").takeIf(String::isNotBlank),
+                        description = providerConfigDescription(outbound)
                     )
                 }
                 continue
@@ -283,7 +287,8 @@ object SingBoxConfigImporter {
                 type = "xray-balancer:${strategy.ifBlank { "default" }}",
                 memberTags = members,
                 defaultTag = balancer.optString("fallbackTag").takeIf(String::isNotBlank)
-                    ?.let { identityByTag[it]?.firstOrNull() }
+                    ?.let { identityByTag[it]?.firstOrNull() },
+                description = providerConfigDescription(balancer)
             )
         }
         // A named provider document is one virtual server, regardless of how
@@ -296,7 +301,8 @@ object SingBoxConfigImporter {
         val visibleGroups = when {
             isSectionHeaderTitle(documentTitle) -> listOf(Group(
                 tag = "config-header", name = documentTitle!!, type = "xray-config:header",
-                memberTags = emptyList(), defaultTag = null, memberOnlyTags = entries.keys.toList()
+                memberTags = emptyList(), defaultTag = null, memberOnlyTags = entries.keys.toList(),
+                description = providerConfigDescription(root)
             ))
             isDocument && (documentTitle != null || entries.size > 1) && entries.isNotEmpty() -> {
                 val all = entries.keys.toList()
@@ -319,7 +325,8 @@ object SingBoxConfigImporter {
                     },
                     memberTags = candidates,
                     defaultTag = fallback,
-                    memberOnlyTags = all.takeIf { it != candidates }
+                    memberOnlyTags = all.takeIf { it != candidates },
+                    description = providerConfigDescription(root) ?: existing?.description
                 ))
             }
             else -> groups

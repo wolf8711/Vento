@@ -8,6 +8,14 @@ class HomePreparedCatalogTest {
     private fun profile(host: String, title: String): VpnProfile =
         VlessVpnProfile(VlessUriParser.parse("vless://123e4567-e89b-12d3-a456-426614174000@$host:443?security=tls#$title"))
 
+    @Test fun trafficUsesProviderZeroAsUnlimitedAndDoesNotInventMissingUsage() {
+        assertEquals("нет данных провайдера", providerTrafficLabel(null, null, null))
+        assertEquals("лимит: ∞", providerTrafficLabel(null, null, 0L))
+        assertEquals("${formatTrafficBytes(1024L)} / ∞", providerTrafficLabel(512L, 512L, 0L))
+        assertEquals("${formatTrafficBytes(1024L)} · лимит не указан", providerTrafficLabel(0L, 1024L, null))
+        assertEquals("${formatTrafficBytes(1024L)} / ${formatTrafficBytes(2048L)}", providerTrafficLabel(0L, 1024L, 2048L))
+    }
+
     @Test fun ordinaryViewReusesPreparedRowsAndFilteredViewKeepsProviderSemantics() {
         val a = profile("one.example", "Germany")
         val b = profile("two.example", "LTE-France")
@@ -26,7 +34,7 @@ class HomePreparedCatalogTest {
 
         // The common Home path does no new Group/JSON/sort work when returning from another tab.
         assertSame(source.orderedProviderRows, homePreparedRows(source, 0, false, "", emptyMap()))
-        assertEquals(listOf("node:${a.identity}", "group:lte-doc"), source.orderedProviderRows.map { it.key })
+        assertEquals(listOf("group:lte-doc", "node:${a.identity}"), source.orderedProviderRows.map { it.key })
         assertEquals(2, source.logicalTotal)
         assertTrue(rows.first() is SubscriptionServerRow.Auto)
         val filtered = homePreparedRows(source, 0, false, "LTE", emptyMap())
@@ -36,6 +44,6 @@ class HomePreparedCatalogTest {
         assertEquals(setOf(a.identity), source.autoScope.candidatesFor(AutoUpstream.WIFI).keys)
         assertEquals(listOf("node:${a.identity}", "node:${b.identity}"), homePreparedRows(source, 0, true, "", emptyMap()).map { it.key })
         val fastLte = mapOf(a.identity to "180 ms", b.identity to "2 ms")
-        assertEquals(source.orderedProviderRows.map { it.key }, homePreparedRows(source, 2, false, "", fastLte).map { it.key })
+        assertEquals(listOf("node:${a.identity}", "group:lte-doc"), homePreparedRows(source, 2, false, "", fastLte).map { it.key })
     }
 }

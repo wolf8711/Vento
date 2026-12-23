@@ -10,6 +10,21 @@ class SubscriptionAcceptanceTest {
     private val fullNameA = "🇩🇪 LTE West — Full original provider name for server A"
     private val fullNameB = "🇫🇮 Gaming East — Full original provider name for server B"
 
+    @Test fun metadataReadsProviderMultilineAnnouncementsAndActualQuotaFromLayeredEnvelope() {
+        val info = "Первая строка\n" + "Информация провайдера. ".repeat(12) + "\nПоследняя строка"
+        val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(info.toByteArray(Charsets.UTF_8))
+        val body = (1..15).joinToString("\n") { "#custom-$it: unused" } +
+            "\n#sub-info-text: base64:$encoded\n#subscription-userinfo: upload=1; download=2; total=0; expire=1790951622" +
+            "\n#sub-info-color: green\n#profile-title: Provider\n" +
+            "vless://$uuid@node.example:443?security=tls#France"
+        val outer = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(body.toByteArray(Charsets.UTF_8))
+        val metadata = VlessSubscriptionClient().extractPayloadMetadata(outer)
+        assertEquals(info, metadata["sub-info-text"])
+        assertEquals("upload=1; download=2; total=0; expire=1790951622", metadata["subscription-userinfo"])
+        assertEquals("green", metadata["sub-info-color"])
+        assertEquals("Provider", metadata["profile-title"])
+    }
+
     @Test fun importUpgradeAndPresentationPreserveCountsNamesOrderAndAuto() {
         val sourceA = VpnSubscriptionParser.parseDetailed("""
             {"outbounds":[

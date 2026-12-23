@@ -156,6 +156,9 @@ object VpnSubscriptionParser {
     fun structuredImportCandidates(payload: String): List<String> =
         normalizeSubscriptionBody(payload.trim().removePrefix("\uFEFF").trimStart()).structuredCandidates
 
+    internal fun subscriptionMetadata(payload: String): Map<String, String> =
+        normalizeSubscriptionBody(payload.trim().removePrefix("\uFEFF").trimStart()).metadata
+
     fun parseDetailed(payload: String, clashProviderPayloads: Map<String, String> = emptyMap()): ParsedSubscription {
         val raw = payload.trim().removePrefix("\uFEFF").trimStart()
         require(raw.isNotEmpty()) { "Подписка пуста" }
@@ -171,6 +174,15 @@ object VpnSubscriptionParser {
             }
         }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
+        // The share identity deduplicates connections, not provider-visible publications.
+        val publications = mutableListOf<VpnProfile>()
+        val publicationKeys = hashSetOf<Triple<String, String, String?>>()
+        fun accept(entry: Pair<String, VpnProfile>): Boolean {
+            val p = entry.second
+            val previous = accepted.putIfAbsent(p.identity, entry)
+            if (publicationKeys.add(Triple(p.identity, p.name, p.description))) publications += p
+            return previous != null
+        }
         var lastError: Exception? = null
         val skippedUris = linkedMapOf<String, Int>()
         var duplicates = 0
@@ -203,11 +215,11 @@ object VpnSubscriptionParser {
                 try {
                     if (link.startsWith("vpn://", ignoreCase = true)) {
                         AmneziaVpnLinkImporter.parseAll(link).forEach { entry ->
-                            if (accepted.put(entry.second.identity, entry) != null) duplicates++
+                            if (accept(entry)) duplicates++
                         }
                     } else {
                         val profile = VpnShareLinkParser.parse(link)
-                        if (accepted.put(profile.identity, link to profile) != null) duplicates++
+                        if (accept(link to profile)) duplicates++
                     }
                 } catch (error: Exception) {
                     lastError = error
@@ -221,8 +233,18 @@ object VpnSubscriptionParser {
                 lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
         val skipped = skippedUris.entries.map { (type, count) -> "$type:$count" }
-        return ParsedSubscription(entries, emptyList(), metadata = envelope.metadata, routingLinks = envelope.routingLinks,
-            skippedTypes = skipped, linkStats = LinkStats(skippedUris.values.sum(), duplicates))
+        val aliases = publications.groupingBy { it.identity }.eachCount().filterValues { it > 1 }.keys
+        val groups = mutableListOf<SingBoxConfigImporter.Group>()
+        val order = publications.mapIndexed { index, p ->
+            if (p.identity !in aliases) p.identity else {
+                val group = SingBoxConfigImporter.Group("uri-alias:$index", p.name,
+                    "uri-alias:single", listOf(p.identity), p.identity, description = p.description)
+                groups += group
+                providerGroupOrderToken(group.tag)
+            }
+        }
+        return ParsedSubscription(entries, groups, metadata = envelope.metadata, routingLinks = envelope.routingLinks,
+            skippedTypes = skipped, linkStats = LinkStats(skippedUris.values.sum(), duplicates), providerOrder = order)
     }
 
     private data class NormalizedEnvelope(
