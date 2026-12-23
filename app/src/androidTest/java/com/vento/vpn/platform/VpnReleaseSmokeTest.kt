@@ -129,16 +129,26 @@ class VpnReleaseSmokeTest {
             fail("No action in journal: $marker")
         }
         fun scrollToDescription(description: String) {
-            repeat(5) {
-                if (device.hasObject(By.desc(description))) return
-                device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
-                    device.displayWidth / 2, device.displayHeight / 3, 25)
+            repeat(10) { step ->
+                if (device.wait(Until.hasObject(By.desc(description)), 300)) return
+                val from = if (step < 5) device.displayHeight * 3 / 4 else device.displayHeight / 2
+                val to = if (step < 5) device.displayHeight / 2 else device.displayHeight * 3 / 4
+                device.swipe(device.displayWidth / 2, from, device.displayWidth / 2, to, 30)
                 device.waitForIdle()
             }
-            assertTrue("Missing action: $description", device.hasObject(By.desc(description)))
+            val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+            assertTrue("Missing action: $description; ${hierarchy.toString("UTF-8").take(12000)}",
+                device.hasObject(By.desc(description)))
         }
         fun dismissVpnPermission() {
-            if (device.wait(Until.hasObject(By.pkg("com.android.vpndialogs")), 5_000)) device.pressBack()
+            // Android's VPN confirmation is an AlertActivity and may ignore Back.
+            // Wait for the actual negative button rather than tapping during launch.
+            val cancel = By.res("android", "button2").pkg("com.android.vpndialogs")
+            assertTrue("VPN permission dialog did not show Cancel",
+                device.wait(Until.hasObject(cancel), 10_000))
+            device.findObject(cancel).click()
+            assertTrue("VPN permission dialog did not close",
+                device.wait(Until.gone(By.pkg("com.android.vpndialogs")), 10_000))
             device.waitForIdle()
         }
         // Opening Home must recover the stale "connecting" status from a killed process.

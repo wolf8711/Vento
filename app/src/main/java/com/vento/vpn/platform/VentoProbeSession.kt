@@ -13,7 +13,6 @@ import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.DnsQuery
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.LogIterator
-import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.OutboundGroupItemIterator
@@ -170,7 +169,7 @@ internal object VentoProbeSession : CommandServerHandler {
                     null
                 }
                 "findConnectionOwner" -> ConnectionOwner().apply { userId = Process.INVALID_UID }
-                "getInterfaces" -> emptyNetworkInterfaces()
+                "getInterfaces" -> LibboxPhysicalInterfaces.enumerate(context)
                 "underNetworkExtension", "includeAllNetworks", "usePlatformShell", "usePlatformBridge" -> false
                 "clearDNSCache", "registerMyInterface", "checkPlatformShell", "startNeighborMonitor",
                 "closeNeighborMonitor", "sendNotification", "cancelNotification" -> null
@@ -185,17 +184,6 @@ internal object VentoProbeSession : CommandServerHandler {
                 else -> defaultValue(method.returnType)
             }
         } as PlatformInterface
-
-    private fun emptyNetworkInterfaces(): NetworkInterfaceIterator =
-        Proxy.newProxyInstance(NetworkInterfaceIterator::class.java.classLoader,
-            arrayOf(NetworkInterfaceIterator::class.java)) { _, method, _ ->
-            when (method.name) {
-                "hasNext" -> false
-                "next" -> io.nekohasekai.libbox.NetworkInterface()
-                "toString" -> "EmptyNetworkInterfaceIterator"
-                else -> defaultValue(method.returnType)
-            }
-        } as NetworkInterfaceIterator
 
     private fun defaultValue(type: Class<*>): Any? = when (type) {
         java.lang.Boolean.TYPE -> false
