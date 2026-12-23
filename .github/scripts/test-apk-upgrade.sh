@@ -48,24 +48,38 @@ diff <(grep -F 'Signer #1 certificate SHA-256 digest:' "$out/old-cert.txt") \
      <(grep -F 'Signer #1 certificate SHA-256 digest:' "$out/new-cert.txt")
 
 "$sdkmanager" --install "system-images;android-33;default;x86_64"
-echo no | "$avdmanager" create avd --force --name vento_upgrade_api33 --package "system-images;android-33;default;x86_64" --device pixel_2
+# Gradle's managed emulator changes the Android home discovery environment.
+# Explicitly share one AVD directory between avdmanager and emulator.
+export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-upgrade-avd"
+export ANDROID_USER_HOME="$RUNNER_TEMP/vento-upgrade-android"
+mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+echo no | timeout 60 "$avdmanager" create avd --force --name vento_upgrade_api33 \
+    --path "$ANDROID_AVD_HOME/vento_upgrade_api33.avd" --package "system-images;android-33;default;x86_64" --device pixel_2
+echo "Created AVDs in $ANDROID_AVD_HOME"
+ls -la "$ANDROID_AVD_HOME"
+test -f "$ANDROID_AVD_HOME/vento_upgrade_api33.ini"
+"$sdk/emulator/emulator" -list-avds | grep -Fx vento_upgrade_api33
 export ANDROID_SERIAL=emulator-5580
 "$sdk/emulator/emulator" -avd vento_upgrade_api33 -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim \
     -gpu swiftshader_indirect -wipe-data > "$out/emulator.log" 2>&1 &
 emu_pid=$!
 cleanup() {
-  adb logcat -d -t 2000 > "$out/logcat.txt" 2>&1 || true
-  adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
-  adb emu kill >/dev/null 2>&1 || true
+  timeout 10 adb logcat -d -t 2000 > "$out/logcat.txt" 2>&1 || true
+  timeout 10 adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
+  timeout 10 adb emu kill >/dev/null 2>&1 || true
   kill "$emu_pid" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-timeout 240 adb wait-for-device
-for attempt in $(seq 1 120); do
-  [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]] && break
+echo "Waiting for upgrade emulator"
+timeout 180 adb wait-for-device || { cat "$out/emulator.log"; exit 1; }
+boot_deadline=$((SECONDS + 240))
+while (( SECONDS < boot_deadline )); do
+  [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]] && break
+  kill -0 "$emu_pid" || { cat "$out/emulator.log"; exit 1; }
   sleep 2
 done
-[[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
+[[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
+echo "Upgrade emulator booted"
 adb shell wm dismiss-keyguard
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
@@ -81,14 +95,15 @@ phase() {
   grep -F 'OK (1 test)' "$out/$label.txt"
 }
 read_installed_code() {
-  adb shell dumpsys package com.vento.vpn | tr -d '\r' | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -n 1
+  timeout 10 adb shell dumpsys package com.vento.vpn | tr -d '\r' | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -n 1
 }
 read_installed_update_time() {
   adb shell dumpsys package com.vento.vpn | tr -d '\r' | sed -n 's/.*lastUpdateTime=\(.*\)/\1/p' | head -n 1
 }
 install_baseline() {
-  adb install -t "$old_apk"
-  adb install -r -t "$test_apk"
+  echo "Installing verified prior fixture $old_code"
+  timeout 90 adb install -t "$old_apk"
+  timeout 60 adb install -r -t "$test_apk"
   [[ "$(read_installed_code)" == "$old_code" ]]
 }
 system_upgrade() {
@@ -98,7 +113,8 @@ system_upgrade() {
   # PackageManager dumps timestamps to seconds, so guarantee a distinct value.
   sleep 2
   adb shell appops set --user 0 com.vento.vpn REQUEST_INSTALL_PACKAGES allow
-  adb push "$new_apk" /data/local/tmp/vento-upgrade.apk
+  echo "Starting system installer transaction $label"
+  timeout 60 adb push "$new_apk" /data/local/tmp/vento-upgrade.apk
   # The old process may be killed during the click. Its instrumentation exit
   # is not proof of success; the fresh process must verify the transaction.
   timeout 120 adb shell am instrument -w -e class "$test_class" -e upgradePhase commit \
@@ -116,7 +132,7 @@ system_upgrade() {
 # Standard Android install-over: real previous package, actual data and UID retained.
 install_baseline
 phase external-seed seed
-adb install -r -t "$new_apk" | tee "$out/external-install.txt"
+timeout 90 adb install -r -t "$new_apk" | tee "$out/external-install.txt"
 [[ "$(read_installed_code)" == "$new_code" ]]
 phase external-verify verify -e expectedVersion "$new_code" -e confirmationRequired false
 

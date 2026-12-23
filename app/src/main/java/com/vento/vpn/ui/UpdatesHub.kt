@@ -302,6 +302,10 @@ fun UpdatesHub(modifier: Modifier) {
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Установить скачанный APK") }
                 }
+                installState.externalInstaller?.let { owner ->
+                    Text("Android видит другую сессию Vento ($owner). Если она зависла, отмените её в исходном установщике. Vento не может отменить чужую сессию.",
+                        color = Color(0xFFFFC247), style = MaterialTheme.typography.bodySmall)
+                }
                 if (installState.message.isNotBlank()) {
                     Text(installState.message, color = UpdateMuted, style = MaterialTheme.typography.bodySmall)
                 }

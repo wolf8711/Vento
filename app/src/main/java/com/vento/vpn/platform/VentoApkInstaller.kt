@@ -21,6 +21,7 @@ internal data class ApkInstallState(
     val sessionId: Int? = null,
     val message: String = "",
     val confirmation: Intent? = null,
+    val externalInstaller: String? = null,
 )
 
 /**
@@ -97,6 +98,13 @@ internal object VentoApkInstaller {
     private fun ownSessions(context: Context) = context.packageManager.packageInstaller.mySessions
         .filter { it.appPackageName == context.packageName }
 
+    /** Diagnose a visible session belonging to another installer; do not abandon it. */
+    private fun externalInstaller(context: Context): String? = runCatching {
+        context.packageManager.packageInstaller.allSessions.firstOrNull {
+            it.appPackageName == context.packageName && it.installerPackageName != context.packageName
+        }?.let { it.installerPackageName ?: "другой установщик" }
+    }.getOrNull()
+
     private fun publish(context: Context, value: ApkInstallState): Boolean {
         val persisted = prefs(context).edit().putInt(SESSION, value.sessionId ?: -1)
             .putString(MESSAGE, value.message).commit()
@@ -109,13 +117,17 @@ internal object VentoApkInstaller {
     @Synchronized
     fun restore(context: Context) {
         val pending = ownSessions(context).firstOrNull()
+        val external = externalInstaller(context)
         val current = mutableState.value
-        if (pending != null && pending.sessionId == current.sessionId) return
+        if (pending != null && pending.sessionId == current.sessionId) {
+            mutableState.value = current.copy(externalInstaller = external)
+            return
+        }
         val saved = prefs(context)
         val storedId = saved.getInt(SESSION, -1)
         if (pending != null) {
             publish(context, ApkInstallState(pending.sessionId,
-                "Незавершённая установка. Если окно не открывается, отмените сессию и повторите."))
+                "Незавершённая установка. Если окно не открывается, отмените сессию и повторите.", externalInstaller = external))
         } else {
             val message = if (storedId >= 0) {
                 val expected = saved.getLong(TARGET_VERSION, -1L)
@@ -129,7 +141,7 @@ internal object VentoApkInstaller {
                     "Обновление Vento подтверждено Android (код $actual)."
                 } else "Сессия закрыта, успешное обновление не подтверждено. Можно повторить."
             } else saved.getString(MESSAGE, "").orEmpty()
-            publish(context, ApkInstallState(message = message))
+            publish(context, ApkInstallState(message = message, externalInstaller = external))
         }
     }
 
@@ -177,6 +189,7 @@ internal object VentoApkInstaller {
         if (Build.VERSION.SDK_INT >= 26) check(pm.canRequestPackageInstalls()) { "Разрешите установку APK для Vento." }
         restore(app)
         check(ownSessions(app).isEmpty()) { "Сначала отмените незавершённую сессию Vento." }
+        externalInstaller(app)?.let { DiagnosticsStore(app).add("APK_INSTALL external session installer=$it") }
         val target = validate(app, apk)
         stopVpnForUpdate(app)
         @Suppress("DEPRECATION")
@@ -215,7 +228,7 @@ internal object VentoApkInstaller {
                 "Android ещё обрабатывает установку. Сессия не отменена; не запускайте вторую."))
             error("Android ещё обрабатывает установку.")
         }
-        publish(context, ApkInstallState(message = "Сессия Vento закрыта. Можно повторить установку."))
+        publish(context, ApkInstallState(message = "Сессия Vento закрыта. Можно повторить установку.", externalInstaller = externalInstaller(context)))
         DiagnosticsStore(context).add("APK_INSTALL cancelled count=${sessions.size}")
     }
 
