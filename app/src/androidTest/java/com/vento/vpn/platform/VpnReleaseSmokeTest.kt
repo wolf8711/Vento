@@ -271,6 +271,15 @@ class VpnReleaseSmokeTest {
         assertFalse(layout.getBoolean("live_traffic", true))
         clickText("Скорость на главной")
         assertTrue(layout.getBoolean("live_traffic", false))
+        listOf("Океан", "Изумруд", "Северное сияние", "Классика").forEachIndexed { index, name ->
+            revealSetting("Готовая тема")
+            clickText("Готовая тема")
+            clickText("Стиль · $name")
+            val id = (index + 1) % 4
+            assertEquals(id, layout.getInt("home_background", -1))
+            assertEquals(id, layout.getInt("home_servers", -1))
+            assertEquals(6 + id, layout.getInt("power_theme", -1))
+        }
         revealSetting("Предпочтительный IP")
         val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
         fun selectMtu(value: Int) {

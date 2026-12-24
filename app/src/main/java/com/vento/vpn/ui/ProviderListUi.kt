@@ -77,6 +77,7 @@ internal fun ProviderServerRow(
     marker: Boolean = false,
     selected: Boolean = false,
     enabled: Boolean = true,
+    look: Int = 0,
     status: String? = null,
     sourceLabel: String? = null,
     onClick: () -> Unit = {},
@@ -85,9 +86,19 @@ internal fun ProviderServerRow(
     val parts = remember(title) { providerTitleParts(title) }
     val caption = description?.takeIf { it.isNotBlank() && it != title }
     var details by remember(title, caption) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().background(
-        if (selected) ProviderSelected.copy(alpha = 0.12f) else ProviderRowBackground
-    )) {
+    val tint = when (look) {
+        0 -> ProviderSelected
+        3, 7 -> Color(0xFF72E6A2)
+        else -> lookTint(look)
+    }
+    val shape = RoundedCornerShape(if (look == 0) 5.dp else 9.dp)
+    val tiles = look == 1 || look == 3 || look == 5 || look == 6
+    val base = if (look == 0) ProviderRowBackground else lookBase(look)
+    Column(Modifier.fillMaxWidth()
+        .then(if (tiles) Modifier.padding(horizontal = 4.dp, vertical = 2.dp) else Modifier)
+        .background(if (selected && look == 0) ProviderSelected.copy(alpha = .12f) else base,
+            if (tiles) shape else androidx.compose.ui.graphics.RectangleShape)
+        .then(if (selected && look != 0) Modifier.background(tint.copy(alpha = .10f), shape) else Modifier)) {
         val contentModifier = if (marker) Modifier else Modifier.combinedClickable(
             enabled = enabled, onClick = onClick,
             onLongClickLabel = if (caption != null) "Описание сервера" else null,
@@ -95,7 +106,7 @@ internal fun ProviderServerRow(
         )
         Row(
             Modifier.fillMaxWidth().then(contentModifier)
-                .then(if (selected) Modifier.border(1.dp, ProviderSelected.copy(alpha = .37f), RoundedCornerShape(5.dp)) else Modifier)
+                .then(if (selected) Modifier.border(1.dp, tint.copy(alpha = if (look == 0) .37f else .68f), shape) else Modifier)
                 .heightIn(min = if (marker) 32.dp else 49.dp)
                 .padding(start = 9.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -109,14 +120,25 @@ internal fun ProviderServerRow(
                     fontWeight = if (selected || marker) FontWeight.SemiBold else FontWeight.Medium)
                 if (!marker && profile != null) {
                     val line = remember(profile.protocol, profile.transportLabel(), group?.type) { providerProtocolLine(profile, group) }
-                    Text(line + sourceLabel?.let { " · $it" }.orEmpty() + status?.let { " · $it" }.orEmpty(), color = ProviderMuted, fontSize = 10.sp, lineHeight = 12.sp,
+                    val chip = look == 2 || look == 6
+                    val ink = when {
+                        chip -> protocolInk(line)
+                        look == 1 || look == 3 -> lookTint(look)
+                        else -> ProviderMuted
+                    }
+                    Text(line + sourceLabel?.let { " · $it" }.orEmpty() + status?.let { " · $it" }.orEmpty(), color = ink,
+                        modifier = if (chip) Modifier.background(ink.copy(alpha = .13f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp) else Modifier,
+                        fontSize = 10.sp, lineHeight = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (marker || details) caption?.let { Text(it, color = ProviderMuted, style = MaterialTheme.typography.labelSmall) }
             }
+            if (selected && !marker && look != 0) {
+                Text("✓", color = tint, modifier = Modifier.padding(horizontal = 3.dp))
+            }
             if (!marker) trailing()
         }
-        HorizontalDivider(color = ProviderLine.copy(alpha = .7f), thickness = .5.dp)
+        if (!tiles) HorizontalDivider(color = ProviderLine.copy(alpha = .7f), thickness = .5.dp)
     }
 }
 

@@ -197,39 +197,9 @@ private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
 
 private val powerThemes = listOf(
     "1 · Мягкое свечение", "2 · Двойное кольцо", "3 · Щит",
-    "4 · Встроенная кнопка", "5 · Авто и вручную", "6 · Нижний сектор"
+    "4 · Встроенная кнопка", "5 · Авто и вручную", "6 · Нижний сектор",
+    "7 · Океан", "8 · Изумруд", "9 · Северное сияние"
 )
-private const val POWER_THEME = "power_theme"
-private fun android.content.SharedPreferences.powerTheme() =
-    getInt(POWER_THEME, 6).takeIf { it in 1..powerThemes.size } ?: 6
-
-@Composable
-private fun PowerThemePicker(prefs: android.content.SharedPreferences) {
-    var current by remember { mutableStateOf(prefs.powerTheme()) }
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Row(Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Тема кнопки VPN", fontWeight = FontWeight.SemiBold)
-                Text(powerThemes[current - 1], color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Icon(Icons.Default.ArrowDropDown, null, tint = Accent)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Panel) {
-            powerThemes.forEachIndexed { index, title ->
-                DropdownMenuItem(text = { Text(title) }, trailingIcon = {
-                    if (current == index + 1) Icon(Icons.Default.Check, null, tint = Accent)
-                }, onClick = {
-                    current = index + 1
-                    prefs.edit().putInt(POWER_THEME, current).apply()
-                    open = false
-                })
-            }
-        }
-    }
-    if (current == 6) WaterStylePicker(prefs)
-}
 
 private const val WATER_STYLE = "power_water_style"
 private val waterNames = listOf("Спокойная волна", "Двойная волна", "Вода с пузырьками", "Неоновая волна")
@@ -271,11 +241,11 @@ private fun WaterStylePicker(prefs: android.content.SharedPreferences) {
 }
 
 @Composable
-private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stopping: Boolean, preview: Int? = null) {
+private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stopping: Boolean, preview: Int? = null, palette: Int = 0) {
     // Only the canvas reads animation state. A settled connection needs no frame loop.
-    val level = remember { Animatable(if (connected && !connecting) 0.91f else 0f) }
+    val level = remember { Animatable(if (connected && !connecting) if (palette > 0) 0.62f else 0.91f else 0f) }
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(connected, connecting, stopping, preview, style) {
+    LaunchedEffect(connected, connecting, stopping, preview, style, palette) {
         if (preview != null) {
             level.snapTo(0f)
             level.animateTo(0.9f, tween(2100))
@@ -284,14 +254,14 @@ private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stop
         } else {
             val target = when {
                 stopping -> 0f
-                connecting -> 0.67f
-                connected -> 0.91f
+                connecting -> if (palette > 0) 0.48f else 0.67f
+                connected -> if (palette > 0) 0.62f else 0.91f
                 else -> 0f
             }
             level.animateTo(target, tween(if (connecting && !stopping) 2200 else 520))
         }
     }
-    LaunchedEffect(connecting, stopping, connected, preview, style) {
+    LaunchedEffect(connecting, stopping, connected, preview, style, palette) {
         if (preview != null || (connecting && !stopping)) {
             do {
                 phase.snapTo(0f)
@@ -304,10 +274,16 @@ private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stop
         }
     }
     val curve = remember { androidx.compose.ui.graphics.Path() }
-    val fill = remember(style) {
+    val fill = remember(style, palette) {
+        when (palette) {
+            1 -> Brush.verticalGradient(listOf(Color(0xFF00AFFF), Color(0xFF005895), Color(0xFF022341)))
+            2 -> Brush.verticalGradient(listOf(Color(0xFF79F2C2), Color(0xFF176452), Color(0xFF082A29)))
+            3 -> Brush.linearGradient(listOf(Color(0xFFCC6EFF), Color(0xFF5232A7), Color(0xFF234CB5), Color(0xFF201842)))
+            else ->
         Brush.verticalGradient(listOf(
             if (style == 3) Color(0xFF04899B) else Color(0xFF039D66),
             if (style == 3) Color(0xFF02505F) else Color(0xFF046046), Color(0xFF042326)))
+        }
     }
     Canvas(Modifier.fillMaxSize()) {
         val depth = level.value
@@ -340,7 +316,7 @@ private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stop
         if (style == 2) {
             trace(-p + 1.2f, -1.15f)
             closeWater()
-            drawPath(curve, Color(0xB511C9CD))
+            drawPath(curve, if (palette == 2) Color(0xBB67E9B2) else Color(0xB511C9CD))
         }
         trace(p + if (style == 4) 3.14f else -0.75f, 1f)
         closeWater()
@@ -348,10 +324,10 @@ private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stop
         trace(p + if (style == 4) 3.14f else -0.75f, 1f)
         if (style == 4) {
             for (width in listOf(16f, 9f, 5f)) {
-                drawPath(curve, Color(0x4000FF93), style = Stroke(width.dp.toPx()))
+                drawPath(curve, if (palette == 3) Color(0x609579FF) else Color(0x4000FF93), style = Stroke(width.dp.toPx()))
             }
         }
-        drawPath(curve, if (style == 3) Color(0xFFAFF7FF) else Color(0xFF82FFBB),
+        drawPath(curve, if (palette == 3) Color(0xFFFFC1EF) else if (style == 3) Color(0xFFAFF7FF) else Color(0xFF82FFBB),
             style = Stroke((if (style >= 3) 2.dp else 1.dp).toPx()))
         if (style == 3) {
             repeat(11) { i ->
@@ -371,7 +347,7 @@ private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stop
 }
 
 @Composable
-private fun WaterSector() {
+private fun WaterSector(palette: Int) {
     Canvas(Modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
@@ -379,11 +355,11 @@ private fun WaterSector() {
             moveTo(0f, h * 0.18f)
             cubicTo(w * 0.36f, -h * 0.17f, w * 0.6f, h * 0.36f, w, h * 0.05f)
         }
-        drawPath(path, Color(0xFF85EFC2), style = Stroke(1.dp.toPx()))
+        drawPath(path, lookTint(palette), style = Stroke(1.dp.toPx()))
         path.lineTo(w, h)
         path.lineTo(0f, h)
         path.close()
-        drawPath(path, Color(0xAB06191F))
+        drawPath(path, if (palette > 0) lookBase(palette).copy(alpha = .88f) else Color(0xAB06191F))
     }
 }
 
@@ -393,12 +369,15 @@ private fun EnergyPowerButton(
     theme: Int, connected: Boolean, connecting: Boolean, stopping: Boolean,
     elapsed: () -> Long, onClick: () -> Unit, auto: @Composable () -> Unit
 ) {
+    val palette = (theme - 6).coerceIn(0, 3)
     val ring = when {
         stopping || connecting -> Color(0xFFFFC46B)
+        palette > 0 -> lookTint(palette).copy(alpha = if (connected) 1f else .62f)
         connected -> Color(0xFF72F7AF)
         else -> Color(0xFFAFA1FF)
     }
     val top = when {
+        palette > 0 -> lookBase(palette)
         theme == 2 -> Color(0xFF0C1120)
         theme == 3 -> Color(0xFF302B56)
         !connected -> Color(0xFF29254B)
@@ -406,12 +385,13 @@ private fun EnergyPowerButton(
         else -> Color(0xFF105C3C)
     }
     val fill = remember(top, connected, theme) {
-        Brush.verticalGradient(listOf(top, if (connected && theme !in 2..3) Color(0xFF041D17) else Color(0xFF090D19)))
+        Brush.verticalGradient(listOf(top, if (palette > 0) Color(0xFF070C19) else if (connected && theme !in 2..3) Color(0xFF041D17) else Color(0xFF090D19)))
     }
     val inside = theme !in 2..3
     Box(Modifier.widthIn(max = 244.dp).fillMaxWidth().aspectRatio(1f)
         .clip(CircleShape).background(fill).border(2.dp, ring, CircleShape)) {
-        if (theme == 6) WaterLayer(waterStyle, connected, connecting, stopping)
+        if (theme >= 6) WaterLayer(when (theme) { 7 -> 3; 8 -> 2; 9 -> 4; else -> waterStyle },
+            connected, connecting, stopping, palette = palette)
         if (theme == 2) Box(Modifier.matchParentSize().padding(6.dp).border(1.dp, ring, CircleShape))
         Column(Modifier.fillMaxWidth().fillMaxHeight(if (inside) 0.69f else 1f)
             .clickable(enabled = !stopping, onClick = onClick),
@@ -423,7 +403,7 @@ private fun EnergyPowerButton(
                     when { stopping -> "Отключение VPN"; connecting -> "Отменить подключение"
                         connected -> "Отключить VPN"; else -> "Подключить VPN" },
                     Modifier.size(if (theme == 3) 38.dp else 54.dp),
-                    tint = if (theme == 3) top else ring)
+                    tint = if (theme == 3) top else if (palette > 0 && connected) Color.White else ring)
             }
             val seconds = if (connected) elapsed() else 0L
             val status = when {
@@ -438,7 +418,7 @@ private fun EnergyPowerButton(
         }
         if (inside) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.31f),
             contentAlignment = Alignment.TopCenter) {
-            if (theme == 6) WaterSector()
+            if (theme >= 6) WaterSector(palette)
             auto()
         }
     }
@@ -450,7 +430,7 @@ private fun PowerAuto(
     theme: Int, running: Boolean, enabled: Boolean, description: String,
     onManual: () -> Unit, onAuto: () -> Unit
 ) {
-    val sector = theme == 6
+    val sector = theme >= 6
     val split = theme == 2 || theme == 5
     val accent = if (theme == 5) Color(0xFF83F7B6) else Color(0xFFCAB6FF)
     val color = if (sector || theme == 1) Color.White else Color(0xFF17152B)
@@ -711,7 +691,9 @@ internal fun HomeDashboard(
     var showServers by remember { mutableStateOf(true) }
     val homeLayoutPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     val waterStyle = remember(homeVisible) { homeLayoutPrefs.waterStyle() }
-    val powerStyle = remember(homeVisible) { homeLayoutPrefs.powerTheme() }
+    val appearance = remember(homeVisible) { HomeLook.read(homeLayoutPrefs) }
+    val powerStyle = appearance.button
+    val listStyle = appearance.servers
     var showLiveTraffic by remember { mutableStateOf(homeLayoutPrefs.getBoolean("live_traffic", true)) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     // Home remains composed while Settings is open. Re-read the shared preference when returning,
@@ -1590,7 +1572,7 @@ internal fun HomeDashboard(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background)
+            colors = CardDefaults.cardColors(containerColor = if (appearance.background == 0) MaterialTheme.colorScheme.background else Color.Transparent)
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 16.dp),
@@ -1632,7 +1614,21 @@ internal fun HomeDashboard(
             }
         }
 
-        // One compact action bar; subscription cards already carry their own titles and counts.
+            if (listStyle == 2 && subscriptionUrls.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    subscriptionUrls.forEach { url ->
+                        val source = preparedCatalog?.sources?.get(url)
+                        if (source != null) {
+                            FilterChip(selected = expandedHomeSubscription == url,
+                                onClick = { setExpandedSubscription(if (expandedHomeSubscription == url) null else url) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Color(0xFF226454), selectedLabelColor = Color.White),
+                                label = { Text(source.title + "  " + source.connectableCount) })
+                        }
+                    }
+                }
+            }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(
                 onClick = onOpenServers,
@@ -1679,6 +1675,7 @@ internal fun HomeDashboard(
     }
 
     val sections = subscriptionUrls.mapNotNull { url ->
+        if (listStyle == 2 && expandedHomeSubscription != url) return@mapNotNull null
         val prepared = preparedCatalog?.sources?.get(url) ?: return@mapNotNull null
         androidx.compose.runtime.key(url) {
             val expanded = expandedHomeSubscription == url
@@ -1686,6 +1683,7 @@ internal fun HomeDashboard(
             val subscriptionKey = prepared.key
             val subscriptionGroups = prepared.groups
             val displaySubscriptionTitle = prepared.title
+            val headerTint = lookTint(listStyle, subscriptionKey)
             val subscriptionDescription = prepared.string("description")?.takeIf { it.isNotBlank() }
             val subscriptionDeviceLimitMessage = prepared.string("device_limit_message")?.takeIf { it.isNotBlank() }
             val subscriptionSubExpireEnabled = prepared.boolean("sub_expire")
@@ -1717,7 +1715,7 @@ internal fun HomeDashboard(
                         val pending = primary != null && (pendingSelectionId == primary.identity || (isConnecting && selectedKey == primary.identity))
                         val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
                         ProviderServerRow(
-                            title = group.name, profile = primary, group = group, description = group.description,
+                            look = listStyle, title = group.name, profile = primary, group = group, description = group.description,
                             marker = group.isHeader(), selected = active, enabled = enabled,
                             status = when { active && isConnected -> "Подключено"; pending && !group.isAutomatic() -> "Подключение…"; else -> null },
                             onClick = {
@@ -1739,7 +1737,7 @@ internal fun HomeDashboard(
                         val active = publishedSelection?.first == url &&
                             (if (openedFlat) profile.identity == highlightedIdentity else publishedSelection?.second == row.key)
                         val pending = pendingSelectionId == profile.identity || (isConnecting && active)
-                        ProviderServerRow(title = profile.displayServerTitle(), profile = profile,
+                        ProviderServerRow(look = listStyle, title = profile.displayServerTitle(), profile = profile,
                             description = profile.description, selected = active, enabled = !autoConnectRunning,
                             status = when { active && isConnected && profile.identity == connectedProfileIdentity -> "Подключено"; pending -> "Подключение…"; else -> null },
                             onClick = { selectSubscriptionProfile(url, profile) }) {
@@ -1754,12 +1752,13 @@ internal fun HomeDashboard(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = if (!includeRows && expanded && logicalRows.isNotEmpty()) HomeSectionTopShape else RoundedCornerShape(13.dp),
-                        colors = CardDefaults.cardColors(containerColor = ProviderHeaderBackground),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A3953))
+                        colors = CardDefaults.cardColors(containerColor = if (listStyle == 0) ProviderHeaderBackground else lookBase(listStyle)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, if (listStyle == 0) Color(0xFF2A3953) else headerTint.copy(alpha = .42f))
                     ) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
+                                modifier = Modifier.fillMaxWidth().then(if (listStyle == 7) Modifier.background(headerTint.copy(alpha = .15f)) else Modifier)
+                        .lookWaves(listStyle, banner = true).padding(horizontal = 4.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
@@ -1769,7 +1768,13 @@ internal fun HomeDashboard(
                                     ).padding(vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Свернуть или раскрыть подписку", tint = Accent, modifier = Modifier.size(19.dp))
+                    if (listStyle == 3) {
+                        Box(Modifier.size(24.dp).background(headerTint.copy(alpha = .24f), RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.Center) {
+                            Text(displaySubscriptionTitle.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                                    Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Свернуть или раскрыть подписку", tint = if (listStyle == 0) Accent else headerTint, modifier = Modifier.size(19.dp))
                                     Spacer(Modifier.width(5.dp))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(displaySubscriptionTitle, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
@@ -2003,7 +2008,7 @@ internal fun HomeDashboard(
     } else null
 
     HomeScrollLayout(
-        modifier = modifier,
+        modifier = if (appearance.background == 0) modifier else modifier.background(lookBase(appearance.background)).lookWaves(appearance.background),
         separate = separateSubscriptionScroll,
         top = homeTop,
         subscriptions = sections,
@@ -3645,6 +3650,11 @@ fun SettingsHub(
     val settingsList = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
+    var appearance by remember(homeLayoutPrefs) { mutableStateOf(HomeLook.read(homeLayoutPrefs)) }
+    fun setLook(next: HomeLook) {
+        next.save(homeLayoutPrefs)
+        appearance = next
+    }
     var showLiveTraffic by remember { mutableStateOf(homeLayoutPrefs.getBoolean("live_traffic", true)) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     LazyColumn(
@@ -3669,7 +3679,10 @@ fun SettingsHub(
         }
         item {
             SettingsGroup(title = "ГЛАВНЫЙ ЭКРАН") {
-                PowerThemePicker(homeLayoutPrefs)
+                LookPicker("Тема кнопки VPN", powerThemes, appearance.button - 1) {
+                    setLook(appearance.copy(button = it + 1))
+                }
+                if (appearance.button == 6) WaterStylePicker(homeLayoutPrefs)
                 SettingsSwitchRow(
                     title = "Скорость на главной",
                     detail = "Показывать приём и передачу во время подключения. Если счётчики TUN недоступны, показывается трафик приложения.",
@@ -3690,6 +3703,9 @@ fun SettingsHub(
                         homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
                     }
                 )
+                LookPicker("Готовая тема", homeLooks.map { "Стиль · $it" }, appearance.preset) { setLook(HomeLook(it, 6 + it, it)) }
+                LookPicker("Фон главного экрана", homeLooks.map { "Фон · $it" }, appearance.background) { setLook(appearance.copy(background = it)) }
+                LookPicker("Подписки и серверы", listLooks.map { "Список · $it" }, appearance.servers) { setLook(appearance.copy(servers = it)) }
             }
         }
         item {
