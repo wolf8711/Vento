@@ -44,7 +44,7 @@ public final class UserAppInstrumentation extends Instrumentation {
         SystemClock.sleep(500);
     }
     private void http(String remote,String local) throws Exception {
-        try(Socket s=new Socket(Proxy.NO_PROXY)){
+        try(Socket s=new Socket(java.net.Proxy.NO_PROXY)){
             s.connect(new InetSocketAddress(remote,18080),10000);
             require(InetAddress.getByName(local).equals(s.getLocalAddress()),"Unexpected route "+s.getLocalAddress());
             s.setSoTimeout(10000);
