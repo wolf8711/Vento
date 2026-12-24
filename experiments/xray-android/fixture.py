@@ -31,6 +31,21 @@ ss={"listen":"127.0.0.1","port":18454,"protocol":"shadowsocks","settings":{"meth
 ss2022={"listen":"127.0.0.1","port":18455,"protocol":"shadowsocks","settings":{"method":"2022-blake3-aes-128-gcm","password":base64.b64encode(b"fixture-key-1234").decode(),"network":"tcp,udp"}}
 server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
 
+# Chain hop listens separately and can reach only dedicated synthetic final
+# proxy endpoints. It cannot reach the HTTP test marker directly.
+relay=inbound(18458,"tcp");relay["tag"]="chain-in"
+server["inbounds"].append(relay)
+for port in (18448,18453):
+    tag="chain-target-"+str(port)
+    server["outbounds"].append({"tag":tag,"protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(port),"firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":str(port)},{"action":"block"}]}})
+    server["routing"]["rules"].insert(0,{"type":"field","inboundTag":["chain-in"],"ip":["198.18.0.2/32"],"network":"tcp","port":str(port),"outboundTag":tag})
+server["routing"]["rules"].insert(2,{"type":"field","inboundTag":["chain-in"],"outboundTag":"blocked"})
+# Exact provider-supplied empty gRPC service name and custom VLESS credential.
+empty_grpc=inbound(18459,"grpc","tls")
+empty_grpc["streamSettings"]["grpcSettings"]["serviceName"]=""
+empty_grpc["settings"]["clients"]=[{"id":"fixture-custom"}]
+server["inbounds"].append(empty_grpc)
+
 # A REALITY destination must handle simultaneous TLS handshakes. openssl
 # s_server -www handles a single connection at a time; Android's background
 # probes can otherwise hold it open and starve the actual test connection.

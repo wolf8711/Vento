@@ -77,15 +77,33 @@ public final class TestVpnService extends VpnService {
         if(raw==null||raw.length()>500_000)throw new IllegalArgumentException("No profile");
         TestProfiles.Result checked=TestProfiles.parse(raw);
         if(checked.profiles.size()!=1)throw new IllegalArgumentException("Invalid profile");
-        JSONObject outbound=new JSONObject(checked.profiles.get(0).outbound.toString());
+        TestProfiles.Profile profile=checked.profiles.get(0);
+        JSONArray outbounds=new JSONArray().put(new JSONObject(profile.outbound.toString()));
+        for(int i=0;i<profile.dependencies.length();i++)outbounds.put(new JSONObject(profile.dependencies.getJSONObject(i).toString()));
+        // Resolve only the physically dialed proxy. Other endpoints remain exactly
+        // as supplied and are carried through the declared preceding proxy.
+        int physicalIndex=outbounds.length()-1;
+        if("freedom".equals(outbounds.getJSONObject(physicalIndex).optString("protocol")))physicalIndex--;
+        if(physicalIndex<0)throw new IllegalArgumentException("Invalid route");
+        for(int i=0;i<outbounds.length();i++){
+            JSONObject hop=outbounds.getJSONObject(i);
+            if(!"freedom".equals(hop.optString("protocol")))prepareHop(hop,i==physicalIndex,physical);
+        }
+        JSONObject inbound=new JSONObject().put("protocol","tun").put("tag","tun-in").put("settings",
+            new JSONObject().put("name","vento-test").put("mtu",1500));
+        return new JSONObject().put("log",new JSONObject().put("loglevel","none"))
+            .put("inbounds",new JSONArray().put(inbound)).put("outbounds",outbounds);
+    }
+    private void prepareHop(JSONObject outbound,boolean physicalDial,Network physical)throws Exception {
         JSONObject settings=outbound.getJSONObject("settings"),stream=outbound.getJSONObject("streamSettings");
         String hostname=settings.getString("address");
-        InetAddress[] addresses=physical.getAllByName(hostname);
-        if(addresses.length==0)throw new UnknownHostException();
-        InetAddress chosen=addresses[0];
-        // Choose IPv4 when available; the TUN still captures IPv6 application traffic.
-        for(InetAddress addr:addresses)if(addr instanceof Inet4Address){chosen=addr;break;}
-        settings.put("address",chosen.getHostAddress());
+        if(physicalDial){
+            InetAddress[] addresses=physical.getAllByName(hostname);
+            if(addresses.length==0)throw new UnknownHostException();
+            InetAddress chosen=addresses[0];
+            for(InetAddress addr:addresses)if(addr instanceof Inet4Address){chosen=addr;break;}
+            settings.put("address",chosen.getHostAddress());
+        }
         if("ws".equals(stream.optString("network"))) {
             JSONObject ws=stream.optJSONObject("wsSettings");
             if(ws!=null&&ws.optString("host").isEmpty()&&(!ws.has("headers")||ws.optJSONObject("headers")==null||!ws.optJSONObject("headers").has("Host")))ws.put("host",hostname);
@@ -101,10 +119,6 @@ public final class TestVpnService extends VpnService {
             JSONObject x=stream.optJSONObject("xhttpSettings");
             if(x!=null&&x.optString("host").isEmpty())x.put("host",hostname);
         }
-        JSONObject inbound=new JSONObject().put("protocol","tun").put("tag","tun-in").put("settings",
-            new JSONObject().put("name","vento-test").put("mtu",1500));
-        return new JSONObject().put("log",new JSONObject().put("loglevel","none"))
-            .put("inbounds",new JSONArray().put(inbound)).put("outbounds",new JSONArray().put(outbound));
     }
     private void connect(String raw) {
         long started=TestDiagnostics.now(),step=started;
@@ -127,7 +141,7 @@ public final class TestVpnService extends VpnService {
             JSONObject cfg=resolvedConfig(raw,physical);
             JSONObject out=cfg.getJSONArray("outbounds").getJSONObject(0);
             JSONObject stream=out.getJSONObject("streamSettings");
-            TestDiagnostics.elapsed("VPN_CONFIG_OK protocol="+out.getString("protocol")+" transport="+stream.getString("network")+" security="+stream.getString("security"),step);
+            TestDiagnostics.elapsed("VPN_CONFIG_OK protocol="+out.getString("protocol")+" transport="+stream.getString("network")+" security="+stream.getString("security")+" hops="+cfg.getJSONArray("outbounds").length(),step);
             phase="VALIDATE";step=TestDiagnostics.now();
             JSONObject payload=new JSONObject().put("xrayJson",cfg.toString());
             result="Ошибка: ядро отклонило конфигурацию";

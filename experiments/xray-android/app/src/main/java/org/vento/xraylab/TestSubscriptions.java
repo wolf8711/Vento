@@ -53,7 +53,7 @@ final class TestSubscriptions {
                 TestProfiles.Result parsed=TestProfiles.parse(p.getJSONObject("outbound").toString());
                 if(parsed.profiles.size()!=1)throw new IOException("Unsupported saved profile");
                 TestProfiles.Profile validated=parsed.profiles.get(0);
-                result.profiles.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound));
+                result.profiles.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound,validated.dependencies));
             }
             groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN")));
         }
@@ -64,7 +64,7 @@ final class TestSubscriptions {
         JSONArray a=new JSONArray();
         for(Group group:groups){
             JSONArray profiles=new JSONArray();
-            for(TestProfiles.Profile p:group.result.profiles)profiles.put(new JSONObject().put("name",p.name).put("outbound",p.outbound));
+            for(TestProfiles.Profile p:group.result.profiles)profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()));
             a.put(new JSONObject().put("name",group.name).put("url",group.url).put("format",group.format).put("skipped",group.result.skipped).put("profiles",profiles));
         }
         byte[] plain=a.toString().getBytes(StandardCharsets.UTF_8);

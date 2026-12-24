@@ -10,8 +10,16 @@ final class TestProfiles {
     static final class Profile {
         final String name, description;
         final JSONObject outbound;
-        Profile(String name, String description, JSONObject outbound) {
-            this.name=name; this.description=description; this.outbound=outbound;
+        final JSONArray dependencies;
+        Profile(String name, String description, JSONObject outbound) {this(name,description,outbound,new JSONArray());}
+        Profile(String name,String description,JSONObject outbound,JSONArray dependencies) {
+            this.name=name;this.description=description;this.outbound=outbound;this.dependencies=dependencies;
+        }
+        JSONObject serialized()throws JSONException {
+            if(dependencies.length()==0)return outbound;
+            JSONArray all=new JSONArray().put(outbound);
+            for(int i=0;i<dependencies.length();i++)all.put(dependencies.getJSONObject(i));
+            return new JSONObject().put("ventoChainVersion",1).put("entryTag",outbound.getString("tag")).put("remarks",name).put("outbounds",all);
         }
         @Override public String toString(){ return name+"  ·  "+description; }
     }
@@ -136,6 +144,7 @@ final class TestProfiles {
         }
         JSONArray outbounds=obj.optJSONArray("outbounds");
         if(outbounds!=null) {
+            if(hasChain(outbounds)||obj.has("ventoChainVersion")){parseChainDocument(obj,outbounds,result);return;}
             String name=title(obj);
             int supportedCount=0;
             for(int i=0;i<outbounds.length();i++){
@@ -180,6 +189,109 @@ final class TestProfiles {
             }
             try {result.profiles.add(validateOutbound(new JSONObject(obj.toString()),title(obj)));}
             catch(Exception e){result.skip(protocol,reason(e));}
+        }
+    }
+    // Chain outbounds are a single published profile; resolving a dependency as an
+    // independent server would silently bypass the provider's intended path.
+    private static String rawReference(JSONObject o){
+        if(o==null)return "";
+        JSONObject stream=o.optJSONObject("streamSettings"),sock=stream==null?null:stream.optJSONObject("sockopt");
+        JSONObject proxy=o.optJSONObject("proxySettings");
+        String current=sock==null?"":sock.optString("dialerProxy","");
+        return current.isEmpty()&&proxy!=null?proxy.optString("tag",""):current;
+    }
+    private static boolean hasChain(JSONArray all){
+        for(int i=0;i<all.length();i++){
+            JSONObject o=all.optJSONObject(i);
+            if(o!=null&&(o.has("proxySettings")||!rawReference(o).isEmpty()))return true;
+        }
+        return false;
+    }
+    private static String normalizeReference(JSONObject o)throws Exception {
+        JSONObject stream=o.optJSONObject("streamSettings");
+        JSONObject sock=stream==null?null:stream.optJSONObject("sockopt");
+        String current=sock==null?"":sock.optString("dialerProxy","");
+        if(o.has("proxySettings")){
+            JSONObject legacy=o.optJSONObject("proxySettings");
+            require(legacy!=null&&legacy.optBoolean("transportLayer",false),"CHAIN_LEGACY_LAYER");
+            String tag=legacy.optString("tag","");
+            require(!tag.isEmpty()&&(current.isEmpty()||current.equals(tag)),"CHAIN_REFERENCE");
+            if(stream==null){stream=new JSONObject().put("network","tcp").put("security","none");o.put("streamSettings",stream);}
+            if(sock==null){sock=new JSONObject();stream.put("sockopt",sock);}
+            sock.put("dialerProxy",tag);o.remove("proxySettings");current=tag;
+        }
+        return current;
+    }
+    private static void parseChainDocument(JSONObject obj,JSONArray all,Result result)throws Exception {
+        LinkedHashMap<String,JSONObject> tagged=new LinkedHashMap<>();
+        HashSet<String> referenced=new HashSet<>(),duplicate=new HashSet<>();
+        ArrayList<JSONObject> roots=new ArrayList<>();
+        for(int i=0;i<all.length();i++){
+            JSONObject o=all.optJSONObject(i);if(o==null)continue;
+            String tag=o.optString("tag","");
+            if(!tag.isEmpty()&&tagged.put(tag,o)!=null)duplicate.add(tag);
+            String ref=rawReference(o);if(!ref.isEmpty())referenced.add(ref);
+            JSONObject legacy=o.optJSONObject("proxySettings");if(legacy!=null&&!legacy.optString("tag","").isEmpty())referenced.add(legacy.optString("tag"));
+        }
+        String entry=obj.optString("entryTag","");
+        boolean saved=obj.has("ventoChainVersion");
+        if(saved){
+            if(obj.optInt("ventoChainVersion")!=1||entry.isEmpty()||!tagged.containsKey(entry)){result.skip("","CHAIN_REFERENCE");return;}
+            roots.add(tagged.get(entry));
+        }else{
+            for(int i=0;i<all.length();i++){
+                JSONObject o=all.optJSONObject(i);
+                if(o==null){result.skip("","MALFORMED");continue;}
+                String tag=o.optString("tag","");
+                if(referenced.contains(tag)){result.ignored++;continue;}
+                String proto=o.optString("protocol");
+                if(supported(proto))roots.add(o);
+                else if(Arrays.asList("freedom","direct","blackhole","block","dns").contains(proto))result.ignored++;
+                else result.skip(proto,"PROTOCOL");
+            }
+        }
+        if(roots.isEmpty()){result.skip("","CHAIN_CYCLE");return;}
+        for(JSONObject root:roots){
+            if(result.profiles.size()>=500){result.capped=true;break;}
+            String protocol=root.optString("protocol");
+            try{
+                require(supported(protocol),"CHAIN_PROTOCOL");
+                String docName=title(obj);
+                String name=roots.size()==1&&!docName.isEmpty()?docName:title(root);
+                JSONObject node=new JSONObject(root.toString());
+                String ref=normalizeReference(node),tag=node.optString("tag","");
+                if(ref.isEmpty()){
+                    require(!saved,"CHAIN_REFERENCE");
+                    result.profiles.add(validateOutbound(node,name));continue;
+                }
+                require(!tag.isEmpty()&&!duplicate.contains(tag),"CHAIN_REFERENCE");
+                HashSet<String> visited=new HashSet<>();visited.add(tag);
+                Profile base=validateOutbound(node,name,true);
+                JSONArray dependencies=new JSONArray();
+                while(!ref.isEmpty()){
+                    require(dependencies.length()<8,"CHAIN_DEPTH");
+                    require(visited.add(ref),"CHAIN_CYCLE");
+                    require(!duplicate.contains(ref)&&tagged.containsKey(ref),"CHAIN_REFERENCE");
+                    JSONObject dep=new JSONObject(tagged.get(ref).toString());
+                    String depProto=dep.optString("protocol");
+                    String next=normalizeReference(dep);
+                    if("freedom".equals(depProto)){
+                        require(next.isEmpty(),"CHAIN_FREEDOM");
+                        // A terminal freedom hop may be a provider's transport helper,
+                        // but is never the default route or a separate selectable profile.
+                        JSONObject conf=dep.optJSONObject("settings");
+                        require(conf==null||conf.optString("redirect","").isEmpty(),"CHAIN_FREEDOM_REDIRECT");
+                        JSONObject stream=dep.optJSONObject("streamSettings");
+                        require(stream==null||(!stream.has("address")&&!stream.has("port")),"ENDPOINT_OVERRIDE");
+                        dependencies.put(dep);
+                    }else{
+                        require(supported(depProto),"CHAIN_PROTOCOL");
+                        dependencies.put(validateOutbound(dep,"",true).outbound);
+                    }
+                    ref=next;
+                }
+                result.profiles.add(new Profile(base.name,base.description+" · Цепочка "+(dependencies.length()+1),base.outbound,dependencies));
+            }catch(Exception e){result.skip(protocol,reason(e));}
         }
     }
     private static boolean singBoxSupported(String type){
@@ -286,6 +398,12 @@ final class TestProfiles {
     }
     private static boolean yes(String s){return "1".equals(s)||"true".equalsIgnoreCase(s);}
     private static void require(boolean value){require(value,"INVALID_PROFILE");}
+    private static void validateVlessId(String id){
+        // Xray's pinned UUID parser permits a custom credential of 1..30 UTF-8 bytes.
+        int bytes=id.getBytes(StandardCharsets.UTF_8).length;
+        if(bytes>=1&&bytes<=30)return;
+        require(id.matches("(?i)[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"CREDENTIAL_ID");
+    }
     private static void require(boolean value,String reason){if(!value)throw new Rejected(reason);}
     private static boolean supported(String p) {return Arrays.asList("vless","vmess","hysteria","trojan","shadowsocks").contains(p);}
     private static String decode64(String value) {
@@ -323,7 +441,7 @@ final class TestProfiles {
             if(!host.isEmpty())http.put("host",host);
             stream.put("httpupgradeSettings",http);
         } else if("grpc".equals(type)){
-            require(!service.isEmpty(),"GRPC_SERVICE");
+            // Empty serviceName is an actual valid legacy gRPC path, not an invented value.
             stream.put("grpcSettings",new JSONObject().put("serviceName",service).put("multiMode","multi".equals(mode)));
         } else require("tcp".equals(type),"TRANSPORT");
     }
@@ -381,7 +499,7 @@ final class TestProfiles {
             String type=normalizeNetwork(q(uri,"type","tcp")),security=alias(uri,vless?"none":"tls","security").trim().toLowerCase(Locale.ROOT);
             require(Arrays.asList("none","tls","reality").contains(security),"SECURITY");
             out.put("protocol",vless?"vless":"trojan");
-            if(vless){String id=user.split(":",2)[0];UUID.fromString(id);settings.put("id",id).put("encryption",alias(uri,"none","encryption"));}
+            if(vless){String id=user;validateVlessId(id);settings.put("id",id).put("encryption",alias(uri,"none","encryption"));}
             else {require(!"none".equals(security));settings.put("password",user);}
             String flow=q(uri,"flow","");
             if(!flow.isEmpty()){require(vless);settings.put("flow",flow);}
@@ -389,8 +507,8 @@ final class TestProfiles {
             setTransport(stream,type,q(uri,"path",""),q(uri,"host",""),q(uri,"mode","").toLowerCase(Locale.ROOT),alias(uri,"","serviceName","service_name"),q(uri,"extra",""));
             if("tcp".equals(type))require("none".equalsIgnoreCase(alias(uri,"none","headerType")),"TCP_HEADER");
             if("reality".equals(security)) {
-                String key=alias(uri,"","pbk","password","publicKey"),sni=alias(uri,"","sni","serverName","servername");
-                require(!key.isEmpty()&&!sni.isEmpty(),"REALITY_FIELDS");
+                String key=alias(uri,"","pbk","password","publicKey"),sni=alias(uri,host,"sni","serverName","servername");
+                require(!key.isEmpty(),"REALITY_KEY");require(!sni.isEmpty(),"REALITY_SNI");
                 JSONObject reality=new JSONObject().put("password",key).put("serverName",sni)
                     .put("fingerprint",alias(uri,"chrome","fp")).put("shortId",q(uri,"sid",""));
                 String spider=q(uri,"spx","");
@@ -421,7 +539,8 @@ final class TestProfiles {
         out.put("settings",settings).put("streamSettings",stream);
         return validateOutbound(out,providerName(uri));
     }
-    private static Profile validateOutbound(JSONObject o,String name) throws Exception {
+    private static Profile validateOutbound(JSONObject o,String name) throws Exception {return validateOutbound(o,name,false);}
+    private static Profile validateOutbound(JSONObject o,String name,boolean validatedChain) throws Exception {
         String protocol=o.optString("protocol");
         require(supported(protocol),"PROTOCOL");
         JSONObject settings=o.getJSONObject("settings");
@@ -452,7 +571,7 @@ final class TestProfiles {
         if("reality".equals(security))require(Arrays.asList("tcp","xhttp","grpc").contains(network),"SECURITY_TRANSPORT");
         if(!"hysteria".equals(protocol))require(!"hysteria".equals(network),"TRANSPORT");
         if("vless".equals(protocol)||"vmess".equals(protocol)){
-            UUID.fromString(settings.getString("id"));
+            if("vless".equals(protocol))validateVlessId(settings.getString("id"));else UUID.fromString(settings.getString("id"));
             if("vless".equals(protocol)){if(!settings.has("encryption"))settings.put("encryption","none");}
             else {require(settings.optInt("alterId",0)==0);require(Arrays.asList("auto","aes-128-gcm","chacha20-poly1305").contains(settings.optString("security","auto")));}
         } else if("trojan".equals(protocol)){
@@ -473,13 +592,14 @@ final class TestProfiles {
         if("reality".equals(security)) {
             JSONObject r=stream.getJSONObject("realitySettings");
             if(!r.has("password")&&r.has("publicKey")){r.put("password",r.getString("publicKey"));r.remove("publicKey");}
-            require(!r.optString("password").isEmpty()&&!r.optString("serverName").isEmpty(),"REALITY_FIELDS");
+            require(!r.optString("password").isEmpty(),"REALITY_KEY");
+            require(!r.optString("serverName").isEmpty(),"REALITY_SNI");
         }
         // Never import routing, arbitrary inbounds or other outbound protocols.
         require(!stream.has("address")&&!stream.has("port"),"ENDPOINT_OVERRIDE");
         if(o.has("proxySettings"))throw new Rejected("CHAIN");
         JSONObject sockopt=stream.optJSONObject("sockopt");
-        if(sockopt!=null&&sockopt.has("dialerProxy")) throw new Rejected("CHAIN");
+        if(sockopt!=null&&!sockopt.optString("dialerProxy","").isEmpty()&&!validatedChain) throw new Rejected("CHAIN_REFERENCE");
         if(name==null||name.trim().isEmpty())name=o.optString("tag",host);
         if(name.isEmpty())name=host;
         String label="hysteria".equals(protocol)?"Hysteria2":"shadowsocks".equals(protocol)?"Shadowsocks":"trojan".equals(protocol)?"Trojan":"vmess".equals(protocol)?"VMess":"VLESS";

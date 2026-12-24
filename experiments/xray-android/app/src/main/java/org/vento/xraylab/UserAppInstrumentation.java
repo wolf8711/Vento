@@ -200,6 +200,57 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitFor(()->count()==1&&groups()==3,"Reimport failed");
                 connectAndCheck(0);connectAndCheck(0);
             });
+            check("Provider Xray chains preserve dependency and carry real TUN traffic",()->{
+                JSONObject entry=TestProfiles.parse(first().replace(":18443",":18458")).profiles.get(0).outbound.put("tag","entry");
+                JSONObject root=TestProfiles.parse(vless(18448,"type=xhttp&path=%2Ffixture&security=tls&sni=fixture.test&pinSHA256="+pin,"ChainVLESS").replace("10.0.2.2","198.18.0.2")).profiles.get(0).outbound.put("tag","exit");
+                root.getJSONObject("streamSettings").put("sockopt",new JSONObject().put("dialerProxy","entry"));
+                JSONObject doc=new JSONObject().put("remarks","Provider VLESS chain").put("outbounds",new JSONArray().put(root).put(entry));
+                TestProfiles.Result parsed=TestProfiles.parse(doc.toString());
+                require(parsed.profiles.size()==1&&parsed.skipped==0&&parsed.ignored==1,"Chain root count "+parsed.report());
+                TestProfiles.Profile p=parsed.profiles.get(0);
+                require("Provider VLESS chain".equals(p.name)&&p.dependencies.length()==1,"Chain name or dependency");
+                require(TestProfiles.parse(p.serialized().toString()).profiles.get(0).dependencies.length()==1,"Chain roundtrip");
+                JSONObject broken=new JSONObject(doc.toString());
+                broken.getJSONArray("outbounds").remove(1);
+                require(TestProfiles.parse(broken.toString()).report().contains("VLESS_CHAIN_REFERENCE"),"Missing chain accepted");
+                JSONObject circular=new JSONObject(doc.toString());
+                circular.getJSONArray("outbounds").getJSONObject(1).getJSONObject("streamSettings").put("sockopt",new JSONObject().put("dialerProxy","exit"));
+                require(TestProfiles.parse(circular.toString()).profiles.isEmpty(),"Cyclic chain accepted");
+                JSONObject trojan=TestProfiles.parse("trojan://fixture-password@198.18.0.2:18453?type=tcp&security=tls&sni=fixture.test&pinSHA256="+pin+"#ChainTrojan").profiles.get(0).outbound.put("tag","exit");
+                trojan.put("proxySettings",new JSONObject().put("tag","entry").put("transportLayer",true));
+                JSONObject legacy=new JSONObject().put("remarks","Provider Trojan chain").put("outbounds",new JSONArray().put(trojan).put(entry));
+                TestProfiles.Result converted=TestProfiles.parse(legacy.toString());
+                require(converted.profiles.size()==1&&converted.profiles.get(0).dependencies.length()==1&&!converted.profiles.get(0).outbound.has("proxySettings"),"Legacy L4 normalization");
+                JSONObject unsupported=new JSONObject(legacy.toString());
+                unsupported.getJSONArray("outbounds").getJSONObject(0).getJSONObject("proxySettings").put("transportLayer",false);
+                require(TestProfiles.parse(unsupported.toString()).report().contains("TROJAN_CHAIN_LEGACY_LAYER"),"Legacy protocol layer silently changed");
+                JSONObject direct=TestProfiles.parse(vless(18448,"type=xhttp&path=%2Ffixture&security=tls&sni=fixture.test&pinSHA256="+pin,"Fragment")).profiles.get(0).outbound.put("tag","exit");
+                direct.getJSONObject("streamSettings").put("sockopt",new JSONObject().put("dialerProxy","fragment"));
+                JSONObject helper=new JSONObject().put("protocol","freedom").put("tag","fragment").put("settings",new JSONObject().put("fragment",new JSONObject().put("packets","tlshello").put("length","40-80").put("interval","1-2")));
+                JSONObject fragment=new JSONObject().put("remarks","Provider transport helper").put("outbounds",new JSONArray().put(direct).put(helper));
+                require(TestProfiles.parse(fragment.toString()).profiles.size()==1,"Terminal helper not parsed");
+                JSONObject unsafe=new JSONObject(fragment.toString());
+                unsafe.getJSONArray("outbounds").getJSONObject(1).getJSONObject("settings").put("redirect","127.0.0.1:1");
+                require(TestProfiles.parse(unsafe.toString()).report().contains("VLESS_CHAIN_FREEDOM_REDIRECT"),"Unexpected endpoint override accepted");
+                paste(new JSONArray().put(doc).put(legacy).put(fragment).toString());
+                waitFor(()->groups()==4&&count()==3&&importReady(),"Chain UI import");
+                java.util.ArrayList<TestSubscriptions.Group> restored=TestSubscriptions.load(getTargetContext());
+                require(restored.get(3).result.profiles.get(1).dependencies.length()==1,"Stored chain dependency lost");
+                connectAndCheck(0);connectAndCheck(1);connectAndCheck(2);
+                runOnMainSync(()->ui.deleteAt(3));
+                waitFor(()->groups()==3&&importReady(),"Delete chain fixture");
+            });
+            check("Empty gRPC service and custom VLESS credential pass real TUN",()->{
+                String link=vless(18459,"type=grpc&security=tls&sni=fixture.test&pinSHA256="+pin,"Default-gRPC").replace(UUID,"fixture-custom");
+                TestProfiles.Result parsed=TestProfiles.parse(link);
+                require(parsed.profiles.size()==1&&parsed.skipped==0,"Default gRPC parse "+parsed.report());
+                require("fixture-custom".equals(parsed.profiles.get(0).outbound.getJSONObject("settings").getString("id")),"Credential changed");
+                require(TestProfiles.parse(vless(18446,"type=tcp&security=reality&sni=fixture.test","MissingKey")).report().contains("REALITY_KEY"),"Missing REALITY key not diagnosed");
+                paste(link);
+                waitFor(()->groups()==4&&count()==1&&importReady(),"Default gRPC UI import");
+                connectAndCheck(0);
+                runOnMainSync(()->ui.deleteAt(3));waitFor(()->groups()==3&&importReady(),"Delete gRPC fixture");
+            });
             check("Real HTTPS subscriptions, stable HWID, denial and format fallback",()->{
                 javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
                 // Trust only the ephemeral local fixture certificate, in instrumentation process only.
