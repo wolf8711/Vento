@@ -143,7 +143,7 @@ class VpnReleaseSmokeTest {
             .putInt("presentation_schema_$key", 4).commit()
 
         app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        assertTrue(device.wait(Until.hasObject(By.textContains("АВТО · ЭТА ПОДПИСКА")), 15_000))
+        assertTrue(device.wait(Until.hasObject(By.desc("АВТО · ЭТА ПОДПИСКА")), 15_000))
         fun awaitLog(marker: String, timeout: Long = 15_000) {
             val end = SystemClock.elapsedRealtime() + timeout
             while (SystemClock.elapsedRealtime() < end) {
@@ -178,7 +178,7 @@ class VpnReleaseSmokeTest {
         // Opening Home must recover the stale "connecting" status from a killed process.
         awaitLog("recover state=connecting -> disconnected")
         awaitLog("catalog_ready sources=1")
-        device.findObject(By.textContains("АВТО · ЭТА ПОДПИСКА")).click()
+        device.findObject(By.desc("АВТО · ЭТА ПОДПИСКА")).click()
         awaitLog("auto_click ready=true")
         awaitLog("auto mode=FAST count=2")
         dismissVpnPermission()
@@ -236,6 +236,15 @@ class VpnReleaseSmokeTest {
         clickDescription("Назад")
 
         clickDescription("Настройки")
+        assertTrue(device.wait(Until.hasObject(By.text("6 · Нижний сектор")), 8000))
+        val themes = listOf("1 · Мягкое свечение", "2 · Двойное кольцо", "3 · Щит",
+            "4 · Встроенная кнопка", "5 · Авто и вручную", "6 · Нижний сектор")
+        themes.forEachIndexed { index, title ->
+            clickText("Тема кнопки VPN")
+            clickText(title)
+            assertTrue(device.wait(Until.gone(By.text(themes[(index + 1) % themes.size])), 3000))
+            assertEquals(index + 1, layout.getInt("power_theme", -1))
+        }
         clickText("Скорость на главной")
         assertFalse(layout.getBoolean("live_traffic", true))
         clickText("Скорость на главной")
