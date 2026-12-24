@@ -1,0 +1,3 @@
+# Isolated Android Xray feasibility experiment
+
+This project has a different application ID and independent Gradle settings. It does not import Vento source, libbox or paid subscription data; its CI never publishes an APK. Official libXray v26.12.22 Android and Linux artifacts are pinned by SHA-256. All test traffic is against a local HTTP fixture through a host-only VLESS server. It verifies actual Android TUN descriptor and protected sockets, VLESS TCP, plain XHTTP and restart/stop; it does not prove REALITY, TLS/XHTTP, Hysteria2, LTE connectivity, or distribution-license clearance. Test keys/identifiers are synthetic. Do not merge this experiment into the working Vento branch.
