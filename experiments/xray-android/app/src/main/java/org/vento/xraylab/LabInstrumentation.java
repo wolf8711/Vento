@@ -7,6 +7,11 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.ComponentName;
 import android.net.VpnService;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.LinkProperties;
+import android.os.SystemClock;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.system.Os;
@@ -91,6 +96,46 @@ public final class LabInstrumentation extends Instrumentation {
             }
         } finally { conn.disconnect(); }
     }
+    private void awaitNetwork(boolean wantVpn) throws Exception {
+        ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
+        InetAddress target=InetAddress.getByName("198.18.0.1");
+        long deadline=SystemClock.elapsedRealtime()+10000;
+        while(SystemClock.elapsedRealtime()<deadline) {
+            Network active = manager.getActiveNetwork();
+            NetworkCapabilities caps = active == null ? null : manager.getNetworkCapabilities(active);
+            if(caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==wantVpn) {
+                if(!wantVpn) return;
+                LinkProperties links=manager.getLinkProperties(active);
+                if(links!=null && links.getLinkAddresses().stream().anyMatch(x -> "10.78.0.2".equals(x.getAddress().getHostAddress())) &&
+                    links.getRoutes().stream().anyMatch(x -> x.matches(target))) {
+                    line("Android active VPN network: "+active);
+                    return;
+                }
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Android did not apply "+(wantVpn?"VPN":"physical")+" network");
+    }
+    private static void requestTun() throws Exception {
+        // Use a fresh, unbound socket, verifying Android's actual default route.
+        try(Socket socket=new Socket(Proxy.NO_PROXY)) {
+            socket.connect(new InetSocketAddress("198.18.0.1",18080),10000);
+            require("10.78.0.2".equals(socket.getLocalAddress().getHostAddress()),"Unexpected local address: "+socket.getLocalAddress());
+            socket.setSoTimeout(10000);
+            socket.getOutputStream().write("GET /check HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            int n;
+            while((n=socket.getInputStream().read(buf))!=-1) {
+                body.write(buf,0,n);
+                require(body.size()<65536,"Fixture response too large");
+            }
+            String response=body.toString("UTF-8");
+            require(response.startsWith("HTTP/1.0 200 "),"Wrong HTTP status");
+            require(response.endsWith("\r\n\r\n"+MARKER),"Wrong fixture response");
+        }
+    }
     private void tunTraffic(LabVpn vpn, JSONObject cfg) throws Exception {
         require(vpn != null,"No VPN service");
         protectedCount.set(0);
@@ -101,12 +146,13 @@ public final class LabInstrumentation extends Instrumentation {
             LibXray.setAndroidTunFd(fd);
             require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
             run(cfg);
-            request(false);
-            request(false);
+            awaitNetwork(true);
+            requestTun();
+            requestTun();
             require(protectedCount.get()>0,"No protected core socket");
             line("Protected sockets: "+protectedCount.get());
         } finally {
-            try { stop(); } finally { vpn.closeTun(); protectEnabled.set(false); }
+            try { stop(); } finally { vpn.closeTun(); protectEnabled.set(false); awaitNetwork(false); }
         }
     }
     @Override public void onStart() {
@@ -130,7 +176,7 @@ public final class LabInstrumentation extends Instrumentation {
                     LibXray.setAndroidTunFd(fd);
                     require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
                     line("TUN fd established and visible from Go: "+fd);
-                } finally { vpn.get().closeTun(); }
+                } finally { vpn.get().closeTun(); awaitNetwork(false); }
             });
             check("Native AAR version", () -> line("Xray version: "+invoke("xrayVersion",null).getString("version")));
             LibXray.registerDialerController(socket -> {
