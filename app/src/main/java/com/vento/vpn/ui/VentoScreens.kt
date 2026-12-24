@@ -1,5 +1,7 @@
 package com.vento.vpn.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import com.vento.vpn.core.profile.isSectionMarker
 import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.platform.isUdpAutoProtocol
@@ -3630,7 +3632,7 @@ fun SettingsHub(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             presets.forEach { mtu ->
                                 FilterChip(
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).semantics { contentDescription = "MTU $mtu" },
                                     selected = tunMtu == mtu,
                                     label = { Text("$mtu") },
                                     onClick = {
