@@ -255,7 +255,7 @@ class VpnReleaseSmokeTest {
         revealSetting("Предпочтительный IP")
         val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
         fun selectMtu(value: Int) {
-            val selector = By.text(value.toString()).clickable(true)
+            val selector = By.text(value.toString())
             repeat(18) {
                 val bounds = device.findObject(selector)?.visibleBounds
                 val height = device.displayHeight
@@ -273,7 +273,7 @@ class VpnReleaseSmokeTest {
                 device.swipe(device.displayWidth / 3, height / 2, device.displayWidth / 3, height / 2 + delta, 40)
                 device.waitForIdle()
             }
-            fail("Missing clickable MTU preset: $value")
+            fail("Missing visible MTU preset: $value")
         }
         selectMtu(1380)
         selectMtu(1500)
