@@ -515,9 +515,17 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->groups()==5&&count()==2&&importReady(),"Independent refresh failed");
                     require(lastImportRequests()==1,"Refresh queried alternate formats");
+                    runOnMainSync(()->{
+                        require(ui.selectedProfileIndex()==1,"Selected exact profile lost after provider reorder");
+                        ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.getItemAtPosition(0).toString().startsWith("Alpha updated")&&list.getItemAtPosition(1).toString().startsWith("Alpha "),"Provider reordered list not retained");
+                        TextView update=ui.findViewById(TestActivity.UPDATE_ID);
+                        require(update.getLineCount()==1,"Refresh button label wrapped");
+                    });
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=2 received=1")&&importReady(),"Incomplete refresh not preserved");
                     require(count()==2&&groups()==5,"Incomplete refresh lost servers");
+                    runOnMainSync(()->require(ui.selectedProfileIndex()==1,"Failed refresh changed selected profile"));
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);
                     paste("https://10.0.2.2:18456/formats?token=fixture%2Fvalue");
                     waitFor(()->groups()==6&&count()==1&&importReady(),"Default provider format");
@@ -561,14 +569,22 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(groups()==5&&lastImportRequests()==1,"Encoded denial retried");
                     pasteCompared("https://10.0.2.2:18456/fallback");
                     waitFor(()->groups()==6&&count()==31&&importReady(),"Full provider import");
+                    runOnMainSync(()->ui.selectProfile(30,true));
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->TestDiagnostics.snapshot().contains("IMPORT_FAILED phase=FETCH category=HTTP")&&importReady(),"Missing selected format not reported");
                     require(lastImportRequests()==1,"Unavailable format retried alternatives");
                     require(count()==31&&groups()==6,"Clean fallback lost servers");
+                    runOnMainSync(()->require(ui.selectedProfileIndex()==30,"Failed refresh changed late selected server"));
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->count()==12&&importReady(),"Authoritative legitimate removal not accepted");
                     require(lastImportRequests()==1,"Authoritative refresh made extra requests");
+                    runOnMainSync(()->require(ui.selectedProfileIndex()==-1&&!ui.findViewById(TestActivity.CONNECT_ID).isEnabled(),"Removed profile silently selected a replacement"));
                     require(TestSubscriptions.load(getTargetContext()).get(5).format.equals("XRAY_JSON"),"Format provenance not retained");
+                    // Same label and UUID, different transport: don't match by name or address.
+                    TestProfiles.Result previous=TestProfiles.parse(first().replace("#Test-TCP","#Same")+"\n"+second().replace("#Test-REALITY","#Same"));
+                    TestProfiles.Result updated=TestProfiles.parse(second().replace("#Test-REALITY","#Same")+"\n"+first().replace("#Test-TCP","#Same"));
+                    require(previous.rows.size()==2&&updated.rows.size()==2&&TestSelection.find(previous,0,updated)==1,"Exact selection matched wrong same-name transport");
+                    require(TestSelection.find(previous,0,TestProfiles.parse(second().replace("#Test-REALITY","#Same")))==-1,"Changed transport accepted as same node");
                     runOnMainSync(()->ui.deleteAt(5));
                     waitFor(()->groups()==5&&importReady(),"Delete fallback fixture");
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);

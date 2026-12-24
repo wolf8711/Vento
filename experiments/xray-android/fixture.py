@@ -134,7 +134,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 matched=hwid==SubscriptionHandler.registered_hwid
             if not matched:
                 reply(b"",{"x-hwid-max-devices-reached":"true"});return
-            if self.headers.get("User-Agent")!="Vento-Xray-Test/0.13":
+            if self.headers.get("User-Agent")!="Vento-Xray-Test/0.14":
                 self.send_error(403);return
             if path.path=="/denied-base64":
                 import base64
@@ -178,7 +178,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 SubscriptionHandler.updates+=1
                 version=SubscriptionHandler.updates
             rows=[link(18443,"Alpha")]
-            if version==2: rows.append(link(18443,"Alpha%20updated"))
+            if version==2: rows.insert(0,link(18444,"Alpha%20updated"))
             if version>=3: rows.append("tuic://fixture-unavailable@10.0.2.2:18457")
             title="Fixture Alpha"
         else:

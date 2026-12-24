@@ -79,9 +79,9 @@ public final class TestActivity extends Activity {
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(12),dp(10),dp(12),dp(8));page.setBackgroundColor(BG);
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView header=label("VENTO  XRAY",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        TextView header=label("VENTO",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=label("TEST 0.13",12,MUTED);top.addView(version);
+        TextView version=label("XRAY · TEST 0.14",11,MUTED);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
@@ -103,7 +103,7 @@ public final class TestActivity extends Activity {
         page.addView(label("Подписки",14,ACCENT));
         groupPicker=new Spinner(this,Spinner.MODE_DROPDOWN);groupPicker.setId(GROUPS_ID);groupPicker.setSaveEnabled(false);page.addView(groupPicker,new LinearLayout.LayoutParams(-1,dp(42)));
         LinearLayout row=new LinearLayout(this);
-        updateGroup=button("↻ Обновить");updateGroup.setId(UPDATE_ID);
+        updateGroup=button("↻ Обн.");updateGroup.setId(UPDATE_ID);updateGroup.setContentDescription("Обновить подписку");
         ping=button("Пинг TCP");ping.setId(PING_ID);ping.setOnClickListener(v->checkPing());
         deleteGroup=button("Удалить");deleteGroup.setId(DELETE_ID);
         row.addView(updateGroup,new LinearLayout.LayoutParams(0,dp(44),1));
@@ -207,7 +207,18 @@ public final class TestActivity extends Activity {
         TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(3),0,dp(5));return t;
     }
     private Button button(String name){
-        Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextSize(15);return b;
+        Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextSize(14);b.setSingleLine(true);
+        b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(0);b.setMinimumHeight(0);b.setPadding(dp(6),0,dp(6),0);
+        b.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff748195,FG}));
+        android.graphics.drawable.StateListDrawable bg=new android.graphics.drawable.StateListDrawable();
+        bg.addState(new int[]{-android.R.attr.state_enabled},buttonShape(0xff202936));
+        bg.addState(new int[]{android.R.attr.state_pressed},buttonShape(0xff405367));
+        bg.addState(new int[]{},buttonShape(0xff293a4c));b.setBackgroundTintList(null);b.setBackground(bg);
+        return b;
+    }
+    private android.graphics.drawable.Drawable buttonShape(int color){
+        android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();
+        d.setColor(color);d.setCornerRadius(dp(9));return new android.graphics.drawable.InsetDrawable(d,dp(2),dp(3),dp(2),dp(3));
     }
     private void space(LinearLayout layout,int height){View v=new View(this);layout.addView(v,new LinearLayout.LayoutParams(-1,dp(height)));}
     @Override protected void onStart(){
@@ -347,6 +358,7 @@ public final class TestActivity extends Activity {
                     boolean valid=saved>=0&&saved<groups.size()&&groupKey(groups.get(saved)).equals(prefs.getString("key",""));
                     bindGroups(valid?saved:groups.size()-1);
                     if(valid&&savedRow>=0&&savedRow<imported.rows.size())selectProfile(savedRow,true);
+                    else if(valid&&savedRow==-1){selectedProfile=-1;if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();rememberSelection();}
                     info.setText(groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();
                 });
             }catch(Exception e){
@@ -370,7 +382,7 @@ public final class TestActivity extends Activity {
         providerInfo.setText(details);providerInfo.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
         RowState prior=rowStates.get(imported);
         selectedProfile=prior==null?-1:prior.selected;
-        if(selectedProfile<0||selectedProfile>=imported.rows.size()){
+        if(prior==null||selectedProfile>=imported.rows.size()){
             selectedProfile=-1;for(int i=0;i<imported.rows.size();i++)if(TestNetworkRows.connectable(imported.rows.get(i))){selectedProfile=i;break;}
         }
         serverAdapter=new ServerAdapter(imported.rows);profiles.setAdapter(serverAdapter);updateServerCount();
@@ -521,6 +533,9 @@ public final class TestActivity extends Activity {
         if(isUrl&&!refresh)for(int i=0;i<next.size();i++)if(body.equals(next.get(i).url)){target=i;break;}
         if(target<0&&next.size()>=TestSubscriptions.MAX_GROUPS){info.setText("Лимит теста: 20 подписок.");return;}
         final int replace=target;
+        final TestProfiles.Result previous=replace>=0?next.get(replace).result:null;
+        final RowState previousChoice=previous==null?null:previous==imported
+                ?new RowState(selectedProfile,0,0):rowStates.get(previous);
         final boolean compare=isUrl&&!refresh&&compareFormats.isChecked();
         final String priorFormat=replace>=0?next.get(replace).format:"BASE";
         if(!refresh)compareFormats.setChecked(false);
@@ -555,13 +570,17 @@ public final class TestActivity extends Activity {
                 String title=TestSubscriptions.label(label,TestSubscriptions.label(providerTitle,fallback));
                 TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed,providerFormat,provider);
                 if(replace<0)next.add(group);else next.set(replace,group);
+                int matched=previousChoice==null?-1:TestSelection.find(previous,previousChoice.selected,parsed);
+                boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;
                 phase="SAVE";
                 TestSubscriptions.save(this,next);
                 TestDiagnostics.elapsed("IMPORT_OK profiles="+parsed.profiles.size()+" skipped="+parsed.skipped+" groups="+next.size(),start);
                 runOnUiThread(()->{
-                    if(isDestroyed())return;importing=false;groups=next;bindGroups(index);
+                    if(isDestroyed())return;importing=false;
+                    if(previousChoice!=null)rowStates.put(parsed,new RowState(matched,Math.max(0,matched),0));
+                    groups=next;bindGroups(index);
                     input.setText("");groupName.setText("");
-                    info.setText("Записей: "+parsed.rows.size()+" · доступно: "+parsed.profiles.size()+" · несовместимо: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · список ограничен безопасным пределом "+TestProfiles.MAX_ROWS:"")+(parsed.skipped>0?"\nПричины указаны у записей.":""));refreshState();
+                    info.setText("Записей: "+parsed.rows.size()+" · доступно: "+parsed.profiles.size()+" · несовместимо: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · список ограничен безопасным пределом "+TestProfiles.MAX_ROWS:"")+(parsed.skipped>0?"\nПричины указаны у записей.":"")+(selectionRemoved?"\nВыбранная запись изменилась или исчезла. Выберите сервер.":""));refreshState();
                 });
             } catch(Exception e){
                 TestDiagnostics.elapsed("IMPORT_FAILED phase="+phase+" category="+failureCategory(e),start);
@@ -810,7 +829,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.13");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.14");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

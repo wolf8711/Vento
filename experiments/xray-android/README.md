@@ -11,3 +11,5 @@ Separate package org.vento.xraylab, not the original Vento package. Independent 
 - License files accompany APK; see docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md. This lab remains GPL-3.0 as declared by repository. No proprietary distribution clearance; no merging or modifying working Vento.
 
 - 0.13: local server search within the active subscription by original name or protocol; result positions map back to source indices, no network requests or selection changes caused by filtering. Connect is disabled for a hidden selected row; AUTO and ping remain subscription scoped.
+
+- 0.14: exact selected row survives provider reorder; changed or removed configuration clears the selection instead of silently choosing a replacement. Comparison uses complete validated protocol settings and provider label, including chain and group members, without storing credentials in UI preferences or logs. Rounded, single-line compact controls.
