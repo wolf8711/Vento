@@ -5,7 +5,7 @@ def inbound(port, network):
     stream={"network":network}
     if network=="xhttp": stream["xhttpSettings"]={"path":"/fixture","mode":"auto"}
     return {"listen":"127.0.0.1","port":port,"protocol":"vless","settings":{"clients":[user],"decryption":"none"},"streamSettings":stream}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp")],"outbounds":[{"protocol":"freedom","settings":{"redirect":"127.0.0.1:18080"}}]}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp")],"outbounds":[{"protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}]}
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):

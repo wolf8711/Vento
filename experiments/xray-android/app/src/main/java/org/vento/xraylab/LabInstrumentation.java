@@ -42,10 +42,9 @@ public final class LabInstrumentation extends Instrumentation {
     private static JSONObject config(String protocol, String network, int port, boolean tun) throws Exception {
         JSONObject stream = new JSONObject().put("network", network);
         if ("xhttp".equals(network)) stream.put("xhttpSettings", new JSONObject().put("path", "/fixture").put("mode","auto"));
-        JSONObject user = new JSONObject().put("id", UUID).put("encryption", "none");
-        JSONObject remote = new JSONObject().put("address", HOST).put("port", port).put("users", new JSONArray().put(user));
+        JSONObject remote = new JSONObject().put("address",HOST).put("port",port).put("id",UUID).put("encryption","none");
         JSONObject outbound = new JSONObject().put("protocol", protocol)
-            .put("settings", new JSONObject().put("vnext", new JSONArray().put(remote))).put("streamSettings",stream);
+            .put("settings", remote).put("streamSettings",stream);
         JSONObject inbound = tun ? new JSONObject().put("protocol","tun").put("tag","tun-in").put("settings",new JSONObject().put("name","vento-lab").put("mtu",1500)) :
             new JSONObject().put("listen","127.0.0.1").put("port",10808).put("protocol","socks").put("settings",new JSONObject().put("udp",true));
         return new JSONObject().put("log",new JSONObject().put("loglevel","warning")).put("inbounds",new JSONArray().put(inbound)).put("outbounds", new JSONArray().put(outbound));
