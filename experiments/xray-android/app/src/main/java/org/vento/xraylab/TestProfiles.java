@@ -344,7 +344,7 @@ final class TestProfiles {
             long seconds=amount*(interval.endsWith("h")?3600L:interval.endsWith("m")?60L:1L);
             require(seconds>=30&&seconds<=86400,"GROUP_BALANCER");
             doc.put("observatory",new JSONObject().put("subjectSelector",tags).put("probeURL",url).put("probeInterval",interval).put("enableConcurrency",observer.optBoolean("enableConcurrency",false)));
-        }else require(!"leastping".equals(mode),"GROUP_BALANCER");
+        }else require(!"leastping".equals(mode)&&wantedFallback.isEmpty(),"GROUP_BALANCER");
         String label="leastping".equals(mode)?"Минимальная задержка":"roundrobin".equals(mode)?"По очереди":"Случайный выбор";
         return new Profile(displayName(name),"AUTO / "+label+" · "+members.length()+" узлов",members.getJSONObject(0),new JSONArray(),doc);
     }

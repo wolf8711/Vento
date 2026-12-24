@@ -270,6 +270,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(group.group.getJSONArray("outbounds").length()==2&&TestProfiles.parse(group.serialized().toString()).profiles.size()==1,"Group members or roundtrip lost");
                 JSONObject unsafe=new JSONObject(auto.toString());unsafe.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0).getJSONArray("selector").put("direct");
                 require(TestProfiles.parse(unsafe.toString()).profiles.isEmpty(),"Direct selected by provider group");
+                JSONObject fallback=new JSONObject(auto.toString());fallback.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0).put("fallbackTag","member-a");
+                require(TestProfiles.parse(fallback.toString()).profiles.isEmpty(),"Unobservable explicit fallback accepted");
                 JSONObject partial=new JSONObject(auto.toString());partial.getJSONObject("routing").getJSONArray("rules").getJSONObject(0).put("domain",new JSONArray().put("example.test"));
                 require(TestProfiles.parse(partial.toString()).profiles.isEmpty(),"Partial routing interpreted as default");
                 JSONObject least=new JSONObject(auto.toString());least.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0).getJSONObject("strategy").put("type","leastPing");

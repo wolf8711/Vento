@@ -88,7 +88,9 @@ public final class TestVpnService extends VpnService {
                 JSONObject member=members.getJSONObject(i);prepareHop(member,true,physical);outbounds.put(member);
             }
             JSONObject routing=group.getJSONObject("routing"),balance=routing.getJSONArray("balancers").getJSONObject(0);
-            if(balance.optString("fallbackTag").isEmpty())balance.put("fallbackTag","vento-group-block");
+            // Xray random/roundRobin requires an observatory if fallbackTag is set.
+            // Without one the first (blackhole) outbound remains the fail-closed default.
+            if(group.has("observatory")&&balance.optString("fallbackTag").isEmpty())balance.put("fallbackTag","vento-group-block");
             JSONObject inbound=new JSONObject().put("protocol","tun").put("tag","tun-in").put("settings",new JSONObject().put("name","vento-test").put("mtu",1500));
             JSONObject cfg=new JSONObject().put("log",new JSONObject().put("loglevel","none")).put("inbounds",new JSONArray().put(inbound)).put("outbounds",outbounds).put("routing",routing);
             if(group.has("observatory"))cfg.put("observatory",group.getJSONObject("observatory"));
