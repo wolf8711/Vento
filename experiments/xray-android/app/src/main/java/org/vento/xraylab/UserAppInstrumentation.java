@@ -257,9 +257,44 @@ public final class UserAppInstrumentation extends Instrumentation {
                 connectAndCheck(0);
                 runOnMainSync(()->ui.deleteAt(3));waitFor(()->groups()==3&&importReady(),"Delete gRPC fixture");
             });
+            check("Provider balancer is one connectable logical row; actual round-robin TUN",()->{
+                JSONObject one=TestProfiles.parse(first()).profiles.get(0).outbound.put("tag","member-a");
+                JSONObject two=TestProfiles.parse(second()).profiles.get(0).outbound.put("tag","member-b");
+                JSONObject direct=new JSONObject().put("protocol","freedom").put("tag","direct");
+                JSONObject auto=new JSONObject().put("remarks","Provider AUTO fixture").put("outbounds",new JSONArray().put(one).put(two).put(direct))
+                    .put("routing",new JSONObject().put("balancers",new JSONArray().put(new JSONObject().put("tag","auto").put("selector",new JSONArray().put("member-")).put("strategy",new JSONObject().put("type","roundRobin"))))
+                        .put("rules",new JSONArray().put(new JSONObject().put("type","field").put("network","tcp,udp").put("balancerTag","auto"))));
+                TestProfiles.Result parsed=TestProfiles.parse(auto.toString());
+                require(parsed.rows.size()==1&&parsed.profiles.size()==1&&parsed.skipped==0&&"Provider AUTO fixture".equals(parsed.rows.get(0).name)&&"GROUP".equals(parsed.rows.get(0).protocol),"Group flattened or rejected: "+parsed.report());
+                TestProfiles.Profile group=parsed.profiles.get(0);
+                require(group.group.getJSONArray("outbounds").length()==2&&TestProfiles.parse(group.serialized().toString()).profiles.size()==1,"Group members or roundtrip lost");
+                JSONObject unsafe=new JSONObject(auto.toString());unsafe.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0).getJSONArray("selector").put("direct");
+                require(TestProfiles.parse(unsafe.toString()).profiles.isEmpty(),"Direct selected by provider group");
+                JSONObject partial=new JSONObject(auto.toString());partial.getJSONObject("routing").getJSONArray("rules").getJSONObject(0).put("domain",new JSONArray().put("example.test"));
+                require(TestProfiles.parse(partial.toString()).profiles.isEmpty(),"Partial routing interpreted as default");
+                JSONObject least=new JSONObject(auto.toString());least.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0).getJSONObject("strategy").put("type","leastPing");
+                require(TestProfiles.parse(least.toString()).profiles.isEmpty(),"leastPing without observations accepted");
+                least.put("observatory",new JSONObject().put("subjectSelector",new JSONArray().put("member-")).put("probeURL","https://www.gstatic.com/generate_204").put("probeInterval","60s"));
+                TestProfiles.Result probe=TestProfiles.parse(least.toString());
+                require(probe.profiles.size()==1&&probe.profiles.get(0).group.has("observatory"),"leastPing observation lost");
+                JSONObject cfg=new JSONObject(probe.profiles.get(0).group.toString()).put("inbounds",new JSONArray().put(new JSONObject().put("protocol","http").put("listen","127.0.0.1").put("port",19999).put("settings",new JSONObject())));
+                JSONObject validation=new JSONObject(libXray.LibXray.invoke(new JSONObject().put("apiVersion",3).put("method","testXray").put("payload",new JSONObject().put("xrayJson",cfg.toString())).toString()));
+                require(validation.optBoolean("success"),"Native leastPing config rejected");
+                least.getJSONObject("observatory").put("probeURL","https://untrusted.invalid/probe");
+                require(TestProfiles.parse(least.toString()).profiles.isEmpty(),"Unapproved observatory target accepted");
+                int before=groups();
+                try{
+                    paste(auto.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"Logical group UI import");
+                    TestProfiles.Profile restored=TestSubscriptions.load(getTargetContext()).get(before).result.profiles.get(0);
+                    require(restored.group!=null&&restored.group.getJSONArray("outbounds").length()==2,"Encrypted group roundtrip");
+                    connectAndCheck(0);
+                }finally{
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove balancer fixture");}
+                }
+            });
             check("Complete logical server list preserves unavailable names and provider order",()->{
                 String missing=vless(18446,"type=tcp&security=reality&sni=fixture.test","MissingKey");
-                JSONObject auto=new JSONObject().put("remarks","Provider AUTO").put("outbounds",new JSONArray().put(TestProfiles.parse(first()).profiles.get(0).outbound.put("tag","member"))).put("routing",new JSONObject().put("balancers",new JSONArray().put(new JSONObject().put("tag","auto").put("selector",new JSONArray().put("member")))).put("rules",new JSONArray().put(new JSONObject().put("balancerTag","auto"))));
+                JSONObject auto=new JSONObject().put("remarks","Provider AUTO").put("outbounds",new JSONArray().put(TestProfiles.parse(first()).profiles.get(0).outbound.put("tag","member"))).put("routing",new JSONObject().put("balancers",new JSONArray().put(new JSONObject().put("tag","auto").put("selector",new JSONArray().put("member")).put("strategy",new JSONObject().put("type","leastLoad")))).put("rules",new JSONArray().put(new JSONObject().put("balancerTag","auto"))));
                 String mixed=new JSONArray().put(first()).put(missing).put(auto).put(second()).put("tuic://fixture@example.test:443#Named%20TUIC").toString();
                 TestProfiles.Result parsed=TestProfiles.parse(mixed);
                 require(parsed.rows.size()==5&&parsed.profiles.size()==2&&parsed.skipped==3,"Missing logical rows");

@@ -12,11 +12,16 @@ final class TestProfiles {
         final String name, description;
         final JSONObject outbound;
         final JSONArray dependencies;
+        final JSONObject group;
         Profile(String name, String description, JSONObject outbound) {this(name,description,outbound,new JSONArray());}
         Profile(String name,String description,JSONObject outbound,JSONArray dependencies) {
-            this.name=name;this.description=description;this.outbound=outbound;this.dependencies=dependencies;
+            this(name,description,outbound,dependencies,null);
+        }
+        Profile(String name,String description,JSONObject outbound,JSONArray dependencies,JSONObject group){
+            this.name=name;this.description=description;this.outbound=outbound;this.dependencies=dependencies;this.group=group;
         }
         JSONObject serialized()throws JSONException {
+            if(group!=null)return group;
             if(dependencies.length()==0)return outbound;
             JSONArray all=new JSONArray().put(outbound);
             for(int i=0;i<dependencies.length();i++)all.put(dependencies.getJSONObject(i));
@@ -27,7 +32,7 @@ final class TestProfiles {
     static final class Row {
         final Profile profile;
         final String name,protocol,reason;
-        Row(Profile profile){this.profile=profile;name=profile.name;protocol=kind(profile.outbound.optString("protocol"));reason="";}
+        Row(Profile profile){this.profile=profile;name=profile.name;protocol=profile.group!=null?"GROUP":kind(profile.outbound.optString("protocol"));reason="";}
         Row(String name,String protocol,String reason){this.profile=null;this.name=displayName(name);this.protocol=protocol;this.reason=reason;}
         @Override public String toString(){return profile!=null?profile.toString():(name.isEmpty()?"Запись без названия":name)+"  ·  "+protocol+" · "+reasonLabel(reason);}
     }
@@ -197,10 +202,11 @@ final class TestProfiles {
             JSONArray balancers=routing==null?null:routing.optJSONArray("balancers");
             JSONArray rules=routing==null?null:routing.optJSONArray("rules"); boolean usesBalancer=false;
             if(rules!=null)for(int i=0;i<rules.length();i++){JSONObject rule=rules.optJSONObject(i);if(rule!=null&&!rule.optString("balancerTag").isEmpty())usesBalancer=true;}
-            if(balancers!=null&&balancers.length()>0&&usesBalancer&&!title(obj).isEmpty()){
-                // Preserve the published logical AUTO as one row. Do not silently flatten
-                // its members or import provider routing as an independent default route.
-                result.skip("selector","GROUP_BALANCER",title(obj));return;
+            if(balancers!=null&&balancers.length()>0&&usesBalancer){
+                String name=title(obj);if(name.isEmpty()&&balancers.optJSONObject(0)!=null)name=balancers.optJSONObject(0).optString("tag");
+                try{result.accept(parseBalancerDocument(obj,outbounds,name));}
+                catch(Exception e){result.skip("selector",reason(e),name);}
+                return;
             }
             if(hasChain(outbounds)||obj.has("ventoChainVersion")){parseChainDocument(obj,outbounds,result);return;}
             String name=title(obj);
@@ -248,6 +254,99 @@ final class TestProfiles {
             try {result.accept(validateOutbound(new JSONObject(obj.toString()),title(obj)));}
             catch(Exception e){result.skip(protocol,reason(e),jsonName(obj));}
         }
+    }
+    private static boolean onlyKeys(JSONObject object,String...allowed){
+        if(object==null)return true;
+        HashSet<String> keys=new HashSet<>(Arrays.asList(allowed));
+        Iterator<String> fields=object.keys();while(fields.hasNext())if(!keys.contains(fields.next()))return false;
+        return true;
+    }
+    private static ArrayList<String> selectors(JSONArray selectors)throws Exception{
+        require(selectors!=null&&selectors.length()>0&&selectors.length()<=32,"GROUP_BALANCER");
+        ArrayList<String> result=new ArrayList<>();
+        for(int i=0;i<selectors.length();i++){
+            Object raw=selectors.get(i);require(raw instanceof String,"GROUP_BALANCER");
+            String s=(String)raw;require(!s.trim().isEmpty()&&s.length()<=160,"GROUP_BALANCER");result.add(s);
+        }
+        return result;
+    }
+    private static boolean selected(String tag,List<String> selectors){
+        for(String selector:selectors)if(tag.startsWith(selector))return true;
+        return false;
+    }
+    private static JSONObject safeGroupMember(JSONObject source,String tag)throws Exception{
+        // A logical group may only contain independently dialled, validated proxy
+        // members. Explicitly refuse chains, direct routes and arbitrary file/options.
+        require(supported(source.optString("protocol"))&&!source.has("proxySettings"),"GROUP_BALANCER");
+        require(onlyKeys(source,"protocol","settings","streamSettings","tag","remarks","name","title","ps","remark","display_name","displayName"),"GROUP_BALANCER");
+        JSONObject member=validateOutbound(new JSONObject(source.toString()),tag).outbound;
+        JSONObject stream=member.getJSONObject("streamSettings"),settings=member.getJSONObject("settings");
+        require(onlyKeys(settings,"address","port","id","encryption","flow","security","alterId","password","method","version","level","email"),"GROUP_BALANCER");
+        require(onlyKeys(stream,"network","security","tlsSettings","realitySettings","tcpSettings","rawSettings","wsSettings","xhttpSettings","splithttpSettings","grpcSettings","httpupgradeSettings","hysteriaSettings"),"GROUP_BALANCER");
+        JSONObject tls=stream.optJSONObject("tlsSettings"),reality=stream.optJSONObject("realitySettings");
+        require(onlyKeys(tls,"serverName","fingerprint","alpn","pinnedPeerCertSha256","verifyPeerCertByName","minVersion","maxVersion","allowInsecure")&&onlyKeys(reality,"serverName","fingerprint","password","publicKey","shortId","spiderX"),"GROUP_BALANCER");
+        for(String key:new String[]{"tcpSettings","rawSettings"}){
+            JSONObject v=stream.optJSONObject(key);JSONObject header=v==null?null:v.optJSONObject("header");
+            require(onlyKeys(v,"header")&&onlyKeys(header,"type")&&(header==null||"none".equals(header.optString("type","none"))),"GROUP_BALANCER");
+        }
+        for(String key:new String[]{"wsSettings","httpupgradeSettings"})require(onlyKeys(stream.optJSONObject(key),"host","path","headers"),"GROUP_BALANCER");
+        for(String key:new String[]{"xhttpSettings","splithttpSettings"})require(onlyKeys(stream.optJSONObject(key),"host","path","mode","headers"),"GROUP_BALANCER");
+        require(onlyKeys(stream.optJSONObject("grpcSettings"),"serviceName","authority","multiMode")&&onlyKeys(stream.optJSONObject("hysteriaSettings"),"version","auth"),"GROUP_BALANCER");
+        return new JSONObject().put("protocol",member.getString("protocol")).put("settings",settings).put("streamSettings",stream);
+    }
+    private static Profile parseBalancerDocument(JSONObject obj,JSONArray all,String name)throws Exception {
+        require(!displayName(name).isEmpty(),"GROUP_BALANCER");
+        JSONObject routing=obj.getJSONObject("routing");
+        JSONArray definitions=routing.getJSONArray("balancers"),rules=routing.getJSONArray("rules");
+        require(definitions.length()==1&&rules.length()==1&&onlyKeys(routing,"balancers","rules","domainStrategy"),"GROUP_BALANCER");
+        JSONObject balance=definitions.getJSONObject(0),rule=rules.getJSONObject(0);
+        require(onlyKeys(balance,"tag","selector","strategy","fallbackTag")&&onlyKeys(rule,"type","network","inboundTag","balancerTag"),"GROUP_BALANCER");
+        require("field".equals(rule.optString("type","field"))&&!balance.optString("tag").isEmpty()&&balance.optString("tag").equals(rule.optString("balancerTag")),"GROUP_BALANCER");
+        String network=rule.optString("network","tcp,udp");
+        require("tcp,udp".equals(network)||"udp,tcp".equals(network)||network.isEmpty(),"GROUP_BALANCER");
+        JSONObject strategy=balance.optJSONObject("strategy");
+        require(onlyKeys(strategy,"type","settings")&&(strategy==null||strategy.optJSONObject("settings")==null||strategy.optJSONObject("settings").length()==0),"GROUP_BALANCER");
+        String mode=strategy==null?"random":strategy.optString("type","random").toLowerCase(Locale.ROOT);
+        require(Arrays.asList("random","roundrobin","leastping").contains(mode),"GROUP_BALANCER");
+        ArrayList<String> filters=selectors(balance.getJSONArray("selector"));
+        JSONArray members=new JSONArray(),tags=new JSONArray();
+        HashSet<String> seen=new HashSet<>();ArrayList<String> originals=new ArrayList<>();
+        String wantedFallback=balance.optString("fallbackTag",""),fallback="";
+        for(int i=0;i<all.length();i++){
+            JSONObject candidate=all.optJSONObject(i);if(candidate==null)continue;
+            String tag=candidate.optString("tag","");if(tag.isEmpty()||!selected(tag,filters))continue;
+            require(seen.add(tag)&&members.length()<32,"GROUP_BALANCER");
+            JSONObject member=safeGroupMember(candidate,tag);
+            String internal=String.format(Locale.ROOT,"vg%04d",members.length());
+            members.put(member.put("tag",internal));tags.put(internal);originals.add(tag);
+            if(tag.equals(wantedFallback))fallback=internal;
+        }
+        require(members.length()>0&&(wantedFallback.isEmpty()||!fallback.isEmpty()),"GROUP_BALANCER");
+        for(String filter:filters){boolean found=false;for(String tag:originals)if(tag.startsWith(filter)){found=true;break;}require(found,"GROUP_BALANCER");}
+        JSONObject safeBalance=new JSONObject().put("tag","vento-group").put("selector",tags).put("strategy",new JSONObject().put("type",mode));
+        if(!fallback.isEmpty())safeBalance.put("fallbackTag",fallback);
+        JSONObject doc=new JSONObject().put("remarks",displayName(name)).put("outbounds",members).put("routing",new JSONObject().put("balancers",new JSONArray().put(safeBalance)).put("rules",new JSONArray().put(new JSONObject().put("type","field").put("network","tcp,udp").put("balancerTag","vento-group"))));
+        require(!obj.has("burstObservatory"),"GROUP_BALANCER");
+        JSONObject observer=obj.optJSONObject("observatory");
+        if(observer!=null){
+            require(onlyKeys(observer,"subjectSelector","probeURL","probeInterval","enableConcurrency"),"GROUP_BALANCER");
+            ArrayList<String> subjects=selectors(observer.getJSONArray("subjectSelector"));
+            for(String tag:originals)require(selected(tag,subjects),"GROUP_BALANCER");
+            for(int i=0;i<all.length();i++){
+                JSONObject candidate=all.optJSONObject(i);String tag=candidate==null?"":candidate.optString("tag","");
+                if(!tag.isEmpty()&&selected(tag,subjects))require(seen.contains(tag),"GROUP_BALANCER");
+            }
+            String url=observer.optString("probeURL","https://www.google.com/generate_204");
+            require(Arrays.asList("https://www.google.com/generate_204","https://www.gstatic.com/generate_204","https://connectivitycheck.gstatic.com/generate_204","https://cp.cloudflare.com/generate_204").contains(url),"GROUP_BALANCER");
+            String interval=observer.optString("probeInterval","60s");
+            require(interval.matches("[1-9][0-9]{0,4}[smh]"),"GROUP_BALANCER");
+            int amount=Integer.parseInt(interval.substring(0,interval.length()-1));
+            long seconds=amount*(interval.endsWith("h")?3600L:interval.endsWith("m")?60L:1L);
+            require(seconds>=30&&seconds<=86400,"GROUP_BALANCER");
+            doc.put("observatory",new JSONObject().put("subjectSelector",tags).put("probeURL",url).put("probeInterval",interval).put("enableConcurrency",observer.optBoolean("enableConcurrency",false)));
+        }else require(!"leastping".equals(mode),"GROUP_BALANCER");
+        String label="leastping".equals(mode)?"Минимальная задержка":"roundrobin".equals(mode)?"По очереди":"Случайный выбор";
+        return new Profile(displayName(name),"AUTO / "+label+" · "+members.length()+" узлов",members.getJSONObject(0),new JSONArray(),doc);
     }
     // Chain outbounds are a single published profile; resolving a dependency as an
     // independent server would silently bypass the provider's intended path.
@@ -454,6 +553,11 @@ final class TestProfiles {
         }
         return alias(uri,"","remarks","name","ps","title","display_name","displayName");
     }
+    private static String pin(Uri uri){
+        String a=q(uri,"pinSHA256",""),b=q(uri,"pcs","");
+        require(a.isEmpty()||b.isEmpty()||a.equals(b),"PIN_CONFLICT");
+        return a.isEmpty()?b:a;
+    }
     private static boolean yes(String s){return "1".equals(s)||"true".equalsIgnoreCase(s);}
     private static void require(boolean value){require(value,"INVALID_PROFILE");}
     private static void validateVlessId(String id){
@@ -578,7 +682,7 @@ final class TestProfiles {
                 if(!fp.isEmpty())tls.put("fingerprint",fp);
                 String alpn=q(uri,"alpn","");
                 if(!alpn.isEmpty())tls.put("alpn",new JSONArray(Arrays.asList(alpn.split(","))));
-                String pin=q(uri,"pinSHA256","");
+                String pin=pin(uri);
                 if(!pin.isEmpty())tls.put("pinnedPeerCertSha256",pin);
                 stream.put("tlsSettings",tls);
             }
@@ -590,7 +694,7 @@ final class TestProfiles {
             stream.put("network","hysteria").put("security","tls")
                 .put("hysteriaSettings",new JSONObject().put("version",2).put("auth",user));
             JSONObject tls=new JSONObject().put("serverName",alias(uri,host,"sni","serverName","servername"));
-            String pin=q(uri,"pinSHA256","");
+            String pin=pin(uri);
             if(!pin.isEmpty())tls.put("pinnedPeerCertSha256",pin);
             stream.put("tlsSettings",tls);
         } else throw new Rejected("PROTOCOL");

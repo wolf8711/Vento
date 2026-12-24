@@ -78,6 +78,22 @@ public final class TestVpnService extends VpnService {
         TestProfiles.Result checked=TestProfiles.parse(raw);
         if(checked.profiles.size()!=1)throw new IllegalArgumentException("Invalid profile");
         TestProfiles.Profile profile=checked.profiles.get(0);
+        if(profile.group!=null){
+            JSONObject group=new JSONObject(profile.group.toString());
+            JSONArray members=group.getJSONArray("outbounds"),outbounds=new JSONArray();
+            // Fail closed until the provider's balancer has a live member. The
+            // default route and implicit fallback can never become direct.
+            outbounds.put(new JSONObject().put("protocol","blackhole").put("tag","vento-group-block"));
+            for(int i=0;i<members.length();i++){
+                JSONObject member=members.getJSONObject(i);prepareHop(member,true,physical);outbounds.put(member);
+            }
+            JSONObject routing=group.getJSONObject("routing"),balance=routing.getJSONArray("balancers").getJSONObject(0);
+            if(balance.optString("fallbackTag").isEmpty())balance.put("fallbackTag","vento-group-block");
+            JSONObject inbound=new JSONObject().put("protocol","tun").put("tag","tun-in").put("settings",new JSONObject().put("name","vento-test").put("mtu",1500));
+            JSONObject cfg=new JSONObject().put("log",new JSONObject().put("loglevel","none")).put("inbounds",new JSONArray().put(inbound)).put("outbounds",outbounds).put("routing",routing);
+            if(group.has("observatory"))cfg.put("observatory",group.getJSONObject("observatory"));
+            return cfg;
+        }
         JSONArray outbounds=new JSONArray().put(new JSONObject(profile.outbound.toString()));
         for(int i=0;i<profile.dependencies.length();i++)outbounds.put(new JSONObject(profile.dependencies.getJSONObject(i).toString()));
         // Resolve only the physically dialed proxy. Other endpoints remain exactly
@@ -140,8 +156,11 @@ public final class TestVpnService extends VpnService {
             result="Ошибка: разрешение адреса или параметры сервера";
             JSONObject cfg=resolvedConfig(raw,physical);
             JSONObject out=cfg.getJSONArray("outbounds").getJSONObject(0);
-            JSONObject stream=out.getJSONObject("streamSettings");
-            TestDiagnostics.elapsed("VPN_CONFIG_OK protocol="+out.getString("protocol")+" transport="+stream.getString("network")+" security="+stream.getString("security")+" hops="+cfg.getJSONArray("outbounds").length(),step);
+            if(cfg.has("routing"))TestDiagnostics.elapsed("VPN_CONFIG_OK protocol=group transport=BALANCER security=MEMBERS nodes="+(cfg.getJSONArray("outbounds").length()-1),step);
+            else {
+                JSONObject stream=out.getJSONObject("streamSettings");
+                TestDiagnostics.elapsed("VPN_CONFIG_OK protocol="+out.getString("protocol")+" transport="+stream.getString("network")+" security="+stream.getString("security")+" hops="+cfg.getJSONArray("outbounds").length(),step);
+            }
             phase="VALIDATE";step=TestDiagnostics.now();
             JSONObject payload=new JSONObject().put("xrayJson",cfg.toString());
             result="Ошибка: ядро отклонило конфигурацию";

@@ -54,7 +54,7 @@ final class TestSubscriptions {
                 TestProfiles.Result parsed=TestProfiles.parse(p.getJSONObject("outbound").toString());
                 if(parsed.profiles.size()!=1)throw new IOException("Unsupported saved profile");
                 TestProfiles.Profile validated=parsed.profiles.get(0);
-                accepted.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound,validated.dependencies));
+                accepted.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound,validated.dependencies,validated.group));
             }
             JSONArray ordered=row.optJSONArray("rows");
             if(ordered==null){
