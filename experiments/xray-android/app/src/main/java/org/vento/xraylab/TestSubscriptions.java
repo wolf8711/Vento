@@ -15,13 +15,13 @@ import org.json.*;
 /** Test subscriptions are independent; credentials and URL are encrypted at rest. */
 final class TestSubscriptions {
     static final int MAX_GROUPS=20;
-    private static final int MAX_BYTES=8_000_000;
+    private static final int MAX_BYTES=24_000_000;
     private static final String ALIAS="vento-xray-test-subscriptions-v1";
     static final class Group {
         final String name,url,format;
         final TestProfiles.Result result;
         Group(String name,String url,TestProfiles.Result result,String format){this.name=name;this.url=url;this.result=result;this.format=format;}
-        @Override public String toString(){return name+" · "+result.profiles.size();}
+        @Override public String toString(){return name+" · "+result.rows.size()+" записей";}
     }
     private static SecretKey key() throws Exception {
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
@@ -46,15 +46,39 @@ final class TestSubscriptions {
         for(int i=0;i<a.length();i++){
             JSONObject row=a.getJSONObject(i);
             JSONArray profiles=row.getJSONArray("profiles");
-            if(profiles.length()>500)throw new IOException("Too many profiles");
-            TestProfiles.Result result=new TestProfiles.Result();result.skipped=row.optInt("skipped",0);
+            if(profiles.length()>TestProfiles.MAX_ROWS)throw new IOException("Too many profiles");
+            TestProfiles.Result result=new TestProfiles.Result();
+            ArrayList<TestProfiles.Profile> accepted=new ArrayList<>();
             for(int j=0;j<profiles.length();j++){
                 JSONObject p=profiles.getJSONObject(j);
                 TestProfiles.Result parsed=TestProfiles.parse(p.getJSONObject("outbound").toString());
                 if(parsed.profiles.size()!=1)throw new IOException("Unsupported saved profile");
                 TestProfiles.Profile validated=parsed.profiles.get(0);
-                result.profiles.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound,validated.dependencies));
+                accepted.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound,validated.dependencies));
             }
+            JSONArray ordered=row.optJSONArray("rows");
+            if(ordered==null){
+                // Old versions only stored accepted profiles and an aggregate skip count.
+                for(TestProfiles.Profile profile:accepted)result.accept(profile);
+                result.skipped=row.optInt("skipped",0);
+            }else{
+                if(ordered.length()>TestProfiles.MAX_ROWS)throw new IOException("Too many entries");
+                int consumed=0;
+                for(int j=0;j<ordered.length();j++){
+                    JSONObject entry=ordered.getJSONObject(j);
+                    if(entry.optBoolean("accepted")){
+                        if(consumed>=accepted.size())throw new IOException("Invalid entry index");
+                        result.accept(accepted.get(consumed++));
+                    }else{
+                        String reason=entry.optString("reason","MALFORMED");
+                        if(!reason.matches("[A-Z_0-9]{1,60}"))reason="MALFORMED";
+                        result.skip(entry.optString("protocol"),reason,entry.optString("name"));
+                    }
+                }
+                if(consumed!=accepted.size())throw new IOException("Missing profile row");
+                result.skipped=Math.max(result.skipped,row.optInt("skipped",0));
+            }
+            result.ignored=row.optInt("ignored",0); result.capped=row.optBoolean("capped",false);result.format=row.optString("bodyFormat","TEXT");
             groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN")));
         }
         return groups;
@@ -65,7 +89,12 @@ final class TestSubscriptions {
         for(Group group:groups){
             JSONArray profiles=new JSONArray();
             for(TestProfiles.Profile p:group.result.profiles)profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()));
-            a.put(new JSONObject().put("name",group.name).put("url",group.url).put("format",group.format).put("skipped",group.result.skipped).put("profiles",profiles));
+            JSONArray rows=new JSONArray();
+            for(TestProfiles.Row entry:group.result.rows){
+                if(entry.profile!=null)rows.put(new JSONObject().put("accepted",true));
+                else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason));
+            }
+            a.put(new JSONObject().put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows));
         }
         byte[] plain=a.toString().getBytes(StandardCharsets.UTF_8);
         if(plain.length>MAX_BYTES)throw new IOException("Store size limit");

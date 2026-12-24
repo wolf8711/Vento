@@ -46,7 +46,7 @@ set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 21
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 25
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 26
 grep -Fx 'PASS Sanitized skip reasons for mixed provider response and limit reporting' "$LAB/user-app.log"
 grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
 grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"
@@ -70,3 +70,6 @@ if grep -E 'GET /denied/(json|singbox)' "$LAB/http.log"; then exit 1; fi
 
 grep -Fx 'PASS Provider Xray chains preserve dependency and carry real TUN traffic' "$LAB/user-app.log"
 grep -Fx 'PASS Empty gRPC service and custom VLESS credential pass real TUN' "$LAB/user-app.log"
+
+# Verify provider display test actually executed.
+grep -q "^PASS Complete logical server list preserves unavailable names and provider order" "$LAB/user-app.log"

@@ -43,7 +43,7 @@ public final class TestActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(20),dp(26),dp(20),dp(24));
         scroll.addView(page);
         TextView header=label("VENTO  XRAY",30,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);page.addView(header);
-        page.addView(label("TEST 0.6 · отдельная экспериментальная версия",13,MUTED));
+        page.addView(label("TEST 0.7 · отдельная экспериментальная версия",13,MUTED));
         status=label("Отключено",19,FG);space(page,18);page.addView(status);
         page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
         page.addView(label("При запросе подписки провайдеру передаётся стабильный идентификатор этого приложения для учёта разрешённых устройств.",12,MUTED));
@@ -62,7 +62,7 @@ public final class TestActivity extends Activity {
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
         updateGroup=button("Обновить");updateGroup.setId(UPDATE_ID);deleteGroup=button("Удалить");deleteGroup.setId(DELETE_ID);
         row.addView(updateGroup,new LinearLayout.LayoutParams(0,-2,1));row.addView(deleteGroup,new LinearLayout.LayoutParams(0,-2,1));page.addView(row);
-        page.addView(label("Серверы выбранной подписки",15,ACCENT));
+        page.addView(label("Серверы выбранной подписки (недоступные отмечены)",15,ACCENT));
         profiles=new Spinner(this,Spinner.MODE_DROPDOWN);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
         page.addView(profiles,new LinearLayout.LayoutParams(-1,dp(54)));
         connect=button("Подключить");connect.setId(CONNECT_ID);page.addView(connect);
@@ -80,6 +80,10 @@ public final class TestActivity extends Activity {
         groupPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){showGroup(position);}
             @Override public void onNothingSelected(AdapterView<?> parent){showGroup(-1);}
+        });
+        profiles.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){refreshState();}
+            @Override public void onNothingSelected(AdapterView<?> parent){refreshState();}
         });
         refreshState();restoreGroups();
     }
@@ -99,7 +103,8 @@ public final class TestActivity extends Activity {
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError;
-        connect.setEnabled(running||busy||(editable&&!imported.profiles.isEmpty()));
+        int rowIndex=profiles.getSelectedItemPosition();
+        connect.setEnabled(running||busy||(editable&&rowIndex>=0&&rowIndex<imported.rows.size()&&imported.rows.get(rowIndex).profile!=null));
         probe.setEnabled(running&&!probing);
         if(!running)probeStatus.setText("");
         load.setEnabled(editable);
@@ -115,8 +120,8 @@ public final class TestActivity extends Activity {
             startService(new Intent(this,TestVpnService.class).setAction(TestVpnService.STOP));return;
         }
         int index=profiles.getSelectedItemPosition();
-        if(index<0||index>=imported.profiles.size())return;
-        try{pending=imported.profiles.get(index).serialized().toString();}catch(Exception e){status.setText("Ошибка конфигурации сервера");return;}
+        if(index<0||index>=imported.rows.size()||imported.rows.get(index).profile==null)return;
+        try{pending=imported.rows.get(index).profile.serialized().toString();}catch(Exception e){status.setText("Ошибка конфигурации сервера");return;}
         Intent permission=VpnService.prepare(this);
         if(permission!=null)startActivityForResult(permission,VPN_PERMISSION);
         else startVpn();
@@ -155,8 +160,10 @@ public final class TestActivity extends Activity {
     }
     private void showGroup(int index){
         imported=index>=0&&index<groups.size()?groups.get(index).result:new TestProfiles.Result();
-        ArrayAdapter<TestProfiles.Profile> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,imported.profiles);
+        ArrayAdapter<TestProfiles.Row> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,imported.rows);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);profiles.setAdapter(adapter);
+        // Keep provider order, but default to the first actually connectable row.
+        for(int i=0;i<imported.rows.size();i++)if(imported.rows.get(i).profile!=null){profiles.setSelection(i);break;}
         refreshState();
     }
     private void loadProfiles(boolean refresh){
@@ -189,7 +196,7 @@ public final class TestActivity extends Activity {
                 }
                 phase="PARSE";
                 TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
-                if(parsed.profiles.isEmpty()){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
+                if(parsed.profiles.isEmpty()&&!parsed.containsNamedRows()){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
                 if(replace>=0&&(parsed.skipped>0||parsed.capped||!providerFormat.equals(next.get(replace).format))&&parsed.profiles.size()<next.get(replace).result.profiles.size()){
                     TestDiagnostics.elapsed("REFRESH_PRESERVED old="+next.get(replace).result.profiles.size()+" received="+parsed.profiles.size()+" previous="+next.get(replace).format+" incoming="+providerFormat,start);
                     runOnUiThread(()->{
@@ -209,7 +216,7 @@ public final class TestActivity extends Activity {
                 runOnUiThread(()->{
                     if(isDestroyed())return;importing=false;groups=next;bindGroups(index);
                     input.setText("");groupName.setText("");
-                    info.setText("Серверов: "+parsed.profiles.size()+" · пропущено: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · достигнут предел 500":"")+(parsed.skipped>0?"\nПричины — в журнале.":""));refreshState();
+                    info.setText("Записей: "+parsed.rows.size()+" · доступно: "+parsed.profiles.size()+" · несовместимо: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · список ограничен безопасным пределом "+TestProfiles.MAX_ROWS:"")+(parsed.skipped>0?"\nПричины указаны у записей.":""));refreshState();
                 });
             } catch(Exception e){
                 TestDiagnostics.elapsed("IMPORT_FAILED phase="+phase+" category="+failureCategory(e),start);
@@ -337,8 +344,8 @@ public final class TestActivity extends Activity {
                 TestProfiles.Result other=TestProfiles.parse(json.body);
                 TestDiagnostics.event("FORMAT_"+format+" "+other.report());
                 // Keep one coherent response; a format with fewer accepted entries is never preferred.
-                // At a tie, preserve provider order from its original URL rather than guess.
-                if(other.profiles.size()>winner.parsed.profiles.size()){
+                // At a tie, keep the original format unless another coherent response has more named logical entries.
+                if(other.profiles.size()>winner.parsed.profiles.size() || (other.profiles.size()==winner.parsed.profiles.size() && other.rows.size()>winner.parsed.rows.size() && other.namedRows()>winner.parsed.namedRows())){
                     winner=new Selected(other,json.title.isEmpty()?normal.title:json.title,format);selected=format;
                 }
             }catch(FetchStatus e){
@@ -391,7 +398,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.6");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.7");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))
@@ -410,7 +417,7 @@ public final class TestActivity extends Activity {
                 if(code!=200)throw new FetchStatus(code,code==401||code==403||code==429,"HTTP_"+code);
                 try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] buffer=new byte[8192];int n;
-                    while((n=in.read(buffer))!=-1){if(out.size()+n>2_000_000)throw new IOException();out.write(buffer,0,n);}
+                    while((n=in.read(buffer))!=-1){if(out.size()+n>TestProfiles.MAX_INPUT)throw new IOException();out.write(buffer,0,n);}
                     TestDiagnostics.event("FETCH_BYTES count="+out.size());
                     String body=out.toString("UTF-8");
                     // Device-limit notices may be plain or Base64; do not make another request when denied.

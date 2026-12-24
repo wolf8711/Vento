@@ -7,6 +7,7 @@ import java.util.*;
 import java.nio.charset.StandardCharsets;
 
 final class TestProfiles {
+    static final int MAX_ROWS=6000, MAX_INPUT=4_000_000;
     static final class Profile {
         final String name, description;
         final JSONObject outbound;
@@ -23,14 +24,62 @@ final class TestProfiles {
         }
         @Override public String toString(){ return name+"  ·  "+description; }
     }
+    static final class Row {
+        final Profile profile;
+        final String name,protocol,reason;
+        Row(Profile profile){this.profile=profile;name=profile.name;protocol=kind(profile.outbound.optString("protocol"));reason="";}
+        Row(String name,String protocol,String reason){this.profile=null;this.name=displayName(name);this.protocol=protocol;this.reason=reason;}
+        @Override public String toString(){return profile!=null?profile.toString():(name.isEmpty()?"Запись без названия":name)+"  ·  "+protocol+" · "+reasonLabel(reason);}
+    }
+    private static String displayName(String name){
+        if(name==null)return "";
+        String safe=name.replaceAll("[\\p{Cntrl}]"," ").trim();
+        if(safe.contains("://"))return "";
+        return safe.substring(0,Math.min(safe.length(),120));
+    }
+    private static String reasonLabel(String reason){
+        switch(reason){
+            case "PROTOCOL":return "Протокол пока не поддерживается";
+            case "JSON_SCHEMA":case "GROUP_BALANCER":return "Формат или группа пока не поддерживается";
+            case "TRANSPORT":return "Транспорт пока не поддерживается";
+            case "REALITY_KEY":return "Нет ключа REALITY";
+            case "REALITY_SNI":return "Нет имени сервера REALITY";
+            case "ENDPOINT":return "Некорректный адрес или порт";
+            case "CREDENTIAL":case "CREDENTIAL_ID":return "Некорректные данные доступа";
+            case "INSECURE_TLS":return "Небезопасный TLS";
+            case "CHAIN_REFERENCE":return "Не хватает звена цепочки";
+            case "CHAIN_LEGACY_LAYER":return "Устаревший тип цепочки";
+            case "CHAIN_CYCLE":return "Цикл в цепочке";
+            case "MALFORMED":return "Некорректная запись";
+            default:return "Не поддерживается ("+reason+")";
+        }
+    }
+    private static String jsonName(JSONObject obj){
+        if(obj==null)return "";
+        String n=title(obj);return n.isEmpty()?obj.optString("tag",""):n;
+    }
+    private static String uriName(String line){
+        try{
+            if(line.regionMatches(true,0,"vmess://",0,8))return new JSONObject(decode64(line.substring(8))).optString("ps","");
+            return providerName(Uri.parse(line));
+        }catch(Exception e){return "";}
+    }
     static final class Result {
         final ArrayList<Profile> profiles=new ArrayList<>();
+        final ArrayList<Row> rows=new ArrayList<>();
+        boolean full(){if(rows.size()<MAX_ROWS)return false;capped=true;return true;}
+        void accept(Profile profile){if(full())return;profiles.add(profile);rows.add(new Row(profile));}
+        int namedRows(){int count=0;for(Row row:rows)if(!row.name.isEmpty())count++;return count;}
+        boolean containsNamedRows(){return namedRows()>0;}
         int skipped, ignored;
         boolean capped;
         String format="TEXT";
         final TreeMap<String,Integer> rejected=new TreeMap<>();
-        void skip(String protocol,String reason){
+        void skip(String protocol,String reason){skip(protocol,reason,"");}
+        void skip(String protocol,String reason,String name){
+            if(full())return;
             skipped++;
+            rows.add(new Row(name,kind(protocol),reason));
             String key=kind(protocol)+"_"+reason;
             rejected.put(key,rejected.getOrDefault(key,0)+1);
         }
@@ -54,7 +103,7 @@ final class TestProfiles {
             case "ssh":return "SSH";
             case "socks":case "socks5":return "SOCKS";
             case "http":case "https":return "HTTP";
-            case "selector":case "urltest":return "GROUP";
+            case "selector":case "urltest":case "group":return "GROUP";
             default:return "UNKNOWN";
         }
     }
@@ -71,7 +120,7 @@ final class TestProfiles {
     }
     static Result parse(String input) throws Exception {
         Result result=new Result();
-        if(input==null || input.length()>2_000_000) throw new IllegalArgumentException("Invalid input size");
+        if(input==null || input.length()>MAX_INPUT) throw new IllegalArgumentException("Invalid input size");
         parseText(clean(input),result,0);
         return result;
     }
@@ -105,22 +154,22 @@ final class TestProfiles {
         for(String line:input.split("\\r?\\n")) {
             line=line.trim();
             if(line.isEmpty()) continue;
-            if(result.profiles.size()>=500){result.capped=true;break;}
-            try { result.profiles.add(parseUri(line)); }
-            catch(Exception e){result.skip(scheme(line),reason(e));}
+            if(result.full())break;
+            try { result.accept(parseUri(line)); }
+            catch(Exception e){result.skip(scheme(line),reason(e),uriName(line));}
         }
     }
     private static void parseJson(Object raw,Result result,int depth) throws Exception {
         if(depth>4){result.skip("","NESTING");return;}
-        if(result.profiles.size()>=500){result.capped=true;return;}
+        if(result.full())return;
         if(raw instanceof JSONArray) {
             JSONArray a=(JSONArray)raw;
-            for(int i=0;i<a.length();i++){if(result.profiles.size()>=500){result.capped=true;break;}parseJson(a.opt(i),result,depth+1);}
+            for(int i=0;i<a.length();i++){if(result.full())break;parseJson(a.opt(i),result,depth+1);}
             return;
         }
         if(raw instanceof String){
             String link=((String)raw).trim();
-            try{result.profiles.add(parseUri(link));}catch(Exception e){result.skip(scheme(link),reason(e));}
+            try{result.accept(parseUri(link));}catch(Exception e){result.skip(scheme(link),reason(e),uriName(link));}
             return;
         }
         if(!(raw instanceof JSONObject)){result.skip("","MALFORMED");return;}
@@ -144,6 +193,15 @@ final class TestProfiles {
         }
         JSONArray outbounds=obj.optJSONArray("outbounds");
         if(outbounds!=null) {
+            JSONObject routing=obj.optJSONObject("routing");
+            JSONArray balancers=routing==null?null:routing.optJSONArray("balancers");
+            JSONArray rules=routing==null?null:routing.optJSONArray("rules"); boolean usesBalancer=false;
+            if(rules!=null)for(int i=0;i<rules.length();i++){JSONObject rule=rules.optJSONObject(i);if(rule!=null&&!rule.optString("balancerTag").isEmpty())usesBalancer=true;}
+            if(balancers!=null&&balancers.length()>0&&usesBalancer&&!title(obj).isEmpty()){
+                // Preserve the published logical AUTO as one row. Do not silently flatten
+                // its members or import provider routing as an independent default route.
+                result.skip("selector","GROUP_BALANCER",title(obj));return;
+            }
             if(hasChain(outbounds)||obj.has("ventoChainVersion")){parseChainDocument(obj,outbounds,result);return;}
             String name=title(obj);
             int supportedCount=0;
@@ -152,7 +210,7 @@ final class TestProfiles {
                 if(o!=null&&(supported(o.optString("protocol"))||singBoxSupported(o.optString("type"))))supportedCount++;
             }
             for(int i=0;i<outbounds.length();i++) {
-                if(result.profiles.size()>=500){result.capped=true;break;}
+                if(result.full())break;
                 JSONObject o=outbounds.optJSONObject(i);
                 if(o==null){result.skip("","MALFORMED");continue;}
                 String protocol=o.optString("protocol");
@@ -160,35 +218,35 @@ final class TestProfiles {
                     String type=o.optString("type");
                     if(Arrays.asList("freedom","direct","blackhole","block","dns").contains(protocol)||Arrays.asList("direct","block","dns").contains(type)){result.ignored++;continue;}
                     if(protocol.isEmpty()&&singBoxSupported(type)&&o.has("server")){
-                        try{result.profiles.add(fromSingBox(o,supportedCount==1&&!name.isEmpty()?name:title(o)));}
-                        catch(Exception e){result.skip(type,reason(e));}
+                        try{result.accept(fromSingBox(o,supportedCount==1&&!name.isEmpty()?name:title(o)));}
+                        catch(Exception e){result.skip(type,reason(e),supportedCount==1&&!name.isEmpty()?name:jsonName(o));}
                         continue;
                     }
-                    result.skip(protocol.isEmpty()?type:protocol,protocol.isEmpty()&&!type.isEmpty()?"JSON_SCHEMA":"PROTOCOL");continue;
+                    result.skip(protocol.isEmpty()?type:protocol,protocol.isEmpty()&&!type.isEmpty()?"JSON_SCHEMA":"PROTOCOL",jsonName(o));continue;
                 }
                 try {
                     // A true standalone publication retains its name. For multiple
                     // physical outbounds keep their own tags, not repeated document titles.
                     String own=title(o);
                     if(own.isEmpty())own=o.optString("tag");
-                    result.profiles.add(validateOutbound(new JSONObject(o.toString()),supportedCount==1&&!name.isEmpty()?name:own));
+                    result.accept(validateOutbound(new JSONObject(o.toString()),supportedCount==1&&!name.isEmpty()?name:own));
                 }
-                catch(Exception e){result.skip(protocol,reason(e));}
+                catch(Exception e){result.skip(protocol,reason(e),supportedCount==1&&!name.isEmpty()?name:jsonName(o));}
             }
         } else {
             String protocol=obj.optString("protocol"),type=obj.optString("type");
             if(protocol.isEmpty()&&!type.isEmpty()){
                 if(singBoxSupported(type)&&obj.has("server")){
-                    try{result.profiles.add(fromSingBox(obj,title(obj)));}catch(Exception e){result.skip(type,reason(e));}
-                }else result.skip(type,"JSON_SCHEMA");
+                    try{result.accept(fromSingBox(obj,title(obj)));}catch(Exception e){result.skip(type,reason(e),jsonName(obj));}
+                }else result.skip(type,"JSON_SCHEMA",jsonName(obj));
                 return;
             }
             if(protocol.isEmpty()&&type.isEmpty()&&obj.has("server")&&obj.has("server_port")&&obj.has("method")&&obj.has("password")){
-                try{JSONObject ss=new JSONObject(obj.toString()).put("type","shadowsocks");result.profiles.add(fromSingBox(ss,title(obj)));}
-                catch(Exception e){result.skip("shadowsocks",reason(e));}return;
+                try{JSONObject ss=new JSONObject(obj.toString()).put("type","shadowsocks");result.accept(fromSingBox(ss,title(obj)));}
+                catch(Exception e){result.skip("shadowsocks",reason(e),jsonName(obj));}return;
             }
-            try {result.profiles.add(validateOutbound(new JSONObject(obj.toString()),title(obj)));}
-            catch(Exception e){result.skip(protocol,reason(e));}
+            try {result.accept(validateOutbound(new JSONObject(obj.toString()),title(obj)));}
+            catch(Exception e){result.skip(protocol,reason(e),jsonName(obj));}
         }
     }
     // Chain outbounds are a single published profile; resolving a dependency as an
@@ -241,28 +299,28 @@ final class TestProfiles {
         }else{
             for(int i=0;i<all.length();i++){
                 JSONObject o=all.optJSONObject(i);
-                if(o==null){result.skip("","MALFORMED");continue;}
+                if(o==null){roots.add(null);continue;}
                 String tag=o.optString("tag","");
                 if(referenced.contains(tag)){result.ignored++;continue;}
                 String proto=o.optString("protocol");
-                if(supported(proto))roots.add(o);
-                else if(Arrays.asList("freedom","direct","blackhole","block","dns").contains(proto))result.ignored++;
-                else result.skip(proto,"PROTOCOL");
+                if(Arrays.asList("freedom","direct","blackhole","block","dns").contains(proto))result.ignored++;
+                else roots.add(o);
             }
         }
-        if(roots.isEmpty()){result.skip("","CHAIN_CYCLE");return;}
+        if(roots.isEmpty()){result.skip("","CHAIN_CYCLE",jsonName(obj));return;}
         for(JSONObject root:roots){
-            if(result.profiles.size()>=500){result.capped=true;break;}
+            if(result.full())break;
+            if(root==null){result.skip("","MALFORMED");continue;}
             String protocol=root.optString("protocol");
+            String docName=title(obj);
+            String name=roots.size()==1&&!docName.isEmpty()?docName:jsonName(root);
             try{
                 require(supported(protocol),"CHAIN_PROTOCOL");
-                String docName=title(obj);
-                String name=roots.size()==1&&!docName.isEmpty()?docName:title(root);
                 JSONObject node=new JSONObject(root.toString());
                 String ref=normalizeReference(node),tag=node.optString("tag","");
                 if(ref.isEmpty()){
                     require(!saved,"CHAIN_REFERENCE");
-                    result.profiles.add(validateOutbound(node,name));continue;
+                    result.accept(validateOutbound(node,name));continue;
                 }
                 require(!tag.isEmpty()&&!duplicate.contains(tag),"CHAIN_REFERENCE");
                 HashSet<String> visited=new HashSet<>();visited.add(tag);
@@ -290,8 +348,8 @@ final class TestProfiles {
                     }
                     ref=next;
                 }
-                result.profiles.add(new Profile(base.name,base.description+" · Цепочка "+(dependencies.length()+1),base.outbound,dependencies));
-            }catch(Exception e){result.skip(protocol,reason(e));}
+                result.accept(new Profile(base.name,base.description+" · Цепочка "+(dependencies.length()+1),base.outbound,dependencies));
+            }catch(Exception e){result.skip(protocol,reason(e),name);}
         }
     }
     private static boolean singBoxSupported(String type){

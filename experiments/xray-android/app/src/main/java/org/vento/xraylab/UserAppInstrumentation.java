@@ -136,7 +136,13 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(cap.profiles.size()==500&&!cap.capped,"500 incorrectly capped");
                 large.append(first()).append('\n');
                 cap=TestProfiles.parse(large.toString());
-                require(cap.profiles.size()==500&&cap.capped&&cap.report().contains("capped=1"),"Limit not reported");
+                require(cap.profiles.size()==501&&!cap.capped,"501 incorrectly capped");
+                for(int i=501;i<1500;i++)large.append(first()).append('\n');
+                cap=TestProfiles.parse(large.toString());require(cap.profiles.size()==1500&&!cap.capped,"Larger subscription lost rows");
+                // Limit applies to logical entries, including rejected rows, not just accepted ones.
+                StringBuilder rejects=new StringBuilder();for(int i=0;i<TestProfiles.MAX_ROWS+1;i++)rejects.append("tuic://fixture@example.test:1#Unsupported").append('\n');
+                TestProfiles.Result bounded=TestProfiles.parse(rejects.toString());
+                require(bounded.rows.size()==TestProfiles.MAX_ROWS&&bounded.capped&&bounded.skipped==TestProfiles.MAX_ROWS,"Logical row resource limit");
             });
             check("Open real test application and import two profiles",()->{
                 Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -250,6 +256,27 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitFor(()->groups()==4&&count()==1&&importReady(),"Default gRPC UI import");
                 connectAndCheck(0);
                 runOnMainSync(()->ui.deleteAt(3));waitFor(()->groups()==3&&importReady(),"Delete gRPC fixture");
+            });
+            check("Complete logical server list preserves unavailable names and provider order",()->{
+                String missing=vless(18446,"type=tcp&security=reality&sni=fixture.test","MissingKey");
+                JSONObject auto=new JSONObject().put("remarks","Provider AUTO").put("outbounds",new JSONArray().put(TestProfiles.parse(first()).profiles.get(0).outbound.put("tag","member"))).put("routing",new JSONObject().put("balancers",new JSONArray().put(new JSONObject().put("tag","auto").put("selector",new JSONArray().put("member")))).put("rules",new JSONArray().put(new JSONObject().put("balancerTag","auto"))));
+                String mixed=new JSONArray().put(first()).put(missing).put(auto).put(second()).put("tuic://fixture@example.test:443#Named%20TUIC").toString();
+                TestProfiles.Result parsed=TestProfiles.parse(mixed);
+                require(parsed.rows.size()==5&&parsed.profiles.size()==2&&parsed.skipped==3,"Missing logical rows");
+                require(parsed.rows.get(0).name.startsWith("Test")&&"MissingKey".equals(parsed.rows.get(1).name)&&"REALITY_KEY".equals(parsed.rows.get(1).reason)&&"Provider AUTO".equals(parsed.rows.get(2).name)&&"GROUP_BALANCER".equals(parsed.rows.get(2).reason)&&"Test-REALITY".equals(parsed.rows.get(3).name)&&"Named TUIC".equals(parsed.rows.get(4).name),"Provider order or names");
+                paste(mixed);waitFor(()->groups()==4&&count()==5&&importReady(),"UI omitted provider records");
+                runOnMainSync(()->((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).setSelection(1));
+                waitFor(()->{AtomicBoolean disabled=new AtomicBoolean();runOnMainSync(()->disabled.set(!ui.findViewById(TestActivity.CONNECT_ID).isEnabled()));return disabled.get();},"Unavailable row connect not disabled");
+                runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
+                require(!TestVpnService.active&&!TestVpnService.busy,"Unavailable row started VPN");
+                java.util.ArrayList<TestSubscriptions.Group> saved=TestSubscriptions.load(getTargetContext());TestProfiles.Result restored=saved.get(3).result;
+                require(restored.rows.size()==5&&restored.profiles.size()==2&&restored.skipped==3&&"Provider AUTO".equals(restored.rows.get(2).name)&&"GROUP_BALANCER".equals(restored.rows.get(2).reason),"Unavailable rows lost while saving");
+                runOnMainSync(()->((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).setSelection(3));
+                waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.CONNECT_ID).isEnabled()));return enabled.get();},"Valid row connection disabled");
+                connectAndCheck(3);
+                runOnMainSync(()->ui.deleteAt(3));waitFor(()->groups()==3&&importReady(),"Remove row fixture");
+                paste("tuic://fixture@example.test:443#Only%20unsupported");waitFor(()->groups()==4&&count()==1&&importReady(),"Only unsupported provider list was dropped");
+                runOnMainSync(()->ui.deleteAt(3));waitFor(()->groups()==3&&importReady(),"Remove unavailable-only fixture");
             });
             check("Real HTTPS subscriptions, stable HWID, denial and format fallback",()->{
                 javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
