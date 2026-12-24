@@ -304,7 +304,11 @@ class VpnReleaseSmokeTest {
         selectMtu(1380)
         selectMtu(1500)
         revealSetting("Подробная проверка пинга")
+        device.waitForIdle()
         clickText("Подробная проверка пинга")
+        if (!device.wait(Until.gone(By.text("Подробная проверка пинга")), 3000)) {
+            clickText("Подробная проверка пинга")
+        }
         assertTrue(device.wait(Until.hasObject(By.textContains("Серверов: 2 · Замеров")), 8_000))
         clickText("Перечитать")
         assertTrue(device.wait(Until.hasObject(By.text("ГОТОВО")), 8_000))
