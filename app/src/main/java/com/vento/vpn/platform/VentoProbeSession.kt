@@ -13,7 +13,6 @@ import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.DnsQuery
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.LogIterator
-import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.OutboundGroupItemIterator
@@ -67,7 +66,39 @@ internal object VentoProbeSession : CommandServerHandler {
         override fun writeDNSQuery(query: DnsQuery?) {}
     }
 
-    fun start(context: Context, profile: com.vento.vpn.core.profile.VpnProfile): Long = synchronized(lock) {
+    fun start(context: Context, profile: com.vento.vpn.core.profile.VpnProfile): Long = open(context, profile, null)
+
+    @androidx.annotation.Keep
+    fun icmpDelay(address: java.net.InetAddress, iface: String?, timeout: Int): Long {
+        val executable = if (address is java.net.Inet6Address) "/system/bin/ping6" else "/system/bin/ping"
+        val args = mutableListOf(executable, "-n", "-c", "1", "-W", ((timeout + 999) / 1000).toString())
+        if (!iface.isNullOrBlank()) args.addAll(listOf("-I", iface))
+        args.add(checkNotNull(address.hostAddress))
+        val process = ProcessBuilder(args).redirectErrorStream(true).start()
+        try {
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0)
+            val time = Regex("time[=<]([0-9.,]+)").find(output)?.groupValues?.get(1) ?: error("ICMP")
+            return time.replace(',', '.').toDouble().toLong().coerceAtLeast(1)
+        } finally { process.destroy() }
+    }
+
+    fun measureHttp(context: Context, profile: com.vento.vpn.core.profile.VpnProfile, method: String,
+                    localFixture: Boolean = false): Long {
+        require(!localFixture || profile.server == "127.0.0.1")
+        val probe = MethodProbe()
+        val id = synchronized(lock) {
+            check(active.get() == null)
+            open(context, profile, probe)
+        }
+        try {
+            val delay = probe.run(method, localFixture)
+            check(owns(id))
+            return delay
+        } finally { stop(id) }
+    }
+
+    private fun open(context: Context, profile: com.vento.vpn.core.profile.VpnProfile, probe: MethodProbe?): Long = synchronized(lock) {
         check(!isVpnRunning(context)) { "VPN работает или запускается: проверка должна использовать активный туннель" }
         stopLocked()
         val app = context.applicationContext
@@ -82,7 +113,9 @@ internal object VentoProbeSession : CommandServerHandler {
             val commandServer = CommandServer(this, platform)
             server = commandServer
             commandServer.start()
-            commandServer.startOrReloadService(VentoProbeConfig.create(profile), OverrideOptions())
+            val config = VentoProbeConfig.create(profile, options = app.tunnelOptions(),
+                detailedLogging = com.vento.vpn.core.diagnostics.DiagnosticsStore(app).detailedNativeLogs())
+            commandServer.startOrReloadService(probe?.attach(config) ?: config, OverrideOptions())
             val commandClient = CommandClient(clientHandler, CommandClientOptions())
             client = commandClient
             commandClient.connect()
@@ -97,6 +130,13 @@ internal object VentoProbeSession : CommandServerHandler {
             throw error
         }
     }
+
+    /** UI list checks never interrupt AUTO or another diagnostic session. */
+    fun startIfIdle(context: Context, profile: com.vento.vpn.core.profile.VpnProfile): Long? = synchronized(lock) {
+        if (active.get() != null || isVpnRunning(context)) null else start(context, profile)
+    }
+
+    fun owns(runId: Long): Boolean = active.get()?.let { it.id == runId && !it.cancelled.get() } == true
 
     fun test(runId: Long, outboundTag: String = VentoProbeConfig.OUTBOUND_TAG, url: String, timeoutMillis: Int = 5_000): Result {
         val session = active.get() ?: return Result(0, "probe session not running")
@@ -144,14 +184,12 @@ internal object VentoProbeSession : CommandServerHandler {
     }
 
     private fun isVpnRunning(context: Context): Boolean {
-        val prefs = context.getSharedPreferences("vento_vpn_status", Context.MODE_PRIVATE)
-        // Read the same state key written by VentoVpnService.publishStatus().
-        // The old "status" lookup always returned an empty string and could
-        // incorrectly allow a probe to take ownership while VPN was starting.
-        val status = prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) ?: ""
-        val desired = prefs.getBoolean("desired_connection", false)
-        return desired || status == VentoVpnService.STATUS_CONNECTING ||
-            status == VentoVpnService.STATUS_CONNECTED || status == VentoVpnService.STATUS_STOPPING
+        VentoVpnService.reconcileOrphanedStatus(context)
+        val prefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+        val status = prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+            ?: VentoVpnService.STATUS_DISCONNECTED
+        val desired = prefs.getBoolean(VentoVpnService.KEY_DESIRED, false)
+        return vpnBlocksHeadlessProbe(status, desired, VentoVpnService.serviceLive)
     }
 
     private fun createPlatform(context: Context): PlatformInterface =
@@ -171,7 +209,7 @@ internal object VentoProbeSession : CommandServerHandler {
                     null
                 }
                 "findConnectionOwner" -> ConnectionOwner().apply { userId = Process.INVALID_UID }
-                "getInterfaces" -> emptyNetworkInterfaces()
+                "getInterfaces" -> LibboxPhysicalInterfaces.enumerate(context)
                 "underNetworkExtension", "includeAllNetworks", "usePlatformShell", "usePlatformBridge" -> false
                 "clearDNSCache", "registerMyInterface", "checkPlatformShell", "startNeighborMonitor",
                 "closeNeighborMonitor", "sendNotification", "cancelNotification" -> null
@@ -186,17 +224,6 @@ internal object VentoProbeSession : CommandServerHandler {
                 else -> defaultValue(method.returnType)
             }
         } as PlatformInterface
-
-    private fun emptyNetworkInterfaces(): NetworkInterfaceIterator =
-        Proxy.newProxyInstance(NetworkInterfaceIterator::class.java.classLoader,
-            arrayOf(NetworkInterfaceIterator::class.java)) { _, method, _ ->
-            when (method.name) {
-                "hasNext" -> false
-                "next" -> io.nekohasekai.libbox.NetworkInterface()
-                "toString" -> "EmptyNetworkInterfaceIterator"
-                else -> defaultValue(method.returnType)
-            }
-        } as NetworkInterfaceIterator
 
     private fun defaultValue(type: Class<*>): Any? = when (type) {
         java.lang.Boolean.TYPE -> false
@@ -219,4 +246,54 @@ internal object VentoProbeSession : CommandServerHandler {
     override fun writeDebugMessage(message: String) { Log.d(TAG, message.take(400)) }
 
     private const val TAG = "VentoProbe"
+}
+
+/** A short-lived authenticated HTTP inlet used only by an explicit GET or HEAD test. */
+internal class MethodProbe {
+    private val secret = java.util.UUID.randomUUID().toString()
+    private val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+    fun attach(raw: String): String {
+        val user = org.json.JSONObject().put("username", "vento").put("password", secret)
+        val inlet = org.json.JSONObject().put("type", "http").put("tag", "method-check")
+            .put("listen", "127.0.0.1").put("listen_port", port)
+            .put("users", org.json.JSONArray().put(user))
+        return org.json.JSONObject(raw).put("inbounds", org.json.JSONArray().put(inlet)).toString()
+    }
+
+    /** The default route of the headless configuration is the single tested profile. */
+    fun run(method: String, localFixture: Boolean): Long {
+        require(method == "GET" || method == "HEAD")
+        val host = if (localFixture) "192.0.2.1" else "www.gstatic.com"
+        val token = android.util.Base64.encodeToString("vento:$secret".toByteArray(), android.util.Base64.NO_WRAP)
+        val start = System.nanoTime()
+        java.net.Socket().use { socket ->
+            socket.soTimeout = 4000
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 1000)
+            val connect = "CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\nProxy-Authorization: Basic $token\r\n\r\n"
+            socket.getOutputStream().write(connect.toByteArray())
+            val input = socket.getInputStream()
+            val header = StringBuilder()
+            while (!header.endsWith("\r\n\r\n")) {
+                val b = input.read()
+                check(b >= 0 && header.length < 8192)
+                header.append(b.toChar())
+            }
+            check(header.toString().substringBefore("\r\n").split(' ').getOrNull(1) == "200")
+            val channel = if (localFixture) socket else {
+                val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+                (factory.createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket).apply {
+                    soTimeout = 4000
+                    sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    startHandshake()
+                }
+            }
+            channel.use { tls ->
+                tls.getOutputStream().write("$method /generate_204 HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray())
+                val status = tls.getInputStream().bufferedReader().readLine()
+                check(status?.split(' ')?.getOrNull(1) == "204")
+                return ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)
+            }
+        }
+    }
 }

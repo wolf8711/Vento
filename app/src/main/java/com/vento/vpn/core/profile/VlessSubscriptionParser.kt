@@ -19,7 +19,7 @@ object VlessSubscriptionParser {
                         lastError = error
                         null
                     }
-                }.distinctBy { it.second.id + "@" + it.second.server + ":" + it.second.port }
+                }.distinctBy { VlessVpnProfile(it.second).identity }
                 if (profiles.isNotEmpty()) return profiles
             }
         }

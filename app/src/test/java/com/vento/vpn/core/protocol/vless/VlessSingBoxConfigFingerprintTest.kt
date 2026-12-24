@@ -31,6 +31,19 @@ class VlessSingBoxConfigFingerprintTest {
         assertTrue(config.contains("\"fingerprint\":\"chrome\""))
     }
     @Test
+    fun httpTransportIsMappedToSingBoxHttpTransport() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=http&security=tls&path=%2Fh2&host=cdn.example.com"
+        )
+        val config = org.json.JSONObject(VlessSingBoxConfig.create(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        val transport = outbound.getJSONObject("transport")
+        assertTrue(transport.getString("type") == "http")
+        assertTrue(transport.getString("path") == "/h2")
+        assertTrue(transport.getJSONArray("host").getString(0) == "cdn.example.com")
+    }
+
+    @Test
     fun xrayXmuxCamelCaseIsNormalizedWhenExtraContainsJsonObject() {
         val profile = VlessUriParser.parse(
             "vless://$uuid@example.com:443?type=xhttp&security=tls&sni=cdn.example.com"

@@ -29,7 +29,9 @@ data class VlessProfile(
     val alpn: List<String>,
     val allowInsecure: Boolean,
     /** Raw decoded XHTTP extra JSON from the share link; retained for engine mapping. */
-    val xhttpExtra: String? = null
+    val xhttpExtra: String? = null,
+    /** Optional provider-supplied label/description from Happ serverDescription metadata. */
+    val description: String? = null
 ) {
     override fun toString(): String =
         "VlessProfile(server=$server, port=$port, name=$name, network=$network, security=$security)"
@@ -40,7 +42,7 @@ class VlessParseException(message: String) : IllegalArgumentException(message)
 object VlessUriParser {
     // sing-box represents VLESS RAW as the default TCP stream: no transport object.
     // Normalize Xray's explicit "raw" spelling to that canonical internal value.
-    private val supportedNetworks = setOf("tcp", "raw", "ws", "grpc", "httpupgrade", "xhttp")
+    private val supportedNetworks = setOf("tcp", "ws", "grpc", "http", "httpupgrade", "xhttp")
     private val supportedSecurity = setOf("none", "tls", "reality")
 
     fun parse(link: String): VlessProfile {
@@ -48,7 +50,7 @@ object VlessUriParser {
         if (value.isEmpty()) throw VlessParseException("Пустая VLESS-ссылка")
 
         val uri = try {
-            URI(value)
+            URI(escapeShareLabel(value))
         } catch (_: Exception) {
             throw VlessParseException("Некорректный формат ссылки")
         }
@@ -70,11 +72,15 @@ object VlessUriParser {
         if (port !in 1..65535) throw VlessParseException("Некорректный порт сервера")
 
         val query = parseQuery(uri.rawQuery.orEmpty())
-        val rawNetwork = query["type"].orEmpty().ifBlank { "tcp" }.lowercase()
-        if (rawNetwork !in supportedNetworks) {
-            throw VlessParseException("Транспорт $rawNetwork пока не поддерживается импортёром")
+        val network = when (val type = query["type"].orEmpty().ifBlank { "tcp" }.lowercase()) {
+            "raw" -> "tcp"
+            "h2" -> "http"
+            "splithttp" -> "xhttp"
+            else -> type
         }
-        val network = if (rawNetwork == "raw") "tcp" else rawNetwork
+        if (network !in supportedNetworks) {
+            throw VlessParseException("Транспорт $network пока не поддерживается импортёром")
+        }
 
         val security = query["security"].orEmpty().ifBlank { "none" }.lowercase()
         if (security !in supportedSecurity) {
@@ -112,11 +118,17 @@ object VlessUriParser {
         val serviceName = (query["serviceName"] ?: query["service_name"])
             ?.takeIf { it.isNotBlank() }
 
+        val fragmentDescription = parseServerDescription(uri.rawFragment)
+        val queryDescription = query.entries.firstOrNull { it.key.equals("serverDescription", true) }?.value
+            ?.let(::decodeProviderDescription)
+        val description = fragmentDescription ?: queryDescription
+        val queryLabels = providerLabelFields.map { field -> query.entries.firstOrNull { it.key.equals(field, true) }?.value }
         return VlessProfile(
             id = id,
             server = server,
             port = port,
-            name = decode(uri.rawFragment.orEmpty()).ifBlank { server },
+            name = displayName(uri.rawFragment, server, description, queryLabels),
+            description = description,
             network = network,
             security = security,
             flow = flow,
@@ -151,6 +163,39 @@ object VlessUriParser {
                 decode(key) to decode(value)
             }
 
+    private fun displayName(rawFragment: String?, fallback: String, description: String?, queryLabels: List<String?>): String {
+        val raw = rawFragment.orEmpty()
+        val metadata = Regex("(?i)[?&]serverDescription=").find(raw)
+        val visibleRaw = if (metadata == null) raw else raw.substring(0, metadata.range.first)
+        val visible = decode(visibleRaw)
+        return bestProviderLabel(fallback, visible, *queryLabels.toTypedArray(), providerNameHintFromDescription(description))
+    }
+
+    private fun parseServerDescription(rawFragment: String?): String? {
+        val raw = rawFragment ?: return null
+        val match = Regex("(?i)(?:[?&])serverDescription=([^&]*)").find(raw) ?: return null
+        val encoded = match.groupValues.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
+        return decodeProviderDescription(runCatching { decode(encoded) }.getOrDefault(encoded))
+    }
+
     private fun decode(value: String): String =
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+}
+/** Repair only a provider's display fragment. Leave authority, query and valid escapes untouched. */
+internal fun escapeShareLabel(link: String): String {
+    val hash = link.indexOf('#')
+    if (hash < 0) return link
+    val label = link.substring(hash + 1)
+    return link.substring(0, hash + 1) + buildString {
+        label.forEachIndexed { index, c ->
+            val literalPercent = c == '%' && (index + 2 >= label.length ||
+                label[index + 1].digitToIntOrNull(16) == null || label[index + 2].digitToIntOrNull(16) == null)
+            when {
+                literalPercent -> append("%25")
+                c.isWhitespace() || c.isISOControl() || c in "#\"<>\\^`{|}" ->
+                    append(java.net.URLEncoder.encode(c.toString(), "UTF-8").replace("+", "%20"))
+                else -> append(c)
+            }
+        }
+    }
 }

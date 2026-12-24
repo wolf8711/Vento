@@ -14,11 +14,10 @@ import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
@@ -34,7 +33,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.XrayRuntimePolicyStore
+import com.vento.vpn.core.routing.AppRoutingStore
+import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
+import com.vento.vpn.core.protocol.SingBoxConfigValidator
+import com.vento.vpn.platform.tunnelOptions
 import com.vento.vpn.core.profile.VpnProfile
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,9 +50,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.diagnostics.UiFrameSampler
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.AutoConnectCoordinator
 import com.vento.vpn.platform.AutoConnectMode
+import com.vento.vpn.core.profile.AutoCandidateScope
+import com.vento.vpn.core.profile.subscriptionAutoScope
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PING("Пинг"),
@@ -55,6 +65,10 @@ private enum class VentoTab(val label: String) {
 @Composable
 fun VentoApp() {
     val context = LocalContext.current
+    val uiLogScope = rememberCoroutineScope()
+    fun logUiEvent(message: String) {
+        uiLogScope.launch(Dispatchers.IO) { DiagnosticsStore(context.applicationContext).add(message) }
+    }
     val saveableStateHolder = rememberSaveableStateHolder()
     val navigationPrefs = remember(context) {
         context.getSharedPreferences("vento_navigation", Context.MODE_PRIVATE)
@@ -68,15 +82,13 @@ fun VentoApp() {
             }.getOrDefault(VentoTab.HOME)
         )
     }
-    var serversVisited by rememberSaveable { mutableStateOf(tab == VentoTab.SERVERS) }
-    var pingVisited by rememberSaveable { mutableStateOf(tab == VentoTab.PING) }
-    LaunchedEffect(tab) {
-        navigationPrefs.edit().putString("last_tab", tab.name).apply()
-        if (tab == VentoTab.SERVERS) serversVisited = true
-        if (tab == VentoTab.PING) pingVisited = true
+    val library = remember { LibrarySession() }
+    var pingOrigin by rememberSaveable { mutableStateOf(VentoTab.HOME) }
+    LaunchedEffect(tab) { navigationPrefs.edit().putString("last_tab", tab.name).apply() }
+    var showProfilesOverlay by remember { mutableStateOf(false) }
+    LaunchedEffect(tab, showProfilesOverlay) {
+        UiFrameSampler.markScreen(if (showProfilesOverlay) "PROFILES" else tab.name)
     }
-    var showProfilesOverlay by rememberSaveable { mutableStateOf(false) }
-    var homeTransitionDirection by remember { mutableIntStateOf(1) }
     var profileImportAction by rememberSaveable { mutableStateOf("subscription") }
     var homeRefreshToken by remember { mutableIntStateOf(0) }
     var selectedProfileRevision by remember { mutableIntStateOf(0) }
@@ -89,7 +101,7 @@ fun VentoApp() {
     }
     var autoConnectPending by remember { mutableStateOf(false) }
     var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
-    var pendingAutoProfileIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingAutoScope by remember { mutableStateOf(AutoCandidateScope(emptyMap())) }
     var autoConnectRunning by remember { mutableStateOf(false) }
     var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
@@ -105,6 +117,7 @@ fun VentoApp() {
     DisposableEffect(context) {
         // Reconcile Compose-restored values with the VPN service's persisted state on every
         // fresh composition. The service is authoritative after process recreation.
+        VentoVpnService.reconcileOrphanedStatus(context)
         val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
         vpnState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
             ?: VentoVpnService.STATUS_DISCONNECTED
@@ -128,18 +141,39 @@ fun VentoApp() {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    val launchAutoCoordinator: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
+    val launchAutoCoordinator: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
         autoConnectRunning = true
         vpnState = VentoVpnService.STATUS_CONNECTING
         vpnMessage = "Auto: подготовка кандидатов…"
         autoConnectCancel = AutoConnectCoordinator.start(
             context,
             mode = mode,
-            allowedProfileIdentities = profileIdentities,
+            scope = scope,
+            switchFromActive = true,
             onProgress = { message ->
                 Handler(Looper.getMainLooper()).post { vpnMessage = message }
             },
-            onFinished = { _, message ->
+            onFinished = { success, message, winnerChoice ->
+                // The service-confirmed active identity is authoritative. Record its actual
+                // source, not the last manually clicked subscription; keep folder visibility independent.
+                val status = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+                if (success) {
+                    val activeId = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+                    if (activeId != null && activeId in scope.candidates) {
+                        val source = winnerChoice?.sourceUrl
+                        val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                        val editor = prefs.edit()
+                        if (source != null) {
+                            editor.putString("home_last_selected_subscription", source)
+                            editor.putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(prefs, source)}", activeId)
+                        } else editor.remove("home_last_selected_subscription")
+                        val title = winnerChoice?.title
+                        if (!title.isNullOrBlank()) {
+                            editor.putString("home_auto_title_id", activeId).putString("home_auto_title", title)
+                        } else editor.remove("home_auto_title_id").remove("home_auto_title")
+                        editor.apply()
+                    }
+                }
                 Handler(Looper.getMainLooper()).post {
                     autoConnectRunning = false
                     autoConnectCancel = null
@@ -147,9 +181,28 @@ fun VentoApp() {
                         .getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                         ?: VentoVpnService.STATUS_DISCONNECTED
                     vpnMessage = message
+                    selectedProfileRevision++
                 }
             }
         )
+    }
+
+    fun reportCommandFailure(error: Throwable) {
+        autoConnectPending = false
+        autoConnectRunning = false
+        vpnState = VentoVpnService.STATUS_FAILED
+        vpnMessage = "Не удалось запустить VPN: ${error.message.orEmpty()}"
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} command_failed type=${error.javaClass.simpleName}")
+        android.widget.Toast.makeText(context, vpnMessage, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    fun requestVpnStart(message: String = "Запуск VPN…") {
+        runCatching {
+            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+        }.onSuccess {
+            vpnState = VentoVpnService.STATUS_CONNECTING
+            vpnMessage = message
+        }.onFailure(::reportCommandFailure)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -157,16 +210,14 @@ fun VentoApp() {
     ) { result ->
         if (autoConnectPending) {
             autoConnectPending = false
-            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode, pendingAutoProfileIdentities)
+            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode, pendingAutoScope)
             else {
                 autoConnectRunning = false
                 vpnState = VentoVpnService.STATUS_FAILED
                 vpnMessage = "Разрешение VPN отклонено"
             }
         } else if (result.resultCode == Activity.RESULT_OK) {
-            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-            vpnState = VentoVpnService.STATUS_CONNECTING
-            vpnMessage = "Запуск VPN…"
+            requestVpnStart()
         } else {
             vpnState = VentoVpnService.STATUS_FAILED
             vpnMessage = "Разрешение VPN отклонено"
@@ -174,50 +225,58 @@ fun VentoApp() {
     }
 
     val beginVpnConnection = {
-        val permission = VpnService.prepare(context)
-        if (permission == null) {
-            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-            vpnState = VentoVpnService.STATUS_CONNECTING
-            vpnMessage = "Запуск VPN…"
-        } else permissionLauncher.launch(permission)
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} connect")
+        runCatching {
+            val permission = VpnService.prepare(context)
+            if (permission == null) requestVpnStart() else permissionLauncher.launch(permission)
+        }.onFailure(::reportCommandFailure)
+        Unit
     }
 
-    val beginAutoConnection: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
+    val beginAutoConnection: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} auto mode=$mode count=${scope.identities.size}")
         pendingAutoMode = mode
-        pendingAutoProfileIdentities = profileIdentities
+        pendingAutoScope = scope
         autoConnectPending = true
         autoConnectRunning = true
-        val permission = VpnService.prepare(context)
-        if (permission == null) {
-            autoConnectPending = false
-            launchAutoCoordinator(mode, profileIdentities)
-        } else permissionLauncher.launch(permission)
+        runCatching {
+            val permission = VpnService.prepare(context)
+            if (permission == null) {
+                autoConnectPending = false
+                launchAutoCoordinator(mode, scope)
+            } else permissionLauncher.launch(permission)
+        }.onFailure(::reportCommandFailure)
     }
-    val autoConnectAction: (AutoConnectMode, Set<String>) -> Unit = { mode, profileIdentities ->
+    val autoConnectAction: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
         if (autoConnectRunning) {
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-        } else beginAutoConnection(mode, profileIdentities)
+        } else beginAutoConnection(mode, scope)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoProfileIdentities) else beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoScope) else beginVpnConnection()
     }
 
     val onServerSelected: (VpnProfile) -> Unit = { profile ->
+        logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} select protocol=${profile.protocol}")
+        context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
+            .remove("home_auto_title_id").remove("home_auto_title").apply()
         selectedProfileRevision++
-        val activeIdentity = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
-            .getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
-        if (connected) {
+        VentoVpnService.reconcileOrphanedStatus(context)
+        val currentStatus = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+        val activeIdentity = currentStatus.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+        val actualState = currentStatus.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+        if (actualState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_CONNECTING, VentoVpnService.STATUS_STOPPING)) {
             if (activeIdentity != profile.identity) {
                 // The service serializes STOP -> START; do not restart when this exact profile is already active.
-                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
-                vpnState = VentoVpnService.STATUS_CONNECTING
-                vpnMessage = "Переключение сервера…"
+                runCatching {
+                    context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                }.onSuccess { requestVpnStart("Переключение сервера…") }
+                    .onFailure(::reportCommandFailure)
             }
         } else {
             beginVpnConnection()
@@ -231,13 +290,13 @@ fun VentoApp() {
             // the candidate loop to continue with the next server.
             autoConnectCancel?.set(true)
             vpnMessage = "Auto: запрошена отмена…"
-            DiagnosticsStore(context).add("AUTO: отмена запрошена центральной кнопкой")
+            logUiEvent("AUTO: отмена запрошена центральной кнопкой")
         } else if (connected) {
             // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
             vpnState = VentoVpnService.STATUS_STOPPING
             vpnMessage = "Отключение VPN…"
             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-            DiagnosticsStore(context).add("VPN: запрошена остановка")
+            logUiEvent("VPN: запрошена остановка")
         } else {
             val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -247,18 +306,73 @@ fun VentoApp() {
             } else {
                 beginVpnConnection()
             }
-            DiagnosticsStore(context).add("VPN: запрошено подключение")
+            logUiEvent("VPN: запрошено подключение")
         }
     }
 
-    BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) {
-        if (showProfilesOverlay) showProfilesOverlay = false else tab = VentoTab.HOME
+    var validatingChanges by remember { mutableStateOf(false) }
+    // Validate the effective profile before asking the service to tear down a working TUN.
+    val applyVpnChanges: (() -> Unit)? = if (vpnState != VentoVpnService.STATUS_CONNECTED ||
+        autoConnectRunning || validatingChanges || library.pending != null) null else ({
+        if (!validatingChanges) {
+            validatingChanges = true
+            val status = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+            val generation = status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
+            val active = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+            uiLogScope.launch {
+                try {
+                    val ready = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val profile = checkNotNull(VpnProfileStore(context).selected())
+                            check(active != null && active == profile.identity)
+                            val routing = AppRoutingStore(context).load()
+                            val policy = XrayRuntimePolicyStore(context).forProfile(profile)
+                            val config = ProtocolSingBoxConfig.create(profile, fullRoute = true, appRouting = routing, runtimePolicy = policy)
+                            SingBoxConfigValidator.requireValid(context.tunnelOptions().applyTo(config))
+                        }.isSuccess
+                    }
+                    if (!ready || autoConnectRunning || library.pending != null ||
+                        status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != generation ||
+                        status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != active ||
+                        status.getString(VentoVpnService.KEY_STATE, null) != VentoVpnService.STATUS_CONNECTED ||
+                        VpnService.prepare(context) != null) {
+                        android.widget.Toast.makeText(context, "Перезапуск отменён. Проверьте текущий сервер, маршруты и разрешение VPN.", android.widget.Toast.LENGTH_LONG).show()
+                    } else {
+                        runCatching {
+                            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                        }.onSuccess {
+                            requestVpnStart("Применение настроек…")
+                            tab = VentoTab.HOME
+                        }.onFailure(::reportCommandFailure)
+                    }
+                } finally { validatingChanges = false }
+            }
+        }
+        Unit
+    })
+
+    fun goBack() {
+        if (showProfilesOverlay) {
+            showProfilesOverlay = false
+            homeRefreshToken++
+        } else tab = when (tab) {
+            VentoTab.PING -> pingOrigin
+            VentoTab.DIAGNOSTICS, VentoTab.UPDATES, VentoTab.ROUTING -> VentoTab.MORE
+            else -> VentoTab.HOME
+        }
     }
-    val homeVisibility by animateFloatAsState(
-        targetValue = if (tab == VentoTab.HOME) 1f else 0f,
-        animationSpec = tween(220),
-        label = "vento-home-visibility"
-    )
+    BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) { goBack() }
+    val startGroup: (String, Set<String>, String) -> Unit = { url, members, title ->
+        if (members.isNotEmpty()) {
+            context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
+                .putString("home_expanded_subscription", url)
+                .putBoolean("home_all_subscriptions_collapsed", false).apply()
+            showProfilesOverlay = false
+            tab = VentoTab.HOME
+            homeRefreshToken++
+            autoConnectAction(preferredAutoMode(context), subscriptionAutoScope(url, members, title))
+        }
+    }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -276,9 +390,9 @@ fun VentoApp() {
             // Navigation is intentionally kept off the home screen; Settings opens from the gear.
         ) { padding ->
             Box(
-                Modifier.fillMaxSize().clipToBounds().pointerInput(tab, showProfilesOverlay) {
+                Modifier.fillMaxSize().clipToBounds().then(if (tab == VentoTab.HOME && !showProfilesOverlay) Modifier.pointerInput(tab, showProfilesOverlay) {
                     var horizontalDistance = 0f
-                    val threshold = 96.dp.toPx()
+                    val threshold = 68.dp.toPx()
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { change, dragAmount ->
                             horizontalDistance += dragAmount
@@ -287,12 +401,10 @@ fun VentoApp() {
                         onDragEnd = {
                             if (tab == VentoTab.HOME && !showProfilesOverlay) {
                                 when {
-                                    horizontalDistance >= threshold -> { homeTransitionDirection = 1; tab = VentoTab.MORE }
+                                    horizontalDistance >= threshold -> { tab = VentoTab.MORE }
                                     horizontalDistance <= -threshold -> {
-                                        // A swipe must not open the modal Profiles manager accidentally.
-                                        // Keep profile management behind its explicit button.
-                                        homeTransitionDirection = -1
-                                        tab = VentoTab.SERVERS
+                                        profileImportAction = "manage"
+                                        showProfilesOverlay = true
                                     }
                                 }
                             }
@@ -300,85 +412,91 @@ fun VentoApp() {
                         },
                         onDragCancel = { horizontalDistance = 0f }
                     )
-                }
+                } else Modifier)
             ) {
-                // Keep the three frequently revisited screens composed. This preserves their
-                // in-memory lists, scroll positions, and in-flight Ping work across tab changes.
-                Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        alpha = homeVisibility
-                        translationX = homeTransitionDirection * (1f - homeVisibility) * size.width * 0.12f
-                    }
+                // Keep one catalog and one list-ping controller across destinations.
+            Box(
+                    Modifier.fillMaxSize()
                 ) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.HOME.name) {
                         HomeDashboard(
+                            library = library,
                             modifier = androidx.compose.ui.Modifier.padding(padding),
                             refreshFromImport = homeRefreshToken,
                             selectionRevision = selectedProfileRevision,
-                            homeVisible = tab == VentoTab.HOME,
+                            homeVisible = tab == VentoTab.HOME && !showProfilesOverlay,
                             vpnState = vpnState, vpnMessage = vpnMessage,
                             onToggleVpn = toggleVpn,
                             onAutoConnect = autoConnectAction,
                             autoConnectRunning = autoConnectRunning,
                             onOpenServers = { tab = VentoTab.SERVERS },
                             onOpenProfiles = { action -> profileImportAction = action; showProfilesOverlay = true },
-                            onOpenPing = { tab = VentoTab.PING },
-                            onOpenSettings = { homeTransitionDirection = 1; tab = VentoTab.MORE },
+                            onOpenPing = { pingOrigin = tab; tab = VentoTab.PING },
+                            onOpenSettings = { tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
-                            onSubscriptionProfileSelected = {
-                                selectedProfileRevision++
-                                if (autoConnectRunning) {
+                            onSubscriptionScopeChanged = {
+                                if (autoConnectRunning && pendingAutoScope.subscriptionUrl != null) {
                                     autoConnectCancel?.set(true)
                                     vpnMessage = "AUTO отменён: выбрана другая подписка"
-                                    DiagnosticsStore(context).add("AUTO: отмена из-за смены выбранной подписки")
+                                    logUiEvent("AUTO: отмена из-за смены выбранной подписки")
                                 }
                             }
                         )
                     }
                 }
-                if (tab == VentoTab.SERVERS) {
+                if (!showProfilesOverlay && tab == VentoTab.SERVERS) {
                     saveableStateHolder.SaveableStateProvider(VentoTab.SERVERS.name) {
                         ServersHub(
-                            modifier = androidx.compose.ui.Modifier.padding(padding),
-                            selectionRevision = selectedProfileRevision,
-                            onSelectServer = onServerSelected
+                            modifier = Modifier.padding(padding), library = library, onBack = { goBack() },
+                            onManage = { profileImportAction = "manage"; showProfilesOverlay = true },
+                            onAutoGroupSelected = startGroup
                         )
                     }
                 }
-                if (tab == VentoTab.PING) {
-                    saveableStateHolder.SaveableStateProvider(VentoTab.PING.name) {
-                        PingHub(
-                            modifier = androidx.compose.ui.Modifier.padding(padding),
-                            selectionRevision = selectedProfileRevision,
-                            onSelectServer = onServerSelected
-                        )
-                    }
-                }
-                if (tab == VentoTab.MORE || tab == VentoTab.ROUTING ||
-                    tab == VentoTab.DIAGNOSTICS || tab == VentoTab.UPDATES
-                ) {
-                    Crossfade(targetState = tab, animationSpec = tween(220), label = "vento-secondary-tab-transition") { currentTab ->
-                        saveableStateHolder.SaveableStateProvider(currentTab.name) {
-                            when (currentTab) {
-                                VentoTab.MORE -> SettingsHub(
-                                    modifier = androidx.compose.ui.Modifier.padding(padding),
-                                    onOpenProfiles = { profileImportAction = "manage"; showProfilesOverlay = true },
-                                    onOpenPing = { tab = VentoTab.PING },
-                                    onOpenRouting = { tab = VentoTab.ROUTING },
-                                    onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
-                                    onOpenUpdates = { tab = VentoTab.UPDATES },
-                                    onBack = { tab = VentoTab.HOME },
-                                )
-                                VentoTab.ROUTING -> RoutingHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                                VentoTab.DIAGNOSTICS -> DiagnosticsHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                                VentoTab.UPDATES -> UpdatesHub(modifier = androidx.compose.ui.Modifier.padding(padding))
-                                else -> Unit
+                if (!showProfilesOverlay && tab in setOf(VentoTab.PING, VentoTab.ROUTING, VentoTab.DIAGNOSTICS, VentoTab.UPDATES)) {
+                    Column(Modifier.fillMaxSize().padding(padding)) {
+                        TextButton(onClick = { goBack() }) {
+                            Icon(Icons.Default.ArrowBack, "Назад")
+                            Text(if (tab == VentoTab.PING && pingOrigin == VentoTab.HOME) "Главная" else "Настройки")
+                        }
+                        Box(Modifier.weight(1f)) {
+                            saveableStateHolder.SaveableStateProvider(tab.name) {
+                                when (tab) {
+                                    VentoTab.PING -> PingHub(Modifier, selectedProfileRevision, library, autoConnectRunning)
+                                    VentoTab.ROUTING -> RoutingHub(Modifier, applyVpnChanges)
+                                    VentoTab.DIAGNOSTICS -> DiagnosticsHub(Modifier)
+                                    VentoTab.UPDATES -> UpdatesHub(Modifier)
+                                    else -> Unit
+                                }
                             }
                         }
                     }
                 }
+                if (!showProfilesOverlay && tab == VentoTab.MORE) {
+                    saveableStateHolder.SaveableStateProvider(VentoTab.MORE.name) {
+                        SettingsHub(
+                            onApplyVpn = applyVpnChanges,
+                            modifier = Modifier.padding(padding),
+                            onOpenProfiles = { profileImportAction = "manage"; showProfilesOverlay = true },
+                            onOpenPing = { pingOrigin = tab; tab = VentoTab.PING },
+                            onOpenRouting = { tab = VentoTab.ROUTING },
+                            onOpenDiagnostics = { tab = VentoTab.DIAGNOSTICS },
+                            onOpenUpdates = { tab = VentoTab.UPDATES },
+                            onBack = { tab = VentoTab.HOME }
+                        )
+                    }
+                }
             }
-            if (showProfilesOverlay) ProfilesHub(modifier = androidx.compose.ui.Modifier.padding(padding), onDismiss = { showProfilesOverlay = false; homeRefreshToken++ }, initialAction = profileImportAction)
+            if (showProfilesOverlay) ProfilesHub(
+                modifier = Modifier.padding(padding), library = library,
+                onDismiss = { goBack() }, initialAction = profileImportAction,
+                onAutoGroupSelected = startGroup
+            )
         }
     }
 }
+
+
+internal fun preferredAutoMode(context: Context): AutoConnectMode =
+    if (context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).getBoolean("precise_auto", false))
+        AutoConnectMode.FASTEST else AutoConnectMode.FAST
