@@ -202,19 +202,20 @@ class VentoUpgradeTransactionTest {
         }
         pause()
         tap("Настройки", description = true, upward = true)
-        tap("Подключение")
-        tap("TUN")
         pause()
+        for (setting in listOf("Предпочтительный IP", "TUN MTU", "Подробная проверка пинга")) {
+            for (step in 0 until 16) {
+                if (device.hasObject(By.text(setting))) break
+                device.swipe(device.displayWidth / 3, device.displayHeight * 3 / 4,
+                    device.displayWidth / 3, device.displayHeight / 3, 32)
+                device.waitForIdle()
+            }
+            assertTrue("Missing inline setting: $setting", device.hasObject(By.text(setting)))
+            pause()
+        }
         device.pressBack()
         device.waitForIdle()
-        tap("Назад", description = true)
-        tap("Параметры Ping")
         pause()
-        tap("Назад", description = true)
-        tap("Основные")
-        pause()
-        tap("Назад", description = true)
-        tap("Назад", description = true)
         tap("Все серверы")
         tap("LTE")
         pause()
@@ -226,7 +227,7 @@ class VentoUpgradeTransactionTest {
     }
 
     private fun scrollToText(label: String) {
-        repeat(8) {
+        repeat(32) {
             val item = device.wait(Until.findObject(By.text(label)), 500)
             if (item != null) {
                 item.click()
@@ -256,7 +257,6 @@ class VentoUpgradeTransactionTest {
             val settings = device.wait(Until.findObject(By.desc("Настройки")), 15_000)
             assertNotNull("Home settings entry missing", settings)
             settings!!.click()
-            scrollToText("Дополнительно")
             scrollToText("Обновление приложения")
         }
         scrollToText("Установить скачанный APK")
