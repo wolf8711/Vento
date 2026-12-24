@@ -116,6 +116,15 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(!detail.contains(secret)&&!detail.contains(UUID)&&!detail.contains("10.0.2.2"),"Sensitive details logged");
                 TestProfiles.Result json=TestProfiles.parse("{\"outbounds\":[{\"type\":\"vless\"},{\"type\":\"selector\"},{\"type\":\"direct\"}]}");
                 require(json.report().contains("VLESS_JSON_SCHEMA=1")&&json.report().contains("GROUP_JSON_SCHEMA=1")&&json.ignored==1,"JSON schema classification");
+                TestProfiles.Result wrapped=TestProfiles.parse("{\"configs\":[\""+first()+"\",{\"link\":\""+first()+"\"}]}");
+                require(wrapped.profiles.size()==2,"JSON link wrappers");
+                TestProfiles.Result cleaned=TestProfiles.parse("\uFEFF#profile-title: Fixture\n"+first()+"\n#announce: note");
+                require(cleaned.profiles.size()==1&&cleaned.skipped==0,"Metadata mistaken for profile");
+                JSONObject sing=new JSONObject().put("type","vless").put("tag","Nordic").put("server","10.0.2.2").put("server_port",18443).put("uuid",UUID);
+                TestProfiles.Result converted=TestProfiles.parse(sing.toString());
+                require(converted.profiles.size()==1&&"Nordic".equals(converted.profiles.get(0).name),"sing-box VLESS");
+                sing.put("detour","chain");
+                require(TestProfiles.parse(sing.toString()).report().contains("VLESS_CHAIN=1"),"sing-box chain must not be silently ignored");
                 StringBuilder large=new StringBuilder();
                 for(int i=0;i<501;i++)large.append(first()).append('\n');
                 TestProfiles.Result cap=TestProfiles.parse(large.toString());
@@ -202,6 +211,25 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=2 received=1")&&importReady(),"Incomplete refresh not preserved");
                     require(count()==2&&groups()==5,"Incomplete refresh lost servers");
+                    selectGroup(4,1);selectGroup(0,2);selectGroup(1,10);
+                    paste("https://10.0.2.2:18456/formats?token=fixture%2Fvalue");
+                    waitFor(()->groups()==6&&count()==3&&importReady(),"Full Xray format not selected");
+                    require(TestDiagnostics.snapshot().contains("FORMAT_SELECTED source=XRAY_JSON accepted=3"),"Xray format selected log");
+                    AtomicReference<String> firstName=new AtomicReference<>(),lastName=new AtomicReference<>();
+                    runOnMainSync(()->{
+                        Spinner spinner=ui.findViewById(TestActivity.PROFILES_ID);
+                        firstName.set(spinner.getItemAtPosition(0).toString());lastName.set(spinner.getItemAtPosition(2).toString());
+                    });
+                    require(firstName.get().startsWith("Finland #2")&&lastName.get().startsWith("LTE Germany"),"Provider names/order");
+                    connectAndCheck(1);
+                    runOnMainSync(()->ui.deleteAt(5));
+                    waitFor(()->groups()==5&&importReady(),"Delete format fixture");
+                    paste("https://10.0.2.2:18456/sb?token=fixture%2Fvalue");
+                    waitFor(()->groups()==6&&count()==2&&importReady(),"Full sing-box format not selected");
+                    require(TestDiagnostics.snapshot().contains("FORMAT_SELECTED source=SINGBOX_JSON accepted=2"),"sing-box format selected log");
+                    connectAndCheck(0);
+                    runOnMainSync(()->ui.deleteAt(5));
+                    waitFor(()->groups()==5&&importReady(),"Delete sing-box fixture");
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,10);
                 } finally {javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);}
             });

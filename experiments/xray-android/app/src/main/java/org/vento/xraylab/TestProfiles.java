@@ -64,8 +64,21 @@ final class TestProfiles {
     static Result parse(String input) throws Exception {
         Result result=new Result();
         if(input==null || input.length()>2_000_000) throw new IllegalArgumentException("Invalid input size");
-        parseText(input.trim(),result,0);
+        parseText(clean(input),result,0);
         return result;
+    }
+    private static String clean(String input){
+        String text=input.trim();
+        if(text.startsWith("\uFEFF"))text=text.substring(1).trim();
+        if(text.startsWith("{")||text.startsWith("["))return text;
+        StringBuilder b=new StringBuilder();
+        for(String line:text.split("\\r?\\n")){
+            String row=line.trim();
+            if(row.isEmpty()||row.startsWith("#")||row.startsWith(";")||row.startsWith("//"))continue;
+            if(row.regionMatches(true,0,"happ://routing/",0,15))continue;
+            if(b.length()>0)b.append('\n');b.append(row);
+        }
+        return b.toString();
     }
     private static void parseText(String input,Result result,int depth) throws Exception {
         if(input.isEmpty() || depth>2) return;
@@ -78,7 +91,7 @@ final class TestProfiles {
         if(!input.contains("://")) {
             for(int flags:new int[]{Base64.DEFAULT, Base64.URL_SAFE|Base64.NO_WRAP}) {
                 try {
-                    String decoded=new String(Base64.decode(input,flags),StandardCharsets.UTF_8).trim();
+                    String decoded=clean(new String(Base64.decode(input,flags),StandardCharsets.UTF_8));
                     if(decoded.contains("://")||decoded.startsWith("{")||decoded.startsWith("[")){result.format="BASE64_TEXT";parseText(decoded,result,depth+1);return;}
                 } catch(IllegalArgumentException ignored){}
             }
@@ -99,11 +112,38 @@ final class TestProfiles {
             for(int i=0;i<a.length();i++){if(result.profiles.size()>=500){result.capped=true;break;}parseJson(a.opt(i),result,depth+1);}
             return;
         }
+        if(raw instanceof String){
+            String link=((String)raw).trim();
+            try{result.profiles.add(parseUri(link));}catch(Exception e){result.skip(scheme(link),reason(e));}
+            return;
+        }
         if(!(raw instanceof JSONObject)){result.skip("","MALFORMED");return;}
         JSONObject obj=(JSONObject)raw;
+        if(!obj.has("protocol")&&!obj.has("type")&&!obj.has("outbounds")){
+            String link=obj.optString("link",obj.optString("url",""));
+            if(!link.isEmpty()&&link.contains("://")&&!link.startsWith("https://")&&!link.startsWith("http://")){
+                parseJson(link,result,depth+1);return;
+            }
+            boolean wrapped=false;
+            // Only recognized containers; never interpret arbitrary metadata URLs as a server.
+            Iterator<String> fields=obj.keys();
+            while(fields.hasNext()){
+                String field=fields.next();
+                if(Arrays.asList("configs","config","data","servers","links","proxies","nodes","profiles","subscriptions").contains(field)){
+                    Object child=obj.opt(field);
+                    if(child instanceof JSONArray||child instanceof JSONObject){parseJson(child,result,depth+1);wrapped=true;}
+                }
+            }
+            if(wrapped)return;
+        }
         JSONArray outbounds=obj.optJSONArray("outbounds");
         if(outbounds!=null) {
-            String name=obj.optString("remarks",obj.optString("name",""));
+            String name=title(obj);
+            int supportedCount=0;
+            for(int i=0;i<outbounds.length();i++){
+                JSONObject o=outbounds.optJSONObject(i);
+                if(o!=null&&(supported(o.optString("protocol"))||singBoxSupported(o.optString("type"))))supportedCount++;
+            }
             for(int i=0;i<outbounds.length();i++) {
                 if(result.profiles.size()>=500){result.capped=true;break;}
                 JSONObject o=outbounds.optJSONObject(i);
@@ -112,17 +152,115 @@ final class TestProfiles {
                 if(!supported(protocol)){
                     String type=o.optString("type");
                     if(Arrays.asList("freedom","direct","blackhole","block","dns").contains(protocol)||Arrays.asList("direct","block","dns").contains(type)){result.ignored++;continue;}
+                    if(protocol.isEmpty()&&singBoxSupported(type)&&o.has("server")){
+                        try{result.profiles.add(fromSingBox(o,supportedCount==1&&!name.isEmpty()?name:title(o)));}
+                        catch(Exception e){result.skip(type,reason(e));}
+                        continue;
+                    }
                     result.skip(protocol.isEmpty()?type:protocol,protocol.isEmpty()&&!type.isEmpty()?"JSON_SCHEMA":"PROTOCOL");continue;
                 }
-                try {result.profiles.add(validateOutbound(new JSONObject(o.toString()),name));}
+                try {
+                    // A true standalone publication retains its name. For multiple
+                    // physical outbounds keep their own tags, not repeated document titles.
+                    String own=title(o);
+                    if(own.isEmpty())own=o.optString("tag");
+                    result.profiles.add(validateOutbound(new JSONObject(o.toString()),supportedCount==1&&!name.isEmpty()?name:own));
+                }
                 catch(Exception e){result.skip(protocol,reason(e));}
             }
         } else {
             String protocol=obj.optString("protocol"),type=obj.optString("type");
-            if(protocol.isEmpty()&&!type.isEmpty()){result.skip(type,"JSON_SCHEMA");return;}
-            try {result.profiles.add(validateOutbound(new JSONObject(obj.toString()),obj.optString("remarks","")));}
+            if(protocol.isEmpty()&&!type.isEmpty()){
+                if(singBoxSupported(type)&&obj.has("server")){
+                    try{result.profiles.add(fromSingBox(obj,title(obj)));}catch(Exception e){result.skip(type,reason(e));}
+                }else result.skip(type,"JSON_SCHEMA");
+                return;
+            }
+            if(protocol.isEmpty()&&type.isEmpty()&&obj.has("server")&&obj.has("server_port")&&obj.has("method")&&obj.has("password")){
+                try{JSONObject ss=new JSONObject(obj.toString()).put("type","shadowsocks");result.profiles.add(fromSingBox(ss,title(obj)));}
+                catch(Exception e){result.skip("shadowsocks",reason(e));}return;
+            }
+            try {result.profiles.add(validateOutbound(new JSONObject(obj.toString()),title(obj)));}
             catch(Exception e){result.skip(protocol,reason(e));}
         }
+    }
+    private static boolean singBoxSupported(String type){
+        return Arrays.asList("vless","vmess","trojan","shadowsocks","hysteria2").contains(type);
+    }
+    /** Explicit subset translation, never import sing-box routing or silently weaken TLS. */
+    private static Profile fromSingBox(JSONObject source,String title)throws Exception {
+        String type=source.getString("type"),host=source.optString("server");
+        require(source.optString("detour").isEmpty(),"CHAIN");
+        require(!source.has("plugin")||source.optString("plugin").isEmpty(),"SS_PLUGIN");
+        JSONObject mux=source.optJSONObject("multiplex");
+        require(mux==null||!mux.optBoolean("enabled"),"MULTIPLEX");
+        require(!source.has("server_ports")&&!source.has("hop_interval"),"PORT_HOP");
+        require(!source.optBoolean("udp_over_tcp"),"UDP_OVER_TCP");
+        require(!source.has("obfs")||source.isNull("obfs"),"HY2_OBFS");
+        JSONObject settings=new JSONObject().put("address",host).put("port",source.optInt("server_port",-1));
+        String protocol="hysteria2".equals(type)?"hysteria":type;
+        JSONObject outbound=new JSONObject().put("protocol",protocol).put("settings",settings);
+        if("vless".equals(type)){
+            settings.put("id",source.getString("uuid")).put("encryption",source.optString("encryption","none"));
+            if(!source.optString("flow").isEmpty())settings.put("flow",source.optString("flow"));
+        }else if("vmess".equals(type)){
+            settings.put("id",source.getString("uuid")).put("alterId",source.optInt("alter_id",0)).put("security",source.optString("security","auto"));
+        }else if("trojan".equals(type)||"shadowsocks".equals(type)){
+            settings.put("password",source.getString("password"));
+            if("shadowsocks".equals(type))settings.put("method",source.getString("method"));
+        }else settings.put("version",2);
+        JSONObject stream=new JSONObject().put("network","tcp").put("security","none");
+        outbound.put("streamSettings",stream);
+        JSONObject transport=source.optJSONObject("transport");
+        if(transport!=null){
+            String network=normalizeNetwork(transport.optString("type","tcp"));
+            String authority="";
+            JSONObject headers=transport.optJSONObject("headers");
+            if(headers!=null){
+                // Only Host has an explicit supported mapping; do not silently drop other authentication headers.
+                require(headers.length()==0||(headers.length()==1&&headers.has("Host")),"TRANSPORT_HEADERS");
+                authority=headers.optString("Host");
+                require(!authority.startsWith("["),"TRANSPORT_HEADERS");
+            }
+            if(transport.has("host"))authority=transport.optString("host");
+            require(!transport.has("max_early_data")||transport.optInt("max_early_data")==0,"WS_EARLY_DATA");
+            setTransport(stream,network,transport.optString("path"),authority,transport.optString("mode"),transport.optString("service_name"),"");
+            stream.put("network",network);
+        }
+        JSONObject tls=source.optJSONObject("tls");
+        if(tls!=null&&tls.optBoolean("enabled")){
+            require(!tls.optBoolean("insecure"),"INSECURE_TLS");
+            JSONObject ech=tls.optJSONObject("ech");
+            require(!tls.optBoolean("disable_sni")&&!tls.has("certificate")&&!tls.has("certificate_path")&&(ech==null||!ech.optBoolean("enabled")),"TLS_EXTRA");
+            String sni=tls.optString("server_name",host);
+            JSONObject reality=tls.optJSONObject("reality");
+            JSONObject utls=tls.optJSONObject("utls");
+            String fp=utls!=null&&utls.optBoolean("enabled")?utls.optString("fingerprint","chrome"):"";
+            if(reality!=null&&reality.optBoolean("enabled")){
+                JSONObject r=new JSONObject().put("serverName",sni).put("password",reality.getString("public_key")).put("shortId",reality.optString("short_id")).put("fingerprint",fp.isEmpty()?"chrome":fp);
+                stream.put("security","reality").put("realitySettings",r);
+            }else{
+                JSONObject t=new JSONObject().put("serverName",sni);
+                if(!fp.isEmpty())t.put("fingerprint",fp);
+                if(tls.optJSONArray("alpn")!=null)t.put("alpn",tls.optJSONArray("alpn"));
+                stream.put("security","tls").put("tlsSettings",t);
+            }
+        }
+        if("hysteria2".equals(type)){
+            require(transport==null,"TRANSPORT");
+            require("tls".equals(stream.optString("security")),"SECURITY");
+            stream.put("network","hysteria").put("hysteriaSettings",new JSONObject().put("version",2).put("auth",source.getString("password")));
+        }
+        String tag=source.optString("tag");
+        if(!tag.isEmpty())outbound.put("tag",tag);
+        return validateOutbound(outbound,title==null||title.isEmpty()?tag:title);
+    }
+    private static String title(JSONObject obj){
+        for(String field:new String[]{"remarks","name","display_name","ps","title","remark","displayName"}){
+            String value=obj.optString(field);
+            if(!value.trim().isEmpty())return value;
+        }
+        return "";
     }
     private static String q(Uri uri,String key,String fallback){String value=uri.getQueryParameter(key);return value==null?fallback:value;}
     private static boolean yes(String s){return "1".equals(s)||"true".equalsIgnoreCase(s);}

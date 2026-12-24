@@ -178,10 +178,15 @@ public final class TestActivity extends Activity {
             TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":"PASTE"));
             String phase="FETCH";
             try {
-                String text=body,providerTitle="";
-                if(isUrl){Fetched response=fetch(body);text=response.body;providerTitle=response.title;}
+                String providerTitle="";
+                TestProfiles.Result parsed;
+                if(isUrl){
+                    Selected response=fetchBest(body);
+                    providerTitle=response.title;parsed=response.parsed;
+                }else{
+                    phase="PARSE";parsed=TestProfiles.parse(body);
+                }
                 phase="PARSE";
-                TestProfiles.Result parsed=TestProfiles.parse(text);
                 TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
                 if(parsed.profiles.isEmpty()){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
                 if(replace>=0&&(parsed.skipped>0||parsed.capped)&&parsed.profiles.size()<next.get(replace).result.profiles.size()){
@@ -259,6 +264,7 @@ public final class TestActivity extends Activity {
         });
     }
     private static String failureCategory(Exception e){
+        if(e instanceof FetchStatus)return ((FetchStatus)e).restricted?"PROVIDER_RESTRICTED":"HTTP";
         if(e instanceof java.net.UnknownHostException)return "DNS";
         if(e instanceof javax.net.ssl.SSLException)return "TLS";
         if(e instanceof java.net.SocketTimeoutException)return "TIMEOUT";
@@ -292,27 +298,106 @@ public final class TestActivity extends Activity {
         // Never show raw links or provider tokens as a title.
         return header.contains("://")?"":header;
     }
-    private static Fetched fetch(String address) throws Exception {
+    private static final class Selected {
+        final TestProfiles.Result parsed;
+        final String title;
+        Selected(TestProfiles.Result parsed,String title){this.parsed=parsed;this.title=title;}
+    }
+    private static final class FetchStatus extends IOException {
+        final int code;
+        final boolean restricted;
+        FetchStatus(int code,boolean restricted){this.code=code;this.restricted=restricted;}
+    }
+    private static String alternateFormatUrl(String address,String suffix)throws Exception {
+        URL url=new URL(address);
+        String path=url.getPath();
+        if(path==null||path.isEmpty()||"/".equals(path))return null;
+        while(path.endsWith("/")&&path.length()>1)path=path.substring(0,path.length()-1);
+        String last=path.substring(path.lastIndexOf('/')+1).toLowerCase(java.util.Locale.ROOT);
+        if(java.util.Arrays.asList("json","v2ray-json","singbox","mihomo","clash","stash").contains(last))return null;
+        return new URL(url.getProtocol(),url.getHost(),url.getPort(),path+"/"+suffix+(url.getQuery()==null?"":"?"+url.getQuery())).toString();
+    }
+    private static Selected fetchBest(String address)throws Exception {
+        // Public format URL only: same provider, same subscription token, same Vento identity.
+        // Never imitate Happ/INCY, manufacture hardware IDs, combine two responses, or retry denial.
+        Fetched normal=fetch(address,false);
+        TestProfiles.Result base;
+        try{base=TestProfiles.parse(normal.body);}
+        catch(Exception e){base=new TestProfiles.Result();base.skip("","MALFORMED");}
+        TestDiagnostics.event("FORMAT_BASE "+base.report());
+        Selected winner=new Selected(base,normal.title);String selected="BASE";
+        for(String suffix:new String[]{"json","singbox"}){
+            String alternate=alternateFormatUrl(address,suffix);
+            if(alternate==null)break;
+            String format="json".equals(suffix)?"XRAY_JSON":"SINGBOX_JSON";
+            try{
+                Fetched json=fetch(alternate,true);
+                TestProfiles.Result other=TestProfiles.parse(json.body);
+                TestDiagnostics.event("FORMAT_"+format+" "+other.report());
+                // Keep one coherent response; a format with fewer accepted entries is never preferred.
+                // At a tie, preserve provider order from its original URL rather than guess.
+                if(other.profiles.size()>winner.parsed.profiles.size()){
+                    winner=new Selected(other,json.title.isEmpty()?normal.title:json.title);selected=format;
+                }
+            }catch(FetchStatus e){
+                TestDiagnostics.event("FORMAT_"+format+"_UNAVAILABLE code="+e.code+" restricted="+(e.restricted?1:0));
+                if(e.restricted||!(e.code==404||e.code==406)){
+                    if(winner.parsed.profiles.isEmpty())throw e;
+                    break;
+                }
+            }catch(Exception e){
+                TestDiagnostics.event("FORMAT_"+format+"_FAILED category="+failureCategory(e));
+                // No repeated network requests after a transport failure.
+                if(e instanceof IOException){
+                    if(winner.parsed.profiles.isEmpty())throw e;
+                    break;
+                }
+            }
+        }
+        TestDiagnostics.event("FORMAT_SELECTED source="+selected+" accepted="+winner.parsed.profiles.size());
+        return winner;
+    }
+    private static boolean deviceLimitNotice(String value){
+        String n=value.toLowerCase(java.util.Locale.ROOT).replace('ё','е');
+        return (n.contains("лимит")&&n.contains("устройств"))||(n.contains("максимальн")&&n.contains("устройств"))||
+            (n.contains("maximum")&&n.contains("device"))||n.contains("max devices")||n.contains("device limit")||n.contains("too many devices");
+    }
+    private static Fetched fetch(String address,boolean jsonFormat) throws Exception {
         URL original=new URL(address),current=original;
         if(!"https".equals(original.getProtocol()) || original.getUserInfo()!=null)throw new IOException();
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.4");conn.setRequestProperty("Accept","application/json, text/plain, */*");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.4");conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
+                for(String header:new String[]{"x-hwid-max-devices-reached","x-hwid-limit","x-hwid-not-supported"}){
+                    String value=conn.getHeaderField(header);
+                    if("true".equalsIgnoreCase(value)||"1".equals(value))throw new FetchStatus(code,true);
+                }
+                for(String header:new String[]{"announce","sub-info-text","device-limit-message","x-device-limit-message"}){
+                    String value=conn.getHeaderField(header);
+                    if(value!=null&&deviceLimitNotice(value))throw new FetchStatus(code,true);
+                }
                 if(code>=300&&code<400){
                     String location=conn.getHeaderField("Location");if(location==null)throw new IOException();
                     URL next=new URL(current,location);
                     if(!"https".equals(next.getProtocol())||!original.getHost().equalsIgnoreCase(next.getHost())||next.getUserInfo()!=null||next.getPort()!=original.getPort())throw new IOException();
                     current=next;continue;
                 }
-                if(code!=200)throw new IOException();
+                if(code!=200)throw new FetchStatus(code,code==401||code==403||code==429);
                 try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] buffer=new byte[8192];int n;
                     while((n=in.read(buffer))!=-1){if(out.size()+n>2_000_000)throw new IOException();out.write(buffer,0,n);}
                     TestDiagnostics.event("FETCH_BYTES count="+out.size());
-                    return new Fetched(out.toString("UTF-8"),providerTitle(conn.getHeaderField("profile-title")));
+                    String body=out.toString("UTF-8");
+                    // Device-limit notices may be plain or Base64; do not make another request when denied.
+                    if(body.length()<=8192){
+                        String decoded=body;
+                        if(!body.contains("://"))try{decoded=new String(android.util.Base64.decode(body.trim(),android.util.Base64.DEFAULT),StandardCharsets.UTF_8);}catch(IllegalArgumentException ignored){}
+                        if(deviceLimitNotice(body)||deviceLimitNotice(decoded))throw new FetchStatus(code,true);
+                    }
+                    return new Fetched(body,providerTitle(conn.getHeaderField("profile-title")));
                 }
             } finally {conn.disconnect();}
         }

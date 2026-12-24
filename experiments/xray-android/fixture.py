@@ -68,6 +68,21 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     updates=0
     lock=threading.Lock()
     def do_GET(self):
+        from urllib.parse import urlsplit
+        path=urlsplit(self.path)
+        if path.path in ("/formats","/formats/json","/formats/singbox","/sb","/sb/singbox"):
+            if path.query!="token=fixture%2Fvalue": self.send_error(403); return
+            def uri(name):
+                return "vless://"+user["id"]+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#"+name
+            def doc(name):
+                return {"remarks":name,"outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"10.0.2.2","port":18443,"users":[{"id":user["id"],"encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"protocol":"freedom","tag":"direct"}]}
+            def sing(name):
+                return {"type":"vless","tag":name,"server":"10.0.2.2","server_port":18443,"uuid":user["id"]}
+            if path.path=="/formats/json": body=json.dumps({"configs":[doc("Finland #2"),doc("Poland #1"),doc("LTE Germany")]}).encode()
+            elif path.path=="/formats/singbox": body=json.dumps({"outbounds":[sing("Small alternate")]}).encode()
+            elif path.path=="/sb/singbox": body=json.dumps({"outbounds":[sing("Sweden"),sing("Netherlands")]}).encode()
+            else: body=uri("Partial").encode()
+            self.send_response(200);self.send_header("Content-Length",str(len(body)));self.send_header("profile-title","Fixture formats");self.end_headers();self.wfile.write(body);return
         if self.path not in ("/sub1","/sub2"): self.send_error(404); return
         def link(port,name):
             return "vless://"+user["id"]+"@10.0.2.2:"+str(port)+"?encryption=none&type=tcp&security=none#"+name
