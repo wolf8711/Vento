@@ -72,7 +72,8 @@ public final class UserAppInstrumentation extends Instrumentation {
             "vmess://"+b64(new JSONObject().put("v","2").put("ps","VMess").put("add","10.0.2.2").put("port","18452").put("id",UUID).put("aid","0").put("scy","auto").put("net","tcp").put("type","none").toString()),
             "trojan://fixture-password@10.0.2.2:18453?type=tcp&security=tls&sni=fixture.test&pinSHA256="+pin+"#Trojan",
             "ss://"+b64("aes-256-gcm:fixture:password")+"@10.0.2.2:18454#Shadowsocks",
-            "ss://"+b64("2022-blake3-aes-128-gcm:"+android.util.Base64.encodeToString("fixture-key-1234".getBytes(StandardCharsets.US_ASCII),android.util.Base64.NO_WRAP))+"@10.0.2.2:18455#Shadowsocks-2022"
+            "ss://"+b64("2022-blake3-aes-128-gcm:"+android.util.Base64.encodeToString("fixture-key-1234".getBytes(StandardCharsets.US_ASCII),android.util.Base64.NO_WRAP))+"@10.0.2.2:18455#Shadowsocks-2022",
+            vless(18457,"type=httpupgrade&host=fixture.test&path=%2Ffixture"+tls,"HTTPUpgrade-TLS")
         };
     }
     private void connectAndCheck(int index)throws Exception{
@@ -125,6 +126,10 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(converted.profiles.size()==1&&"Nordic".equals(converted.profiles.get(0).name),"sing-box VLESS");
                 sing.put("detour","chain");
                 require(TestProfiles.parse(sing.toString()).report().contains("VLESS_CHAIN=1"),"sing-box chain must not be silently ignored");
+                TestProfiles.Result aliases=TestProfiles.parse(vless(18446,"type=RAW&security=REALITY&serverName=fixture.test&pbk="+key+"&sid=0123456789abcdef","Provider%20label?serverDescription=hidden"));
+                require(aliases.profiles.size()==1&&"Provider label".equals(aliases.profiles.get(0).name),"Provider aliases or label");
+                TestProfiles.Result grpc=TestProfiles.parse(vless(18451,"type=grpc&security=tls&servername=fixture.test&service_name=fixture","GRPC"));
+                require(grpc.profiles.size()==1,"gRPC service alias");
                 StringBuilder large=new StringBuilder();
                 for(int i=0;i<501;i++)large.append(first()).append('\n');
                 TestProfiles.Result cap=TestProfiles.parse(large.toString());
@@ -158,7 +163,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
                 } finally {stopped();}
             });
-            check("Import ten extended protocol profiles in real Activity",()->{
+            check("Import eleven extended protocol profiles in real Activity",()->{
                 require(ui!=null&&!pin.isEmpty(),"Missing Activity or certificate pin");
                 String[] links=extended();
                 TestProfiles.Result parsed=TestProfiles.parse(String.join("\n",links));
@@ -175,7 +180,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitFor(()->count()==links.length&&groups()==2,"Extended UI import failed");
                 selectGroup(0,2);selectGroup(1,links.length);
             });
-            String[] names={"VLESS XHTTP","VLESS TCP REALITY","VLESS XHTTP TLS","Hysteria2 QUIC TLS","VLESS WebSocket TLS","VLESS gRPC TLS","VMess TCP","Trojan TLS","Shadowsocks AEAD","Shadowsocks 2022"};
+            String[] names={"VLESS XHTTP","VLESS TCP REALITY","VLESS XHTTP TLS","Hysteria2 QUIC TLS","VLESS WebSocket TLS","VLESS gRPC TLS","VMess TCP","Trojan TLS","Shadowsocks AEAD","Shadowsocks 2022","VLESS HTTPUpgrade TLS"};
             for(int i=0;i<names.length;i++){
                 final int index=i;
                 check("UI TUN "+names[i],()->{require(count()==names.length,"Extended list unavailable");connectAndCheck(index);});
@@ -211,7 +216,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=2 received=1")&&importReady(),"Incomplete refresh not preserved");
                     require(count()==2&&groups()==5,"Incomplete refresh lost servers");
-                    selectGroup(4,1);selectGroup(0,2);selectGroup(1,10);
+                    selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);
                     paste("https://10.0.2.2:18456/formats?token=fixture%2Fvalue");
                     waitFor(()->groups()==6&&count()==3&&importReady(),"Full Xray format not selected");
                     require(TestDiagnostics.snapshot().contains("FORMAT_SELECTED source=XRAY_JSON accepted=3"),"Xray format selected log");
@@ -230,7 +235,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     connectAndCheck(0);
                     runOnMainSync(()->ui.deleteAt(5));
                     waitFor(()->groups()==5&&importReady(),"Delete sing-box fixture");
-                    selectGroup(4,1);selectGroup(0,2);selectGroup(1,10);
+                    selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);
                 } finally {javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);}
             });
             check("Encrypted groups restore after Activity recreation",()->{
@@ -247,7 +252,7 @@ public final class UserAppInstrumentation extends Instrumentation {
             check("Remove one group without modifying the others",()->{
                 selectGroup(3,2);runOnMainSync(()->ui.deleteAt(3));
                 waitFor(()->groups()==4&&count()==1&&importReady(),"Delete group failed");
-                selectGroup(0,2);selectGroup(1,10);selectGroup(3,1);
+                selectGroup(0,2);selectGroup(1,11);selectGroup(3,1);
                 require(TestSubscriptions.load(getTargetContext()).size()==4,"Deletion not persisted");
             });
             check("Bounded diagnostic log has stage timings and no secret values",()->{

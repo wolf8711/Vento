@@ -262,7 +262,30 @@ final class TestProfiles {
         }
         return "";
     }
-    private static String q(Uri uri,String key,String fallback){String value=uri.getQueryParameter(key);return value==null?fallback:value;}
+    private static String q(Uri uri,String key,String fallback){
+        String query=uri.getEncodedQuery();
+        if(query==null)return fallback;
+        // A provider's literal '+' is data, not form-encoded whitespace.
+        for(String pair:query.split("&")){
+            int at=pair.indexOf('=');
+            String name=Uri.decode(at<0?pair:pair.substring(0,at));
+            if(name.equals(key))return at<0?"":Uri.decode(pair.substring(at+1));
+        }
+        return fallback;
+    }
+    private static String alias(Uri uri,String fallback,String...keys){
+        for(String key:keys){String value=q(uri,key,"");if(!value.trim().isEmpty())return value;}
+        return fallback;
+    }
+    private static String providerName(Uri uri){
+        String raw=uri.getEncodedFragment();
+        if(raw!=null){
+            java.util.regex.Matcher description=java.util.regex.Pattern.compile("(?i)[?&]serverDescription=").matcher(raw);
+            String visible=Uri.decode(description.find()?raw.substring(0,description.start()):raw);
+            if(!visible.trim().isEmpty())return visible;
+        }
+        return alias(uri,"","remarks","name","ps","title","display_name","displayName");
+    }
     private static boolean yes(String s){return "1".equals(s)||"true".equalsIgnoreCase(s);}
     private static void require(boolean value){require(value,"INVALID_PROFILE");}
     private static void require(boolean value,String reason){if(!value)throw new Rejected(reason);}
@@ -272,7 +295,8 @@ final class TestProfiles {
         catch(IllegalArgumentException e){return new String(Base64.decode(value,Base64.URL_SAFE|Base64.NO_WRAP),StandardCharsets.UTF_8);}
     }
     private static String normalizeNetwork(String type){
-        if("raw".equals(type))return "tcp";
+        type=type.trim().toLowerCase(Locale.ROOT);
+        if(type.isEmpty()||"raw".equals(type))return "tcp";
         if("websocket".equals(type))return "ws";
         if("splithttp".equals(type))return "xhttp";
         return type;
@@ -287,6 +311,10 @@ final class TestProfiles {
             JSONObject ws=new JSONObject().put("path",path.isEmpty()?"/":path);
             if(!host.isEmpty())ws.put("host",host);
             stream.put("wsSettings",ws);
+        } else if("httpupgrade".equals(type)){
+            JSONObject http=new JSONObject().put("path",path.isEmpty()?"/":path);
+            if(!host.isEmpty())http.put("host",host);
+            stream.put("httpupgradeSettings",http);
         } else if("grpc".equals(type)){
             require(!service.isEmpty(),"GRPC_SERVICE");
             stream.put("grpcSettings",new JSONObject().put("serviceName",service).put("multiMode","multi".equals(mode)));
@@ -313,7 +341,7 @@ final class TestProfiles {
     }
     private static Profile parseSs(String text) throws Exception {
         Uri u=Uri.parse(text);
-        String name=u.getFragment();
+        String name=providerName(u);
         require(u.getQueryParameter("plugin")==null||u.getQueryParameter("plugin").isEmpty(),"SS_PLUGIN");
         String raw=text.substring(5).split("[#?]",2)[0];
         // SIP002 userinfo or legacy fully base64-encoded authority; preserve password colons.
@@ -343,26 +371,26 @@ final class TestProfiles {
         if("vless".equalsIgnoreCase(scheme)||"trojan".equalsIgnoreCase(scheme)) {
             boolean vless="vless".equalsIgnoreCase(scheme);
             require(!yes(q(uri,"allowInsecure","0"))&&!yes(q(uri,"insecure","0")),"INSECURE_TLS");
-            String type=normalizeNetwork(q(uri,"type","tcp")),security=q(uri,"security",vless?"none":"tls");
+            String type=normalizeNetwork(q(uri,"type","tcp")),security=alias(uri,vless?"none":"tls","security").trim().toLowerCase(Locale.ROOT);
             require(Arrays.asList("none","tls","reality").contains(security),"SECURITY");
             out.put("protocol",vless?"vless":"trojan");
-            if(vless){UUID.fromString(user);settings.put("id",user).put("encryption",q(uri,"encryption","none"));}
+            if(vless){String id=user.split(":",2)[0];UUID.fromString(id);settings.put("id",id).put("encryption",alias(uri,"none","encryption"));}
             else {require(!"none".equals(security));settings.put("password",user);}
             String flow=q(uri,"flow","");
             if(!flow.isEmpty()){require(vless);settings.put("flow",flow);}
             stream.put("network",type).put("security",security);
-            setTransport(stream,type,q(uri,"path",""),q(uri,"host",""),q(uri,"mode",""),q(uri,"serviceName",""),q(uri,"extra",""));
-            if("tcp".equals(type))require("none".equals(q(uri,"headerType","none")),"TCP_HEADER");
+            setTransport(stream,type,q(uri,"path",""),q(uri,"host",""),q(uri,"mode","").toLowerCase(Locale.ROOT),alias(uri,"","serviceName","service_name"),q(uri,"extra",""));
+            if("tcp".equals(type))require("none".equalsIgnoreCase(alias(uri,"none","headerType")),"TCP_HEADER");
             if("reality".equals(security)) {
-                String key=q(uri,"pbk",q(uri,"password","")),sni=q(uri,"sni","");
+                String key=alias(uri,"","pbk","password","publicKey"),sni=alias(uri,"","sni","serverName","servername");
                 require(!key.isEmpty()&&!sni.isEmpty(),"REALITY_FIELDS");
                 JSONObject reality=new JSONObject().put("password",key).put("serverName",sni)
-                    .put("fingerprint",q(uri,"fp","chrome")).put("shortId",q(uri,"sid",""));
+                    .put("fingerprint",alias(uri,"chrome","fp")).put("shortId",q(uri,"sid",""));
                 String spider=q(uri,"spx","");
                 if(!spider.isEmpty())reality.put("spiderX",spider);
                 stream.put("realitySettings",reality);
             } else if("tls".equals(security)) {
-                JSONObject tls=new JSONObject().put("serverName",q(uri,"sni",host));
+                JSONObject tls=new JSONObject().put("serverName",alias(uri,host,"sni","serverName","servername"));
                 String fp=q(uri,"fp","");
                 if(!fp.isEmpty())tls.put("fingerprint",fp);
                 String alpn=q(uri,"alpn","");
@@ -378,13 +406,13 @@ final class TestProfiles {
             settings.put("version",2);
             stream.put("network","hysteria").put("security","tls")
                 .put("hysteriaSettings",new JSONObject().put("version",2).put("auth",user));
-            JSONObject tls=new JSONObject().put("serverName",q(uri,"sni",host));
+            JSONObject tls=new JSONObject().put("serverName",alias(uri,host,"sni","serverName","servername"));
             String pin=q(uri,"pinSHA256","");
             if(!pin.isEmpty())tls.put("pinnedPeerCertSha256",pin);
             stream.put("tlsSettings",tls);
         } else throw new Rejected("PROTOCOL");
         out.put("settings",settings).put("streamSettings",stream);
-        return validateOutbound(out,uri.getFragment());
+        return validateOutbound(out,providerName(uri));
     }
     private static Profile validateOutbound(JSONObject o,String name) throws Exception {
         String protocol=o.optString("protocol");
@@ -412,7 +440,7 @@ final class TestProfiles {
         String network=normalizeNetwork(stream.optString("method",stream.optString("network","tcp"))),security=stream.optString("security","none");
         if(stream.has("method")&&stream.has("network"))require(network.equals(normalizeNetwork(stream.optString("network"))));
         stream.remove("method");stream.put("network",network).put("security",security);
-        require(Arrays.asList("tcp","xhttp","ws","grpc","hysteria").contains(network),"TRANSPORT");
+        require(Arrays.asList("tcp","xhttp","ws","grpc","httpupgrade","hysteria").contains(network),"TRANSPORT");
         require(Arrays.asList("none","tls","reality").contains(security),"SECURITY");
         if("reality".equals(security))require(Arrays.asList("tcp","xhttp","grpc").contains(network),"SECURITY_TRANSPORT");
         if(!"hysteria".equals(protocol))require(!"hysteria".equals(network),"TRANSPORT");

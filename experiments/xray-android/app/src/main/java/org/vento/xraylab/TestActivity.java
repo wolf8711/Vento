@@ -69,7 +69,7 @@ public final class TestActivity extends Activity {
         probeStatus=label("",13,MUTED);page.addView(probeStatus);
         Button logs=button("Журнал / скопировать");logs.setId(LOG_ID);logs.setOnClickListener(v->showLogs());page.addView(logs);
         space(page,12);
-        page.addView(label("Поддержка: VLESS TCP / REALITY / XHTTP / WS / gRPC / TLS, VMess, Trojan, Shadowsocks, Hysteria2. Запуск VPN ещё не означает, что интернет доступен. Для подтверждения нажмите HTTPS-проверку.",13,MUTED));
+        page.addView(label("Поддержка: VLESS TCP / REALITY / XHTTP / WS / gRPC / HTTPUpgrade / TLS, VMess, Trojan, Shadowsocks, Hysteria2. Запуск VPN ещё не означает, что интернет доступен. Для подтверждения нажмите HTTPS-проверку.",13,MUTED));
         TextView license=label("Исходники и лицензии",14,ACCENT);
         license.setOnClickListener(v->showLicenses());page.addView(license);
         setContentView(scroll);

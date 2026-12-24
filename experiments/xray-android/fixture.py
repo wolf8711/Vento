@@ -16,6 +16,7 @@ def inbound(port, network, security="none"):
     stream={"network":network,"security":security}
     if network=="xhttp": stream["xhttpSettings"]={"path":"/fixture","mode":"auto"}
     if network=="ws": stream["wsSettings"]={"path":"/fixture"}
+    if network=="httpupgrade": stream["httpupgradeSettings"]={"path":"/fixture"}
     if network=="grpc": stream["grpcSettings"]={"serviceName":"fixture"}
     if security=="reality":
         stream["realitySettings"]={"target":"127.0.0.1:18445","serverNames":["fixture.test"],"privateKey":private_key,"shortIds":["0123456789abcdef"]}
@@ -28,7 +29,7 @@ vmess={"listen":"127.0.0.1","port":18452,"protocol":"vmess","settings":{"clients
 trojan={"listen":"127.0.0.1","port":18453,"protocol":"trojan","settings":{"clients":[{"password":"fixture-password"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}}
 ss={"listen":"127.0.0.1","port":18454,"protocol":"shadowsocks","settings":{"method":"aes-256-gcm","password":"fixture:password","network":"tcp,udp"}}
 ss2022={"listen":"127.0.0.1","port":18455,"protocol":"shadowsocks","settings":{"method":"2022-blake3-aes-128-gcm","password":base64.b64encode(b"fixture-key-1234").decode(),"network":"tcp,udp"}}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022],"outbounds":[http_out,dns_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.53/32"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[http_out,dns_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.53/32"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
 
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):

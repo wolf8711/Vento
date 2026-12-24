@@ -90,6 +90,13 @@ public final class TestVpnService extends VpnService {
             JSONObject ws=stream.optJSONObject("wsSettings");
             if(ws!=null&&ws.optString("host").isEmpty()&&(!ws.has("headers")||ws.optJSONObject("headers")==null||!ws.optJSONObject("headers").has("Host")))ws.put("host",hostname);
         }
+        if("httpupgrade".equals(stream.optString("network"))) {
+            JSONObject http=stream.optJSONObject("httpupgradeSettings");
+            if(http!=null&&http.optString("host").isEmpty()){
+                JSONObject tls=stream.optJSONObject("tlsSettings");
+                http.put("host",tls==null?hostname:tls.optString("serverName",hostname));
+            }
+        }
         if("xhttp".equals(stream.optString("network"))) {
             JSONObject x=stream.optJSONObject("xhttpSettings");
             if(x!=null&&x.optString("host").isEmpty())x.put("host",hostname);
