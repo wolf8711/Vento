@@ -1,4 +1,4 @@
-import base64, hashlib, http.server, json, pathlib, ssl, subprocess, sys
+import base64, hashlib, http.server, json, pathlib, ssl, subprocess, sys, socket, socketserver, struct, threading
 root=pathlib.Path(sys.argv[1]).resolve()
 cert=root/"tls-cert.pem"
 cert_key=root/"tls-key.pem"
@@ -20,11 +20,42 @@ def inbound(port, network, security="none"):
     elif security=="tls": stream["tlsSettings"]=tls
     return {"listen":"127.0.0.1","port":port,"protocol":"vless","settings":{"clients":[user],"decryption":"none"},"streamSettings":stream}
 hy={"listen":"127.0.0.1","port":18449,"protocol":"hysteria","settings":{"version":2,"users":[{"auth":"fixture-password"}]},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":tls,"hysteriaSettings":{"version":2}}}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy],"outbounds":[{"protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}]}
+http_out={"tag":"http-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}
+dns_out={"tag":"dns-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18053","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"udp","port":"18053"},{"action":"block"}]}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy],"outbounds":[http_out,dns_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.53/32"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
+
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path!="/check": self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+class DnsHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        packet, sock = self.request
+        if len(packet)<17 or packet[4:6]!=b'\x00\x01': return
+        pos=12
+        labels=[]
+        while pos<len(packet) and packet[pos]:
+            length=packet[pos]
+            if length>63 or pos+1+length>=len(packet): return
+            labels.append(packet[pos+1:pos+1+length])
+            pos+=1+length
+        pos+=1
+        if pos+4>len(packet): return
+        qtype,qclass=struct.unpack("!HH",packet[pos:pos+4])
+        name=b".".join(labels).lower()
+        answer=b""
+        if name==b"vento-fixture.test" and qclass==1:
+            if qtype==1: data=socket.inet_pton(socket.AF_INET,"198.18.0.1")
+            elif qtype==28: data=socket.inet_pton(socket.AF_INET6,"2001:db8:78::1")
+            else: data=b""
+            if data:
+                answer=b"\xc0\x0c"+struct.pack("!HHIH",qtype,1,0,len(data))+data
+        flags=0x8180 if name==b"vento-fixture.test" else 0x8183
+        response=packet[:2]+struct.pack("!HHHHH",flags,1,int(bool(answer)),0,0)+packet[12:pos+4]+answer
+        sock.sendto(response,self.client_address)
+        print("DNS",name,qtype,"answered",bool(answer),flush=True)
+dns=socketserver.ThreadingUDPServer(("127.0.0.1",18053),DnsHandler)
+threading.Thread(target=dns.serve_forever,daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1",18080),Handler).serve_forever()

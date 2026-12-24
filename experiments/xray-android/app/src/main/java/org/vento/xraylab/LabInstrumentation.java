@@ -116,13 +116,14 @@ public final class LabInstrumentation extends Instrumentation {
         }
         throw new AssertionError("Android did not apply "+(wantVpn?"VPN":"physical")+" network");
     }
-    private void requestTun(Network network) throws Exception {
+    private void requestTun(Network network) throws Exception { requestTunAt(network,"198.18.0.1","10.78.0.2"); }
+    private void requestTunAt(Network network,String destination,String local) throws Exception {
         // Bind only to Android's real VPN network (never to SOCKS or the physical network).
         try(Socket socket=new Socket(Proxy.NO_PROXY)) {
             if(network!=null) network.bindSocket(socket);
-            socket.connect(new InetSocketAddress("198.18.0.1",18080),10000);
+            socket.connect(new InetSocketAddress(destination,18080),10000);
             line("TUN test "+(network==null?"default":"bound")+" source: "+socket.getLocalAddress());
-            require("10.78.0.2".equals(socket.getLocalAddress().getHostAddress()),"Unexpected "+(network==null?"default":"bound")+" local address: "+socket.getLocalAddress());
+            require(InetAddress.getByName(local).equals(socket.getLocalAddress()),"Unexpected "+(network==null?"default":"bound")+" local address: "+socket.getLocalAddress());
             socket.setSoTimeout(10000);
             socket.getOutputStream().write("GET /check HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
@@ -157,6 +158,31 @@ public final class LabInstrumentation extends Instrumentation {
             if(requireDefault) requestTun(null);
             require(protectedCount.get()>0,"No protected core socket");
             line("Protected sockets: "+protectedCount.get());
+        } finally {
+            try { stop(); } finally { vpn.closeTun(); protectEnabled.set(false); awaitNetwork(false); }
+        }
+    }
+    private void dnsIpv6Traffic(LabVpn vpn) throws Exception {
+        require(vpn!=null,"No VPN service");
+        protectedCount.set(0);
+        protectEnabled.set(true);
+        try {
+            int fd=vpn.openTun(true);
+            Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
+            LibXray.setAndroidTunFd(fd);
+            require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
+            run(config("vless","tcp",18443,true));
+            Network network=awaitNetwork(true);
+            SystemClock.sleep(750);
+            require(network.equals(awaitNetwork(true)),"VPN changed before DNS/IPv6");
+            check("TUN IPv6 HTTP fixture", () -> requestTunAt(network,"2001:db8:78::1","fd78::2"));
+            check("Android VPN DNS resolution", () -> {
+                InetAddress[] answers=network.getAllByName("vento-fixture.test");
+                require(java.util.Arrays.asList(answers).contains(InetAddress.getByName("198.18.0.1")),
+                    "DNS did not return fixture IPv4: "+java.util.Arrays.toString(answers));
+                line("VPN DNS answers: "+java.util.Arrays.toString(answers));
+            });
+            require(protectedCount.get()>0,"No protected core socket during dual stack");
         } finally {
             try { stop(); } finally { vpn.closeTun(); protectEnabled.set(false); awaitNetwork(false); }
         }
@@ -200,6 +226,7 @@ public final class LabInstrumentation extends Instrumentation {
             check("Actual VPN TUN + Hysteria2/QUIC/TLS", () -> tunTraffic(vpn.get(),secureConfig("hysteria",18449,"tls",true),false));
             check("VPN restart after switching transports", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true),true));
             check("VPN default route after another reconnect", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true),true));
+            check("Dual-stack VPN lifecycle", () -> dnsIpv6Traffic(vpn.get()));
             // No VPN during isolated SOCKS probes; the single callback is now in pass-through mode.
             check("VLESS TCP SOCKS traffic and stop", () -> {
                 try { run(config("vless","tcp",18443,false)); request(true); } finally { stop(); }

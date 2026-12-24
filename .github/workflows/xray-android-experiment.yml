@@ -49,6 +49,7 @@ jobs:
           go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
           go mod download
           go list -m all > /tmp/xray-lab/modules.log
+          go list -m -json all > /tmp/xray-lab/module-metadata.log
           gomobile init
           gomobile bind -target android/amd64,android/arm64 -androidapi 24 -trimpath '-ldflags=-checklinkname=0 -s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384' -o "$GITHUB_WORKSPACE/experiments/xray-android/app/libs/libXray.aar" .
           sha256sum "$GITHUB_WORKSPACE/experiments/xray-android/app/libs/libXray.aar" > /tmp/xray-lab/source-aar.log
@@ -79,6 +80,15 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash experiments/xray-android/run.sh
+      - name: Inventory actual Android dependency licenses
+        if: always()
+        run: |
+          set -eux
+          test -s /tmp/xray-lab/arm64-libgojni.so
+          go version -m /tmp/xray-lab/arm64-libgojni.so 2>&1 | tee /tmp/xray-lab/arm64-buildinfo.log
+          cd /tmp/xray-lab/source
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -deps -json . > /tmp/xray-lab/arm64-packages.log
+          python3 "$GITHUB_WORKSPACE/experiments/xray-android/license_inventory.py" /tmp/xray-lab
       - name: Upload experiment evidence (not distributable APK)
         if: always()
         uses: actions/upload-artifact@v4

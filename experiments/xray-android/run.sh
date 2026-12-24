@@ -32,3 +32,7 @@ grep -F 'PASS Hysteria2 QUIC TLS pinned traffic' "$LAB/instrumentation.log"
 for name in 'Actual VPN TUN + VLESS/XHTTP' 'Actual VPN TUN + VLESS/TCP/REALITY' 'Actual VPN TUN + VLESS/XHTTP/REALITY' 'Actual VPN TUN + VLESS/XHTTP/TLS' 'Actual VPN TUN + Hysteria2/QUIC/TLS' 'VPN restart after switching transports'; do
   grep -Fx "PASS $name" "$LAB/instrumentation.log"
 done
+grep -Fx 'PASS TUN IPv6 HTTP fixture' "$LAB/instrumentation.log"
+grep -Fx 'PASS Android VPN DNS resolution' "$LAB/instrumentation.log"
+grep -Fx 'PASS Dual-stack VPN lifecycle' "$LAB/instrumentation.log"
+grep -F "DNS b'vento-fixture.test' 1 answered True" "$LAB/http.log"
