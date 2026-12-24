@@ -20,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private TestProfiles.Result imported=new TestProfiles.Result();
@@ -33,6 +33,9 @@ public final class TestActivity extends Activity {
     private LinearLayout importPanel;
     private AlertDialog importDialog;
     private TextView serverTitle;
+    private EditText serverSearch;
+    private Button searchToggle;
+    private boolean resettingSearch;
     private int selectedProfile=-1,currentGroup=-1;
     private boolean bindingGroups;
     private final java.util.WeakHashMap<TestProfiles.Result,RowState> rowStates=new java.util.WeakHashMap<>();
@@ -78,7 +81,7 @@ public final class TestActivity extends Activity {
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView header=label("VENTO  XRAY",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=label("TEST 0.12",12,MUTED);top.addView(version);
+        TextView version=label("TEST 0.13",12,MUTED);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
@@ -110,7 +113,27 @@ public final class TestActivity extends Activity {
         providerInfo=label("",12,MUTED);providerInfo.setId(PROVIDER_INFO_ID);providerInfo.setVisibility(View.GONE);providerInfo.setMaxLines(4);
         providerInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);providerInfo.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Информация провайдера")
             .setMessage(providerInfo.getText()).setPositiveButton("Закрыть",null).show());page.addView(providerInfo);
-        serverTitle=label("Серверы",15,ACCENT);page.addView(serverTitle);
+        LinearLayout listHeading=new LinearLayout(this);listHeading.setGravity(Gravity.CENTER_VERTICAL);
+        serverTitle=label("Серверы",15,ACCENT);listHeading.addView(serverTitle,new LinearLayout.LayoutParams(0,-2,1));
+        searchToggle=button("⌕");searchToggle.setTextSize(23);searchToggle.setId(SEARCH_TOGGLE_ID);searchToggle.setContentDescription("Поиск сервера");
+        listHeading.addView(searchToggle,new LinearLayout.LayoutParams(dp(48),dp(40)));page.addView(listHeading);
+        serverSearch=new EditText(this);serverSearch.setId(SEARCH_ID);serverSearch.setSaveEnabled(false);serverSearch.setSingleLine(true);
+        serverSearch.setTextColor(FG);serverSearch.setHintTextColor(MUTED);serverSearch.setHint("Название или протокол");
+        serverSearch.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        serverSearch.setVisibility(View.GONE);page.addView(serverSearch);
+        searchToggle.setOnClickListener(v->{
+            if(serverSearch.getVisibility()==View.VISIBLE){resetSearch();if(serverAdapter!=null){serverAdapter.filter("");updateServerCount();if(selectedProfile>=0)profiles.setSelectionFromTop(selectedProfile,0);refreshState();}}
+            else{serverSearch.setVisibility(View.VISIBLE);serverSearch.requestFocus();}
+        });
+        serverSearch.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){
+                if(resettingSearch||serverAdapter==null)return;
+                serverAdapter.filter(s.toString());updateServerCount();
+                int visible=serverAdapter.visiblePosition(selectedProfile);profiles.setSelectionFromTop(visible<0?0:visible,0);refreshState();
+            }
+            public void afterTextChanged(android.text.Editable e){}
+        });
         profiles=new ListView(this);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
         profiles.setDivider(new android.graphics.drawable.ColorDrawable(0xff263342));profiles.setDividerHeight(dp(1));
         profiles.setCacheColorHint(Color.TRANSPARENT);profiles.setSelector(new android.graphics.drawable.ColorDrawable(0x2270deca));
@@ -127,7 +150,7 @@ public final class TestActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){if(!bindingGroups)showGroup(-1);}
         });
         profiles.setOnItemClickListener((parent,view,position,id)->{
-            if(!TestVpnService.active&&!TestVpnService.busy&&!importing&&!initializing&&pingCheck==null)selectProfile(position,false);
+            if(!TestVpnService.active&&!TestVpnService.busy&&!importing&&!initializing&&pingCheck==null)selectProfile(serverAdapter.originalPosition(position),false);
         });
         refreshState();restoreGroups();
     }
@@ -159,7 +182,7 @@ public final class TestActivity extends Activity {
         if(position<0||position>=imported.rows.size())return;
         boolean changed=selectedProfile!=position;selectedProfile=position;
         if(changed&&serverAdapter!=null)serverAdapter.notifyDataSetChanged();
-        if(reveal)profiles.setSelectionFromTop(position,0);
+        if(reveal&&serverAdapter!=null){int visible=serverAdapter.visiblePosition(position);if(visible>=0)profiles.setSelectionFromTop(visible,0);}
         rememberSelection();if(changed)refreshState();
     }
     private String groupKey(TestSubscriptions.Group group){
@@ -176,7 +199,7 @@ public final class TestActivity extends Activity {
     }
     private void rememberRows(){
         if(serverAdapter!=null&&currentGroup>=0){
-            View first=profiles.getChildAt(0);rowStates.put(imported,new RowState(selectedProfile,profiles.getFirstVisiblePosition(),first==null?0:first.getTop()));
+            View first=profiles.getChildAt(0);int original=serverAdapter.originalPosition(profiles.getFirstVisiblePosition());rowStates.put(imported,new RowState(selectedProfile,original<0?Math.max(0,selectedProfile):original,first==null?0:first.getTop()));
         }
     }
     private int dp(int value){return (int)(getResources().getDisplayMetrics().density*value+0.5f);}
@@ -218,7 +241,7 @@ public final class TestActivity extends Activity {
         }
         if(pingCheck!=null&&(current==null||!pingCheck.network.equals(current))){pingCancelled=true;pingCheck.cancel();}
         int rowIndex=selectedProfile;
-        connect.setEnabled(running||busy||(editable&&rowIndex>=0&&rowIndex<imported.rows.size()&&TestNetworkRows.connectable(imported.rows.get(rowIndex))));
+        connect.setEnabled(running||busy||(editable&&rowIndex>=0&&rowIndex<imported.rows.size()&&serverAdapter!=null&&serverAdapter.visiblePosition(rowIndex)>=0&&TestNetworkRows.connectable(imported.rows.get(rowIndex))));
         probe.setEnabled(running&&!probing);
         probe.setVisibility(running?View.VISIBLE:View.GONE);probeStatus.setVisibility(running?View.VISIBLE:View.GONE);
         if(!running)probeStatus.setText("");
@@ -245,7 +268,10 @@ public final class TestActivity extends Activity {
             }
         }
         if(running&&autoScope==imported&&TestVpnService.autoSelected>=0&&TestVpnService.autoSelected<imported.rows.size()
-            &&selectedProfile!=TestVpnService.autoSelected)selectProfile(TestVpnService.autoSelected,true);
+            &&selectedProfile!=TestVpnService.autoSelected){
+            if(serverAdapter!=null&&serverAdapter.visiblePosition(TestVpnService.autoSelected)<0){resetSearch();serverAdapter.filter("");updateServerCount();}
+            selectProfile(TestVpnService.autoSelected,true);
+        }
     }
     private void toggle(){
         if(TestVpnService.active||TestVpnService.busy){
@@ -339,21 +365,50 @@ public final class TestActivity extends Activity {
     private void showGroup(int index){
         TestProfiles.Result next=index>=0&&index<groups.size()?groups.get(index).result:new TestProfiles.Result();
         if(serverAdapter!=null&&imported==next&&currentGroup==index){refreshState();return;}
-        rememberRows();currentGroup=index;imported=next;
+        rememberRows();resetSearch();currentGroup=index;imported=next;
         String details=index>=0&&index<groups.size()?providerSummary(groups.get(index).provider):"";
         providerInfo.setText(details);providerInfo.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
-        serverTitle.setText("Серверы · "+imported.rows.size());
         RowState prior=rowStates.get(imported);
         selectedProfile=prior==null?-1:prior.selected;
         if(selectedProfile<0||selectedProfile>=imported.rows.size()){
             selectedProfile=-1;for(int i=0;i<imported.rows.size();i++)if(TestNetworkRows.connectable(imported.rows.get(i))){selectedProfile=i;break;}
         }
-        serverAdapter=new ServerAdapter(imported.rows);profiles.setAdapter(serverAdapter);
+        serverAdapter=new ServerAdapter(imported.rows);profiles.setAdapter(serverAdapter);updateServerCount();
         if(prior!=null)profiles.setSelectionFromTop(Math.max(0,Math.min(prior.first,imported.rows.size()-1)),prior.top);
         showPingSummary();rememberSelection();refreshState();
     }
-    private final class ServerAdapter extends ArrayAdapter<TestProfiles.Row>{
-        ServerAdapter(java.util.List<TestProfiles.Row> rows){super(TestActivity.this,android.R.layout.simple_list_item_1,rows);}
+    private void resetSearch(){
+        resettingSearch=true;serverSearch.setText("");
+        if(serverSearch.hasFocus()){
+            android.view.inputmethod.InputMethodManager keyboard=getSystemService(android.view.inputmethod.InputMethodManager.class);
+            if(keyboard!=null)keyboard.hideSoftInputFromWindow(serverSearch.getWindowToken(),0);
+            serverSearch.clearFocus();
+        }
+        serverSearch.setVisibility(View.GONE);resettingSearch=false;
+    }
+    private void updateServerCount(){
+        int total=imported.rows.size(),visible=serverAdapter==null?total:serverAdapter.getCount();
+        serverTitle.setText("Серверы · "+(visible==total?String.valueOf(total):visible+" из "+total));
+    }
+    private final class ServerAdapter extends BaseAdapter{
+        final java.util.List<TestProfiles.Row> rows;
+        final ArrayList<Integer> positions=new ArrayList<>();
+        final ArrayList<String> searchKeys=new ArrayList<>();
+        ServerAdapter(java.util.List<TestProfiles.Row> rows){
+            this.rows=rows;
+            for(int i=0;i<rows.size();i++){TestProfiles.Row row=rows.get(i);positions.add(i);searchKeys.add((row.name+" "+row.protocol+" "+(row.profile==null?"":row.profile.description)).toLowerCase(java.util.Locale.ROOT));}
+        }
+        void filter(String query){
+            String needle=query.trim().toLowerCase(java.util.Locale.ROOT);
+            positions.clear();for(int i=0;i<rows.size();i++)if(needle.isEmpty()||searchKeys.get(i).contains(needle))positions.add(i);
+            notifyDataSetChanged();
+        }
+        int originalPosition(int position){return position>=0&&position<positions.size()?positions.get(position):-1;}
+        int visiblePosition(int original){return positions.indexOf(original);}
+        @Override public int getCount(){return positions.size();}
+        @Override public TestProfiles.Row getItem(int position){int original=originalPosition(position);return original<0?null:rows.get(original);}
+        @Override public long getItemId(int position){return originalPosition(position);}
+        @Override public boolean hasStableIds(){return true;}
         @Override public View getView(int position,View convert,ViewGroup parent){
             RowHolder holder;
             if(convert==null){
@@ -368,7 +423,7 @@ public final class TestActivity extends Activity {
             TestProfiles.Row row=getItem(position);
             if(row==null)return convert;
             boolean marker=TestNetworkRows.marker(row.name)!=0;
-            boolean chosen=position==selectedProfile;
+            boolean chosen=originalPosition(position)==selectedProfile;
             holder.name.setText(row.name.isEmpty()?"Запись без названия":row.name);
             holder.name.setTextColor(marker?ACCENT:FG);
             holder.subtitle.setText(marker?"Раздел провайдера":row.profile!=null?row.profile.description:row.protocol+" · "+TestProfiles.reasonLabel(row.reason));
@@ -755,7 +810,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.12");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.13");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

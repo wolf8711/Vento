@@ -217,7 +217,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitFor(()->count()==links.length&&groups()==2,"Extended UI import failed");
                 selectGroup(0,2);selectGroup(1,links.length);
             });
-            check("Virtualized 1500-row server list, real row selection and subscription scroll retention",()->{
+            check("Virtualized 1500-row server list, real row selection, search and subscription scroll retention",()->{
                 StringBuilder large=new StringBuilder();for(int n=0;n<1500;n++)large.append(first().replace("#Test-TCP","#Provider-"+n)).append('\n');
                 paste(large.toString());waitFor(()->groups()==3&&count()==1500&&importReady(),"Large UI subscription");
                 selectGroup(2,1500);
@@ -243,6 +243,25 @@ public final class UserAppInstrumentation extends Instrumentation {
                 runOnMainSync(()->chosen.set(ui.selectedProfileIndex()));
                 require(chosen.get()==1499,"Selection lost on subscription switch");
                 waitFor(()->{AtomicBoolean visible=new AtomicBoolean();runOnMainSync(()->visible.set(((ListView)ui.findViewById(TestActivity.PROFILES_ID)).getLastVisiblePosition()==1499));return visible.get();},"Scroll position lost on subscription switch");
+                // Search must preserve source indices and never silently connect a hidden row.
+                runOnMainSync(()->{
+                    ui.findViewById(TestActivity.SEARCH_TOGGLE_ID).performClick();
+                    ((android.widget.EditText)ui.findViewById(TestActivity.SEARCH_ID)).setText("provider-734");
+                });
+                waitFor(()->count()==1,"Filtered row count");
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    require(list.getItemAtPosition(0).toString().startsWith("Provider-734 "),"Search changed provider label");
+                    require(!ui.findViewById(TestActivity.CONNECT_ID).isEnabled(),"Hidden selected row connect still enabled");
+                    list.performItemClick(list.getChildAt(0),0,list.getAdapter().getItemId(0));
+                    require(ui.selectedProfileIndex()==734&&ui.findViewById(TestActivity.CONNECT_ID).isEnabled(),"Filtered position mapped to wrong server");
+                    ((android.widget.EditText)ui.findViewById(TestActivity.SEARCH_ID)).setText("no match 999999");
+                    require(list.getCount()==0&&!ui.findViewById(TestActivity.CONNECT_ID).isEnabled(),"Empty filter enabled connect");
+                    ui.findViewById(TestActivity.SEARCH_TOGGLE_ID).performClick();
+                    require(list.getCount()==1500&&ui.selectedProfileIndex()==734,"Clear search lost original selection");
+                });
+                selectGroup(1,11);selectGroup(2,1500);
+                runOnMainSync(()->require(ui.selectedProfileIndex()==734,"Filtered row selection lost across groups"));
                 runOnMainSync(()->ui.deleteAt(2));waitFor(()->groups()==2&&importReady(),"Remove large fixture");
                 selectGroup(1,11);
             });

@@ -84,4 +84,4 @@ for screen in ping-ui auto-ui provider-ui large-list-ui; do
     echo "SCREENSHOT_UNAVAILABLE $screen"
   fi
 done
-grep -Fx "PASS Virtualized 1500-row server list, real row selection and subscription scroll retention" "$LAB/user-app.log"
+grep -Fx "PASS Virtualized 1500-row server list, real row selection, search and subscription scroll retention" "$LAB/user-app.log"
