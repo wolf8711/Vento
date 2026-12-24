@@ -2,7 +2,7 @@ import base64, hashlib, http.server, json, pathlib, ssl, subprocess, sys, socket
 root=pathlib.Path(sys.argv[1]).resolve()
 cert=root/"tls-cert.pem"
 cert_key=root/"tls-key.pem"
-subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test,IP:10.0.2.2","-keyout",str(cert_key),"-out",str(cert)], check=True)
+subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test,IP:10.0.2.2,IP:198.18.0.1","-keyout",str(cert_key),"-out",str(cert)], check=True)
 private_pem=subprocess.check_output(["openssl","genpkey","-algorithm","X25519"])
 priv_der=subprocess.check_output(["openssl","pkey","-outform","DER"],input=private_pem)
 pub_der=subprocess.check_output(["openssl","pkey","-pubout","-outform","DER"],input=private_pem)
@@ -24,12 +24,13 @@ def inbound(port, network, security="none"):
     return {"listen":"127.0.0.1","port":port,"protocol":"vless","settings":{"clients":[user],"decryption":"none"},"streamSettings":stream}
 hy={"listen":"127.0.0.1","port":18449,"protocol":"hysteria","settings":{"version":2,"users":[{"auth":"fixture-password"}]},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":tls,"hysteriaSettings":{"version":2}}}
 http_out={"tag":"http-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}
+https_out={"tag":"https-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18456","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18456"},{"action":"block"}]}}
 dns_out={"tag":"dns-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18053","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"udp","port":"18053"},{"action":"block"}]}}
 vmess={"listen":"127.0.0.1","port":18452,"protocol":"vmess","settings":{"clients":[user]},"streamSettings":{"network":"tcp"}}
 trojan={"listen":"127.0.0.1","port":18453,"protocol":"trojan","settings":{"clients":[{"password":"fixture-password"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}}
 ss={"listen":"127.0.0.1","port":18454,"protocol":"shadowsocks","settings":{"method":"aes-256-gcm","password":"fixture:password","network":"tcp,udp"}}
 ss2022={"listen":"127.0.0.1","port":18455,"protocol":"shadowsocks","settings":{"method":"2022-blake3-aes-128-gcm","password":base64.b64encode(b"fixture-key-1234").decode(),"network":"tcp,udp"}}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out,https_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.1/32"],"network":"tcp","port":"18456","outboundTag":"https-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
 
 # Chain hop listens separately and can reach only dedicated synthetic final
 # proxy endpoints. It cannot reach the HTTP test marker directly.
@@ -113,6 +114,8 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         from urllib.parse import urlsplit
         path=urlsplit(self.path)
+        if path.path=="/auto204":
+            self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
         if path.path.startswith(("/hwid","/denied","/fallback")):
             import re
             def uri(name):
@@ -131,7 +134,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 matched=hwid==SubscriptionHandler.registered_hwid
             if not matched:
                 reply(b"",{"x-hwid-max-devices-reached":"true"});return
-            if self.headers.get("User-Agent")!="Vento-Xray-Test/0.10":
+            if self.headers.get("User-Agent")!="Vento-Xray-Test/0.11":
                 self.send_error(403);return
             if path.path=="/denied-base64":
                 import base64

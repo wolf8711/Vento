@@ -14,6 +14,10 @@ import org.json.*;
 public final class TestVpnService extends VpnService {
     static final String START="org.vento.xraylab.START";
     static final String STOP="org.vento.xraylab.STOP";
+    static final String AUTO="org.vento.xraylab.AUTO";
+    static final String EXTRA_AUTO="autoToken";
+    static volatile int autoSelected=-1;
+    static volatile TestAuto.Report autoReport;
     static final String STATUS="org.vento.xraylab.STATUS";
     static final String EXTRA_OUTBOUND="outbound";
     static volatile String status="Отключено";
@@ -23,17 +27,29 @@ public final class TestVpnService extends VpnService {
     private static final AtomicBoolean controllerInstalled=new AtomicBoolean(false);
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicBoolean wanted=new AtomicBoolean(false);
+    private final AtomicBoolean closed=new AtomicBoolean(false);
+    private final Object stateLock=new Object();
+    private volatile Future<Boolean> autoProbeFuture;
+    private static final ExecutorService probes=Executors.newFixedThreadPool(2,r->{Thread t=new Thread(r,"vento-auto-https");t.setDaemon(true);return t;});
+    private String lastError="Не удалось подключиться";
     private volatile ParcelFileDescriptor tun;
     private boolean startedCore=false;
 
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         if(intent==null || STOP.equals(intent.getAction())) { cancel(); return START_NOT_STICKY; }
-        if(!START.equals(intent.getAction())) {stopSelf();return START_NOT_STICKY;}
-        if(!wanted.compareAndSet(false,true))return START_NOT_STICKY;
+        boolean automatic=AUTO.equals(intent.getAction());
+        if(!START.equals(intent.getAction())&&!automatic) {stopSelf();return START_NOT_STICKY;}
+        TestAuto.Request request=automatic?TestAuto.take(intent.getStringExtra(EXTRA_AUTO)):null;
+        if(closed.get()||automatic&&request==null||!wanted.compareAndSet(false,true)){
+            // In particular, do not stop an already running session on a repeated START.
+            if(!wanted.get()&&!closed.get()){startForeground(9,notification("Подключение"));finishConnection("Нет запроса AUTO");}
+            return START_NOT_STICKY;
+        }
+        autoSelected=-1;autoReport=null;
         startForeground(9,notification("Подключение"));
-        update("Подключение…",true,false);
+        update(automatic?"AUTO: поиск…":"Подключение…",true,false);
         String raw=intent.getStringExtra(EXTRA_OUTBOUND);
-        worker.execute(()->connect(raw));
+        worker.execute(()->{if(automatic)autoConnect(request);else connect(raw);});
         return START_NOT_STICKY;
     }
     private void update(String value,boolean working,boolean running) {
@@ -138,13 +154,14 @@ public final class TestVpnService extends VpnService {
             if(x!=null&&x.optString("host").isEmpty())x.put("host",hostname);
         }
     }
-    private void connect(String raw) {
+    private Network attempt(String raw,Network required,long deadline) {
         long started=TestDiagnostics.now(),step=started;
         String phase="NETWORK",result="Ошибка: обычная сеть недоступна";
         TestDiagnostics.event("VPN_START");
         try {
-            if(!wanted.get())return;
+            if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             Network physical=physicalNetwork();
+            if(required!=null&&!required.equals(physical))throw new IllegalStateException("Physical network changed");
             ConnectivityManager cm=getSystemService(ConnectivityManager.class);
             NetworkCapabilities caps=cm.getNetworkCapabilities(physical);
             String transport=caps==null?"UNKNOWN":caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)?"CELLULAR":caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?"WIFI":caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)?"ETHERNET":"OTHER";
@@ -168,7 +185,7 @@ public final class TestVpnService extends VpnService {
             result="Ошибка: ядро отклонило конфигурацию";
             invoke("testXray",payload);
             TestDiagnostics.elapsed("VPN_VALIDATE_OK",step);phase="TUN";step=TestDiagnostics.now();
-            if(!wanted.get())return;
+            if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             // Do not call allowBypass; protect only native outbound sockets.
             result="Ошибка: настройка TUN";
             ParcelFileDescriptor descriptor=new Builder().setSession("Vento Xray TEST")
@@ -179,7 +196,7 @@ public final class TestVpnService extends VpnService {
                 .setMtu(1500).setBlocking(false).establish();
             if(descriptor==null)throw new IllegalStateException("No VPN descriptor");
             tun=descriptor;
-            if(!wanted.get())return;
+            if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             int fd=descriptor.getFd();
             Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
             LibXray.setAndroidTunFd(fd);
@@ -191,25 +208,24 @@ public final class TestVpnService extends VpnService {
             invoke("runXray",payload);
             if(!invoke("getXrayState",null).optBoolean("running"))throw new IllegalStateException("Core stopped");
             TestDiagnostics.elapsed("VPN_CORE_OK",step);phase="ROUTE";step=TestDiagnostics.now();
-            if(!wanted.get())return;
+            if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             result="Ошибка: маршрут VPN не готов";
-            awaitVpnReady();
-            if(!wanted.get())return;
+            Network vpn=awaitVpnReady(deadline);
+            if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             TestDiagnostics.elapsed("VPN_ROUTE_OK",step);TestDiagnostics.elapsed("VPN_READY",started);
-            update("VPN запущен · проверьте интернет",false,true);
-            return;
+            return vpn;
         } catch(Throwable e) {
             // Never disclose a profile, token, endpoint or native config in UI/logs.
             String category=e instanceof UnknownHostException?"DNS":e instanceof SecurityException?"PERMISSION":e instanceof java.io.IOException?"IO":"CONFIG_OR_CORE";
             TestDiagnostics.elapsed("VPN_FAILED phase="+phase+" category="+category,started);
             if(!wanted.get())result="Отключено";
-        } finally {
-            if(!active||!wanted.get())finishConnection(result);
         }
+        lastError=result;
+        return null;
     }
-    private void awaitVpnReady() throws Exception {
+    private Network awaitVpnReady(long budgetDeadline) throws Exception {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
-        long deadline=SystemClock.elapsedRealtime()+10000;
+        long deadline=Math.min(budgetDeadline,SystemClock.elapsedRealtime()+10000);
         while(wanted.get()&&SystemClock.elapsedRealtime()<deadline){
             Network net=manager.getActiveNetwork();
             NetworkCapabilities caps=net==null?null:manager.getNetworkCapabilities(net);
@@ -218,36 +234,122 @@ public final class TestVpnService extends VpnService {
                 if(links!=null&&links.getRoutes().stream().anyMatch(r->r.isDefaultRoute()&&r.getDestination().getAddress() instanceof Inet4Address)
                     &&links.getRoutes().stream().anyMatch(r->r.isDefaultRoute()&&r.getDestination().getAddress() instanceof Inet6Address)){
                     SystemClock.sleep(750);
-                    if(net.equals(manager.getActiveNetwork()))return;
+                    if(net.equals(manager.getActiveNetwork()))return net;
                 }
             }
             SystemClock.sleep(100);
         }
         throw new IllegalStateException("VPN route not ready");
     }
+    private boolean publishConnected(String message,int selected){
+        synchronized(stateLock){
+            if(!wanted.get()||closed.get())return false;
+            autoSelected=selected;update(message,false,true);return true;
+        }
+    }
+    private void connect(String raw){
+        boolean keep=false;
+        try{
+            Network vpn=attempt(raw,null,Long.MAX_VALUE);
+            keep=vpn!=null&&publishConnected("VPN запущен · проверьте интернет",-1);
+        }finally{if(!keep)finishConnection(wanted.get()?lastError:"Отключено");}
+    }
+    private boolean restorePhysical(Network expected,long deadline){
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        long limit=Math.min(deadline,SystemClock.elapsedRealtime()+3000);
+        while(wanted.get()&&SystemClock.elapsedRealtime()<limit){
+            Network current=manager.getActiveNetwork();
+            NetworkCapabilities caps=current==null?null:manager.getNetworkCapabilities(current);
+            if(caps!=null&&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                return expected.equals(current);
+            SystemClock.sleep(100);
+        }
+        return false;
+    }
+    private boolean physicalStillValid(TestAuto.Request request){
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        NetworkCapabilities caps=cm.getNetworkCapabilities(request.physical);
+        return caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            &&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            &&TestAuto.cellular(cm,request.physical)==request.plan.mobile;
+    }
+    private boolean verifyAuto(TestAuto.Request request,Network vpn,long deadline){
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        NetworkCapabilities caps=cm.getNetworkCapabilities(vpn);
+        if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!vpn.equals(cm.getActiveNetwork())||!wanted.get())return false;
+        long remaining=Math.min(9000,deadline-SystemClock.elapsedRealtime());
+        if(remaining<=0)return false;
+        AtomicReference<javax.net.ssl.HttpsURLConnection> conn=new AtomicReference<>();
+        Future<Boolean> future=probes.submit(()->request.probe.verify(vpn,conn));
+        autoProbeFuture=future;
+        if(!wanted.get())future.cancel(true);
+        long start=TestDiagnostics.now();TestDiagnostics.event("AUTO_PROBE_START");
+        try{
+            boolean ok=future.get(remaining,TimeUnit.MILLISECONDS)&&wanted.get()&&vpn.equals(cm.getActiveNetwork())&&physicalStillValid(request);
+            TestDiagnostics.elapsed(ok?"AUTO_PROBE_OK":"AUTO_PROBE_FAILED",start);return ok;
+        }catch(Exception e){TestDiagnostics.elapsed("AUTO_PROBE_FAILED",start);return false;}
+        finally{
+            autoProbeFuture=null;future.cancel(true);
+            javax.net.ssl.HttpsURLConnection connection=conn.getAndSet(null);if(connection!=null)connection.disconnect();
+        }
+    }
+    private void autoConnect(TestAuto.Request request){
+        long start=TestDiagnostics.now(),deadline=start+TestAuto.BUDGET_MS;
+        boolean keep=false;int attempts=0;java.util.Set<Integer> tried=new java.util.LinkedHashSet<>();String outcome="AUTO: рабочий сервер не найден";
+        try{
+            TestDiagnostics.event("AUTO_START eligible="+request.plan.candidates.size()+" mobile="+(request.plan.mobile?1:0)+" fallback="+(request.plan.ordinaryFallback?1:0));
+            for(TestAuto.Candidate candidate:request.plan.candidates){
+                if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline||attempts>=TestAuto.MAX_ATTEMPTS)break;
+                if(!physicalStillValid(request)||!restorePhysical(request.physical,deadline)){outcome="AUTO остановлен: сеть изменилась";break;}
+                attempts++;tried.add(candidate.index);update(request.plan.label()+" · AUTO "+attempts+"/"+request.plan.candidates.size(),true,false);
+                TestDiagnostics.event("AUTO_ATTEMPT number="+attempts);
+                Network vpn=attempt(candidate.profile.serialized().toString(),request.physical,deadline);
+                if(vpn!=null&&verifyAuto(request,vpn,deadline)){
+                    autoReport=new TestAuto.Report(request,tried,true,false);
+                    if(publishConnected("AUTO · HTTPS доступен · "+candidate.profile.name,candidate.index)){
+                        keep=true;TestDiagnostics.elapsed("AUTO_ACCEPT attempts="+attempts+" index="+candidate.index,start);return;
+                    }
+                }
+                releaseResources();
+            }
+            if(!wanted.get())outcome="AUTO отменён";
+            else outcome+=" · проверено "+attempts+" из "+request.plan.candidates.size()+(attempts<request.plan.candidates.size()?" · повтор — оставшиеся":"");
+        }catch(Exception e){outcome="AUTO: ошибка подключения";}
+        finally{
+            if(!keep){
+                autoReport=new TestAuto.Report(request,tried,false,wanted.get()&&attempts>0);
+                TestDiagnostics.elapsed("AUTO_FINISH attempts="+attempts+" cancelled="+(wanted.get()?0:1),start);finishConnection(outcome);
+            }
+        }
+    }
     private void cancel() {
-        wanted.set(false);
-        TestDiagnostics.event("VPN_STOP_REQUEST");
-        update("Отключение…",true,false);
+        synchronized(stateLock){
+            if(closed.get())return;
+            wanted.set(false);
+            Future<Boolean> future=autoProbeFuture;if(future!=null)future.cancel(true);
+            TestDiagnostics.event("VPN_STOP_REQUEST");
+            update("Отключение…",true,false);
+        }
         try {worker.execute(()->finishConnection("Отключено"));}
         catch(RejectedExecutionException ignored){}
     }
-    private void finishConnection(String message) {
-        wanted.set(false);
+    private void releaseResources(){
         long start=TestDiagnostics.now();
-        try {
-            if(startedCore)invoke("stopXray",null);
-        } catch(Throwable ignored) {}
-        finally {
+        try {if(startedCore)invoke("stopXray",null);}
+        catch(Throwable ignored){}
+        finally{
             startedCore=false;
             ParcelFileDescriptor fd=tun;tun=null;
             if(fd!=null)try{fd.close();}catch(Exception ignored){}
             owner.compareAndSet(this,null);
             TestDiagnostics.elapsed("VPN_CLOSED",start);
-            update(message,false,false);
-            stopForeground(true);
-            stopSelf();
         }
+    }
+    private void finishConnection(String message) {
+        if(!closed.compareAndSet(false,true))return;
+        wanted.set(false);releaseResources();autoSelected=-1;
+        stopForeground(true);stopSelf();
+        update(message,false,false);
     }
     @Override public void onRevoke(){cancel();super.onRevoke();}
     @Override public void onDestroy(){

@@ -53,6 +53,30 @@ public final class UserAppInstrumentation extends Instrumentation {
             FixtureHttp.requireResponse(s.getInputStream(),MARKER);
         }
     }
+    private void captureFixture(String name,int viewId){
+        // Synthetic CI screen only. Screenshot failure is recorded in evidence but not a networking failure.
+        try{
+            runOnMainSync(()->{
+                android.view.View v=ui.findViewById(viewId);
+                if(v!=null)v.requestRectangleOnScreen(new android.graphics.Rect(0,0,v.getWidth(),v.getHeight()),true);
+            });
+            waitForIdleSync();SystemClock.sleep(300);
+            android.graphics.Bitmap image=getUiAutomation().takeScreenshot();
+            if(image==null)return;
+            try(FileOutputStream file=new FileOutputStream(new File(getTargetContext().getFilesDir(),name+".png"))){
+                image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,file);
+            }finally{image.recycle();}
+        }catch(Exception ignored){}
+    }
+    private javax.net.ssl.SSLSocketFactory fixtureTls()throws Exception{
+        byte[] der=android.util.Base64.decode(certDer,android.util.Base64.DEFAULT);
+        java.security.cert.Certificate cert=java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(der));
+        java.security.KeyStore trust=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+        trust.load(null,null);trust.setCertificateEntry("fixture",cert);
+        javax.net.ssl.TrustManagerFactory tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());tm.init(trust);
+        javax.net.ssl.SSLContext context=javax.net.ssl.SSLContext.getInstance("TLS");context.init(null,tm.getTrustManagers(),null);
+        return context.getSocketFactory();
+    }
     private String first(){return "vless://"+UUID+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#Test-TCP";}
     private String second(){return "vless://"+UUID+"@10.0.2.2:18447?encryption=none&type=xhttp&security=reality&sni=fixture.test&fp=chrome&pbk="+key+"&sid=0123456789abcdef&path=%2Ffixture&mode=auto#Test-REALITY";}
     private String vless(int port,String query,String name){return "vless://"+UUID+"@10.0.2.2:"+port+"?encryption=none&"+query+"#"+name;}
@@ -211,6 +235,19 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(roles.equals(java.util.Arrays.asList(TestNetworkRows.Role.ORDINARY,TestNetworkRows.Role.MARKER,
                     TestNetworkRows.Role.MOBILE,TestNetworkRows.Role.MARKER,TestNetworkRows.Role.MOBILE,TestNetworkRows.Role.ORDINARY)),
                     "Provider network section classification changed");
+                TestAuto.Plan ordinaryPlan=TestAuto.plan(markers.rows,false,null),mobilePlan=TestAuto.plan(markers.rows,true,null);
+                require(ordinaryPlan.candidates.size()==2&&ordinaryPlan.candidates.get(0).index==0&&ordinaryPlan.candidates.get(1).index==5,
+                    "Wi-Fi AUTO selected an LTE marker or node");
+                require(mobilePlan.candidates.size()==2&&mobilePlan.candidates.get(0).index==2&&mobilePlan.candidates.get(1).index==4,
+                    "Cellular AUTO did not follow provider section");
+                StringBuilder largeLte=new StringBuilder();for(int n=0;n<14;n++)largeLte.append(first().replace("#Test-TCP","#LTE-"+n)).append('\n');
+                TestAuto.Plan fullMobile=TestAuto.plan(TestProfiles.parse(largeLte.toString()).rows,true,null);
+                java.util.Set<Integer> tried=new java.util.HashSet<>();for(int n=0;n<8;n++)tried.add(n);
+                require(fullMobile.candidates.size()==14&&fullMobile.remaining(tried).candidates.size()==6&&fullMobile.remaining(tried).candidates.get(0).index==8,
+                    "LTE eligibility capped or AUTO continuation is not scoped");
+                require(mobilePlan.remaining(java.util.Collections.singleton(2)).candidates.get(0).index==4,
+                    "AUTO continued from already attempted LTE node");
+                require(TestAuto.plan(TestProfiles.parse(first()).rows,true,null).ordinaryFallback,"No-LTE fallback not disclosed");
                 require(!TestNetworkRows.connectable(markers.rows.get(1))&&TestPing.endpoint(markers.rows.get(1))==null,
                     "Provider section marker became a pingable server");
                 ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
@@ -231,6 +268,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(tcp.get().startsWith("XHTTP")&&tcp.get().matches(".*TCP [0-9]+ мс$"),"Actual TCP latency missing");
                 require(udp.get().startsWith("Hysteria2")&&udp.get().contains("TCP не применим"),"UDP incorrectly assigned a TCP result");
                 require(summary.get().contains("10 из 10")&&summary.get().contains("ответили 10"),"Incorrect TCP count");
+                captureFixture("ping-ui",TestActivity.PROFILES_ID);
                 selectGroup(0,2);
                 runOnMainSync(()->tcp.set(ui.pingDisplay(0)));
                 require(!tcp.get().matches(".*TCP [0-9]+ мс$"),"Ping leaked into another subscription");
@@ -244,6 +282,44 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(!enabled.get(),"Ping attempted while VPN running");
                     http("198.18.0.1","10.78.0.2");
                 }finally{stopped();}
+            });
+            check("AUTO only selected subscription, rejects failed HTTPS, accepts local TLS 204, cancels cleanly",()->{
+                String wrong=first().replace(UUID,"00000000-0000-4000-8000-000000000001").replace("#Test-TCP","#Bad");
+                paste(wrong+"\n"+first().replace("#Test-TCP","#Good"));
+                waitFor(()->groups()==3&&count()==2&&importReady(),"AUTO fixture import");
+                selectGroup(2,2);
+                javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                runOnMainSync(()->{
+                    ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                    ui.findViewById(TestActivity.AUTO_ID).performClick();
+                });
+                try{
+                    waitFor(()->TestVpnService.active&&!TestVpnService.busy,"AUTO did not find actual HTTPS");
+                    require(TestVpnService.autoSelected==1,"AUTO accepted wrong or other subscription row");
+                    waitFor(()->TestDiagnostics.snapshot().contains("AUTO_ACCEPT attempts=2 index=1"),"AUTO skipped validation or selected wrong profile");
+                    require(TestDiagnostics.snapshot().contains("AUTO_PROBE_FAILED"),"Invalid endpoint not rejected");
+                    http("198.18.0.1","10.78.0.2");
+                    AtomicInteger chosen=new AtomicInteger(-1);
+                    runOnMainSync(()->chosen.set(((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).getSelectedItemPosition()));
+                    require(chosen.get()==1,"AUTO winner not shown in UI");
+                    captureFixture("auto-ui",TestActivity.AUTO_ID);
+                }finally{stopped();}
+                // An in-flight check must be cancellable, and must not advance to another candidate.
+                java.util.concurrent.CountDownLatch entering=new java.util.concurrent.CountDownLatch(1);
+                runOnMainSync(()->{
+                    ui.autoProbeForTest=(vpn,current)->{entering.countDown();Thread.sleep(15000);return false;};
+                    ui.findViewById(TestActivity.AUTO_ID).performClick();
+                });
+                try{
+                    require(entering.await(15,java.util.concurrent.TimeUnit.SECONDS),"AUTO cancellation fixture did not enter probe");
+                    runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
+                    stopped();
+                    String log=TestDiagnostics.snapshot();String latest=log.substring(log.lastIndexOf("AUTO_START"));
+                    require(latest.contains("AUTO_FINISH attempts=1 cancelled=1")&&!latest.contains("AUTO_ACCEPT"),"AUTO cancellation advanced or accepted");
+                }finally{stopped();runOnMainSync(()->ui.autoProbeForTest=null);}
+                runOnMainSync(()->ui.deleteAt(2));
+                waitFor(()->groups()==2&&importReady(),"AUTO fixture deletion");
+                selectGroup(1,11);
             });
             String[] names={"VLESS XHTTP","VLESS TCP REALITY","VLESS XHTTP TLS","Hysteria2 QUIC TLS","VLESS WebSocket TLS","VLESS gRPC TLS","VMess TCP","Trojan TLS","Shadowsocks AEAD","Shadowsocks 2022","VLESS HTTPUpgrade TLS"};
             for(int i=0;i<names.length;i++){
@@ -391,6 +467,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     AtomicReference<String> detail=new AtomicReference<>();
                     runOnMainSync(()->detail.set(((TextView)ui.findViewById(TestActivity.PROVIDER_INFO_ID)).getText().toString()));
                     require(detail.get().contains("First provider line\nSecond provider line"),"Provider notice missing from UI");
+                    captureFixture("provider-ui",TestActivity.PROVIDER_INFO_ID);
                     paste("https://10.0.2.2:18456/sub2");
                     waitFor(()->groups()==5&&count()==1&&importReady(),"Beta HTTPS import");
                     require(TestSubscriptions.load(getTargetContext()).get(4).provider.notice.isEmpty(),"Metadata leaked across subscriptions");

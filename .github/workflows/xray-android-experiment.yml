@@ -109,7 +109,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: xray-lab-evidence
-          path: /tmp/xray-lab/*.log
+          path: |
+            /tmp/xray-lab/*.log
+            /tmp/xray-lab/*.png
           if-no-files-found: warn
       - name: Upload verified private test APK
         if: success()

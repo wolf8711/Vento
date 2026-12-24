@@ -20,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private TestProfiles.Result imported=new TestProfiles.Result();
@@ -29,7 +29,7 @@ public final class TestActivity extends Activity {
     private EditText input,groupName;
     private Spinner profiles,groupPicker;
     private CheckBox compareFormats;
-    private Button load, connect, updateGroup, deleteGroup, probe,ping;
+    private Button load, connect, updateGroup, deleteGroup, probe,ping,auto;
     private TextView pingInfo;
     private TestPing.Check pingCheck;
     private boolean pingCancelled;
@@ -43,6 +43,16 @@ public final class TestActivity extends Activity {
     private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
     private boolean initializing=true,storageError,probing;
     private String pending;
+    private TestAuto.Request pendingAuto;
+    private TestProfiles.Result autoScope;
+    private String autoSessionToken;
+    private final java.util.WeakHashMap<TestProfiles.Result,AutoHistory> autoHistory=new java.util.WeakHashMap<>();
+    private static final class AutoHistory {
+        final Network physical;final java.util.Set<Integer> tried=new java.util.LinkedHashSet<>();
+        AutoHistory(Network physical){this.physical=physical;}
+    }
+    // Package-private instrumentation hook, never supplied by a subscription.
+    TestAuto.Probe autoProbeForTest;
     private boolean importing;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){refreshState();}
@@ -57,7 +67,7 @@ public final class TestActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(20),dp(26),dp(20),dp(24));
         scroll.addView(page);
         TextView header=label("VENTO  XRAY",30,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);page.addView(header);
-        page.addView(label("TEST 0.10 · отдельная экспериментальная версия",13,MUTED));
+        page.addView(label("TEST 0.11 · отдельная экспериментальная версия",13,MUTED));
         status=label("Отключено",19,FG);space(page,18);page.addView(status);
         page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
         page.addView(label("При запросе подписки провайдеру передаётся стабильный идентификатор этого приложения для учёта разрешённых устройств.",12,MUTED));
@@ -84,6 +94,7 @@ public final class TestActivity extends Activity {
         profiles=new Spinner(this,Spinner.MODE_DROPDOWN);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
         page.addView(profiles,new LinearLayout.LayoutParams(-1,dp(54)));
         connect=button("Подключить");connect.setId(CONNECT_ID);page.addView(connect);
+        auto=button("AUTO · выбранная подписка");auto.setId(AUTO_ID);auto.setOnClickListener(v->chooseAuto());page.addView(auto);
         probe=button("Проверить интернет (HTTPS)");probe.setOnClickListener(v->probeInternet());page.addView(probe);
         probeStatus=label("",13,MUTED);page.addView(probeStatus);
         Button logs=button("Журнал / скопировать");logs.setId(LOG_ID);logs.setOnClickListener(v->showLogs());page.addView(logs);
@@ -156,6 +167,21 @@ public final class TestActivity extends Activity {
         deleteGroup.setEnabled(editable&&chosen);
         ping.setText(pingCheck==null?"Пинг TCP":"Остановить пинг");
         ping.setEnabled(pingCheck!=null&&!pingCancelled||editable&&chosen&&current!=null&&!imported.rows.isEmpty());
+        auto.setEnabled(editable&&chosen&&current!=null&&!imported.rows.isEmpty());
+        TestAuto.Report report=TestVpnService.autoReport;
+        if(!busy&&report!=null&&autoSessionToken!=null&&autoSessionToken.equals(report.token)){
+            autoSessionToken=null;
+            if(autoScope!=null){
+                if(report.success)autoHistory.remove(autoScope);
+                else if(report.continueNext){
+                    AutoHistory history=autoHistory.get(autoScope);
+                    if(history==null||!history.physical.equals(report.physical))history=new AutoHistory(report.physical);
+                    history.tried.addAll(report.tried);autoHistory.put(autoScope,history);
+                }
+            }
+        }
+        if(running&&autoScope==imported&&TestVpnService.autoSelected>=0&&TestVpnService.autoSelected<imported.rows.size()
+            &&profiles.getSelectedItemPosition()!=TestVpnService.autoSelected)profiles.setSelection(TestVpnService.autoSelected);
     }
     private void toggle(){
         if(TestVpnService.active||TestVpnService.busy){
@@ -163,6 +189,7 @@ public final class TestActivity extends Activity {
         }
         int index=profiles.getSelectedItemPosition();
         if(index<0||index>=imported.rows.size()||!TestNetworkRows.connectable(imported.rows.get(index)))return;
+        pendingAuto=null;autoScope=null;
         try{pending=imported.rows.get(index).profile.serialized().toString();}catch(Exception e){status.setText("Ошибка конфигурации сервера");return;}
         Intent permission=VpnService.prepare(this);
         if(permission!=null)startActivityForResult(permission,VPN_PERMISSION);
@@ -170,7 +197,47 @@ public final class TestActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
-        if(requestCode==VPN_PERMISSION){if(resultCode==RESULT_OK)startVpn();else{pending=null;status.setText("Разрешение VPN не предоставлено");}}
+        if(requestCode==VPN_PERMISSION){
+            if(resultCode==RESULT_OK){if(pendingAuto!=null)startAuto();else startVpn();}
+            else{pending=null;pendingAuto=null;status.setText("Разрешение VPN не предоставлено");}
+        }
+    }
+    private void chooseAuto(){
+        if(TestVpnService.active||TestVpnService.busy||pingCheck!=null||importing||initializing||storageError)return;
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        Network physical=TestPing.physical(manager);
+        if(physical==null){status.setText("AUTO: нет обычной сети");return;}
+        boolean cellular=TestAuto.cellular(manager,physical);
+        TestPing.Batch cached=pingCache.get(imported);
+        if(cached!=null&&!physical.equals(cached.network))cached=null;
+        TestAuto.Plan plan=TestAuto.plan(imported.rows,cellular,cached);
+        if(plan.candidates.isEmpty()){
+            status.setText(cellular?"AUTO: нет доступных LTE-серверов в выбранной подписке":"AUTO: нет обычных серверов в выбранной подписке");
+            return;
+        }
+        AutoHistory history=autoHistory.get(imported);
+        if(history!=null&&physical.equals(history.physical)){
+            TestAuto.Plan remaining=plan.remaining(history.tried);
+            if(remaining==plan)autoHistory.remove(imported);else plan=remaining;
+        }
+        pending=null;autoScope=imported;
+        pendingAuto=new TestAuto.Request(plan,physical,autoProbeForTest==null?TestAuto.defaultProbe():autoProbeForTest);
+        Intent permission=VpnService.prepare(this);
+        if(permission!=null)startActivityForResult(permission,VPN_PERMISSION);else startAuto();
+    }
+    private void startAuto(){
+        TestAuto.Request request=pendingAuto;pendingAuto=null;
+        if(request==null)return;
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        if(!request.physical.equals(TestPing.physical(cm))||request.plan.mobile!=TestAuto.cellular(cm,request.physical)
+                ||imported!=autoScope){
+            status.setText("AUTO: сеть или выбранная подписка изменилась");return;
+        }
+        String token=TestAuto.offer(request);
+        if(token==null){status.setText("AUTO уже запускается");return;}
+        autoSessionToken=token;
+        try{startForegroundService(new Intent(this,TestVpnService.class).setAction(TestVpnService.AUTO).putExtra(TestVpnService.EXTRA_AUTO,token));}
+        catch(Exception e){TestAuto.discard(request);autoSessionToken=null;status.setText("AUTO: не удалось запустить VPN");}
     }
     private void startVpn(){
         if(pending==null)return;
@@ -575,7 +642,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.10");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.11");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))
