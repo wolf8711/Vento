@@ -3608,9 +3608,6 @@ fun SettingsHub(
     var dnsIpStrategy by remember {
         mutableStateOf(connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4")
     }
-    var showDnsIpChoices by remember { mutableStateOf(false) }
-    var selectedSettingsTab by remember { mutableStateOf("home") }
-    var selectedConnectionSection by remember { mutableStateOf("general") }
 
     val homeLayoutPrefs = remember(context) { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
@@ -3621,288 +3618,119 @@ fun SettingsHub(
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    if (selectedSettingsTab == "home") onBack()
-                    else {
-                        selectedSettingsTab = "home"
-                        selectedConnectionSection = "menu"
-                    }
-                }) {
+                IconButton(onClick = onBack) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = Color(0xFFE7E4F5))
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        when (selectedSettingsTab) {
-                            "main" -> "Основные"
-                            "connection" -> "Подключение"
-                            "ping" -> "Настройки Ping"
-                            "routing" -> "Маршруты"
-                            "advanced" -> "Дополнительно"
-                            else -> "Настройки"
-                        },
+                        "Настройки",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        if (selectedSettingsTab == "home") "Центр управления Vento" else "Настройки раздела",
-                        color = Muted,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
                 }
             }
         }
         item {
-            if (selectedSettingsTab == "home") {
-                SettingsGroup(title = "РАЗДЕЛЫ НАСТРОЕК") {
-                    SettingsActionRow(
-                        icon = Icons.Default.Tune,
-                        title = "Основные",
-                        detail = "Поведение и оформление главного экрана",
-                        onClick = { selectedSettingsTab = "main" },
-                        iconTint = Color(0xFF8A65FF)
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Default.Settings,
-                        title = "Подключение",
-                        detail = "Настройки VPN-соединения и протоколов",
-                        onClick = {
-                            selectedSettingsTab = "connection"
-                            selectedConnectionSection = "menu"
+            SettingsGroup(title = "ГЛАВНЫЙ ЭКРАН") {
+                SettingsSwitchRow(
+                    icon = Icons.Default.Tune,
+                    iconTint = Color(0xFF8A65FF),
+                    title = if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка",
+                    detail = if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
+                    checked = separateSubscriptionScroll,
+                    onCheckedChange = { enabled ->
+                        separateSubscriptionScroll = enabled
+                        homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
+                    }
+                )
+            }
+        }
+        item {
+            SettingsGroup(title = "MUX И TLS") {
+                SettingsSwitchRow(
+                    icon = Icons.Default.Hub,
+                    iconTint = Color(0xFFFFB52E),
+                    title = "MUX · мультиплексирование",
+                    detail = "Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.",
+                    checked = muxEnabled,
+                    onCheckedChange = { enabled ->
+                        muxEnabled = enabled
+                        connectionPrefs.edit().putBoolean("mux_enabled", enabled).apply()
+                    }
+                )
+                HorizontalDivider(color = Color(0xFF2A3953))
+                SettingsSwitchRow(
+                    icon = Icons.Default.Shield,
+                    iconTint = Color(0xFF8A65FF),
+                    title = "TLS Record Fragmentation",
+                    detail = "Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.",
+                    checked = tlsRecordFragmentEnabled,
+                    onCheckedChange = { enabled ->
+                        tlsRecordFragmentEnabled = enabled
+                        connectionPrefs.edit().putBoolean("tls_record_fragment_enabled", enabled).apply()
+                    }
+                )
+                Text("Настройки MUX фиксированы на h2mux (4 соединения / 4 потока). Отдельные режимы доступны не для всех протоколов.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        item {
+            SettingsGroup(title = "СЕТЬ И DNS") {
+                SettingsSwitchRow(
+                    icon = Icons.Default.Language,
+                    iconTint = Color(0xFF25B8C9),
+                    title = "Блокировать QUIC (UDP/443)",
+                    detail = "Отключает HTTP/3 через UDP. При включении браузер обычно переключается на TCP/HTTPS.",
+                    checked = quicProcessing == "reject",
+                    onCheckedChange = { enabled ->
+                        quicProcessing = if (enabled) "reject" else "allow"
+                        connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
+                    }
+                )
+                HorizontalDivider(color = Color(0xFF2A3953))
+                Text("Предпочтительный IP", fontWeight = FontWeight.SemiBold)
+                listOf(
+                    "prefer_ipv4" to "IPv4 предпочтительно",
+                    "prefer_ipv6" to "IPv6 предпочтительно",
+                    "ipv4_only" to "Только IPv4",
+                    "ipv6_only" to "Только IPv6"
+                ).forEach { (value, label) ->
+                    val selected = dnsIpStrategy == value
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                dnsIpStrategy = value
+                                connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
+                            }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, modifier = Modifier.weight(1f))
+                        RadioButton(selected = selected, onClick = null)
+                    }
+                }
+        Text("Изменения применяются при следующем подключении. VLESS и WireGuard не затрагиваются этими настройками.", color = Muted, style = MaterialTheme.typography.bodySmall)
+    }
+        }
+        item {
+            SettingsGroup(title = "TUN И MTU") {
+                Text("TUN — системный VPN-интерфейс Android. Он активен во время VPN-подключения и не отключается отдельно.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("TUN MTU", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(tunMtu.toString(), color = Muted, fontWeight = FontWeight.Medium)
+                    }
+                    androidx.compose.material3.Slider(
+                        value = tunMtu.toFloat(),
+                        onValueChange = { value -> tunMtu = value.toInt() },
+                        onValueChangeFinished = {
+                            connectionPrefs.edit().putInt("tun_mtu", tunMtu).apply()
                         },
-                        iconTint = Color(0xFF8060FF)
+                        valueRange = 576f..9000f
                     )
-                    SettingsActionRow(
-                        icon = Icons.Default.Speed,
-                        title = "Параметры Ping",
-                        detail = "TCP-сканирование, HTTP-проверка VPN и авто-выбор",
-                        onClick = { selectedSettingsTab = "ping" },
-                        iconTint = Color(0xFF43D982)
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Default.Route,
-                        title = "Маршруты",
-                        detail = "Роутинг и правила доступа",
-                        onClick = { selectedSettingsTab = "routing" },
-                        iconTint = Color(0xFF25B8C9)
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Default.Tune,
-                        title = "Дополнительно",
-                        detail = "Расширенные настройки",
-                        onClick = { selectedSettingsTab = "advanced" },
-                        iconTint = Color(0xFF63D985)
-                    )
+                    Text("Размер пакета виртуального интерфейса. Диапазон 576–9000. Применяется при следующем подключении к протоколам, кроме VLESS и WireGuard.", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
         item {
-            if (selectedSettingsTab == "connection") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (selectedConnectionSection == "menu") {
-                    SettingsGroup(title = "ПАРАМЕТРЫ ПОДКЛЮЧЕНИЯ") {
-                        SettingsActionRow(
-                            icon = Icons.Default.Settings,
-                            title = "Общие",
-                            detail = "Сведения о VPN-интерфейсе и ядре",
-                            onClick = { selectedConnectionSection = "general" },
-                            iconTint = Color(0xFF8060FF)
-                        )
-                        SettingsActionRow(
-                            icon = Icons.Default.Memory,
-                            title = "TUN",
-                            detail = "Виртуальный интерфейс и размер MTU",
-                            onClick = { selectedConnectionSection = "tun" },
-                            iconTint = Color(0xFF43D982)
-                        )
-                        SettingsActionRow(
-                            icon = Icons.Default.Hub,
-                            title = "MUX и TLS",
-                            detail = "Мультиплексирование и фрагментация TLS",
-                            onClick = { selectedConnectionSection = "mux" },
-                            iconTint = Color(0xFFFFB52E)
-                        )
-                        SettingsActionRow(
-                            icon = Icons.Default.Language,
-                            title = "Сеть и DNS",
-                            detail = "QUIC, IPv4 и IPv6",
-                            onClick = { selectedConnectionSection = "network" },
-                            iconTint = Color(0xFF25B8C9)
-                        )
-                    }
-                }
-                if (selectedConnectionSection != "menu") {
-                    SettingsActionRow(
-                        icon = Icons.Default.ArrowBack,
-                        title = "Все параметры подключения",
-                        detail = "Вернуться к списку подразделов",
-                        onClick = { selectedConnectionSection = "menu" },
-                        iconTint = when (selectedConnectionSection) {
-                            "tun" -> Color(0xFF43D982)
-                            "mux" -> Color(0xFFFFB52E)
-                            "network" -> Color(0xFF25B8C9)
-                            else -> Color(0xFF8060FF)
-                        }
-                    )
-                }
-                if (selectedConnectionSection == "general") {
-                    SettingsGroup(title = "ОБЩИЕ ПАРАМЕТРЫ") {
-                        SettingRow("VPN-интерфейс", "Android VPNService · TUN")
-                        SettingRow("Ядро", "sing-box-lx 1.14.7-lx.48")
-                        SettingRow("Протоколы", "Параметры применяются только к совместимым профилям")
-                    }
-                }
-                if (selectedConnectionSection == "tun") {
-                    SettingsGroup(title = "TUN И MTU") {
-                        Text("TUN — системный VPN-интерфейс Android. Он активен во время VPN-подключения и не отключается отдельно.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("TUN MTU", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text(tunMtu.toString(), color = Muted, fontWeight = FontWeight.Medium)
-                            }
-                            androidx.compose.material3.Slider(
-                                value = tunMtu.toFloat(),
-                                onValueChange = { value -> tunMtu = value.toInt() },
-                                onValueChangeFinished = {
-                                    connectionPrefs.edit().putInt("tun_mtu", tunMtu).apply()
-                                },
-                                valueRange = 576f..9000f
-                            )
-                            Text("Размер пакета виртуального интерфейса. Диапазон 576–9000. Применяется при следующем подключении к протоколам, кроме VLESS и WireGuard.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-                if (selectedConnectionSection == "mux") {
-                    SettingsGroup(title = "MUX И TLS") {
-                        SettingsSwitchRow(
-                            icon = Icons.Default.Hub,
-                            iconTint = Color(0xFFFFB52E),
-                            title = "MUX · мультиплексирование",
-                            detail = "Для VMess, Trojan и Shadowsocks. Может помочь при большом числе коротких соединений, но иногда снижает скорость.",
-                            checked = muxEnabled,
-                            onCheckedChange = { enabled ->
-                                muxEnabled = enabled
-                                connectionPrefs.edit().putBoolean("mux_enabled", enabled).apply()
-                            }
-                        )
-                        HorizontalDivider(color = Color(0xFF2A3953))
-                        SettingsSwitchRow(
-                            icon = Icons.Default.Shield,
-                            iconTint = Color(0xFF8A65FF),
-                            title = "TLS Record Fragmentation",
-                            detail = "Разделение TLS handshake на записи. Применяется к TLS-профилям, кроме VLESS; может увеличить задержку.",
-                            checked = tlsRecordFragmentEnabled,
-                            onCheckedChange = { enabled ->
-                                tlsRecordFragmentEnabled = enabled
-                                connectionPrefs.edit().putBoolean("tls_record_fragment_enabled", enabled).apply()
-                            }
-                        )
-                        Text("Настройки MUX фиксированы на h2mux (4 соединения / 4 потока). Отдельные режимы доступны не для всех протоколов.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (selectedConnectionSection == "network") {
-                    SettingsGroup(title = "СЕТЬ И DNS") {
-                        SettingsSwitchRow(
-                            icon = Icons.Default.Language,
-                            iconTint = Color(0xFF25B8C9),
-                            title = "Блокировать QUIC (UDP/443)",
-                            detail = "Отключает HTTP/3 через UDP. При включении браузер обычно переключается на TCP/HTTPS.",
-                            checked = quicProcessing == "reject",
-                            onCheckedChange = { enabled ->
-                                quicProcessing = if (enabled) "reject" else "allow"
-                                connectionPrefs.edit().putString("quic_processing", quicProcessing).apply()
-                            }
-                        )
-                        HorizontalDivider(color = Color(0xFF2A3953))
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { showDnsIpChoices = true }
-                                .padding(horizontal = 4.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(11.dp)
-                        ) {
-                            Box(
-                                Modifier.size(40.dp).background(Color(0xFF25B8C9).copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Dns, contentDescription = null, tint = Color(0xFF25B8C9), modifier = Modifier.size(21.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Предпочтительный IP", fontWeight = FontWeight.SemiBold)
-                                Text("Выбор адресов DNS для совместимых протоколов", color = Muted, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Text(
-                                when (dnsIpStrategy) {
-                                    "prefer_ipv6" -> "IPv6"
-                                    "ipv4_only" -> "Только IPv4"
-                                    "ipv6_only" -> "Только IPv6"
-                                    else -> "IPv4"
-                                },
-                                color = Accent
-                            )
-                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Muted)
-                        }
-                        if (showDnsIpChoices) {
-                            AlertDialog(
-                                onDismissRequest = { showDnsIpChoices = false },
-                                title = { Text("Предпочтительный IP") },
-                                text = {
-                                    Column {
-                                        listOf(
-                                            "prefer_ipv4" to "IPv4 предпочтительно",
-                                            "prefer_ipv6" to "IPv6 предпочтительно",
-                                            "ipv4_only" to "Только IPv4",
-                                            "ipv6_only" to "Только IPv6"
-                                        ).forEach { (value, label) ->
-                                            val selected = dnsIpStrategy == value
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (selected) Color(0xFF25284A) else Color.Transparent)
-                                                    .clickable {
-                                                        dnsIpStrategy = value
-                                                        connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
-                                                        showDnsIpChoices = false
-                                                    }
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                RadioButton(
-                                                    selected = selected,
-                                                    onClick = {
-                                                        dnsIpStrategy = value
-                                                        connectionPrefs.edit().putString("dns_ip_strategy", value).apply()
-                                                        showDnsIpChoices = false
-                                                    },
-                                                    colors = RadioButtonDefaults.colors(
-                                                        selectedColor = Accent,
-                                                        unselectedColor = Muted
-                                                    )
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    label,
-                                                    color = if (selected) Accent else Color.White,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                                confirmButton = {
-                                    TextButton(onClick = { showDnsIpChoices = false }) { Text("Закрыть") }
-                                }
-                            )
-                        }
-                    }
-                }
-                Text("Изменения применяются при следующем подключении. VLESS и WireGuard не затрагиваются этими настройками.", color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            }
-        }
-        item {
-            if (selectedSettingsTab == "ping") {
             val pingModes = listOf(
                 Triple("proxy_get", "HTTP GET через прокси", "Проверяет загрузку ответа через текущий активный VPN."),
                 Triple("proxy_head", "HTTP HEAD через прокси", "Проверяет HTTP-заголовки через текущий активный VPN."),
@@ -3914,10 +3742,7 @@ fun SettingsHub(
                         .takeIf { it in setOf("proxy_get", "proxy_head", "tcp") } ?: "tcp"
                 )
             }
-            LaunchedEffect(selectedPingMode) {
-                pingPrefs.edit().putString("ping_method", selectedPingMode).apply()
-            }
-            SettingsGroup(title = "ПРОВЕРКА АКТИВНОГО VPN") {
+            SettingsGroup(title = "СПОСОБ ПРОВЕРКИ ПИНГА") {
                 Text(
                     "TCP показывает доступность порта в списках серверов. GET/HEAD проверяет реальный HTTPS-ответ через уже подключённый VPN. Для проверки каждого сервера отдельно используйте прокси-проверку в разделе Ping.",
                     color = Muted,
@@ -3951,6 +3776,8 @@ fun SettingsHub(
                     }
                 }
             }
+        }
+        item {
             SettingsGroup(title = "АВТОМАТИЗАЦИЯ") {
                     SettingsSwitchRow(
                         icon = Icons.Default.Speed,
@@ -3971,73 +3798,56 @@ fun SettingsHub(
                         iconTint = Color(0xFF43D982)
                     )
                 }
+        }
+        item {
+            SettingsGroup(title = "ПРОФИЛИ И ПОДПИСКИ") {
+                SettingsActionRow(
+                    icon = Icons.Default.Folder,
+                    title = "Профили и подписки",
+                    detail = "Импорт, обновление и управление серверами",
+                    onClick = onOpenProfiles
+                )
             }
         }
         item {
-            if (selectedSettingsTab == "main") {
-                SettingsGroup(title = "ГЛАВНЫЙ ЭКРАН") {
-                    SettingsSwitchRow(
-                        icon = Icons.Default.Tune,
-                        iconTint = Color(0xFF8A65FF),
-                        title = if (separateSubscriptionScroll) "Раздельная прокрутка" else "Совместная прокрутка",
-                        detail = if (separateSubscriptionScroll) "Блок подписок и список серверов внутри открытой подписки прокручиваются независимо." else "Подписки и серверы входят в общую прокрутку главной страницы.",
-                        checked = separateSubscriptionScroll,
-                        onCheckedChange = { enabled ->
-                            separateSubscriptionScroll = enabled
-                            homeLayoutPrefs.edit().putBoolean("separate_subscription_scroll", enabled).apply()
-                        }
-                    )
-                }
+            SettingsGroup(title = "МАРШРУТИЗАЦИЯ") {
+                SettingsActionRow(
+                    icon = Icons.Default.Route,
+                    title = "Маршрутизация приложений",
+                    detail = "Выбор приложений, белый и чёрный списки",
+                    onClick = onOpenRouting,
+                    iconTint = Color(0xFF25B8C9)
+                )
+                Text(
+                    "Правила применяются при создании VPN-туннеля. После изменения списка приложений переподключите VPN.",
+                    color = Muted,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
         item {
-            if (selectedSettingsTab == "home") {
-                SettingsGroup(title = "ПРОФИЛИ И ПОДПИСКИ") {
-                    SettingsActionRow(
-                        icon = Icons.Default.Folder,
-                        title = "Профили и подписки",
-                        detail = "Импорт, обновление и управление серверами",
-                        onClick = onOpenProfiles
-                    )
-                }
+            SettingsGroup(title = "ДОПОЛНИТЕЛЬНО") {
+                SettingsActionRow(
+                    icon = Icons.Default.SystemUpdate,
+                    title = "Обновление приложения",
+                    detail = "Проверить новую версию Vento",
+                    onClick = onOpenUpdates,
+                    iconTint = Color(0xFF43D982)
+                )
+                SettingsActionRow(
+                    icon = Icons.Default.BugReport,
+                    title = "Диагностика и журналы",
+                    detail = "Журнал запуска и ошибок VPN",
+                    onClick = onOpenDiagnostics,
+                    iconTint = Color(0xFF8A65FF)
+                )
             }
         }
         item {
-            if (selectedSettingsTab == "routing") {
-                SettingsGroup(title = "МАРШРУТИЗАЦИЯ") {
-                    SettingsActionRow(
-                        icon = Icons.Default.Route,
-                        title = "Маршрутизация приложений",
-                        detail = "Выбор приложений, белый и чёрный списки",
-                        onClick = onOpenRouting,
-                        iconTint = Color(0xFF25B8C9)
-                    )
-                    Text(
-                        "Правила применяются при создании VPN-туннеля. После изменения списка приложений переподключите VPN.",
-                        color = Muted,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        }
-        item {
-            if (selectedSettingsTab == "advanced") {
-                SettingsGroup(title = "ДОПОЛНИТЕЛЬНО") {
-                    SettingsActionRow(
-                        icon = Icons.Default.SystemUpdate,
-                        title = "Обновление приложения",
-                        detail = "Проверить новую версию Vento",
-                        onClick = onOpenUpdates,
-                        iconTint = Color(0xFF43D982)
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Default.BugReport,
-                        title = "Диагностика и журналы",
-                        detail = "Журнал запуска и ошибок VPN",
-                        onClick = onOpenDiagnostics,
-                        iconTint = Color(0xFF8A65FF)
-                    )
-                }
+            SettingsGroup(title = "ОБЩИЕ ПАРАМЕТРЫ") {
+                SettingRow("VPN-интерфейс", "Android VPNService · TUN")
+                SettingRow("Ядро", "sing-box-lx 1.14.7-lx.48")
+                SettingRow("Протоколы", "Параметры применяются только к совместимым профилям")
             }
         }
     }
