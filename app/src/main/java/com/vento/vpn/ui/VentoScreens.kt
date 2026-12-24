@@ -557,7 +557,15 @@ internal fun HomeDashboard(
     var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pingCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var pingHistoryLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(profiles) {
+    var listMethod by remember { mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp") }
+    DisposableEffect(pingPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            if (key == "ping_method") listMethod = prefs.getString("ping_method", "tcp") ?: "tcp"
+        }
+        pingPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { pingPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    LaunchedEffect(profiles, listMethod) {
         pingHistoryLoaded = false
         val history = withContext(Dispatchers.IO) {
             profiles.mapNotNull { profile ->
@@ -810,6 +818,10 @@ internal fun HomeDashboard(
         if (!pingHistoryLoaded || autoConnectRunning) return@LaunchedEffect
         val batchGeneration = pingBatchGeneration.incrementAndGet()
         val forceAll = manualPingRequest > 0
+        val method = listMethod
+        val icmp = method == "icmp"
+        val proxy = method == "proxy_get" || method == "proxy_head"
+        if (!forceAll && method != "tcp") return@LaunchedEffect
         try {
         // Manual checks remain available; this preference controls only background auto-ping.
         if (!forceAll && (!homeVisible || !pingPrefs.getBoolean("auto_ping_enabled", true))) return@LaunchedEffect
@@ -837,8 +849,40 @@ internal fun HomeDashboard(
             if (forceAll) logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} start total=${candidates.size} udp=${candidates.count { isUdpAutoProtocol(it.protocol) }}")
             if (!forceAll) pingPrefs.edit().putLong("home_auto_ping_last_started_at", now).apply()
             pingActiveIdentities = candidates.mapTo(mutableSetOf()) { it.identity }
-            val tcpCandidates = candidates.filterNot { isUdpAutoProtocol(it.protocol) }
-            val udpCandidates = candidates.filter { isUdpAutoProtocol(it.protocol) }
+            if (proxy) {
+                val verb = if (method == "proxy_head") "HEAD" else "GET"
+                if (vpnRunning) {
+                    pingStatus = "Для проверки других серверов через Proxy $verb отключите VPN"
+                    Toast.makeText(context, pingStatus, Toast.LENGTH_LONG).show()
+                } else {
+                    pingingKey = "batch"
+                    var ok = 0
+                    for ((index, profile) in candidates.withIndex()) {
+                        if (pingBatchGeneration.get() != batchGeneration || method != listMethod) break
+                        pingStatus = "Proxy $verb · ${index + 1} из ${candidates.size}"
+                        val value = withContext(Dispatchers.IO) {
+                            runCatching { VentoProbeSession.measureHttp(context, profile, verb) }
+                                .fold({ "$it мс · $verb" }, { "Нет ответа · $verb" })
+                        }
+                        if (pingBatchGeneration.get() != batchGeneration || method != listMethod) break
+                        val id = profile.identity
+                        val at = System.currentTimeMillis()
+                        if (value.first().isDigit()) ok++
+                        pingPrefs.edit().putString("$id:list:$method", value).putLong("$id:list:$method:at", at).apply()
+                        pingResults = pingResults + (id to value)
+                        pingCheckedAt = pingCheckedAt + (id to at)
+                        pingActiveIdentities = pingActiveIdentities - id
+                    }
+                    pingStatus = "Проверено: $verb · успешных $ok из ${candidates.size}"
+                    logHomeAction("HOME_PING finish checked=${candidates.size} method=$verb ok=$ok")
+                }
+                manualPingSource = null
+                pingTargetIdentities = null
+                manualPingRequest = 0
+                return@LaunchedEffect
+            }
+            val tcpCandidates = if (icmp) candidates else candidates.filterNot { isUdpAutoProtocol(it.protocol) }
+            val udpCandidates = if (icmp) emptyList() else candidates.filter { isUdpAutoProtocol(it.protocol) }
             pingStatus = if (forceAll) "Проверка задержки: ${candidates.size} серверов…" else "Обновление устаревших результатов"
             pingingKey = "batch"
             val connectTimeout = pingPrefs.getInt("list_timeout_ms", 700).coerceIn(500, 3000)
@@ -853,24 +897,36 @@ internal fun HomeDashboard(
                             val value = runCatching {
                                 // Resolve DNS before starting the timer: show TCP connect latency,
                                 // not DNS lookup time mixed into the ping value.
-                                val address = network.getAllByName(profile.server).firstOrNull()
-                                    ?: error("DNS")
-                                val started = System.nanoTime()
-                                network.socketFactory.createSocket().use { socket ->
-                                    socket.tcpNoDelay = true
-                                    socket.connect(InetSocketAddress(address, profile.port), connectTimeout)
-                                }
-                                val latency = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
-                                profile.identity to "$latency мс · TCP"
+                                val addresses = network.getAllByName(profile.server)
+                                if (addresses.isEmpty()) error("DNS")
+                                val iface = (context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager)
+                                    .getLinkProperties(network)?.interfaceName
+                                val latency = addresses.take(4).firstNotNullOfOrNull { address ->
+                                    runCatching {
+                                        if (icmp) com.vento.vpn.platform.icmpDelay(address, iface, connectTimeout)
+                                        else {
+                                            val started = System.nanoTime()
+                                            network.socketFactory.createSocket().use { socket ->
+                                                socket.connect(InetSocketAddress(address, profile.port), connectTimeout)
+                                            }
+                                            ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                                        }
+                                    }.getOrNull()
+                                } ?: error("No reply")
+                                profile.identity to "$latency мс · ${if (icmp) "ICMP" else "TCP"}"
                             }.getOrElse { error ->
-                                profile.identity to if (error is java.net.UnknownHostException || error.message == "DNS") "Нет ответа · DNS" else "Нет ответа · TCP"
+                                profile.identity to when {
+                                    error is java.net.UnknownHostException || error.message == "DNS" -> "Нет ответа · DNS"
+                                    icmp -> "Нет ответа · ICMP"
+                                    else -> "Нет ответа · TCP"
+                                }
                             }
                             value
                         })
                     }
                     // One deadline for the batch; publish and persist every completed check
                     // instead of keeping the UI blank until the slowest server finishes.
-                    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
+                    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12L * ((tcpCandidates.size + 15) / 16))
                     val results = mutableListOf<Pair<String, String>>()
                     val pending = ArrayList<Pair<String, String>>(8)
                     var lastPublished = SystemClock.elapsedRealtime()
@@ -882,7 +938,8 @@ internal fun HomeDashboard(
                         val checkedAt = System.currentTimeMillis()
                         val editor = pingPrefs.edit()
                         batch.forEach { (identity, value) ->
-                            editor.putString(identity, value).putLong("${identity}:checked_at", checkedAt)
+                            if (icmp) editor.putString("$identity:list:icmp", value).putLong("$identity:list:icmp:at", checkedAt)
+                            else editor.putString(identity, value).putLong("${identity}:checked_at", checkedAt)
                         }
                         editor.apply()
                         val completed = results.size
@@ -957,7 +1014,7 @@ internal fun HomeDashboard(
             val totalChecked = checked.size + udpChecked
             val skippedUdp = udpCandidates.size - udpChecked
             pingStatus = "Проверено: $totalChecked из ${candidates.size}" +
-                (if (tcpCandidates.isNotEmpty()) " · TCP: $tcpOk из ${checked.size}" else "") +
+                (if (tcpCandidates.isNotEmpty()) " · ${if (icmp) "ICMP" else "TCP"}: $tcpOk из ${checked.size}" else "") +
                 (if (udpCandidates.isNotEmpty()) " · URLTest UDP: $udpOk из $udpChecked" else "") +
                 (if (skippedUdp > 0) " · UDP без замера: $skippedUdp (проверьте режим UDP, VPN и доступность сети)" else "")
             if (forceAll) {
@@ -1064,7 +1121,8 @@ internal fun HomeDashboard(
         }, "Vento-direct-http-get").start()
     }
 
-    fun refreshHomeSubscription(url: String, requestedMode: String? = null, showFeedback: Boolean = true,
+    var smallerFormat by remember { mutableStateOf<Triple<String,String,Pair<Int,Int>>?>(null) }
+    fun refreshHomeSubscription(url: String, requestedMode: String? = null, showFeedback: Boolean = true, approvedSize: Pair<Int,Int>? = null,
                                 onComplete: ((Boolean) -> Unit)? = null) {
         if (!url.startsWith("https://", true) || url in refreshingSubscriptionUrls || url !in subscriptionUrls) {
             onComplete?.invoke(false)
@@ -1079,7 +1137,7 @@ internal fun HomeDashboard(
                     val refreshDiagnostics = DiagnosticsStore(context)
                     refreshDiagnostics.add("HOME_REFRESH start build=${BuildConfig.CI_RUN_NUMBER}")
                     val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
-                    val download = SubscriptionRequestIdentity.load(context, url, requestedMode = requestedMode)
+                    val download = SubscriptionRequestIdentity.load(context, url, requestedMode = requestedMode, approvedSize = approvedSize)
                     refreshDiagnostics.add("HOME_REFRESH formats=${download.counts}")
                     val fetched = download.fetched
                     refreshDiagnostics.add("HOME_REFRESH fetch status=${fetched.httpStatusCode} bytes=${fetched.responseBytes} format=${fetched.responseFormat} detected_uris=${fetched.detectedUriCount}")
@@ -1095,7 +1153,8 @@ internal fun HomeDashboard(
                         val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
                         val previousSubscriptionIds = subscriptionPrefs
                             .getStringSet("profiles_$key", emptySet()).orEmpty()
-                        SubscriptionRequestIdentity.checkReplacement(
+                        if (requestedMode == null || requestedMode == "@auto" || approvedSize != (previousSubscriptionIds.size to entries.size))
+                            SubscriptionRequestIdentity.checkReplacement(
                             previousSubscriptionIds.size, subscriptionPrefs.getString("client_winner_$key", null),
                             requestedMode != null && requestedMode != SubscriptionRequestIdentity.sourceMode(context, url), download
                         )
@@ -1159,6 +1218,8 @@ internal fun HomeDashboard(
                         pingStatus = "Подписка обновлена: $count серверов"
                         if (showFeedback) Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
                     }.onFailure { error ->
+                        if (error is SubscriptionRequestIdentity.SmallerSubscriptionException && requestedMode != null && requestedMode != "@auto")
+                            smallerFormat = Triple(url, requestedMode, error.previous to error.received)
                         val reason = if (error is SubscriptionRequestIdentity.SmallerSubscriptionException) "smaller_response_preserved" else "update_failed"
                         logHomeAction("HOME_REFRESH failed reason=$reason")
                         pingStatus = if (error is SubscriptionRequestIdentity.SmallerSubscriptionException) error.message.orEmpty()
@@ -1435,17 +1496,6 @@ internal fun HomeDashboard(
                 Spacer(Modifier.width(4.dp))
                 Text("Все серверы", fontSize = 12.sp, maxLines = 1)
             }
-            IconButton(onClick = onOpenPing) {
-                Icon(Icons.Default.Speed, "Подробная проверка пинга", tint = Accent, modifier = Modifier.size(20.dp))
-            }
-            if (expandedHomeSubscription != null) {
-                IconButton(
-                    onClick = { setExpandedSubscription(null) },
-                    modifier = Modifier.size(42.dp)
-                ) {
-                    Icon(Icons.Default.ExpandLess, contentDescription = "Свернуть подписку", tint = Muted)
-                }
-            }
             TextButton(
                 onClick = { onOpenProfiles("manage") },
                 modifier = Modifier.weight(1f),
@@ -1626,7 +1676,7 @@ internal fun HomeDashboard(
                                     DropdownMenu(
                                         expanded = subscriptionMenuFor == url,
                                         onDismissRequest = { subscriptionMenuFor = null },
-                                        modifier = Modifier.widthIn(min = 208.dp, max = 260.dp)
+                                        containerColor = Panel, modifier = Modifier.widthIn(min = 208.dp, max = 260.dp)
                                     ) {
                                         DropdownMenuItem(
                                             text = { Text("Переименовать") },
@@ -1658,16 +1708,7 @@ internal fun HomeDashboard(
                                             }
                                         )
                                         HorizontalDivider()
-                                        listOf("Как у провайдера", "По имени", "По пингу").forEachIndexed { index, label ->
-                                            DropdownMenuItem(text = { Text(label) },
-                                                leadingIcon = if (index == sortMode) ({ Icon(Icons.Default.Check, null) }) else null,
-                                                onClick = {
-                                                    homeSubscriptionSort = homeSubscriptionSort + (url to index)
-                                                    homeLayoutPrefs.edit().putInt("sort_$subscriptionKey", index).apply()
-                                                    subscriptionMenuFor = null
-                                                })
-                                        }
-                                        HorizontalDivider()
+
                                         DropdownMenuItem(
                                             text = { Text("Удалить подписку", color = Color(0xFFFF9A9A)) },
                                             leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF9A9A)) },
@@ -1706,7 +1747,7 @@ internal fun HomeDashboard(
                                             }
                                         )
                                     }
-                                    if (!showGroups && subscriptionGroups.isNotEmpty() || subscriptionSearchQuery.isNotBlank() || sortMode != 0) Row(
+                                    Row(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -2132,6 +2173,16 @@ internal fun HomeDashboard(
         )
     }
 
+    smallerFormat?.let { (url, mode, size) ->
+        AlertDialog(onDismissRequest = { smallerFormat = null },
+            title = { Text("В новом формате меньше серверов") },
+            text = { Text("Получено ${size.second} вместо ${size.first}. Заменить список этой подписки?") },
+            confirmButton = { TextButton(onClick = {
+                smallerFormat = null
+                refreshHomeSubscription(url, mode, approvedSize = size)
+            }) { Text("Заменить") } },
+            dismissButton = { TextButton(onClick = { smallerFormat = null }) { Text("Оставить прежний") } })
+    }
     clientDialogUrl?.let { url ->
         val options = SubscriptionRequestIdentity.sourceOptions().map { it.label to it.value }
         val mode = remember(url, refreshProfilesRequest) { SubscriptionRequestIdentity.sourceMode(context, url) }
@@ -2314,23 +2365,23 @@ private fun PingBarsCanvas(level: Int, activeColor: Color, baseHeight: Int = 4) 
 
 @Composable
 internal fun ServerSortMenu(mode: Int, compact: Boolean = false, onSort: (Int) -> Unit) {
-    val labels = listOf("По сети", "По имени", "По пингу")
+    val labels = listOf("Как у провайдера", "По имени", "По пингу", "LTE внизу")
     var open by remember { mutableStateOf(false) }
     Box {
         if (compact) {
             Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Сортировка") { open = true }
                 .heightIn(min = 34.dp).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(labels[mode.coerceIn(0, 2)], color = Accent, style = MaterialTheme.typography.labelSmall)
+                Text(labels[mode.coerceIn(0, 3)], color = Accent, style = MaterialTheme.typography.labelSmall)
                 Icon(Icons.Default.ArrowDropDown, "Сортировка", modifier = Modifier.size(16.dp))
             }
         } else {
             TextButton(onClick = { open = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                Text(labels[mode.coerceIn(0, 2)], color = Accent, style = MaterialTheme.typography.labelSmall)
+                Text(labels[mode.coerceIn(0, 3)], color = Accent, style = MaterialTheme.typography.labelSmall)
                 Icon(Icons.Default.ArrowDropDown, "Сортировка", modifier = Modifier.size(16.dp))
             }
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Panel) {
             labels.forEachIndexed { index, label ->
                 DropdownMenuItem(
                     text = { Text(label) },
@@ -2880,7 +2931,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                     onClick = { if (library.manual) library.cancelPing() else library.ping(prepared.autoScope.identities, url) })
                                 Box {
                                     SubscriptionToolbarIcon(Icons.Default.MoreVert, "Настройки подписки", selected = sourceMenu, onClick = { sourceMenu = true })
-                                    DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                                    DropdownMenu(sourceMenu, { sourceMenu = false }, containerColor = Panel) {
                                         if (isRemoteSubscription) DropdownMenuItem(text = { Text("Автообновление") },
                                             leadingIcon = { Icon(Icons.Default.Autorenew, null) },
                                             onClick = { sourceMenu = false; intervalMenuFor = url })
@@ -2889,16 +2940,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                             onClick = { sourceMenu = false; expandedSubscription = url
                                                 flatProfileUrls = if (showLinkedGroups) flatProfileUrls + url else flatProfileUrls - url })
                                         HorizontalDivider()
-                                        listOf("Как у провайдера", "По имени", "По пингу").forEachIndexed { index, label ->
-                                            DropdownMenuItem(text = { Text(label) },
-                                                leadingIcon = if (index == linkedSortMode) ({ Icon(Icons.Default.Check, null) }) else null,
-                                                onClick = {
-                                                    profileSort[url] = index
-                                                    orderPrefs.edit().putInt("sort_$subscriptionKey", index).apply()
-                                                    sourceMenu = false
-                                                })
-                                        }
-                                        HorizontalDivider()
+
                                         DropdownMenuItem(text = { Text("Удалить подписку", color = Color(0xFFFF9A9A)) },
                                             leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
                                             enabled = !loading, onClick = { sourceMenu = false; pendingDeleteSubscription = url })
@@ -2915,7 +2957,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                         trailingIcon = { if (query.isNotBlank()) IconButton(onClick = { subscriptionQueries.remove(url) }) {
                                             Icon(Icons.Default.Close, "Очистить поиск")
                                         } })
-                                    if (query.isNotBlank() || linkedSortMode != 0 || !showLinkedGroups && linkedGroups.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(if (query.isNotBlank()) "Найдено: ${linkedRows.size}" else "${prepared.connectableCount} записей",
                                             modifier = Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.labelSmall)
                                         ServerSortMenu(linkedSortMode, compact = true) { mode ->
@@ -3702,89 +3744,26 @@ fun SettingsHub(
                             }
                         )
                         HorizontalDivider(color = Color(0xFF2A3953))
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { showDnsIpChoices = true }
-                                .padding(horizontal = 4.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(11.dp)
-                        ) {
-                            Box(
-                                Modifier.size(40.dp).background(Color(0xFF25B8C9).copy(alpha = 0.13f), RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Dns, contentDescription = null, tint = Color(0xFF25B8C9), modifier = Modifier.size(21.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Предпочтительный IP", fontWeight = FontWeight.SemiBold)
-                                Text("Выбор адресов DNS для совместимых протоколов", color = Muted, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Text(
-                                when (dnsIpStrategy) {
-                                    "provider" -> "Авто"
-                                    "prefer_ipv6" -> "IPv6"
-                                    "ipv4_only" -> "Только IPv4"
-                                    "ipv6_only" -> "Только IPv6"
-                                    else -> "IPv4"
-                                },
-                                color = Accent
-                            )
-                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Muted)
-                        }
-                        if (showDnsIpChoices) {
-                            AlertDialog(
-                                onDismissRequest = { showDnsIpChoices = false },
-                                title = { Text("Предпочтительный IP") },
-                                text = {
-                                    Column {
-                                        listOf(
-                                            "provider" to "Как в профиле",
-                                        "prefer_ipv4" to "IPv4 предпочтительно",
-                                            "prefer_ipv6" to "IPv6 предпочтительно",
-                                            "ipv4_only" to "Только IPv4",
-                                            "ipv6_only" to "Только IPv6"
-                                        ).forEach { (value, label) ->
-                                            val selected = dnsIpStrategy == value
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (selected) Color(0xFF25284A) else Color.Transparent)
-                                                    .clickable {
-                                                        dnsIpStrategy = value
-                                                        connectionPrefs.edit().putString("dns_ip_strategy", value.takeUnless { it == "provider" }).apply()
-                                                        showDnsIpChoices = false
-                                                    }
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                RadioButton(
-                                                    selected = selected,
-                                                    onClick = {
-                                                        dnsIpStrategy = value
-                                                        connectionPrefs.edit().putString("dns_ip_strategy", value.takeUnless { it == "provider" }).apply()
-                                                        showDnsIpChoices = false
-                                                    },
-                                                    colors = RadioButtonDefaults.colors(
-                                                        selectedColor = Accent,
-                                                        unselectedColor = Muted
-                                                    )
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    label,
-                                                    color = if (selected) Accent else Color.White,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                                confirmButton = {
-                                    TextButton(onClick = { showDnsIpChoices = false }) { Text("Закрыть") }
+                        val choices = listOf("IPv4" to "ipv4_only", "IPv6" to "ipv6_only", "Auto" to "provider")
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Предпочтительный IP", Modifier.weight(1f))
+                            Box {
+                                TextButton(onClick = { showDnsIpChoices = true }) {
+                                    Text(choices.firstOrNull { it.second == dnsIpStrategy }?.first ?: "Auto")
+                                    Icon(Icons.Default.ArrowDropDown, "Выбор IP")
                                 }
-                            )
+                                DropdownMenu(showDnsIpChoices, { showDnsIpChoices = false }, containerColor = Panel) {
+                                    choices.forEach { (label, value) ->
+                                        DropdownMenuItem(text = { Text(label) }, trailingIcon = {
+                                            if (value == dnsIpStrategy) Icon(Icons.Default.Check, null)
+                                        }, onClick = {
+                                            dnsIpStrategy = value
+                                            connectionPrefs.edit().putString("dns_ip_strategy", value.takeUnless { it == "provider" }).apply()
+                                            showDnsIpChoices = false
+                                        })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3796,25 +3775,14 @@ fun SettingsHub(
         item {
             if (selectedSettingsTab == "ping") {
             val pingModes = listOf(
-                Triple("proxy_get", "HTTP GET через прокси", "Проверяет загрузку ответа через текущий активный VPN."),
-                Triple("proxy_head", "HTTP HEAD через прокси", "Проверяет HTTP-заголовки через текущий активный VPN."),
-                Triple("tcp", "TCP-проверка", "Быстрый предварительный замер TCP-порта каждого сервера.")
+                Triple("proxy_get", "Proxy GET", "HTTPS GET через каждый выбранный сервер при выключенном VPN."),
+                Triple("proxy_head", "Proxy HEAD", "HTTPS HEAD через каждый сервер без загрузки тела ответа."),
+                Triple("icmp", "ICMP", "Эхо-запрос к адресу сервера. Ответ может блокироваться сетью."),
+                Triple("tcp", "TCP", "Подключение к порту. Для UDP доступен отдельный URLTest.")
             )
-            var selectedPingMode by remember {
-                mutableStateOf(
-                    (pingPrefs.getString("ping_method", "tcp") ?: "tcp")
-                        .takeIf { it in setOf("proxy_get", "proxy_head", "tcp") } ?: "tcp"
-                )
-            }
-            LaunchedEffect(selectedPingMode) {
-                pingPrefs.edit().putString("ping_method", selectedPingMode).apply()
-            }
-            SettingsGroup(title = "ПРОВЕРКА АКТИВНОГО VPN") {
-                Text(
-                    "TCP показывает доступность порта. Ручная проверка в главном списке дополнительно проверяет UDP-серверы через URLTest при отключённом VPN. GET/HEAD проверяет активный VPN; полный прокси-пинг доступен в разделе Ping.",
-                    color = Muted,
-                    style = MaterialTheme.typography.bodySmall
-                )
+            var selectedPingMode by remember { mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp") }
+            SettingsGroup(title = "ПИНГ СЕРВЕРОВ И ПОДПИСОК") {
+                TextButton(onClick = onOpenPing) { Text("Подробная проверка пинга") }
                 pingModes.forEach { (key, label, detail) ->
                     val selected = selectedPingMode == key
                     Row(
@@ -3886,13 +3854,6 @@ fun SettingsHub(
                     pingTimeout = it
                     pingPrefs.edit().putInt("list_timeout_ms", it).apply()
                 }
-                SettingsActionRow(
-                        icon = Icons.Default.Speed,
-                        title = "Запустить проверку Ping",
-                        detail = "Задержка, HTTPS и доступность прокси",
-                        onClick = onOpenPing,
-                        iconTint = Color(0xFF43D982)
-                    )
                 }
             }
         }

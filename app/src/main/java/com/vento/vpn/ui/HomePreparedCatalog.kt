@@ -34,7 +34,7 @@ internal class HomePreparedSource(
         return row.key in mobileKeys || row.profile.hasMobileLabel() ||
             (id in autoScope.cellularCandidates && id !in autoScope.ordinaryCandidates)
     }
-    val orderedProviderRows = orderNetworkRows(providerRows, providerRows, autoScope)
+    val orderedProviderRows = providerRows
     val connectableCount = providerRows.count { !it.isSectionMarker() }
     val logicalTotal = presentation.rootProfiles.size + presentation.groups.size
     val usedBytes = (long("upload") ?: 0L) + (long("download") ?: 0L)
@@ -89,7 +89,7 @@ internal fun prepareHomeCatalog(
             ?: (metadata["title"] as? String)?.takeIf {
                 it.isNotBlank() && !it.startsWith("base64:", true) && !it.startsWith("http", true)
             } ?: url.substringAfter("://").substringBefore('/').take(34)
-        val sort = ((layout["sort_$key"] as? Int) ?: (values["provider_sort_$key"] as? Int) ?: 0).coerceIn(0, 2)
+        val sort = ((layout["sort_$key"] as? Int) ?: 0).coerceIn(0, 3)
         HomePreparedSource(url, key, members, groups, presentation, rows, providerOrder, sort, title,
             metadata, identities, checkNotNull(openedHomeAutoScope(url, rows, true, emptyList())))
     }
@@ -133,7 +133,8 @@ internal fun homePreparedRows(
             profile?.let { settledPings[it.identity] }?.substringBefore(" ")?.toLongOrNull()
                 ?.takeIf { it > 0L } ?: Long.MAX_VALUE
         }
-        else -> visible
+        3 -> visible
+        else -> return visible
     }
     return orderNetworkRows(source.providerRows, sorted, source.autoScope)
 }

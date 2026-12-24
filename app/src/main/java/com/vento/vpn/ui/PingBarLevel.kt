@@ -20,6 +20,7 @@ internal fun pingBarLevel(value: String?): Int {
 /** A port handshake, real proxy URLTest and unmeasured UDP are different states. */
 internal fun pingDisplayLabel(value: String?): String {
     if (value.isNullOrBlank()) return "Не проверен"
+    if (value.substringAfter(" · ") in setOf("GET","HEAD","ICMP")) return value
     if (value.startsWith("UDP", true)) return "UDP · нужен URLTest"
     val latency = value.substringBefore(" ").toLongOrNull()
     if (latency != null && latency > 0) return when {
@@ -45,6 +46,11 @@ internal fun listPingMeasurement(direct: String?, outbound: String?, udp: Boolea
 /** Preserve separate preference keys; an HTTPS URLTest must never masquerade as TCP history. */
 internal fun readListPing(prefs: SharedPreferences, profile: VpnProfile): Pair<String, Long>? {
     val id = profile.identity
+    val method = prefs.getString("ping_method", "tcp") ?: "tcp"
+    if (method in setOf("proxy_get","proxy_head","icmp")) {
+        val key = "$id:list:$method"
+        return prefs.getString(key, null)?.let { it to prefs.getLong("$key:at", 0L) }
+    }
     val udp = isUdpAutoProtocol(profile.protocol)
     val direct = prefs.getString(id, null)
     val proxy = if (udp) prefs.getString("$id:outbound_probe_result", null) else null

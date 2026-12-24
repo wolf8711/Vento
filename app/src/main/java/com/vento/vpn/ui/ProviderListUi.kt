@@ -25,8 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vento.vpn.core.profile.*
 
-internal val ProviderRowBackground = Color(0xFF24262A)
-internal val ProviderHeaderBackground = Color(0xFF33353B)
+internal val ProviderRowBackground = Color(0xFF101B2D)
+internal val ProviderHeaderBackground = Color(0xFF121D31)
 private val ProviderLine = Color(0xFF454950)
 private val ProviderMuted = Color(0xFFA9B9CB)
 private val ProviderSelected = Color(0xFF9DADC1)
@@ -171,7 +171,7 @@ internal fun ProviderSubscriptionInfo(source: HomePreparedSource) {
         }
     }
     if (expireNotice || subInfo != null || announcement != null || deviceNotice != null) {
-        Column(Modifier.fillMaxWidth().background(Color(0xFF30313A))
+        Column(Modifier.fillMaxWidth().background(Color(0xFF17243A))
             .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (expireNotice) {

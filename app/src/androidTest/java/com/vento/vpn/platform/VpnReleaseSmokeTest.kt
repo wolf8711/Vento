@@ -27,7 +27,14 @@ class VpnReleaseSmokeTest {
     private val device = UiDevice.getInstance(instrumentation)
 
     /** Exercise the exact minified JNI + URLTest code used by AUTO, with no live subscription. */
-    @Test fun failedStateDoesNotBlockRealNativeUrlTest() {
+    @Test fun failedStateDoesNotBlockRealNativeUrlTest() = exerciseProbe(null)
+    @Test fun proxyGetTraversesSelectedOutbound() = exerciseProbe("GET")
+    @Test fun proxyHeadTraversesSelectedOutbound() = exerciseProbe("HEAD")
+    @Test fun icmpEchoMeasuresLoopback() {
+        assertTrue(icmpDelay(InetAddress.getByName("127.0.0.1"), null, 1500) > 0)
+    }
+
+    private fun exerciseProbe(method: String?) {
         val prefs = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_FAILED)
             .putBoolean(VentoVpnService.KEY_DESIRED, true).commit()
@@ -57,6 +64,11 @@ class VpnReleaseSmokeTest {
                         output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0)); output.flush()
                         // The reserved documentation IP is only a target inside the local
                         // SOCKS handshake; no outside network is contacted.
+                        if (method != null) {
+                            val start = ByteArray(method.length + 1)
+                            input.readFully(start)
+                            check(String(start) == "$method ")
+                        }
                         var end = 0
                         val separator = byteArrayOf(13, 10, 13, 10)
                         repeat(8192) {
@@ -74,6 +86,16 @@ class VpnReleaseSmokeTest {
                 }
             }.apply { isDaemon = true; start() }
             val profile = SimpleProxyProfile("socks", "127.0.0.1", listener.localPort, "CI URLTest")
+            if (method != null) {
+                try {
+                    assertTrue(VentoProbeSession.measureHttp(app, profile, method, localFixture = true) > 0)
+                    assertTrue(accepted.get())
+                } finally {
+                    prefs.edit().clear().commit()
+                    endpoint.join(1_000)
+                }
+                return
+            }
             val runId = VentoProbeSession.start(app, profile)
             try {
                 assertNull("A list check must not replace the active native session", VentoProbeSession.startIfIdle(app, profile))
@@ -236,11 +258,16 @@ class VpnReleaseSmokeTest {
         clickDescription("Назад")
         clickDescription("Назад")
         assertTrue(device.wait(Until.hasObject(By.desc("Настройки")), 8_000))
-        clickDescription("Подробная проверка пинга")
+        clickDescription("Настройки")
+        clickText("Параметры Ping")
+        clickText("Подробная проверка пинга")
         assertTrue(device.wait(Until.hasObject(By.textContains("Серверов: 2 · Замеров")), 8_000))
         clickText("Перечитать")
         assertTrue(device.wait(Until.hasObject(By.text("ГОТОВО")), 8_000))
         device.pressBack()
+        assertTrue(device.wait(Until.hasObject(By.text("Настройки Ping")), 8_000))
+        clickDescription("Назад")
+        clickDescription("Назад")
         assertTrue(device.wait(Until.hasObject(By.desc("Настройки")), 8_000))
     }
 }

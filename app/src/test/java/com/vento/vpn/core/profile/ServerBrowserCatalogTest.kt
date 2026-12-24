@@ -47,7 +47,8 @@ class ServerBrowserCatalogTest {
         val rows = serverBrowserEntries(published, listOf(source))
         assertEquals(published.map { it.name }, rows.map { it.profile.name })
         assertEquals(listOf(false, true, false, true), rows.map { it.cellular })
-        for (mode in listOf(0, 2)) {
+        assertEquals(rows, filterServerBrowserEntries(rows, null, "", 0, emptyMap()))
+        for (mode in listOf(3, 2)) {
             assertEquals(listOf(ordinaryA, ordinaryB, mobileA, mobileB).map { it.name },
                 filterServerBrowserEntries(rows, null, "", mode, emptyMap()).map { it.profile.name })
         }

@@ -97,7 +97,8 @@ internal fun filterServerBrowserEntries(
     return when (sortMode) {
         1 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { it.profile.name.lowercase() })
         2 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { latency(it) ?: Long.MAX_VALUE })
-        else -> filtered.sortedBy { it.cellular }
+        3 -> filtered.sortedBy { it.cellular }
+        else -> filtered
     }
 }
 

@@ -55,7 +55,7 @@ internal fun ServersHub(
     var source by rememberSaveable { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var protocol by rememberSaveable { mutableStateOf("") }
-    var sort by rememberSaveable { mutableIntStateOf(prefs.getInt("all_servers_sort", 0).coerceIn(0, 2)) }
+    var sort by rememberSaveable { mutableIntStateOf(prefs.getInt("all_servers_sort", 0).coerceIn(0, 3)) }
     val sources = remember(catalog) {
         catalog?.sources.orEmpty().values.associate { it.key to it.title } +
             if (catalog?.standalone?.isNotEmpty() == true) mapOf(LOCAL_SERVER_SOURCE to "Отдельные") else emptyMap()

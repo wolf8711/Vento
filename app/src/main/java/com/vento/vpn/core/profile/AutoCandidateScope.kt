@@ -29,7 +29,7 @@ data class AutoCandidateScope(
     fun candidatesFor(upstream: AutoUpstream): Map<String, AutoCandidateChoice> = when {
         upstream == AutoUpstream.UNAVAILABLE -> emptyMap()
         !filterByUpstream -> candidates
-        upstream == AutoUpstream.CELLULAR -> cellularCandidates
+        upstream == AutoUpstream.CELLULAR -> cellularCandidates.ifEmpty { if (subscriptionUrl != null) ordinaryCandidates else emptyMap() }
         else -> ordinaryCandidates
     }
 }

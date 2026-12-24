@@ -134,6 +134,8 @@ class GlobalAutoScopeTest {
         val onlyNormal = globalAutoScope(emptyMap(), listOf(fallback, instruction))
         assertEquals(setOf(fallback.identity, instruction.identity), onlyNormal.candidatesFor(AutoUpstream.WIFI).keys)
         assertTrue(onlyNormal.candidatesFor(AutoUpstream.CELLULAR).isEmpty())
+        assertEquals(onlyNormal.ordinaryCandidates, onlyNormal.copy(subscriptionUrl = "source")
+            .candidatesFor(AutoUpstream.CELLULAR))
         val onlyMobile = globalAutoScope(emptyMap(), listOf(mobile))
         assertTrue(onlyMobile.candidatesFor(AutoUpstream.WIFI).isEmpty())
         assertEquals(setOf(mobile.identity), onlyMobile.candidatesFor(AutoUpstream.CELLULAR).keys)

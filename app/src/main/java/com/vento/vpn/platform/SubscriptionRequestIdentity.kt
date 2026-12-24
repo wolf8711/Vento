@@ -121,7 +121,7 @@ object SubscriptionRequestIdentity {
         return url.newBuilder().encodedPath("$base/$suffix").fragment(null).build().toString()
     }
 
-    internal class SmallerSubscriptionException(previous: Int, received: Int) :
+    internal class SmallerSubscriptionException(val previous: Int, val received: Int) :
         IllegalStateException("Vento получил $received вместо $previous. Прежний полный список серверов сохранён; доступность форматов зависит от провайдера.")
 
     internal fun checkReplacement(
@@ -261,7 +261,7 @@ object SubscriptionRequestIdentity {
         return selected.copy(counts = results.joinToString(" · "))
     }
 
-    fun load(context: Context, url: String, background: Boolean = false, requestedMode: String? = null): Download {
+    fun load(context: Context, url: String, background: Boolean = false, requestedMode: String? = null, approvedSize: Pair<Int, Int>? = null): Download {
         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
         val key = SubscriptionKey.key(prefs, url)
         val currentMode = sourceMode(context, url)
@@ -281,7 +281,7 @@ object SubscriptionRequestIdentity {
             val parsed = result.parsed
             val presentation = subscriptionListPresentation(parsed.entries.map { it.second }, parsed.groups, true)
             DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} identity=Vento format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} formats=${result.counts}")
-            checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result)
+            if (requestedMode == null || requestedMode == AUTO || approvedSize != (previous to result.parsed.entries.size)) checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result)
             // During the one-time migration from impersonated clients, don't silently
             // flatten existing provider AUTO/LTE documents even at equal node counts.
             if (winner != null && formatOptions.none { it.value == winner }) {

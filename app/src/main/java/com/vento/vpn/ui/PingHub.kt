@@ -209,7 +209,7 @@ internal fun PingHub(
     var selectedPingMode by remember {
         mutableStateOf(
             (pingPrefs.getString("ping_method", "tcp") ?: "tcp")
-                .takeIf { it in setOf("proxy_get", "proxy_head", "tcp") } ?: "tcp"
+                .takeIf { it in setOf("proxy_get", "proxy_head", "tcp", "icmp") } ?: "tcp"
         )
     }
     val proxyMethod = if (selectedPingMode == "proxy_head") "HEAD" else "GET"
@@ -276,10 +276,14 @@ internal fun PingHub(
                 Text("Проверка · " + when (selectedPingMode) {
                     "proxy_get" -> "Proxy GET"
                     "proxy_head" -> "Proxy HEAD"
+                    "icmp" -> "ICMP"
                     else -> "TCP"
                 }, fontWeight = FontWeight.SemiBold)
+                if (selectedPingMode != "tcp") Button(enabled = idle && filteredProfiles.isNotEmpty(), onClick = {
+                    library.ping(filteredProfiles.mapTo(linkedSetOf()) { it.identity }, null)
+                }) { Text("Проверить список · " + if (selectedPingMode == "icmp") "ICMP" else proxyMethod) }
                 Text(when (selectedPingMode) {
-                    "proxy_get", "proxy_head" -> "TCP-проверка ниже работает независимо от выбранного HTTP-режима. HTTP GET/HEAD отдельно проверяет активный VPN."
+                    "proxy_get", "proxy_head" -> "Для проверки каждого сервера отключите VPN. Результаты появятся рядом с серверами на главной."
                     else -> "Быстрый предварительный этап: короткая TCP-попытка через физическую Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN."
                 }, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (directTesting) {
@@ -748,6 +752,9 @@ internal fun PingHub(
                                 if (key in scanningKeys) {
                                     PingLiveBars()
                                 }
+                                if (selectedPingMode != "tcp") Text(
+                                    if (key in library.checking) "Проверка…" else library.pings[key] ?: "Нет замера",
+                                    color = Color(0xFF62E0CF), style = MaterialTheme.typography.bodySmall)
                                 val measuredAt = checkedAt[key] ?: 0L
                                 val isFresh = measuredAt > 0L && System.currentTimeMillis() - measuredAt <= 15L * 60L * 1000L
                                 Text(

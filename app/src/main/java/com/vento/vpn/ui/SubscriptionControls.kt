@@ -145,8 +145,8 @@ internal fun SubscriptionFormatDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(selected) }, enabled = selected != currentMode && !updating) {
-                Text("Применить")
+            TextButton(onClick = { onApply(selected) }, enabled = !updating) {
+                Text(if (selected == currentMode) "Обновить" else "Применить")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
