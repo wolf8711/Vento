@@ -245,6 +245,15 @@ class VpnReleaseSmokeTest {
             assertTrue(device.wait(Until.gone(By.text(themes[(index + 1) % themes.size])), 3000))
             assertEquals(index + 1, layout.getInt("power_theme", -1))
         }
+        assertTrue(device.wait(Until.hasObject(By.text("Вода с пузырьками")), 5000))
+        val effects = listOf("Спокойная волна", "Двойная волна", "Вода с пузырьками", "Неоновая волна")
+        effects.forEachIndexed { index, effect ->
+            clickText("Эффект воды")
+            clickText(effect)
+            assertTrue(device.wait(Until.gone(By.text(effects[(index + 1) % effects.size])), 3000))
+            assertEquals(index + 1, layout.getInt("power_water_style", -1))
+        }
+        clickDescription("Повторить анимацию")
         clickText("Скорость на главной")
         assertFalse(layout.getBoolean("live_traffic", true))
         clickText("Скорость на главной")
