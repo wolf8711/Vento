@@ -257,6 +257,7 @@ class VpnReleaseSmokeTest {
         clickText("1380")
         val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
         assertEquals(1380, connection.getInt("tun_mtu", -1))
+        revealSetting("1500")
         clickText("1500")
         assertEquals(1500, connection.getInt("tun_mtu", -1))
         revealSetting("Подробная проверка пинга")
