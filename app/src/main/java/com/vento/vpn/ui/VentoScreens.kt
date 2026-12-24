@@ -1,5 +1,8 @@
 package com.vento.vpn.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import com.vento.vpn.core.profile.isSectionMarker
@@ -225,10 +228,168 @@ private fun PowerThemePicker(prefs: android.content.SharedPreferences) {
             }
         }
     }
+    if (current == 6) WaterStylePicker(prefs)
+}
+
+private const val WATER_STYLE = "power_water_style"
+private val waterNames = listOf("Спокойная волна", "Двойная волна", "Вода с пузырьками", "Неоновая волна")
+private fun android.content.SharedPreferences.waterStyle() =
+    getInt(WATER_STYLE, 3).takeIf { it in 1..waterNames.size } ?: 3
+
+@Composable
+private fun WaterStylePicker(prefs: android.content.SharedPreferences) {
+    var style by remember { mutableStateOf(prefs.waterStyle()) }
+    var open by remember { mutableStateOf(false) }
+    var replay by remember { mutableStateOf(0) }
+    Box {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).clickable { open = true }.padding(vertical = 8.dp)) {
+                Text("Эффект воды", fontWeight = FontWeight.SemiBold)
+                Text(waterNames[style - 1], color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            IconButton(onClick = { open = true }) { Icon(Icons.Default.ArrowDropDown, "Выбрать эффект") }
+            Box(Modifier.size(56.dp).clip(CircleShape).background(Color(0xFF091224))
+                .border(1.dp, Color(0xFF76F1BE), CircleShape).clickable { replay++ },
+                contentAlignment = Alignment.Center) {
+                WaterLayer(style, false, false, false, replay)
+                Icon(Icons.Default.PlayArrow, "Повторить анимацию", tint = Color.White)
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Panel) {
+            waterNames.forEachIndexed { index, name ->
+                DropdownMenuItem(text = { Text(name) }, trailingIcon = {
+                    if (style == index + 1) Icon(Icons.Default.Check, null, tint = Accent)
+                }, onClick = {
+                    style = index + 1
+                    prefs.edit().putInt(WATER_STYLE, style).apply()
+                    open = false
+                    replay++
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun WaterLayer(style: Int, connected: Boolean, connecting: Boolean, stopping: Boolean, preview: Int? = null) {
+    // Only the canvas reads animation state. A settled connection needs no frame loop.
+    val level = remember { Animatable(if (connected && !connecting) 0.91f else 0f) }
+    val phase = remember { Animatable(0f) }
+    LaunchedEffect(connected, connecting, stopping, preview, style) {
+        if (preview != null) {
+            level.snapTo(0f)
+            level.animateTo(0.9f, tween(2100))
+            delay(300)
+            level.animateTo(0.52f, tween(700))
+        } else {
+            val target = when {
+                stopping -> 0f
+                connecting -> 0.67f
+                connected -> 0.91f
+                else -> 0f
+            }
+            level.animateTo(target, tween(if (connecting && !stopping) 2200 else 520))
+        }
+    }
+    LaunchedEffect(connecting, stopping, connected, preview, style) {
+        if (preview != null || (connecting && !stopping)) {
+            do {
+                phase.snapTo(0f)
+                phase.animateTo(6.2831855f, tween(3100, easing = LinearEasing))
+                delay(16)
+            } while (preview == null)
+        } else if (phase.value > 0f) {
+            phase.animateTo(6.2831855f, tween(700))
+            phase.snapTo(0f)
+        }
+    }
+    val curve = remember { androidx.compose.ui.graphics.Path() }
+    val fill = remember(style) {
+        Brush.verticalGradient(listOf(
+            if (style == 3) Color(0xFF04899B) else Color(0xFF039D66),
+            if (style == 3) Color(0xFF02505F) else Color(0xFF046046), Color(0xFF042326)))
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        val depth = level.value
+        if (depth <= 0f) return@Canvas
+        val w = size.width
+        val h = size.height
+        val p = phase.value
+        val y = h * (1f - depth)
+        val amplitude = h * minOf(depth, 0.12f) * when (style) {
+            1 -> 0.24f
+            2 -> 0.48f
+            3 -> 0.38f
+            else -> 0.65f
+        }
+        fun trace(offset: Float, scale: Float) {
+            curve.reset()
+            for (i in 0..64) {
+                val u = i / 64f
+                val wave = kotlin.math.sin(u * 6.2831855f + offset) +
+                    (if (style == 3) 0.16f * kotlin.math.sin(u * 19f - offset * 2f) else 0f)
+                val height = y + amplitude * scale * wave
+                if (i == 0) curve.moveTo(0f, height) else curve.lineTo(w * u, height)
+            }
+        }
+        fun closeWater() {
+            curve.lineTo(w, h)
+            curve.lineTo(0f, h)
+            curve.close()
+        }
+        if (style == 2) {
+            trace(-p + 1.2f, -1.15f)
+            closeWater()
+            drawPath(curve, Color(0xB511C9CD))
+        }
+        trace(p + if (style == 4) 3.14f else -0.75f, 1f)
+        closeWater()
+        drawPath(curve, fill, alpha = if (style == 2) 0.78f else 0.95f)
+        trace(p + if (style == 4) 3.14f else -0.75f, 1f)
+        if (style == 4) {
+            for (width in listOf(16f, 9f, 5f)) {
+                drawPath(curve, Color(0x4000FF93), style = Stroke(width.dp.toPx()))
+            }
+        }
+        drawPath(curve, if (style == 3) Color(0xFFAFF7FF) else Color(0xFF82FFBB),
+            style = Stroke((if (style >= 3) 2.dp else 1.dp).toPx()))
+        if (style == 3) {
+            repeat(11) { i ->
+                val t = (i * 0.371f + p / 6.2831855f) % 1f
+                val radius = w * (0.008f + (i % 4) * 0.004f)
+                val x = w * (0.12f + (i * 0.237f % 0.76f) + 0.018f * kotlin.math.sin(p + i))
+                val centerY = h - t * h * depth
+                if (centerY - radius > y + amplitude * 1.2f) {
+                    val center = androidx.compose.ui.geometry.Offset(x, centerY)
+                    drawCircle(Color(0x7774F8FF), radius, center, style = Stroke(w * 0.0025f))
+                    drawCircle(Color(0xBAEFFFFF), radius * 0.28f,
+                        center - androidx.compose.ui.geometry.Offset(radius * 0.35f, radius * 0.38f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WaterSector() {
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, h * 0.18f)
+            cubicTo(w * 0.36f, -h * 0.17f, w * 0.6f, h * 0.36f, w, h * 0.05f)
+        }
+        drawPath(path, Color(0xFF85EFC2), style = Stroke(1.dp.toPx()))
+        path.lineTo(w, h)
+        path.lineTo(0f, h)
+        path.close()
+        drawPath(path, Color(0xAB06191F))
+    }
 }
 
 @Composable
 private fun EnergyPowerButton(
+    waterStyle: Int,
     theme: Int, connected: Boolean, connecting: Boolean, stopping: Boolean,
     elapsed: () -> Long, onClick: () -> Unit, auto: @Composable () -> Unit
 ) {
@@ -250,6 +411,7 @@ private fun EnergyPowerButton(
     val inside = theme !in 2..3
     Box(Modifier.widthIn(max = 244.dp).fillMaxWidth().aspectRatio(1f)
         .clip(CircleShape).background(fill).border(2.dp, ring, CircleShape)) {
+        if (theme == 6) WaterLayer(waterStyle, connected, connecting, stopping)
         if (theme == 2) Box(Modifier.matchParentSize().padding(6.dp).border(1.dp, ring, CircleShape))
         Column(Modifier.fillMaxWidth().fillMaxHeight(if (inside) 0.69f else 1f)
             .clickable(enabled = !stopping, onClick = onClick),
@@ -275,7 +437,10 @@ private fun EnergyPowerButton(
             if (connected && theme == 2) Icon(Icons.Default.Shield, null, Modifier.size(24.dp), tint = ring)
         }
         if (inside) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.31f),
-            contentAlignment = Alignment.TopCenter) { auto() }
+            contentAlignment = Alignment.TopCenter) {
+            if (theme == 6) WaterSector()
+            auto()
+        }
     }
     if (theme == 2) auto()
 }
@@ -293,11 +458,11 @@ private fun PowerAuto(
     Row(if (sector) Modifier.fillMaxSize() else Modifier.clip(shape).background(Color(0x442A3154)),
         verticalAlignment = Alignment.CenterVertically) {
         Column((if (sector) Modifier.fillMaxSize() else Modifier.clip(shape))
-            .background(when { sector -> Color(0x22FFFFFF); theme == 1 -> Color(0x447ABEDB); else -> accent })
+            .background(when { sector -> Color.Transparent; theme == 1 -> Color(0x447ABEDB); else -> accent })
             .semantics { contentDescription = description }
             .clickable(enabled = enabled, onClick = onAuto),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            if (sector) HorizontalDivider(color = Color.White.copy(alpha = 0.45f))
+            if (sector) Spacer(Modifier.height(9.dp))
             Row(Modifier.height(48.dp).padding(horizontal = if (split) 8.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (!split) {
@@ -545,6 +710,7 @@ internal fun HomeDashboard(
     }
     var showServers by remember { mutableStateOf(true) }
     val homeLayoutPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
+    val waterStyle = remember(homeVisible) { homeLayoutPrefs.waterStyle() }
     val powerStyle = remember(homeVisible) { homeLayoutPrefs.powerTheme() }
     var showLiveTraffic by remember { mutableStateOf(homeLayoutPrefs.getBoolean("live_traffic", true)) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
@@ -1431,7 +1597,7 @@ internal fun HomeDashboard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                EnergyPowerButton(powerStyle, isConnected, isConnecting, isStopping,
+                EnergyPowerButton(waterStyle, powerStyle, isConnected, isConnecting, isStopping,
                     elapsed = { connectionElapsedSeconds }, onClick = onToggleVpn, auto = autoControl)
                 if (isConnecting || isStopping || vpnState == VentoVpnService.STATUS_FAILED ||
                     autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
