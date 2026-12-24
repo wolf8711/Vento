@@ -42,7 +42,7 @@ final class TestProfiles {
         if(safe.contains("://"))return "";
         return safe.substring(0,Math.min(safe.length(),120));
     }
-    private static String reasonLabel(String reason){
+    static String reasonLabel(String reason){
         switch(reason){
             case "PROTOCOL":return "Протокол пока не поддерживается";
             case "JSON_SCHEMA":case "GROUP_BALANCER":return "Формат или группа пока не поддерживается";

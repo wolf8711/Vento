@@ -108,20 +108,20 @@ public final class UserAppInstrumentation extends Instrumentation {
     }
     private int groups(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getCount()));return n.get();}
     private void selectGroup(int index,int servers)throws Exception{runOnMainSync(()->((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).setSelection(index));waitFor(()->{AtomicInteger chosen=new AtomicInteger();runOnMainSync(()->chosen.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()));return chosen.get()==index&&count()==servers;},"Wrong selected subscription");SystemClock.sleep(120);}
-    private boolean importReady(){AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->ready.set(ui.findViewById(TestActivity.IMPORT_ID).isEnabled()));return ready.get();}
-    private void paste(String body)throws Exception{waitFor(()->importReady(),"Import not ready");runOnMainSync(()->{((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(body);ui.findViewById(TestActivity.IMPORT_ID).performClick();});}
+    private boolean importReady(){AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->ready.set(ui.importReadyForTest()));return ready.get();}
+    private void paste(String body)throws Exception{
+        waitFor(()->importReady(),"Import not ready");runOnMainSync(()->ui.pasteForTest(body,false));
+    }
     private void pasteCompared(String body)throws Exception{
-        waitFor(()->importReady(),"Import not ready");
-        runOnMainSync(()->((CheckBox)ui.findViewById(TestActivity.COMPARE_ID)).setChecked(true));
-        paste(body);
+        waitFor(()->importReady(),"Import not ready");runOnMainSync(()->ui.pasteForTest(body,true));
     }
     private int lastImportRequests(){
         String log=TestDiagnostics.snapshot();
         int start=Math.max(log.lastIndexOf("IMPORT_START"),log.lastIndexOf("REFRESH_START"));
         return start<0?0:log.substring(start).split("FETCH_HTTP code=",-1).length-1;
     }
-    private int count(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).getCount()));return n.get();}
-    private void clickConnect(int selected){runOnMainSync(()->{((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).setSelection(selected);ui.findViewById(TestActivity.CONNECT_ID).performClick();});}
+    private int count(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((ListView)ui.findViewById(TestActivity.PROFILES_ID)).getCount()));return n.get();}
+    private void clickConnect(int selected){runOnMainSync(()->{ui.selectProfile(selected,true);ui.findViewById(TestActivity.CONNECT_ID).performClick();});}
     @Override public void onStart(){
         try{
             check("Import parser VLESS XHTTP/REALITY and HY2",()->{
@@ -182,10 +182,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ui=(TestActivity)startActivitySync(i);
                 waitFor(()->importReady(),"Initial encrypted store not ready");
-                runOnMainSync(()->{
-                    ((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(first()+"\n"+second());
-                    ui.findViewById(TestActivity.IMPORT_ID).performClick();
-                });
+                paste(first()+"\n"+second());
                 waitFor(()->count()==2,"UI import failed");
             });
             check("Connect via UI full IPv4 and IPv6 TUN VLESS/TCP",()->{
@@ -216,12 +213,38 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(TestProfiles.parse("ss://"+b64("aes-256-gcm:pw")+"@10.0.2.2:18454/?plugin=v2ray-plugin").profiles.isEmpty(),"Unsupported SS plugin accepted");
                 require(TestProfiles.parse("trojan://pw@10.0.2.2:18453?security=none").profiles.isEmpty(),"Insecure Trojan");
                 for(TestProfiles.Profile profile:parsed.profiles)require(TestProfiles.parse(profile.outbound.toString()).profiles.size()==1,"JSON roundtrip "+profile.description);
-                runOnMainSync(()->{
-                    ((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(String.join("\n",links));
-                    ui.findViewById(TestActivity.IMPORT_ID).performClick();
-                });
+                paste(String.join("\n",links));
                 waitFor(()->count()==links.length&&groups()==2,"Extended UI import failed");
                 selectGroup(0,2);selectGroup(1,links.length);
+            });
+            check("Virtualized 1500-row server list, real row selection and subscription scroll retention",()->{
+                StringBuilder large=new StringBuilder();for(int n=0;n<1500;n++)large.append(first().replace("#Test-TCP","#Provider-"+n)).append('\n');
+                paste(large.toString());waitFor(()->groups()==3&&count()==1500&&importReady(),"Large UI subscription");
+                selectGroup(2,1500);
+                waitFor(()->{AtomicInteger childCount=new AtomicInteger();runOnMainSync(()->childCount.set(((ListView)ui.findViewById(TestActivity.PROFILES_ID)).getChildCount()));return childCount.get()>0&&childCount.get()<80;},"List was not virtualized");
+                AtomicReference<String> firstName=new AtomicReference<>(),lastName=new AtomicReference<>();
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    firstName.set(list.getItemAtPosition(0).toString());lastName.set(list.getItemAtPosition(1499).toString());
+                    list.setSelectionFromTop(1499,0);
+                });
+                require(firstName.get().startsWith("Provider-0 ")&&lastName.get().startsWith("Provider-1499 "),"Large list reordered or lost names");
+                waitFor(()->{AtomicBoolean visible=new AtomicBoolean();runOnMainSync(()->{ListView list=ui.findViewById(TestActivity.PROFILES_ID);visible.set(list.getLastVisiblePosition()==1499);});return visible.get();},"Last logical row unreachable");
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    android.view.View child=list.getChildAt(1499-list.getFirstVisiblePosition());
+                    require(child!=null,"Last row not rendered");
+                    list.performItemClick(child,1499,list.getAdapter().getItemId(1499));
+                });
+                AtomicInteger chosen=new AtomicInteger(-1);runOnMainSync(()->chosen.set(ui.selectedProfileIndex()));
+                require(chosen.get()==1499,"Real server row click was not selected");
+                captureFixture("large-list-ui",TestActivity.PROFILES_ID);
+                selectGroup(1,11);selectGroup(2,1500);
+                runOnMainSync(()->chosen.set(ui.selectedProfileIndex()));
+                require(chosen.get()==1499,"Selection lost on subscription switch");
+                waitFor(()->{AtomicBoolean visible=new AtomicBoolean();runOnMainSync(()->visible.set(((ListView)ui.findViewById(TestActivity.PROFILES_ID)).getLastVisiblePosition()==1499));return visible.get();},"Scroll position lost on subscription switch");
+                runOnMainSync(()->ui.deleteAt(2));waitFor(()->groups()==2&&importReady(),"Remove large fixture");
+                selectGroup(1,11);
             });
             check("Selected subscription TCP checks, UDP unmeasured, provider order unchanged",()->{
                 TestProfiles.Result markers=TestProfiles.parse(first().replace("#Test-TCP","#Ordinary")+"\n"+
@@ -300,7 +323,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(TestDiagnostics.snapshot().contains("AUTO_PROBE_FAILED"),"Invalid endpoint not rejected");
                     http("198.18.0.1","10.78.0.2");
                     AtomicInteger chosen=new AtomicInteger(-1);
-                    runOnMainSync(()->chosen.set(((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).getSelectedItemPosition()));
+                    runOnMainSync(()->chosen.set(ui.selectedProfileIndex()));
                     require(chosen.get()==1,"AUTO winner not shown in UI");
                     captureFixture("auto-ui",TestActivity.AUTO_ID);
                 }finally{stopped();}
@@ -331,10 +354,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 connectAndCheck(1);connectAndCheck(1);
             });
             check("Repeat XHTTP REALITY after all protocol switches",()->{
-                runOnMainSync(()->{
-                    ((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(second());
-                    ui.findViewById(TestActivity.IMPORT_ID).performClick();
-                });
+                paste(second());
                 waitFor(()->count()==1&&groups()==3,"Reimport failed");
                 connectAndCheck(0);connectAndCheck(0);
             });
@@ -434,13 +454,13 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(parsed.rows.size()==5&&parsed.profiles.size()==2&&parsed.skipped==3,"Missing logical rows");
                 require(parsed.rows.get(0).name.startsWith("Test")&&"MissingKey".equals(parsed.rows.get(1).name)&&"REALITY_KEY".equals(parsed.rows.get(1).reason)&&"Provider AUTO".equals(parsed.rows.get(2).name)&&"GROUP_BALANCER".equals(parsed.rows.get(2).reason)&&"Test-REALITY".equals(parsed.rows.get(3).name)&&"Named TUIC".equals(parsed.rows.get(4).name),"Provider order or names");
                 paste(mixed);waitFor(()->groups()==4&&count()==5&&importReady(),"UI omitted provider records");
-                runOnMainSync(()->((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).setSelection(1));
+                runOnMainSync(()->ui.selectProfile(1,true));
                 waitFor(()->{AtomicBoolean disabled=new AtomicBoolean();runOnMainSync(()->disabled.set(!ui.findViewById(TestActivity.CONNECT_ID).isEnabled()));return disabled.get();},"Unavailable row connect not disabled");
                 runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
                 require(!TestVpnService.active&&!TestVpnService.busy,"Unavailable row started VPN");
                 java.util.ArrayList<TestSubscriptions.Group> saved=TestSubscriptions.load(getTargetContext());TestProfiles.Result restored=saved.get(3).result;
                 require(restored.rows.size()==5&&restored.profiles.size()==2&&restored.skipped==3&&"Provider AUTO".equals(restored.rows.get(2).name)&&"GROUP_BALANCER".equals(restored.rows.get(2).reason),"Unavailable rows lost while saving");
-                runOnMainSync(()->((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).setSelection(3));
+                runOnMainSync(()->ui.selectProfile(3,true));
                 waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.CONNECT_ID).isEnabled()));return enabled.get();},"Valid row connection disabled");
                 connectAndCheck(3);
                 runOnMainSync(()->ui.deleteAt(3));waitFor(()->groups()==3&&importReady(),"Remove row fixture");
@@ -488,7 +508,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(TestDiagnostics.snapshot().contains("FORMAT_SELECTED source=XRAY_JSON accepted=3"),"Xray format selected log");
                     AtomicReference<String> firstName=new AtomicReference<>(),lastName=new AtomicReference<>();
                     runOnMainSync(()->{
-                        Spinner spinner=ui.findViewById(TestActivity.PROFILES_ID);
+                        ListView spinner=ui.findViewById(TestActivity.PROFILES_ID);
                         firstName.set(spinner.getItemAtPosition(0).toString());lastName.set(spinner.getItemAtPosition(2).toString());
                     });
                     require(firstName.get().startsWith("Finland #2")&&lastName.get().startsWith("LTE Germany"),"Provider names/order");
@@ -540,10 +560,15 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(file.isFile(),"Encrypted file missing");
                 String raw=new String(java.nio.file.Files.readAllBytes(file.toPath()),StandardCharsets.ISO_8859_1);
                 require(!raw.contains(UUID)&&!raw.contains("fixture-password")&&!raw.contains("https://10.0.2.2"),"Plaintext secret found");
+                AtomicInteger savedGroup=new AtomicInteger(-1),savedRow=new AtomicInteger(-1);
+                runOnMainSync(()->{savedGroup.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition());savedRow.set(ui.selectedProfileIndex());});
                 runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity not destroyed");
                 Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ui=(TestActivity)startActivitySync(i);
                 waitFor(()->groups()==5&&importReady(),"Stored groups not restored");
+                AtomicBoolean selectionRestored=new AtomicBoolean();
+                runOnMainSync(()->selectionRestored.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==savedGroup.get()&&ui.selectedProfileIndex()==savedRow.get()));
+                require(selectionRestored.get(),"Last selected subscription or server not restored");
                 selectGroup(3,2);selectGroup(4,1);selectGroup(0,2);
             });
             check("Remove one group without modifying the others",()->{

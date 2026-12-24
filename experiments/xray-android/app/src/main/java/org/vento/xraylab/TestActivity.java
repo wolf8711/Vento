@@ -20,14 +20,26 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private TestProfiles.Result imported=new TestProfiles.Result();
     private ArrayList<TestSubscriptions.Group> groups=new ArrayList<>();
     private TextView status, info, probeStatus, providerInfo;
     private EditText input,groupName;
-    private Spinner profiles,groupPicker;
+    private ListView profiles;
+    private Spinner groupPicker;
+    private Button add;
+    private LinearLayout importPanel;
+    private AlertDialog importDialog;
+    private TextView serverTitle;
+    private int selectedProfile=-1,currentGroup=-1;
+    private boolean bindingGroups;
+    private final java.util.WeakHashMap<TestProfiles.Result,RowState> rowStates=new java.util.WeakHashMap<>();
+    private static final class RowState {
+        final int selected,first,top;
+        RowState(int selected,int first,int top){this.selected=selected;this.first=first;this.top=top;}
+    }
     private CheckBox compareFormats;
     private Button load, connect, updateGroup, deleteGroup, probe,ping,auto;
     private TextView pingInfo;
@@ -37,7 +49,7 @@ public final class TestActivity extends Activity {
     // object and invalidates its old measurements, even if names/ports repeat.
     private final java.util.WeakHashMap<TestProfiles.Result,TestPing.Batch> pingCache=new java.util.WeakHashMap<>();
     private Network displayNetwork;
-    private ArrayAdapter<TestProfiles.Row> serverAdapter;
+    private ServerAdapter serverAdapter;
     private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler=new Handler(Looper.getMainLooper());
     private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
@@ -61,60 +73,111 @@ public final class TestActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
-        ScrollView scroll=new ScrollView(this);
-        scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
         LinearLayout page=new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(20),dp(26),dp(20),dp(24));
-        scroll.addView(page);
-        TextView header=label("VENTO  XRAY",30,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);page.addView(header);
-        page.addView(label("TEST 0.11 · отдельная экспериментальная версия",13,MUTED));
-        status=label("Отключено",19,FG);space(page,18);page.addView(status);
-        page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
-        page.addView(label("При запросе подписки провайдеру передаётся стабильный идентификатор этого приложения для учёта разрешённых устройств.",12,MUTED));
-        space(page,18);
-        groupName=new EditText(this);groupName.setSaveEnabled(false);groupName.setSingleLine(true);groupName.setTextColor(FG);groupName.setHintTextColor(MUTED);groupName.setHint("Название новой подписки (необязательно)");page.addView(groupName);
-        input=new EditText(this);input.setId(INPUT_ID);input.setSaveEnabled(false);input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        input.setTextColor(FG);input.setHintTextColor(MUTED);input.setHint("VLESS, VMess, Trojan, SS, Hysteria2, JSON / HTTPS");
-        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setMinLines(3);input.setMaxLines(5);input.setGravity(Gravity.TOP|Gravity.START);
-        page.addView(input,new LinearLayout.LayoutParams(-1,-2));
-        compareFormats=new CheckBox(this);compareFormats.setText("Сравнить форматы (до 3 запросов)");compareFormats.setTextColor(MUTED);compareFormats.setTextSize(13);compareFormats.setId(COMPARE_ID);compareFormats.setSaveEnabled(false);page.addView(compareFormats);
-        load=button("Импортировать");load.setId(IMPORT_ID);page.addView(load);
-        info=label("Загрузка подписок…",13,MUTED);page.addView(info);
-        space(page,12);
-        page.addView(label("Подписки и списки",15,ACCENT));
-        groupPicker=new Spinner(this,Spinner.MODE_DROPDOWN);groupPicker.setId(GROUPS_ID);groupPicker.setSaveEnabled(false);page.addView(groupPicker,new LinearLayout.LayoutParams(-1,dp(48)));
-        LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
-        updateGroup=button("Обновить");updateGroup.setId(UPDATE_ID);deleteGroup=button("Удалить");deleteGroup.setId(DELETE_ID);
-        row.addView(updateGroup,new LinearLayout.LayoutParams(0,-2,1));row.addView(deleteGroup,new LinearLayout.LayoutParams(0,-2,1));page.addView(row);
-        ping=button("Пинг TCP");ping.setId(PING_ID);ping.setOnClickListener(v->checkPing());page.addView(ping);
-        pingInfo=label("",12,MUTED);pingInfo.setId(PING_INFO_ID);page.addView(pingInfo);
-        providerInfo=label("",12,MUTED);providerInfo.setId(PROVIDER_INFO_ID);providerInfo.setVisibility(View.GONE);page.addView(providerInfo);
-        page.addView(label("Серверы выбранной подписки (недоступные отмечены)",15,ACCENT));
-        profiles=new Spinner(this,Spinner.MODE_DROPDOWN);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
-        page.addView(profiles,new LinearLayout.LayoutParams(-1,dp(54)));
-        connect=button("Подключить");connect.setId(CONNECT_ID);page.addView(connect);
-        auto=button("AUTO · выбранная подписка");auto.setId(AUTO_ID);auto.setOnClickListener(v->chooseAuto());page.addView(auto);
-        probe=button("Проверить интернет (HTTPS)");probe.setOnClickListener(v->probeInternet());page.addView(probe);
-        probeStatus=label("",13,MUTED);page.addView(probeStatus);
-        Button logs=button("Журнал / скопировать");logs.setId(LOG_ID);logs.setOnClickListener(v->showLogs());page.addView(logs);
-        space(page,12);
-        page.addView(label("Поддержка: VLESS TCP / REALITY / XHTTP / WS / gRPC / HTTPUpgrade / TLS, VMess, Trojan, Shadowsocks, Hysteria2. Запуск VPN ещё не означает, что интернет доступен. Для подтверждения нажмите HTTPS-проверку.",13,MUTED));
-        TextView license=label("Исходники и лицензии",14,ACCENT);
-        license.setOnClickListener(v->showLicenses());page.addView(license);
-        setContentView(scroll);
-        load.setOnClickListener(v->loadProfiles(false));
+        page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(12),dp(10),dp(12),dp(8));page.setBackgroundColor(BG);
+        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView header=label("VENTO  XRAY",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
+        TextView version=label("TEST 0.12",12,MUTED);top.addView(version);
+        add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
+        top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
+        top.addView(logs,new LinearLayout.LayoutParams(dp(48),dp(48)));page.addView(top);
+        status=label("Отключено",16,FG);status.setMaxLines(3);page.addView(status);
+        LinearLayout action=new LinearLayout(this);
+        connect=button("Подключить");connect.setId(CONNECT_ID);
+        connect.setBackgroundTintList(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff334452,ACCENT}));
+        connect.setTextColor(BG);
+        auto=button("AUTO");auto.setId(AUTO_ID);auto.setContentDescription("AUTO по выбранной подписке");auto.setOnClickListener(v->chooseAuto());
+        action.addView(connect,new LinearLayout.LayoutParams(0,dp(54),1));action.addView(auto,new LinearLayout.LayoutParams(0,dp(54),1));page.addView(action);
+        LinearLayout connectionTools=new LinearLayout(this);
+        probe=button("HTTPS");probe.setContentDescription("Проверить интернет через VPN");probe.setOnClickListener(v->probeInternet());
+        connectionTools.addView(probe,new LinearLayout.LayoutParams(dp(84),dp(44)));
+        probeStatus=label("",12,MUTED);connectionTools.addView(probeStatus,new LinearLayout.LayoutParams(0,-2,1));
+        page.addView(connectionTools);
+        probe.setVisibility(View.GONE);probeStatus.setVisibility(View.GONE);
+        info=label("Загрузка подписок…",12,MUTED);info.setMaxLines(2);info.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Подписки").setMessage(info.getText()).setPositiveButton("Закрыть",null).show());page.addView(info);
+        page.addView(label("Подписки",14,ACCENT));
+        groupPicker=new Spinner(this,Spinner.MODE_DROPDOWN);groupPicker.setId(GROUPS_ID);groupPicker.setSaveEnabled(false);page.addView(groupPicker,new LinearLayout.LayoutParams(-1,dp(42)));
+        LinearLayout row=new LinearLayout(this);
+        updateGroup=button("↻ Обновить");updateGroup.setId(UPDATE_ID);
+        ping=button("Пинг TCP");ping.setId(PING_ID);ping.setOnClickListener(v->checkPing());
+        deleteGroup=button("Удалить");deleteGroup.setId(DELETE_ID);
+        row.addView(updateGroup,new LinearLayout.LayoutParams(0,dp(44),1));
+        row.addView(ping,new LinearLayout.LayoutParams(0,dp(44),1));
+        row.addView(deleteGroup,new LinearLayout.LayoutParams(0,dp(44),1));page.addView(row);
+        pingInfo=label("",11,MUTED);pingInfo.setId(PING_INFO_ID);pingInfo.setMaxLines(2);page.addView(pingInfo);
+        providerInfo=label("",12,MUTED);providerInfo.setId(PROVIDER_INFO_ID);providerInfo.setVisibility(View.GONE);providerInfo.setMaxLines(4);
+        providerInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);providerInfo.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Информация провайдера")
+            .setMessage(providerInfo.getText()).setPositiveButton("Закрыть",null).show());page.addView(providerInfo);
+        serverTitle=label("Серверы",15,ACCENT);page.addView(serverTitle);
+        profiles=new ListView(this);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
+        profiles.setDivider(new android.graphics.drawable.ColorDrawable(0xff263342));profiles.setDividerHeight(dp(1));
+        profiles.setCacheColorHint(Color.TRANSPARENT);profiles.setSelector(new android.graphics.drawable.ColorDrawable(0x2270deca));
+        page.addView(profiles,new LinearLayout.LayoutParams(-1,0,1));
+        TextView license=label("Исходники и лицензии",11,MUTED);license.setOnClickListener(v->showLicenses());page.addView(license);
+        setContentView(page);
+        makeImportPanel();
+        add.setOnClickListener(v->showImport());
+        load.setOnClickListener(v->{if(importDialog!=null)importDialog.dismiss();loadProfiles(false);});
         updateGroup.setOnClickListener(v->loadProfiles(true));deleteGroup.setOnClickListener(v->confirmDelete());
         connect.setOnClickListener(v->toggle());
         groupPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){showGroup(position);}
-            @Override public void onNothingSelected(AdapterView<?> parent){showGroup(-1);}
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(!bindingGroups)showGroup(position);}
+            @Override public void onNothingSelected(AdapterView<?> parent){if(!bindingGroups)showGroup(-1);}
         });
-        profiles.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){refreshState();}
-            @Override public void onNothingSelected(AdapterView<?> parent){refreshState();}
+        profiles.setOnItemClickListener((parent,view,position,id)->{
+            if(!TestVpnService.active&&!TestVpnService.busy&&!importing&&!initializing&&pingCheck==null)selectProfile(position,false);
         });
         refreshState();restoreGroups();
+    }
+    private void makeImportPanel(){
+        importPanel=new LinearLayout(this);importPanel.setOrientation(LinearLayout.VERTICAL);importPanel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        importPanel.addView(label("Добавление отдельной подписки может учитываться провайдером как ещё одно устройство.",12,MUTED));
+        groupName=new EditText(this);groupName.setSaveEnabled(false);groupName.setSingleLine(true);groupName.setTextColor(FG);groupName.setHintTextColor(MUTED);groupName.setHint("Название (необязательно)");importPanel.addView(groupName);
+        input=new EditText(this);input.setId(INPUT_ID);input.setSaveEnabled(false);input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setTextColor(FG);input.setHintTextColor(MUTED);input.setHint("Ссылка HTTPS или конфигурация");
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setMinLines(3);input.setMaxLines(5);input.setGravity(Gravity.TOP|Gravity.START);importPanel.addView(input,new LinearLayout.LayoutParams(-1,-2));
+        compareFormats=new CheckBox(this);compareFormats.setText("Сравнить форматы (до 3 запросов)");compareFormats.setTextColor(MUTED);compareFormats.setTextSize(13);compareFormats.setId(COMPARE_ID);compareFormats.setSaveEnabled(false);importPanel.addView(compareFormats);
+        load=button("Импортировать");load.setId(IMPORT_ID);importPanel.addView(load);
+    }
+    private void showImport(){
+        if(!load.isEnabled()||importDialog!=null&&importDialog.isShowing())return;
+        if(importPanel.getParent() instanceof ViewGroup)((ViewGroup)importPanel.getParent()).removeView(importPanel);
+        ScrollView scroll=new ScrollView(this);scroll.addView(importPanel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить подписку / серверы").setView(scroll).setNegativeButton("Отмена",null).create();
+        importDialog=dialog;dialog.setOnDismissListener(d->{if(importDialog==dialog)importDialog=null;});
+        dialog.show();
+    }
+    boolean importReadyForTest(){return load.isEnabled();}
+    void pasteForTest(String value,boolean compare){
+        add.performClick();input.setText(value);compareFormats.setChecked(compare);load.performClick();
+    }
+    int selectedProfileIndex(){return selectedProfile;}
+    void selectProfile(int position,boolean reveal){
+        if(position<0||position>=imported.rows.size())return;
+        boolean changed=selectedProfile!=position;selectedProfile=position;
+        if(changed&&serverAdapter!=null)serverAdapter.notifyDataSetChanged();
+        if(reveal)profiles.setSelectionFromTop(position,0);
+        rememberSelection();if(changed)refreshState();
+    }
+    private String groupKey(TestSubscriptions.Group group){
+        // Only a private fixed-length digest; never save the subscription URL in UI preferences.
+        try{
+            byte[] data=java.security.MessageDigest.getInstance("SHA-256").digest((group.name+"\0"+group.url).getBytes(StandardCharsets.UTF_8));
+            return android.util.Base64.encodeToString(data,android.util.Base64.NO_WRAP);
+        }catch(Exception e){return "";}
+    }
+    private void rememberSelection(){
+        if(currentGroup<0||currentGroup>=groups.size()||imported!=groups.get(currentGroup).result)return;
+        getSharedPreferences("ui-selection",MODE_PRIVATE).edit().putInt("group",currentGroup).putInt("row",selectedProfile)
+            .putString("key",groupKey(groups.get(currentGroup))).apply();
+    }
+    private void rememberRows(){
+        if(serverAdapter!=null&&currentGroup>=0){
+            View first=profiles.getChildAt(0);rowStates.put(imported,new RowState(selectedProfile,profiles.getFirstVisiblePosition(),first==null?0:first.getTop()));
+        }
     }
     private int dp(int value){return (int)(getResources().getDisplayMetrics().density*value+0.5f);}
     private TextView label(String value,int size,int color){
@@ -154,13 +217,14 @@ public final class TestActivity extends Activity {
             if(pingCheck==null)showPingSummary();
         }
         if(pingCheck!=null&&(current==null||!pingCheck.network.equals(current))){pingCancelled=true;pingCheck.cancel();}
-        int rowIndex=profiles.getSelectedItemPosition();
+        int rowIndex=selectedProfile;
         connect.setEnabled(running||busy||(editable&&rowIndex>=0&&rowIndex<imported.rows.size()&&TestNetworkRows.connectable(imported.rows.get(rowIndex))));
         probe.setEnabled(running&&!probing);
+        probe.setVisibility(running?View.VISIBLE:View.GONE);probeStatus.setVisibility(running?View.VISIBLE:View.GONE);
         if(!running)probeStatus.setText("");
-        load.setEnabled(editable);
+        load.setEnabled(editable);add.setEnabled(editable);
         input.setEnabled(editable);groupName.setEnabled(editable);compareFormats.setEnabled(editable);
-        profiles.setEnabled(editable);groupPicker.setEnabled(editable);
+        groupPicker.setEnabled(editable);
         int index=groupPicker.getSelectedItemPosition();
         boolean chosen=index>=0&&index<groups.size();
         updateGroup.setEnabled(editable&&chosen&&!groups.get(index).url.isEmpty());
@@ -181,13 +245,13 @@ public final class TestActivity extends Activity {
             }
         }
         if(running&&autoScope==imported&&TestVpnService.autoSelected>=0&&TestVpnService.autoSelected<imported.rows.size()
-            &&profiles.getSelectedItemPosition()!=TestVpnService.autoSelected)profiles.setSelection(TestVpnService.autoSelected);
+            &&selectedProfile!=TestVpnService.autoSelected)selectProfile(TestVpnService.autoSelected,true);
     }
     private void toggle(){
         if(TestVpnService.active||TestVpnService.busy){
             startService(new Intent(this,TestVpnService.class).setAction(TestVpnService.STOP));return;
         }
-        int index=profiles.getSelectedItemPosition();
+        int index=selectedProfile;
         if(index<0||index>=imported.rows.size()||!TestNetworkRows.connectable(imported.rows.get(index)))return;
         pendingAuto=null;autoScope=null;
         try{pending=imported.rows.get(index).profile.serialized().toString();}catch(Exception e){status.setText("Ошибка конфигурации сервера");return;}
@@ -252,7 +316,11 @@ public final class TestActivity extends Activity {
                 TestDiagnostics.elapsed("STORE_LOAD groups="+restored.size(),start);
                 runOnUiThread(()->{
                     if(isDestroyed())return;initializing=false;groups=restored;
-                    bindGroups(groups.size()-1);
+                    android.content.SharedPreferences prefs=getSharedPreferences("ui-selection",MODE_PRIVATE);
+                    int saved=prefs.getInt("group",-1),savedRow=prefs.getInt("row",-1);
+                    boolean valid=saved>=0&&saved<groups.size()&&groupKey(groups.get(saved)).equals(prefs.getString("key",""));
+                    bindGroups(valid?saved:groups.size()-1);
+                    if(valid&&savedRow>=0&&savedRow<imported.rows.size())selectProfile(savedRow,true);
                     info.setText(groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();
                 });
             }catch(Exception e){
@@ -262,25 +330,68 @@ public final class TestActivity extends Activity {
         });
     }
     private void bindGroups(int index){
+        bindingGroups=true;
         ArrayAdapter<TestSubscriptions.Group> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,groups);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);groupPicker.setAdapter(adapter);
         if(index>=0&&index<groups.size())groupPicker.setSelection(index);
-        showGroup(index);
+        bindingGroups=false;showGroup(index);
     }
     private void showGroup(int index){
+        TestProfiles.Result next=index>=0&&index<groups.size()?groups.get(index).result:new TestProfiles.Result();
+        if(serverAdapter!=null&&imported==next&&currentGroup==index){refreshState();return;}
+        rememberRows();currentGroup=index;imported=next;
         String details=index>=0&&index<groups.size()?providerSummary(groups.get(index).provider):"";
         providerInfo.setText(details);providerInfo.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
-        imported=index>=0&&index<groups.size()?groups.get(index).result:new TestProfiles.Result();
-        serverAdapter=new ArrayAdapter<TestProfiles.Row>(this,android.R.layout.simple_spinner_item,imported.rows){
-            private View apply(View view,int position){if(view instanceof TextView)((TextView)view).setText(pingDisplay(position));return view;}
-            @Override public View getView(int position,View convert,ViewGroup parent){return apply(super.getView(position,convert,parent),position);}
-            @Override public View getDropDownView(int position,View convert,ViewGroup parent){return apply(super.getDropDownView(position,convert,parent),position);}
-        };
-        serverAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);profiles.setAdapter(serverAdapter);
-        showPingSummary();
-        // Keep provider order, but default to the first actually connectable row.
-        for(int i=0;i<imported.rows.size();i++)if(TestNetworkRows.connectable(imported.rows.get(i))){profiles.setSelection(i);break;}
-        refreshState();
+        serverTitle.setText("Серверы · "+imported.rows.size());
+        RowState prior=rowStates.get(imported);
+        selectedProfile=prior==null?-1:prior.selected;
+        if(selectedProfile<0||selectedProfile>=imported.rows.size()){
+            selectedProfile=-1;for(int i=0;i<imported.rows.size();i++)if(TestNetworkRows.connectable(imported.rows.get(i))){selectedProfile=i;break;}
+        }
+        serverAdapter=new ServerAdapter(imported.rows);profiles.setAdapter(serverAdapter);
+        if(prior!=null)profiles.setSelectionFromTop(Math.max(0,Math.min(prior.first,imported.rows.size()-1)),prior.top);
+        showPingSummary();rememberSelection();refreshState();
+    }
+    private final class ServerAdapter extends ArrayAdapter<TestProfiles.Row>{
+        ServerAdapter(java.util.List<TestProfiles.Row> rows){super(TestActivity.this,android.R.layout.simple_list_item_1,rows);}
+        @Override public View getView(int position,View convert,ViewGroup parent){
+            RowHolder holder;
+            if(convert==null){
+                LinearLayout line=new LinearLayout(TestActivity.this);line.setGravity(Gravity.CENTER_VERTICAL);line.setPadding(dp(9),dp(7),dp(9),dp(7));
+                LinearLayout texts=new LinearLayout(TestActivity.this);texts.setOrientation(LinearLayout.VERTICAL);
+                TextView name=label("",15,FG);name.setPadding(0,0,0,0);name.setTypeface(Typeface.DEFAULT,Typeface.NORMAL);
+                TextView subtitle=label("",11,MUTED);subtitle.setPadding(0,dp(2),0,0);
+                texts.addView(name);texts.addView(subtitle);line.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
+                TextView latency=label("",12,MUTED);latency.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);latency.setPadding(dp(5),0,0,0);line.addView(latency,new LinearLayout.LayoutParams(dp(91),-2));
+                holder=new RowHolder(line,name,subtitle,latency);line.setTag(holder);convert=line;
+            }else holder=(RowHolder)convert.getTag();
+            TestProfiles.Row row=getItem(position);
+            if(row==null)return convert;
+            boolean marker=TestNetworkRows.marker(row.name)!=0;
+            boolean chosen=position==selectedProfile;
+            holder.name.setText(row.name.isEmpty()?"Запись без названия":row.name);
+            holder.name.setTextColor(marker?ACCENT:FG);
+            holder.subtitle.setText(marker?"Раздел провайдера":row.profile!=null?row.profile.description:row.protocol+" · "+TestProfiles.reasonLabel(row.reason));
+            holder.subtitle.setTextColor(row.profile==null&&!marker?0xffdba66c:MUTED);
+            holder.line.setBackground(chosen?holder.outline:null);
+            holder.latency.setText("");holder.latency.setTextColor(MUTED);
+            TestPing.Batch cached=pingCache.get(imported);
+            if(!marker&&cached!=null&&cached.network.equals(displayNetwork)){
+                TestPing.Measurement measured=cached.lookup(row);
+                if(measured!=null){
+                    holder.latency.setText(measured.ms>0?measured.ms+" мс · TCP":"Нет ответа · TCP");
+                    holder.latency.setTextColor(measured.ms<0?0xffdba66c:measured.ms<=120?0xff6ed8a3:measured.ms<=250?0xffddbc73:MUTED);
+                }else if(row.profile!=null&&TestPing.endpoint(row)==null)holder.latency.setText("TCP —");
+            }
+            return convert;
+        }
+    }
+    private final class RowHolder{
+        final LinearLayout line;final TextView name,subtitle,latency;final android.graphics.drawable.GradientDrawable outline;
+        RowHolder(LinearLayout line,TextView name,TextView subtitle,TextView latency){
+            this.line=line;this.name=name;this.subtitle=subtitle;this.latency=latency;
+            outline=new android.graphics.drawable.GradientDrawable();outline.setColor(0x111f2a39);outline.setCornerRadius(dp(7));outline.setStroke(dp(1),0xff657783);
+        }
     }
     String pingDisplay(int position){
         if(position<0||position>=imported.rows.size())return "";
@@ -512,14 +623,16 @@ public final class TestActivity extends Activity {
         return new TestSubscriptions.ProviderInfo(notice,upload,download,total,expire,numeric(conn.getHeaderField("profile-update-interval")),System.currentTimeMillis());
     }
     private String providerSummary(TestSubscriptions.ProviderInfo p){
-        ArrayList<String> lines=new ArrayList<>();
+        ArrayList<String> lines=new ArrayList<>(),account=new ArrayList<>(),update=new ArrayList<>();
         if(p.upload>=0&&p.download>=0&&p.upload<=Long.MAX_VALUE-p.download){
             String used=android.text.format.Formatter.formatFileSize(this,p.upload+p.download);
-            lines.add("Трафик: "+used+(p.total>0?" / "+android.text.format.Formatter.formatFileSize(this,p.total):""));
-        }else if(p.total>0)lines.add("Лимит: "+android.text.format.Formatter.formatFileSize(this,p.total));
-        if(p.expire>0&&p.expire<=253402300799L)lines.add("До: "+java.text.DateFormat.getDateInstance().format(new java.util.Date(p.expire*1000)));
-        if(p.interval>0)lines.add("Интервал провайдера: "+p.interval+" ч");
-        if(p.received>0)lines.add("Обновлено: "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(p.received)));
+            account.add("Трафик: "+used+(p.total>0?" / "+android.text.format.Formatter.formatFileSize(this,p.total):""));
+        }else if(p.total>0)account.add("Лимит: "+android.text.format.Formatter.formatFileSize(this,p.total));
+        if(p.expire>0&&p.expire<=253402300799L)account.add("До: "+java.text.DateFormat.getDateInstance().format(new java.util.Date(p.expire*1000)));
+        if(p.interval>0)update.add("Интервал: "+p.interval+" ч");
+        if(p.received>0)update.add("Обновлено: "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(p.received)));
+        if(!account.isEmpty())lines.add(android.text.TextUtils.join(" · ",account));
+        if(!update.isEmpty())lines.add(android.text.TextUtils.join(" · ",update));
         if(!p.notice.isEmpty())lines.add(p.notice);
         return android.text.TextUtils.join("\n",lines);
     }
@@ -642,7 +755,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.11");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.12");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))
