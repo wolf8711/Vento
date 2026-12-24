@@ -236,37 +236,38 @@ class VpnReleaseSmokeTest {
         clickDescription("Назад")
 
         clickDescription("Настройки")
-        clickText("Подключение")
-        clickText("TUN")
-        clickText("1380")
-        val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
-        assertEquals(1380, connection.getInt("tun_mtu", -1))
-        device.pressBack()
-        clickText("TUN")
-        clickText("1500")
-        assertEquals(1500, connection.getInt("tun_mtu", -1))
-        clickDescription("Назад")
-        clickDescription("Назад")
-        clickText("Параметры Ping")
-        assertTrue(device.wait(Until.hasObject(By.text("Настройки Ping")), 8_000))
-        clickDescription("Назад")
-        clickText("Основные")
         clickText("Скорость на главной")
         assertFalse(layout.getBoolean("live_traffic", true))
         clickText("Скорость на главной")
         assertTrue(layout.getBoolean("live_traffic", false))
-        clickDescription("Назад")
-        clickDescription("Назад")
-        assertTrue(device.wait(Until.hasObject(By.desc("Настройки")), 8_000))
-        clickDescription("Настройки")
-        clickText("Параметры Ping")
+        fun revealSetting(label: String, reverse: Boolean = false) {
+            val x = device.displayWidth / 3
+            val top = device.displayHeight / 3
+            val bottom = device.displayHeight * 2 / 3
+            repeat(24) {
+                val bounds = device.findObject(By.text(label))?.visibleBounds
+                if (bounds != null && bounds.centerY() in 1..(device.displayHeight * 9 / 10)) return
+                device.swipe(x, if (reverse) top else bottom, x, if (reverse) bottom else top, 32)
+                device.waitForIdle()
+            }
+            fail("Missing inline setting: $label")
+        }
+        revealSetting("Предпочтительный IP")
+        revealSetting("1380")
+        clickText("1380")
+        val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
+        assertEquals(1380, connection.getInt("tun_mtu", -1))
+        clickText("1500")
+        assertEquals(1500, connection.getInt("tun_mtu", -1))
+        revealSetting("Подробная проверка пинга")
         clickText("Подробная проверка пинга")
         assertTrue(device.wait(Until.hasObject(By.textContains("Серверов: 2 · Замеров")), 8_000))
         clickText("Перечитать")
         assertTrue(device.wait(Until.hasObject(By.text("ГОТОВО")), 8_000))
         device.pressBack()
-        assertTrue(device.wait(Until.hasObject(By.text("Настройки Ping")), 8_000))
-        clickDescription("Назад")
+        assertTrue(device.wait(Until.hasObject(By.text("Скорость на главной")), 2000) ||
+            device.hasObject(By.text("Подробная проверка пинга")))
+        revealSetting("Настройки", reverse = true)
         clickDescription("Назад")
         assertTrue(device.wait(Until.hasObject(By.desc("Настройки")), 8_000))
     }
