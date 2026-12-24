@@ -24,6 +24,8 @@ public final class LabInstrumentation extends Instrumentation {
     private static final String MARKER = "VENTO_XRAY_FIXTURE_OK";
     private final StringBuilder report = new StringBuilder();
     private int failures = 0;
+    private final AtomicBoolean protectEnabled = new AtomicBoolean(false);
+    private final AtomicInteger protectedCount = new AtomicInteger(0);
     private String realityKey, certPin;
     private interface Step { void run() throws Exception; }
     @Override public void onCreate(Bundle args) { super.onCreate(args); realityKey=args.getString("realityKey", ""); certPin=args.getString("certPin", ""); start(); }
@@ -50,8 +52,8 @@ public final class LabInstrumentation extends Instrumentation {
             new JSONObject().put("listen","127.0.0.1").put("port",10808).put("protocol","socks").put("settings",new JSONObject().put("udp",true));
         return new JSONObject().put("log",new JSONObject().put("loglevel","info")).put("inbounds",new JSONArray().put(inbound)).put("outbounds", new JSONArray().put(outbound));
     }
-    private JSONObject secureConfig(String network, int port, String security) throws Exception {
-        JSONObject cfg=config("vless",network,port,false);
+    private JSONObject secureConfig(String network, int port, String security, boolean tun) throws Exception {
+        JSONObject cfg=config("vless",network,port,tun);
         JSONObject stream=cfg.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings").put("security",security);
         if("reality".equals(security)) {
             require(!realityKey.isEmpty(),"Missing fixture public key");
@@ -89,6 +91,24 @@ public final class LabInstrumentation extends Instrumentation {
             }
         } finally { conn.disconnect(); }
     }
+    private void tunTraffic(LabVpn vpn, JSONObject cfg) throws Exception {
+        require(vpn != null,"No VPN service");
+        protectedCount.set(0);
+        protectEnabled.set(true);
+        try {
+            int fd = vpn.openTun();
+            Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
+            LibXray.setAndroidTunFd(fd);
+            require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
+            run(cfg);
+            request(false);
+            request(false);
+            require(protectedCount.get()>0,"No protected core socket");
+            line("Protected sockets: "+protectedCount.get());
+        } finally {
+            try { stop(); } finally { vpn.closeTun(); protectEnabled.set(false); }
+        }
+    }
     @Override public void onStart() {
         Context ctx = getTargetContext();
         AtomicReference<LabVpn> vpn = new AtomicReference<>();
@@ -104,27 +124,30 @@ public final class LabInstrumentation extends Instrumentation {
             check("Android VpnService / TUN descriptor", () -> {
                 require(binding && bound.await(10,TimeUnit.SECONDS),"VPN service binding failed");
                 require(VpnService.prepare(ctx)==null,"VPN app-op not granted");
-                int fd=vpn.get().openTun();
-                // Set before the first load of the independently packaged Go runtime.
-                Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
-                LibXray.setAndroidTunFd(fd);
-                require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
-                line("TUN fd established and visible from Go: "+fd);
+                try {
+                    int fd=vpn.get().openTun();
+                    Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
+                    LibXray.setAndroidTunFd(fd);
+                    require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
+                    line("TUN fd established and visible from Go: "+fd);
+                } finally { vpn.get().closeTun(); }
             });
             check("Native AAR version", () -> line("Xray version: "+invoke("xrayVersion",null).getString("version")));
-            check("Actual VPN TUN + VLESS/TCP + HTTP fixture", () -> {
-                require(vpn.get()!=null,"No VPN service");
-                AtomicInteger protectedCount=new AtomicInteger();
-                LibXray.registerDialerController(fd -> {
-                    boolean ok=vpn.get().protect((int)fd);
-                    if(ok) protectedCount.incrementAndGet();
-                    return ok;
-                });
-                try { run(config("vless","tcp",18443,true)); request(false); require(protectedCount.get()>0,"No protected core socket"); }
-                finally { stop(); }
+            LibXray.registerDialerController(socket -> {
+                if (!protectEnabled.get()) return true;
+                LabVpn service = vpn.get();
+                boolean ok = service != null && service.protect((int)socket);
+                if(ok) protectedCount.incrementAndGet();
+                return ok;
             });
-            if(vpn.get()!=null) vpn.get().closeTun();
-            LibXray.registerDialerController(fd -> true); // no VPN during isolated SOCKS probes
+            check("Actual VPN TUN + VLESS/TCP + HTTP fixture", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true)));
+            check("Actual VPN TUN + VLESS/XHTTP", () -> tunTraffic(vpn.get(),config("vless","xhttp",18444,true)));
+            check("Actual VPN TUN + VLESS/TCP/REALITY", () -> tunTraffic(vpn.get(),secureConfig("tcp",18446,"reality",true)));
+            check("Actual VPN TUN + VLESS/XHTTP/REALITY", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18447,"reality",true)));
+            check("Actual VPN TUN + VLESS/XHTTP/TLS", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18448,"tls",true)));
+            check("Actual VPN TUN + Hysteria2/QUIC/TLS", () -> tunTraffic(vpn.get(),secureConfig("hysteria",18449,"tls",true)));
+            check("VPN restart after switching transports", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true)));
+            // No VPN during isolated SOCKS probes; the single callback is now in pass-through mode.
             check("VLESS TCP SOCKS traffic and stop", () -> {
                 try { run(config("vless","tcp",18443,false)); request(true); } finally { stop(); }
             });
@@ -132,16 +155,16 @@ public final class LabInstrumentation extends Instrumentation {
                 try { run(config("vless","xhttp",18444,false)); request(true); } finally { stop(); }
             });
             check("VLESS TCP REALITY traffic", () -> {
-                try { run(secureConfig("tcp",18446,"reality")); request(true); } finally { stop(); }
+                try { run(secureConfig("tcp",18446,"reality",false)); request(true); } finally { stop(); }
             });
             check("VLESS XHTTP REALITY traffic", () -> {
-                try { run(secureConfig("xhttp",18447,"reality")); request(true); } finally { stop(); }
+                try { run(secureConfig("xhttp",18447,"reality",false)); request(true); } finally { stop(); }
             });
             check("VLESS XHTTP TLS pinned traffic", () -> {
-                try { run(secureConfig("xhttp",18448,"tls")); request(true); } finally { stop(); }
+                try { run(secureConfig("xhttp",18448,"tls",false)); request(true); } finally { stop(); }
             });
             check("Hysteria2 QUIC TLS pinned traffic", () -> {
-                try { run(secureConfig("hysteria",18449,"tls")); request(true); } finally { stop(); }
+                try { run(secureConfig("hysteria",18449,"tls",false)); request(true); } finally { stop(); }
             });
             check("Core restart after secure transports", () -> {
                 try { run(config("vless","tcp",18443,false)); request(true); } finally { stop(); }

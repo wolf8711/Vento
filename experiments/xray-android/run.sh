@@ -17,7 +17,7 @@ adb install -r experiments/xray-android/app/build/outputs/apk/debug/app-debug.ap
 adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 180 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab/.LabInstrumentation | tee "$LAB/instrumentation.log"
+timeout 300 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab/.LabInstrumentation | tee "$LAB/instrumentation.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/android.log"
 set -e
@@ -29,3 +29,6 @@ grep -F 'PASS VLESS TCP REALITY traffic' "$LAB/instrumentation.log"
 grep -F 'PASS VLESS XHTTP REALITY traffic' "$LAB/instrumentation.log"
 grep -F 'PASS VLESS XHTTP TLS pinned traffic' "$LAB/instrumentation.log"
 grep -F 'PASS Hysteria2 QUIC TLS pinned traffic' "$LAB/instrumentation.log"
+for name in 'Actual VPN TUN + VLESS/XHTTP' 'Actual VPN TUN + VLESS/TCP/REALITY' 'Actual VPN TUN + VLESS/XHTTP/REALITY' 'Actual VPN TUN + VLESS/XHTTP/TLS' 'Actual VPN TUN + Hysteria2/QUIC/TLS' 'VPN restart after switching transports'; do
+  grep -Fx "PASS $name" "$LAB/instrumentation.log"
+done
