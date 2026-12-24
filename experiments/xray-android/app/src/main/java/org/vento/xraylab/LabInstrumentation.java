@@ -96,7 +96,7 @@ public final class LabInstrumentation extends Instrumentation {
             }
         } finally { conn.disconnect(); }
     }
-    private void awaitNetwork(boolean wantVpn) throws Exception {
+    private Network awaitNetwork(boolean wantVpn) throws Exception {
         ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
         InetAddress target=InetAddress.getByName("198.18.0.1");
         long deadline=SystemClock.elapsedRealtime()+10000;
@@ -104,21 +104,22 @@ public final class LabInstrumentation extends Instrumentation {
             Network active = manager.getActiveNetwork();
             NetworkCapabilities caps = active == null ? null : manager.getNetworkCapabilities(active);
             if(caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==wantVpn) {
-                if(!wantVpn) return;
+                if(!wantVpn) return active;
                 LinkProperties links=manager.getLinkProperties(active);
                 if(links!=null && links.getLinkAddresses().stream().anyMatch(x -> "10.78.0.2".equals(x.getAddress().getHostAddress())) &&
                     links.getRoutes().stream().anyMatch(x -> x.matches(target))) {
                     line("Android active VPN network: "+active);
-                    return;
+                    return active;
                 }
             }
             SystemClock.sleep(100);
         }
         throw new AssertionError("Android did not apply "+(wantVpn?"VPN":"physical")+" network");
     }
-    private static void requestTun() throws Exception {
-        // Use a fresh, unbound socket, verifying Android's actual default route.
+    private static void requestTun(Network network) throws Exception {
+        // Bind only to Android's real VPN network (never to SOCKS or the physical network).
         try(Socket socket=new Socket(Proxy.NO_PROXY)) {
+            if(network!=null) network.bindSocket(socket);
             socket.connect(new InetSocketAddress("198.18.0.1",18080),10000);
             require("10.78.0.2".equals(socket.getLocalAddress().getHostAddress()),"Unexpected local address: "+socket.getLocalAddress());
             socket.setSoTimeout(10000);
@@ -136,7 +137,7 @@ public final class LabInstrumentation extends Instrumentation {
             require(response.endsWith("\r\n\r\n"+MARKER),"Wrong fixture response");
         }
     }
-    private void tunTraffic(LabVpn vpn, JSONObject cfg) throws Exception {
+    private void tunTraffic(LabVpn vpn, JSONObject cfg, boolean requireDefault) throws Exception {
         require(vpn != null,"No VPN service");
         protectedCount.set(0);
         protectEnabled.set(true);
@@ -146,9 +147,10 @@ public final class LabInstrumentation extends Instrumentation {
             LibXray.setAndroidTunFd(fd);
             require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
             run(cfg);
-            awaitNetwork(true);
-            requestTun();
-            requestTun();
+            Network network=awaitNetwork(true);
+            requestTun(network);
+            requestTun(network);
+            if(requireDefault) requestTun(null);
             require(protectedCount.get()>0,"No protected core socket");
             line("Protected sockets: "+protectedCount.get());
         } finally {
@@ -186,12 +188,12 @@ public final class LabInstrumentation extends Instrumentation {
                 if(ok) protectedCount.incrementAndGet();
                 return ok;
             });
-            check("Actual VPN TUN + VLESS/TCP + HTTP fixture", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true)));
-            check("Actual VPN TUN + VLESS/XHTTP", () -> tunTraffic(vpn.get(),config("vless","xhttp",18444,true)));
-            check("Actual VPN TUN + VLESS/TCP/REALITY", () -> tunTraffic(vpn.get(),secureConfig("tcp",18446,"reality",true)));
-            check("Actual VPN TUN + VLESS/XHTTP/REALITY", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18447,"reality",true)));
-            check("Actual VPN TUN + VLESS/XHTTP/TLS", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18448,"tls",true)));
-            check("Actual VPN TUN + Hysteria2/QUIC/TLS", () -> tunTraffic(vpn.get(),secureConfig("hysteria",18449,"tls",true)));
+            check("Actual VPN TUN + VLESS/TCP + HTTP fixture", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true),true));
+            check("Actual VPN TUN + VLESS/XHTTP", () -> tunTraffic(vpn.get(),config("vless","xhttp",18444,true),false));
+            check("Actual VPN TUN + VLESS/TCP/REALITY", () -> tunTraffic(vpn.get(),secureConfig("tcp",18446,"reality",true),false));
+            check("Actual VPN TUN + VLESS/XHTTP/REALITY", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18447,"reality",true),false));
+            check("Actual VPN TUN + VLESS/XHTTP/TLS", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18448,"tls",true),false));
+            check("Actual VPN TUN + Hysteria2/QUIC/TLS", () -> tunTraffic(vpn.get(),secureConfig("hysteria",18449,"tls",true),false));
             check("VPN restart after switching transports", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true)));
             // No VPN during isolated SOCKS probes; the single callback is now in pass-through mode.
             check("VLESS TCP SOCKS traffic and stop", () -> {
