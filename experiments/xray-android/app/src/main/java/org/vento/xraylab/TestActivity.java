@@ -43,9 +43,10 @@ public final class TestActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(20),dp(26),dp(20),dp(24));
         scroll.addView(page);
         TextView header=label("VENTO  XRAY",30,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);page.addView(header);
-        page.addView(label("TEST 0.4 · отдельная экспериментальная версия",13,MUTED));
+        page.addView(label("TEST 0.5 · отдельная экспериментальная версия",13,MUTED));
         status=label("Отключено",19,FG);space(page,18);page.addView(status);
         page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
+        page.addView(label("При запросе подписки провайдеру передаётся стабильный идентификатор этого приложения для учёта разрешённых устройств.",12,MUTED));
         space(page,18);
         groupName=new EditText(this);groupName.setSaveEnabled(false);groupName.setSingleLine(true);groupName.setTextColor(FG);groupName.setHintTextColor(MUTED);groupName.setHint("Название новой подписки (необязательно)");page.addView(groupName);
         input=new EditText(this);input.setId(INPUT_ID);input.setSaveEnabled(false);input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -178,19 +179,19 @@ public final class TestActivity extends Activity {
             TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":"PASTE"));
             String phase="FETCH";
             try {
-                String providerTitle="";
+                String providerTitle="",providerFormat="PASTE";
                 TestProfiles.Result parsed;
                 if(isUrl){
                     Selected response=fetchBest(body);
-                    providerTitle=response.title;parsed=response.parsed;
+                    providerTitle=response.title;providerFormat=response.format;parsed=response.parsed;
                 }else{
                     phase="PARSE";parsed=TestProfiles.parse(body);
                 }
                 phase="PARSE";
                 TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
                 if(parsed.profiles.isEmpty()){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
-                if(replace>=0&&(parsed.skipped>0||parsed.capped)&&parsed.profiles.size()<next.get(replace).result.profiles.size()){
-                    TestDiagnostics.elapsed("REFRESH_PRESERVED old="+next.get(replace).result.profiles.size()+" received="+parsed.profiles.size(),start);
+                if(replace>=0&&(parsed.skipped>0||parsed.capped||!providerFormat.equals(next.get(replace).format))&&parsed.profiles.size()<next.get(replace).result.profiles.size()){
+                    TestDiagnostics.elapsed("REFRESH_PRESERVED old="+next.get(replace).result.profiles.size()+" received="+parsed.profiles.size()+" previous="+next.get(replace).format+" incoming="+providerFormat,start);
                     runOnUiThread(()->{
                         if(isDestroyed())return;importing=false;
                         info.setText("Получен неполный список: "+parsed.profiles.size()+". Предыдущие серверы сохранены. Причины в журнале.");
@@ -200,7 +201,7 @@ public final class TestActivity extends Activity {
                 int index=replace<0?next.size():replace;
                 String fallback=replace>=0?next.get(replace).name:(isUrl?"Подписка ":"Список ")+(index+1);
                 String title=TestSubscriptions.label(label,TestSubscriptions.label(providerTitle,fallback));
-                TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed);
+                TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed,providerFormat);
                 if(replace<0)next.add(group);else next.set(replace,group);
                 phase="SAVE";
                 TestSubscriptions.save(this,next);
@@ -212,7 +213,7 @@ public final class TestActivity extends Activity {
                 });
             } catch(Exception e){
                 TestDiagnostics.elapsed("IMPORT_FAILED phase="+phase+" category="+failureCategory(e),start);
-                runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
+                runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText(e instanceof FetchStatus&&((FetchStatus)e).restricted?restrictionMessage((FetchStatus)e):"Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
             }
         });
     }
@@ -264,7 +265,7 @@ public final class TestActivity extends Activity {
         });
     }
     private static String failureCategory(Exception e){
-        if(e instanceof FetchStatus)return ((FetchStatus)e).restricted?"PROVIDER_RESTRICTED":"HTTP";
+        if(e instanceof FetchStatus)return ((FetchStatus)e).restricted?"PROVIDER_RESTRICTED_"+((FetchStatus)e).reason:"HTTP";
         if(e instanceof java.net.UnknownHostException)return "DNS";
         if(e instanceof javax.net.ssl.SSLException)return "TLS";
         if(e instanceof java.net.SocketTimeoutException)return "TIMEOUT";
@@ -300,13 +301,14 @@ public final class TestActivity extends Activity {
     }
     private static final class Selected {
         final TestProfiles.Result parsed;
-        final String title;
-        Selected(TestProfiles.Result parsed,String title){this.parsed=parsed;this.title=title;}
+        final String title,format;
+        Selected(TestProfiles.Result parsed,String title,String format){this.parsed=parsed;this.title=title;this.format=format;}
     }
     private static final class FetchStatus extends IOException {
         final int code;
         final boolean restricted;
-        FetchStatus(int code,boolean restricted){this.code=code;this.restricted=restricted;}
+        final String reason;
+        FetchStatus(int code,boolean restricted,String reason){this.code=code;this.restricted=restricted;this.reason=reason;}
     }
     private static String alternateFormatUrl(String address,String suffix)throws Exception {
         URL url=new URL(address);
@@ -317,7 +319,7 @@ public final class TestActivity extends Activity {
         if(java.util.Arrays.asList("json","v2ray-json","singbox","mihomo","clash","stash").contains(last))return null;
         return new URL(url.getProtocol(),url.getHost(),url.getPort(),path+"/"+suffix+(url.getQuery()==null?"":"?"+url.getQuery())).toString();
     }
-    private static Selected fetchBest(String address)throws Exception {
+    private Selected fetchBest(String address)throws Exception {
         // Public format URL only: same provider, same subscription token, same Vento identity.
         // Never imitate Happ/INCY, manufacture hardware IDs, combine two responses, or retry denial.
         Fetched normal=fetch(address,false);
@@ -325,7 +327,7 @@ public final class TestActivity extends Activity {
         try{base=TestProfiles.parse(normal.body);}
         catch(Exception e){base=new TestProfiles.Result();base.skip("","MALFORMED");}
         TestDiagnostics.event("FORMAT_BASE "+base.report());
-        Selected winner=new Selected(base,normal.title);String selected="BASE";
+        Selected winner=new Selected(base,normal.title,"BASE");String selected="BASE";
         for(String suffix:new String[]{"json","singbox"}){
             String alternate=alternateFormatUrl(address,suffix);
             if(alternate==null)break;
@@ -337,10 +339,10 @@ public final class TestActivity extends Activity {
                 // Keep one coherent response; a format with fewer accepted entries is never preferred.
                 // At a tie, preserve provider order from its original URL rather than guess.
                 if(other.profiles.size()>winner.parsed.profiles.size()){
-                    winner=new Selected(other,json.title.isEmpty()?normal.title:json.title);selected=format;
+                    winner=new Selected(other,json.title.isEmpty()?normal.title:json.title,format);selected=format;
                 }
             }catch(FetchStatus e){
-                TestDiagnostics.event("FORMAT_"+format+"_UNAVAILABLE code="+e.code+" restricted="+(e.restricted?1:0));
+                TestDiagnostics.event("FORMAT_"+format+"_UNAVAILABLE code="+e.code+" restricted="+(e.restricted?1:0)+" reason="+e.reason);
                 if(e.restricted||!(e.code==404||e.code==406)){
                     if(winner.parsed.profiles.isEmpty())throw e;
                     break;
@@ -359,25 +361,45 @@ public final class TestActivity extends Activity {
     }
     private static boolean deviceLimitNotice(String value){
         String n=value.toLowerCase(java.util.Locale.ROOT).replace('ё','е');
-        return (n.contains("лимит")&&n.contains("устройств"))||(n.contains("максимальн")&&n.contains("устройств"))||
-            (n.contains("maximum")&&n.contains("device"))||n.contains("max devices")||n.contains("device limit")||n.contains("too many devices");
+        boolean devices=n.contains("устройств")||n.contains("device");
+        boolean limit=n.contains("лимит")||n.contains("максимальн")||n.contains("limit")||n.contains("maximum")||n.contains("max devices");
+        boolean reached=n.contains("достиг")||n.contains("превыш")||n.contains("исчерпан")||n.contains("reached")||n.contains("exceeded")||n.contains("exhausted");
+        return n.contains("too many devices")||(devices&&limit&&reached);
     }
-    private static Fetched fetch(String address,boolean jsonFormat) throws Exception {
+    private static String restrictionMessage(FetchStatus failure){
+        if("HWID_REQUIRED".equals(failure.reason))return "Провайдер требует идентификатор устройства. Подписки сохранены.";
+        if("DEVICE_LIMIT".equals(failure.reason))return "Лимит устройств у провайдера достигнут. Управляйте устройствами в личном кабинете. Подписки сохранены.";
+        return "Провайдер ограничил загрузку подписки. Причина в журнале. Старые подписки сохранены.";
+    }
+    // Android ID is scoped to signing key, user and device. Derive a stable per-origin
+    // identifier; no IMEI, serial number, external client identity, or rotating IDs.
+    static String providerHwid(Context context,URL origin)throws Exception {
+        String androidId=android.provider.Settings.Secure.getString(context.getContentResolver(),android.provider.Settings.Secure.ANDROID_ID);
+        if(androidId==null||androidId.isEmpty())throw new IOException("Device identity unavailable");
+        int port=origin.getPort()==-1?443:origin.getPort();
+        String scoped="vento-xraylab-device-v1\0"+origin.getHost().toLowerCase(java.util.Locale.ROOT)+":"+port+"\0"+androidId;
+        byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(scoped.getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex=new StringBuilder(64);
+        for(byte b:digest){hex.append(Character.forDigit((b>>>4)&15,16));hex.append(Character.forDigit(b&15,16));}
+        return hex.toString();
+    }
+    private static boolean flagged(String value){return value!=null&&("true".equalsIgnoreCase(value.trim())||"1".equals(value.trim()));}
+    private Fetched fetch(String address,boolean jsonFormat) throws Exception {
         URL original=new URL(address),current=original;
         if(!"https".equals(original.getProtocol()) || original.getUserInfo()!=null)throw new IOException();
+        String hwid=providerHwid(this,original);
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.4");conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.5");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
-                for(String header:new String[]{"x-hwid-max-devices-reached","x-hwid-limit","x-hwid-not-supported"}){
-                    String value=conn.getHeaderField(header);
-                    if("true".equalsIgnoreCase(value)||"1".equals(value))throw new FetchStatus(code,true);
-                }
+                if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))
+                    throw new FetchStatus(code,true,"DEVICE_LIMIT");
+                if(flagged(conn.getHeaderField("x-hwid-not-supported")))throw new FetchStatus(code,true,"HWID_REQUIRED");
                 for(String header:new String[]{"announce","sub-info-text","device-limit-message","x-device-limit-message"}){
                     String value=conn.getHeaderField(header);
-                    if(value!=null&&deviceLimitNotice(value))throw new FetchStatus(code,true);
+                    if(value!=null&&deviceLimitNotice(value))throw new FetchStatus(code,true,"NOTICE_HEADER");
                 }
                 if(code>=300&&code<400){
                     String location=conn.getHeaderField("Location");if(location==null)throw new IOException();
@@ -385,7 +407,7 @@ public final class TestActivity extends Activity {
                     if(!"https".equals(next.getProtocol())||!original.getHost().equalsIgnoreCase(next.getHost())||next.getUserInfo()!=null||next.getPort()!=original.getPort())throw new IOException();
                     current=next;continue;
                 }
-                if(code!=200)throw new FetchStatus(code,code==401||code==403||code==429);
+                if(code!=200)throw new FetchStatus(code,code==401||code==403||code==429,"HTTP_"+code);
                 try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] buffer=new byte[8192];int n;
                     while((n=in.read(buffer))!=-1){if(out.size()+n>2_000_000)throw new IOException();out.write(buffer,0,n);}
@@ -395,7 +417,7 @@ public final class TestActivity extends Activity {
                     if(body.length()<=8192){
                         String decoded=body;
                         if(!body.contains("://"))try{decoded=new String(android.util.Base64.decode(body.trim(),android.util.Base64.DEFAULT),StandardCharsets.UTF_8);}catch(IllegalArgumentException ignored){}
-                        if(deviceLimitNotice(body)||deviceLimitNotice(decoded))throw new FetchStatus(code,true);
+                        if(deviceLimitNotice(body)||deviceLimitNotice(decoded))throw new FetchStatus(code,true,"NOTICE_BODY");
                     }
                     return new Fetched(body,providerTitle(conn.getHeaderField("profile-title")));
                 }

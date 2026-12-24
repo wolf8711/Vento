@@ -18,9 +18,9 @@ final class TestSubscriptions {
     private static final int MAX_BYTES=8_000_000;
     private static final String ALIAS="vento-xray-test-subscriptions-v1";
     static final class Group {
-        final String name,url;
+        final String name,url,format;
         final TestProfiles.Result result;
-        Group(String name,String url,TestProfiles.Result result){this.name=name;this.url=url;this.result=result;}
+        Group(String name,String url,TestProfiles.Result result,String format){this.name=name;this.url=url;this.result=result;this.format=format;}
         @Override public String toString(){return name+" · "+result.profiles.size();}
     }
     private static SecretKey key() throws Exception {
@@ -55,7 +55,7 @@ final class TestSubscriptions {
                 TestProfiles.Profile validated=parsed.profiles.get(0);
                 result.profiles.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound));
             }
-            groups.add(new Group(row.getString("name"),row.optString("url",""),result));
+            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN")));
         }
         return groups;
     }
@@ -65,7 +65,7 @@ final class TestSubscriptions {
         for(Group group:groups){
             JSONArray profiles=new JSONArray();
             for(TestProfiles.Profile p:group.result.profiles)profiles.put(new JSONObject().put("name",p.name).put("outbound",p.outbound));
-            a.put(new JSONObject().put("name",group.name).put("url",group.url).put("skipped",group.result.skipped).put("profiles",profiles));
+            a.put(new JSONObject().put("name",group.name).put("url",group.url).put("format",group.format).put("skipped",group.result.skipped).put("profiles",profiles));
         }
         byte[] plain=a.toString().getBytes(StandardCharsets.UTF_8);
         if(plain.length>MAX_BYTES)throw new IOException("Store size limit");

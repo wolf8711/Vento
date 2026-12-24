@@ -128,8 +128,14 @@ public final class UserAppInstrumentation extends Instrumentation {
                 TestProfiles.Result grpc=TestProfiles.parse(vless(18451,"type=grpc&security=tls&servername=fixture.test&service_name=fixture","GRPC"));
                 require(grpc.profiles.size()==1,"gRPC service alias");
                 StringBuilder large=new StringBuilder();
-                for(int i=0;i<501;i++)large.append(first()).append('\n');
+                for(int i=0;i<499;i++)large.append(first()).append('\n');
                 TestProfiles.Result cap=TestProfiles.parse(large.toString());
+                require(cap.profiles.size()==499&&!cap.capped,"499 incorrectly capped");
+                large.append(first()).append('\n');
+                cap=TestProfiles.parse(large.toString());
+                require(cap.profiles.size()==500&&!cap.capped,"500 incorrectly capped");
+                large.append(first()).append('\n');
+                cap=TestProfiles.parse(large.toString());
                 require(cap.profiles.size()==500&&cap.capped&&cap.report().contains("capped=1"),"Limit not reported");
             });
             check("Open real test application and import two profiles",()->{
@@ -194,7 +200,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitFor(()->count()==1&&groups()==3,"Reimport failed");
                 connectAndCheck(0);connectAndCheck(0);
             });
-            check("Real HTTPS subscriptions remain separate and refresh independently",()->{
+            check("Real HTTPS subscriptions, stable HWID, denial and format fallback",()->{
                 javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
                 // Trust only the ephemeral local fixture certificate, in instrumentation process only.
                 try{
@@ -236,6 +242,31 @@ public final class UserAppInstrumentation extends Instrumentation {
                     connectAndCheck(0);
                     runOnMainSync(()->ui.deleteAt(5));
                     waitFor(()->groups()==5&&importReady(),"Delete sing-box fixture");
+                    // Actual HTTPS provider checks: same stable ID on initial and alternate format,
+                    // informational quota announcement must not be interpreted as a denial.
+                    paste("https://10.0.2.2:18456/hwid");
+                    waitFor(()->groups()==6&&count()==2&&importReady(),"HWID provider import");
+                    String stable=TestActivity.providerHwid(getTargetContext(),new URL("https://10.0.2.2:18456/hwid"));
+                    require(stable.equals(TestActivity.providerHwid(getTargetContext(),new URL("https://10.0.2.2:18456/hwid/json"))),"Identity changed by format");
+                    require(!stable.equals(TestActivity.providerHwid(getTargetContext(),new URL("https://fixture.test:18456/hwid"))),"Identity not origin scoped");
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->groups()==6&&count()==2&&importReady(),"HWID refresh failed");
+                    require(!TestDiagnostics.snapshot().contains(stable),"Device identifier leaked");
+                    runOnMainSync(()->ui.deleteAt(5));
+                    waitFor(()->groups()==5&&importReady(),"Delete HWID fixture");
+                    paste("https://10.0.2.2:18456/denied");
+                    waitFor(()->TestDiagnostics.snapshot().contains("category=PROVIDER_RESTRICTED_DEVICE_LIMIT")&&importReady(),"Device limit not respected");
+                    require(groups()==5,"Rejected subscription added");
+                    paste("https://10.0.2.2:18456/fallback");
+                    waitFor(()->groups()==6&&count()==31&&importReady(),"Full provider import");
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=31 received=8 previous=XRAY_JSON incoming=BASE")&&importReady(),"Clean fallback not preserved");
+                    require(count()==31&&groups()==6,"Clean fallback lost servers");
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->count()==12&&importReady(),"Authoritative legitimate removal not accepted");
+                    require(TestSubscriptions.load(getTargetContext()).get(5).format.equals("XRAY_JSON"),"Format provenance not retained");
+                    runOnMainSync(()->ui.deleteAt(5));
+                    waitFor(()->groups()==5&&importReady(),"Delete fallback fixture");
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);
                 } finally {javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);}
             });

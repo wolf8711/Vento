@@ -92,10 +92,45 @@ dns=socketserver.ThreadingUDPServer(("127.0.0.1",18053),DnsHandler)
 threading.Thread(target=dns.serve_forever,daemon=True).start()
 class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     updates=0
+    fallback_version=0
+    registered_hwid=None
     lock=threading.Lock()
     def do_GET(self):
         from urllib.parse import urlsplit
         path=urlsplit(self.path)
+        if path.path.startswith(("/hwid","/denied","/fallback")):
+            import re
+            def uri(name):
+                return "vless://"+user["id"]+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#"+name
+            def document(name):
+                return {"remarks":name,"outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"10.0.2.2","port":18443,"users":[{"id":user["id"],"encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}}]}
+            def reply(body,headers=None):
+                self.send_response(200);self.send_header("Content-Length",str(len(body)))
+                for k,v in (headers or {}).items(): self.send_header(k,v)
+                self.end_headers();self.wfile.write(body)
+            hwid=self.headers.get("x-hwid","")
+            if not re.fullmatch(r"[a-zA-Z0-9=-]{10,64}",hwid):
+                reply(b"",{"x-hwid-not-supported":"true"});return
+            with self.lock:
+                if SubscriptionHandler.registered_hwid is None: SubscriptionHandler.registered_hwid=hwid
+                matched=hwid==SubscriptionHandler.registered_hwid
+            if not matched:
+                reply(b"",{"x-hwid-max-devices-reached":"true"});return
+            if path.path.startswith("/denied"):
+                reply(b"",{"x-hwid-max-devices-reached":"true"});return
+            if path.path=="/hwid":
+                reply(uri("HWID-base").encode(),{"announce":"Device limit: 3 per account"});return
+            if path.path=="/hwid/json":
+                reply(json.dumps({"configs":[document("HWID-A"),document("HWID-B")]}).encode());return
+            if path.path=="/fallback":
+                with self.lock: SubscriptionHandler.fallback_version+=1
+                reply("\n".join(uri("Base-"+str(n)) for n in range(8)).encode());return
+            if path.path=="/fallback/json":
+                version=SubscriptionHandler.fallback_version
+                if version==2: self.send_error(404);return
+                count=31 if version==1 else 12
+                reply(json.dumps({"configs":[document("Provider-"+str(n)) for n in range(count)]}).encode());return
+            self.send_error(404);return
         if path.path in ("/formats","/formats/json","/formats/singbox","/sb","/sb/singbox"):
             if path.query!="token=fixture%2Fvalue": self.send_error(403); return
             def uri(name):

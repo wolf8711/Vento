@@ -59,7 +59,11 @@ done
 grep -Fx 'PASS Repeat TCP REALITY after all protocol switches' "$LAB/user-app.log"
 grep -Fx 'PASS Repeat XHTTP REALITY after all protocol switches' "$LAB/user-app.log"
 
-grep -Fx 'PASS Real HTTPS subscriptions remain separate and refresh independently' "$LAB/user-app.log"
+grep -Fx 'PASS Real HTTPS subscriptions, stable HWID, denial and format fallback' "$LAB/user-app.log"
 grep -Fx 'PASS Encrypted groups restore after Activity recreation' "$LAB/user-app.log"
 grep -Fx 'PASS Bounded diagnostic log has stage timings and no secret values' "$LAB/user-app.log"
 grep -Fx 'PASS Remove one group without modifying the others' "$LAB/user-app.log"
+
+# A confirmed denial must never trigger alternate requests.
+grep -F 'GET /denied HTTP/' "$LAB/http.log"
+if grep -E 'GET /denied/(json|singbox)' "$LAB/http.log"; then exit 1; fi
