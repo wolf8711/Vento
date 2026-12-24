@@ -31,7 +31,7 @@ class VpnReleaseSmokeTest {
     @Test fun proxyGetTraversesSelectedOutbound() = exerciseProbe("GET")
     @Test fun proxyHeadTraversesSelectedOutbound() = exerciseProbe("HEAD")
     @Test fun icmpEchoMeasuresLoopback() {
-        assertTrue(icmpDelay(InetAddress.getByName("127.0.0.1"), null, 1500) > 0)
+        assertTrue(VentoProbeSession.icmpDelay(InetAddress.getByName("127.0.0.1"), null, 1500) > 0)
     }
 
     private fun exerciseProbe(method: String?) {

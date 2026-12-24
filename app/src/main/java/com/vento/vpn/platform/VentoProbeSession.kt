@@ -68,6 +68,21 @@ internal object VentoProbeSession : CommandServerHandler {
 
     fun start(context: Context, profile: com.vento.vpn.core.profile.VpnProfile): Long = open(context, profile, null)
 
+    @androidx.annotation.Keep
+    fun icmpDelay(address: java.net.InetAddress, iface: String?, timeout: Int): Long {
+        val executable = if (address is java.net.Inet6Address) "/system/bin/ping6" else "/system/bin/ping"
+        val args = mutableListOf(executable, "-n", "-c", "1", "-W", ((timeout + 999) / 1000).toString())
+        if (!iface.isNullOrBlank()) args.addAll(listOf("-I", iface))
+        args.add(checkNotNull(address.hostAddress))
+        val process = ProcessBuilder(args).redirectErrorStream(true).start()
+        try {
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0)
+            val time = Regex("time[=<]([0-9.,]+)").find(output)?.groupValues?.get(1) ?: error("ICMP")
+            return time.replace(',', '.').toDouble().toLong().coerceAtLeast(1)
+        } finally { process.destroy() }
+    }
+
     fun measureHttp(context: Context, profile: com.vento.vpn.core.profile.VpnProfile, method: String,
                     localFixture: Boolean = false): Long {
         require(!localFixture || profile.server == "127.0.0.1")
@@ -281,18 +296,4 @@ internal class MethodProbe {
             }
         }
     }
-}
-
-internal fun icmpDelay(address: java.net.InetAddress, iface: String?, timeout: Int): Long {
-    val executable = if (address is java.net.Inet6Address) "/system/bin/ping6" else "/system/bin/ping"
-    val args = mutableListOf(executable, "-n", "-c", "1", "-W", ((timeout + 999) / 1000).toString())
-    if (!iface.isNullOrBlank()) args.addAll(listOf("-I", iface))
-    args.add(checkNotNull(address.hostAddress))
-    val process = ProcessBuilder(args).redirectErrorStream(true).start()
-    try {
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        check(process.waitFor() == 0)
-        val time = Regex("time[=<]([0-9.,]+)").find(output)?.groupValues?.get(1) ?: error("ICMP")
-        return time.replace(',', '.').toDouble().toLong().coerceAtLeast(1)
-    } finally { process.destroy() }
 }

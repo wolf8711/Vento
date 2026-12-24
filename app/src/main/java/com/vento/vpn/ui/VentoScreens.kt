@@ -903,7 +903,7 @@ internal fun HomeDashboard(
                                     .getLinkProperties(network)?.interfaceName
                                 val latency = addresses.take(4).firstNotNullOfOrNull { address ->
                                     runCatching {
-                                        if (icmp) com.vento.vpn.platform.icmpDelay(address, iface, connectTimeout)
+                                        if (icmp) VentoProbeSession.icmpDelay(address, iface, connectTimeout)
                                         else {
                                             val started = System.nanoTime()
                                             network.socketFactory.createSocket().use { socket ->
