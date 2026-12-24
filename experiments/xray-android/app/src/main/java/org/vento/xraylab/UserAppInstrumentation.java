@@ -112,7 +112,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     +"\n"+secret+"://"+secret+"@10.0.2.2:18449";
                 TestProfiles.Result r=TestProfiles.parse(b64(mixed));
                 String detail=r.report();
-                require(r.profiles.size()==1&&r.skipped==5,"Mixed parser counts");
+                require(r.profiles.size()==1&&r.skipped==5,"Mixed parser counts "+detail);
                 require(detail.contains("format=BASE64_TEXT")&&detail.contains("VLESS_TRANSPORT=1")&&detail.contains("HYSTERIA_HY2_OBFS=1")&&detail.contains("HYSTERIA_INSECURE_TLS=1")&&detail.contains("TUIC_PROTOCOL=1")&&detail.contains("UNKNOWN_PROTOCOL=1"),"Reason counters missing");
                 require(!detail.contains(secret)&&!detail.contains(UUID)&&!detail.contains("10.0.2.2"),"Sensitive details logged");
                 TestProfiles.Result json=TestProfiles.parse("{\"outbounds\":[{\"type\":\"vless\"},{\"type\":\"selector\"},{\"type\":\"direct\"}]}");

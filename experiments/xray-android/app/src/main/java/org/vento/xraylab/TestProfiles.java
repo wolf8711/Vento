@@ -89,12 +89,10 @@ final class TestProfiles {
             return;
         }
         if(!input.contains("://")) {
-            for(int flags:new int[]{Base64.DEFAULT, Base64.URL_SAFE|Base64.NO_WRAP}) {
-                try {
-                    String decoded=clean(new String(Base64.decode(input,flags),StandardCharsets.UTF_8));
-                    if(decoded.contains("://")||decoded.startsWith("{")||decoded.startsWith("[")){result.format="BASE64_TEXT";parseText(decoded,result,depth+1);return;}
-                } catch(IllegalArgumentException ignored){}
-            }
+            try {
+                String decoded=clean(decode64(input));
+                if(decoded.contains("://")||decoded.startsWith("{")||decoded.startsWith("[")){result.format="BASE64_TEXT";parseText(decoded,result,depth+1);return;}
+            }catch(IllegalArgumentException ignored){}
         }
         for(String line:input.split("\\r?\\n")) {
             line=line.trim();
@@ -291,8 +289,17 @@ final class TestProfiles {
     private static void require(boolean value,String reason){if(!value)throw new Rejected(reason);}
     private static boolean supported(String p) {return Arrays.asList("vless","vmess","hysteria","trojan","shadowsocks").contains(p);}
     private static String decode64(String value) {
-        try{return new String(Base64.decode(value,Base64.DEFAULT),StandardCharsets.UTF_8);}
-        catch(IllegalArgumentException e){return new String(Base64.decode(value,Base64.URL_SAFE|Base64.NO_WRAP),StandardCharsets.UTF_8);}
+        // Normalize alphabets before strict decoding. Android's permissive
+        // standard decoder can discard '-'/'_' instead of rejecting URL-safe data.
+        String normalized=value.replaceAll("\\s+","").replace('-','+').replace('_','/');
+        require(normalized.matches("[A-Za-z0-9+/]*={0,2}"),"BASE64");
+        int remainder=normalized.length()%4;
+        if(remainder==1)throw new Rejected("BASE64");
+        if(remainder!=0)normalized+=remainder==2?"==":"=";
+        byte[] raw=java.util.Base64.getDecoder().decode(normalized);
+        try{
+            return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString();
+        }catch(java.nio.charset.CharacterCodingException e){throw new Rejected("BASE64_UTF8");}
     }
     private static String normalizeNetwork(String type){
         type=type.trim().toLowerCase(Locale.ROOT);
