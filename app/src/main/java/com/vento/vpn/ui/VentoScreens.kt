@@ -3626,12 +3626,19 @@ fun SettingsHub(
                         },
                         valueRange = 1280f..9000f
                     )
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1280, 1380, 1420, 1500).forEach { mtu ->
-                            FilterChip(selected = tunMtu == mtu, label = { Text("$mtu") }, onClick = {
-                                tunMtu = mtu
-                                connectionPrefs.edit().putInt("tun_mtu", mtu).apply()
-                            })
+                    listOf(1280, 1380, 1420, 1500).chunked(2).forEach { presets ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            presets.forEach { mtu ->
+                                FilterChip(
+                                    modifier = Modifier.weight(1f),
+                                    selected = tunMtu == mtu,
+                                    label = { Text("$mtu") },
+                                    onClick = {
+                                        tunMtu = mtu
+                                        connectionPrefs.edit().putInt("tun_mtu", mtu).apply()
+                                    }
+                                )
+                            }
                         }
                     }
                     Text("MTU интерфейса Android от 1280 до 9000 байт. У WireGuard сохраняется собственный MTU профиля.", color = Muted, style = MaterialTheme.typography.bodySmall)
