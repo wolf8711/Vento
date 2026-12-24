@@ -255,15 +255,22 @@ class VpnReleaseSmokeTest {
         revealSetting("Предпочтительный IP")
         val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
         fun selectMtu(value: Int) {
-            val selector = By.text(value.toString())
+            val selector = By.desc("MTU $value")
             repeat(18) {
                 val bounds = device.findObject(selector)?.visibleBounds
                 val height = device.displayHeight
                 if (bounds != null && bounds.centerY() in (height / 5)..(height * 4 / 5)) {
-                    device.click(bounds.centerX(), bounds.centerY())
+                    device.waitForIdle()
+                    val preset = device.wait(Until.findObject(selector), 3000) ?: return@repeat
+                    preset.click()
                     val deadline = SystemClock.elapsedRealtime() + 5000
                     while (connection.getInt("tun_mtu", -1) != value && SystemClock.elapsedRealtime() < deadline) {
                         SystemClock.sleep(100)
+                    }
+                    if (connection.getInt("tun_mtu", -1) != value) {
+                        device.waitForIdle()
+                        device.findObject(selector)?.click()
+                        device.waitForIdle()
                     }
                     assertEquals(value, connection.getInt("tun_mtu", -1))
                     device.waitForIdle()
