@@ -192,121 +192,125 @@ private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 
+private val powerThemes = listOf(
+    "1 · Мягкое свечение", "2 · Двойное кольцо", "3 · Щит",
+    "4 · Встроенная кнопка", "5 · Авто и вручную", "6 · Нижний сектор"
+)
+private const val POWER_THEME = "power_theme"
+private fun android.content.SharedPreferences.powerTheme() =
+    getInt(POWER_THEME, 6).takeIf { it in 1..powerThemes.size } ?: 6
+
+@Composable
+private fun PowerThemePicker(prefs: android.content.SharedPreferences) {
+    var current by remember { mutableStateOf(prefs.powerTheme()) }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Тема кнопки VPN", fontWeight = FontWeight.SemiBold)
+                Text(powerThemes[current - 1], color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(Icons.Default.ArrowDropDown, null, tint = Accent)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Panel) {
+            powerThemes.forEachIndexed { index, title ->
+                DropdownMenuItem(text = { Text(title) }, trailingIcon = {
+                    if (current == index + 1) Icon(Icons.Default.Check, null, tint = Accent)
+                }, onClick = {
+                    current = index + 1
+                    prefs.edit().putInt(POWER_THEME, current).apply()
+                    open = false
+                })
+            }
+        }
+    }
+}
+
 @Composable
 private fun EnergyPowerButton(
-    connected: Boolean,
-    connecting: Boolean,
-    stopping: Boolean,
-    onClick: () -> Unit
+    theme: Int, connected: Boolean, connecting: Boolean, stopping: Boolean,
+    elapsed: () -> Long, onClick: () -> Unit, auto: @Composable () -> Unit
 ) {
-    // The energy button is deliberately static. Idle/connected VPN must not request
-    // animation frames continuously, even when the user is not touching the display.
-    val coreColor = when {
-        connected -> Color(0xFFD8FF55)
-        connecting -> Color(0xFFB8E83C)
-        else -> Color(0xFF536329)
+    val ring = when {
+        stopping || connecting -> Color(0xFFFFC46B)
+        connected -> Color(0xFF72F7AF)
+        else -> Color(0xFFAFA1FF)
     }
-    val glowColor = when {
-        connected -> Color(0xFFBFFF35)
-        connecting -> Color(0xFFA8D92F)
-        else -> Color(0xFF718A32)
+    val top = when {
+        theme == 2 -> Color(0xFF0C1120)
+        theme == 3 -> Color(0xFF302B56)
+        !connected -> Color(0xFF29254B)
+        theme == 1 -> Color(0xFF167266)
+        else -> Color(0xFF105C3C)
     }
-    val buttonBrush = remember(coreColor, connected, connecting) {
-        Brush.radialGradient(
-            colors = listOf(coreColor, if (connected || connecting) Color(0xFF91B92A) else Color(0xFF26351D))
-        )
+    val fill = remember(top, connected, theme) {
+        Brush.verticalGradient(listOf(top, if (connected && theme !in 2..3) Color(0xFF041D17) else Color(0xFF090D19)))
     }
-    val particles = remember {
-        List(34) { index ->
-            val angle = Math.toRadians(index * (360.0 / 34.0))
-            val distance = 0.94f + (index % 3) * 0.045f
-            androidx.compose.ui.geometry.Offset(kotlin.math.cos(angle).toFloat() * distance, kotlin.math.sin(angle).toFloat() * distance)
+    val inside = theme !in 2..3
+    Box(Modifier.widthIn(max = 244.dp).fillMaxWidth().aspectRatio(1f)
+        .clip(CircleShape).background(fill).border(2.dp, ring, CircleShape)) {
+        if (theme == 2) Box(Modifier.matchParentSize().padding(6.dp).border(1.dp, ring, CircleShape))
+        Column(Modifier.fillMaxWidth().fillMaxHeight(if (inside) 0.69f else 1f)
+            .clickable(enabled = !stopping, onClick = onClick),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            Box(contentAlignment = Alignment.Center) {
+                if (theme == 3) Icon(Icons.Default.Shield, null, Modifier.size(74.dp), tint = ring)
+                Icon(Icons.Default.PowerSettingsNew,
+                    when { stopping -> "Отключение VPN"; connecting -> "Отменить подключение"
+                        connected -> "Отключить VPN"; else -> "Подключить VPN" },
+                    Modifier.size(if (theme == 3) 38.dp else 54.dp),
+                    tint = if (theme == 3) top else ring)
+            }
+            val seconds = if (connected) elapsed() else 0L
+            val status = when {
+                stopping -> "Отключение…"
+                connecting -> "Отменить"
+                connected -> "%02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+                else -> "Подключить"
+            }
+            Text(status, color = Color.White, maxLines = 1, fontWeight = FontWeight.Bold,
+                fontSize = if (connected && !stopping && !connecting) 28.sp else 17.sp)
+            if (connected && theme == 2) Icon(Icons.Default.Shield, null, Modifier.size(24.dp), tint = ring)
         }
+        if (inside) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.31f),
+            contentAlignment = Alignment.TopCenter) { auto() }
     }
+    if (theme == 2) auto()
+}
 
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier.size(188.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
-                val radius = size.minDimension * 0.43f
-                drawCircle(
-                    color = glowColor.copy(alpha = if (connected) 0.13f else if (connecting) 0.11f else 0.045f),
-                    radius = radius * 1.10f,
-                    center = c
-                )
-                drawArc(
-                    color = glowColor.copy(alpha = if (connected || connecting) 0.92f else 0.35f),
-                    startAngle = -110f,
-                    sweepAngle = 245f,
-                    useCenter = false,
-                    topLeft = androidx.compose.ui.geometry.Offset(c.x - radius, c.y - radius),
-                    size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
-                    style = Stroke(width = 2.4.dp.toPx())
-                )
-                drawArc(
-                    color = Color.White.copy(alpha = 0.45f),
-                    startAngle = 35f,
-                    sweepAngle = 105f,
-                    useCenter = false,
-                    topLeft = androidx.compose.ui.geometry.Offset(c.x - radius * 0.91f, c.y - radius * 0.91f),
-                    size = androidx.compose.ui.geometry.Size(radius * 1.82f, radius * 1.82f),
-                    style = Stroke(width = 1.dp.toPx())
-                )
-                particles.forEachIndexed { i, point ->
-                    val x = c.x + point.x * radius
-                    val y = c.y + point.y * radius
-                    val alpha = if (connected || connecting) 0.22f + (i % 4) * 0.08f else 0.10f
-                    drawCircle(
-                        color = (if (i % 4 == 0) Color.White else glowColor).copy(alpha = alpha),
-                        radius = if (i % 5 == 0) 2.1.dp.toPx() else 1.1.dp.toPx(),
-                        center = androidx.compose.ui.geometry.Offset(x, y)
-                    )
+@Composable
+private fun PowerAuto(
+    theme: Int, running: Boolean, enabled: Boolean, description: String,
+    onManual: () -> Unit, onAuto: () -> Unit
+) {
+    val sector = theme == 6
+    val split = theme == 2 || theme == 5
+    val accent = if (theme == 5) Color(0xFF83F7B6) else Color(0xFFCAB6FF)
+    val color = if (sector || theme == 1) Color.White else Color(0xFF17152B)
+    val shape = RoundedCornerShape(50)
+    Row(if (sector) Modifier.fillMaxSize() else Modifier.clip(shape).background(Color(0x442A3154)),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column((if (sector) Modifier.fillMaxSize() else Modifier.clip(shape))
+            .background(when { sector -> Color(0x22FFFFFF); theme == 1 -> Color(0x447ABEDB); else -> accent })
+            .semantics { contentDescription = description }
+            .clickable(enabled = enabled, onClick = onAuto),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            if (sector) HorizontalDivider(color = Color.White.copy(alpha = 0.45f))
+            Row(Modifier.height(48.dp).padding(horizontal = if (split) 8.dp else 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (!split) {
+                    Icon(if (sector) Icons.Default.Bolt else Icons.Default.AutoAwesome, null, Modifier.size(18.dp), tint = color)
+                    Spacer(Modifier.width(5.dp))
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .size(140.dp)
-                    .background(
-                        brush = buttonBrush,
-                        shape = CircleShape
-                    )
-                    .clickable(enabled = !stopping, onClick = onClick),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Icon(
-                        Icons.Default.PowerSettingsNew,
-                        contentDescription = if (connected || connecting) "Отключить VPN" else "Подключить VPN",
-                        tint = Color(0xFF101609),
-                        modifier = Modifier.size(50.dp)
-                    )
-                    Text(
-                        when {
-                            stopping -> "Stopping"
-                            connecting -> "ОТМЕНА"
-                            connected -> "Disconnect"
-                            else -> "Connect"
-                        },
-                        color = Color(0xFF263314),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(if (running) "Стоп" else "Авто", color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
-        Text(
-            when {
-                stopping -> "Отключаем VPN…"
-                connecting -> "Нажмите, чтобы отменить подключение"
-                connected -> "VPN подключён · нажмите для отключения"
-                else -> "Нажмите для подключения"
-            },
-            color = Color(0xFFC5C9E6),
-            style = MaterialTheme.typography.bodySmall
-        )
+        if (split) Box(Modifier.height(48.dp).clickable(enabled = !running, onClick = onManual)
+            .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            Text("Вручную", fontSize = 13.sp, color = Color.White)
+        }
     }
 }
 
@@ -541,6 +545,7 @@ internal fun HomeDashboard(
     }
     var showServers by remember { mutableStateOf(true) }
     val homeLayoutPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
+    val powerStyle = remember(homeVisible) { homeLayoutPrefs.powerTheme() }
     var showLiveTraffic by remember { mutableStateOf(homeLayoutPrefs.getBoolean("live_traffic", true)) }
     var separateSubscriptionScroll by remember { mutableStateOf(homeLayoutPrefs.getBoolean("separate_subscription_scroll", false)) }
     // Home remains composed while Settings is open. Re-read the shared preference when returning,
@@ -1311,18 +1316,50 @@ internal fun HomeDashboard(
     if (homeVisible) {
         visibleHomeState.SaveableStateProvider("home-visible-content") {
     val homeTop: @Composable () -> Unit = {
+            val autoControl: @Composable () -> Unit = {
+                PowerAuto(
+                    theme = powerStyle, running = autoConnectRunning,
+                    enabled = autoConnectRunning || (profiles.isNotEmpty() && !isConnecting && !isStopping),
+                    description = when {
+                        autoConnectRunning -> "ОТМЕНИТЬ АВТО"
+                        expandedHomeSubscription != null -> "АВТО · ЭТА ПОДПИСКА"
+                        subscriptionUrls.isNotEmpty() -> "АВТО · ВЫБЕРИТЕ ПОДПИСКУ"
+                        else -> "АВТО · WI-FI / LTE"
+                    },
+                    onManual = onOpenServers,
+                    onAuto = {
+                        val scope = mainAutoCandidates
+                        logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} auto_click ready=$catalogReady count=${scope?.identities?.size ?: 0}")
+                        when {
+                            autoConnectRunning -> onAutoConnect(preferredAutoMode(context), scope ?: AutoCandidateScope(emptyMap()))
+                            !catalogReady -> {
+                                pingStatus = "Подготавливаю список серверов…"
+                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                            }
+                            scope == null -> {
+                                pingStatus = "Откройте нужную подписку для AUTO"
+                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                            }
+                            scope.identities.isEmpty() -> {
+                                pingStatus = "В открытой подписке нет серверов для AUTO"
+                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
+                            }
+                            else -> onAutoConnect(preferredAutoMode(context), scope)
+                        }
+                    }
+                )
+            }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
-            Modifier.fillMaxWidth().height(34.dp),
+            Modifier.fillMaxWidth().height(48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = Color(0xFFE7E4F5), modifier = Modifier.size(19.dp))
             }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Text("VENTO", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, letterSpacing = 1.2.sp, lineHeight = 17.sp)
-                Text("Защита соединения", color = Muted, fontSize = 8.sp, lineHeight = 9.sp)
-            }
+                Text("Vento", modifier = Modifier.weight(1f).padding(start = 6.dp),
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                if (powerStyle == 3) autoControl()
             Box {
                 FilledIconButton(
                     onClick = { addActionsExpanded = true },
@@ -1394,65 +1431,8 @@ internal fun HomeDashboard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Surface(
-                    color = if (isConnected) Color(0xFF164A46) else Color(0xFF29266A),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Shield, null, tint = if (isConnected) Color(0xFF62E0CF) else Accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            when {
-                                isStopping -> "ОТКЛЮЧЕНИЕ"
-                                isConnecting -> "ПОДКЛЮЧЕНИЕ"
-                                isConnected -> "ЗАЩИЩЕНО"
-                                else -> "НЕ ПОДКЛЮЧЕНО"
-                            },
-                            color = if (isConnected) Color(0xFF62E0CF) else Color(0xFFC7BEFF),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                EnergyPowerButton(
-                    connected = isConnected,
-                    connecting = isConnecting,
-                    stopping = isStopping,
-                    onClick = onToggleVpn
-                )
-                Button(
-                    onClick = {
-                        val scope = mainAutoCandidates
-                        logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} auto_click ready=$catalogReady count=${scope?.identities?.size ?: 0}")
-                        when {
-                            autoConnectRunning -> onAutoConnect(preferredAutoMode(context), scope ?: AutoCandidateScope(emptyMap()))
-                            !catalogReady -> {
-                                pingStatus = "Подготавливаю список серверов…"
-                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
-                            }
-                            scope == null -> {
-                                pingStatus = "Откройте нужную подписку для AUTO"
-                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
-                            }
-                            scope.identities.isEmpty() -> {
-                                pingStatus = "В открытой подписке нет серверов для AUTO"
-                                Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
-                            }
-                            else -> onAutoConnect(preferredAutoMode(context), scope)
-                        }
-                    },
-                    enabled = autoConnectRunning || (profiles.isNotEmpty() && !isConnecting && !isStopping),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(when {
-                        autoConnectRunning -> "ОТМЕНИТЬ АВТО"
-                        expandedHomeSubscription != null -> "АВТО · ЭТА ПОДПИСКА"
-                        subscriptionUrls.isNotEmpty() -> "АВТО · ВЫБЕРИТЕ ПОДПИСКУ"
-                        else -> "АВТО · WI-FI / LTE"
-                    }, fontSize = 12.sp)
-                }
+                EnergyPowerButton(powerStyle, isConnected, isConnecting, isStopping,
+                    elapsed = { connectionElapsedSeconds }, onClick = onToggleVpn, auto = autoControl)
                 if (isConnecting || isStopping || vpnState == VentoVpnService.STATUS_FAILED ||
                     autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
@@ -1481,7 +1461,6 @@ internal fun HomeDashboard(
                     }
                     Text(autoTitle ?: selectedTitle ?: logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
-                    HomeConnectionTimer(isConnected) { connectionElapsedSeconds }
                     if (showLiveTraffic && isConnected) LiveTraffic(connectedProfileIdentity)
                 } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)
             }
@@ -2320,14 +2299,6 @@ internal fun HomeDashboard(
 
 }
 
-
-@Composable
-private fun HomeConnectionTimer(connected: Boolean, elapsedSeconds: () -> Long) {
-    val elapsed = elapsedSeconds()
-    val label = if (connected) "%02d:%02d:%02d".format(elapsed / 3600L, (elapsed % 3600L) / 60L, elapsed % 60L) else "—"
-    Text("Время подключения: $label", color = Color(0xFFC5C9E6),
-        style = MaterialTheme.typography.labelMedium, maxLines = 1)
-}
 
 @Composable
 private fun PingQualityBars(value: String?) {
@@ -3532,6 +3503,7 @@ fun SettingsHub(
         }
         item {
             SettingsGroup(title = "ГЛАВНЫЙ ЭКРАН") {
+                PowerThemePicker(homeLayoutPrefs)
                 SettingsSwitchRow(
                     title = "Скорость на главной",
                     detail = "Показывать приём и передачу во время подключения. Если счётчики TUN недоступны, показывается трафик приложения.",
