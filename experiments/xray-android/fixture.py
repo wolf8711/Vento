@@ -1,11 +1,26 @@
-import http.server, json, pathlib, sys
-root=pathlib.Path(sys.argv[1])
+import base64, hashlib, http.server, json, pathlib, ssl, subprocess, sys
+root=pathlib.Path(sys.argv[1]).resolve()
+cert=root/"tls-cert.pem"
+cert_key=root/"tls-key.pem"
+subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test","-keyout",str(cert_key),"-out",str(cert)], check=True)
+private_pem=subprocess.check_output(["openssl","genpkey","-algorithm","X25519"])
+priv_der=subprocess.check_output(["openssl","pkey","-outform","DER"],input=private_pem)
+pub_der=subprocess.check_output(["openssl","pkey","-pubout","-outform","DER"],input=private_pem)
+def enc(data): return base64.urlsafe_b64encode(data[-32:]).decode().rstrip("=")
+private_key,public_key=enc(priv_der),enc(pub_der)
+pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+(root/"client-params.txt").write_text(public_key+"\n"+pin+"\n")
 user={"id":"b020a110-e78c-4c64-a819-dfcd29b82ea8"}
-def inbound(port, network):
-    stream={"network":network}
+tls={"certificates":[{"certificateFile":str(cert),"keyFile":str(cert_key)}]}
+def inbound(port, network, security="none"):
+    stream={"network":network,"security":security}
     if network=="xhttp": stream["xhttpSettings"]={"path":"/fixture","mode":"auto"}
+    if security=="reality":
+        stream["realitySettings"]={"target":"127.0.0.1:18445","serverNames":["fixture.test"],"privateKey":private_key,"shortIds":["0123456789abcdef"]}
+    elif security=="tls": stream["tlsSettings"]=tls
     return {"listen":"127.0.0.1","port":port,"protocol":"vless","settings":{"clients":[user],"decryption":"none"},"streamSettings":stream}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp")],"outbounds":[{"protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}]}
+hy={"listen":"127.0.0.1","port":18449,"protocol":"hysteria","settings":{"version":2,"users":[{"auth":"fixture-password"}]},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":tls,"hysteriaSettings":{"version":2}}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy],"outbounds":[{"protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}]}
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):

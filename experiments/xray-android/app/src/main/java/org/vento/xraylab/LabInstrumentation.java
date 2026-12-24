@@ -24,8 +24,9 @@ public final class LabInstrumentation extends Instrumentation {
     private static final String MARKER = "VENTO_XRAY_FIXTURE_OK";
     private final StringBuilder report = new StringBuilder();
     private int failures = 0;
+    private String realityKey, certPin;
     private interface Step { void run() throws Exception; }
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    @Override public void onCreate(Bundle args) { super.onCreate(args); realityKey=args.getString("realityKey", ""); certPin=args.getString("certPin", ""); start(); }
     private void check(String name, Step step) {
         try { step.run(); line("PASS " + name); }
         catch(Throwable e) { failures++; line("FAIL " + name + ": " + e); }
@@ -49,6 +50,23 @@ public final class LabInstrumentation extends Instrumentation {
             new JSONObject().put("listen","127.0.0.1").put("port",10808).put("protocol","socks").put("settings",new JSONObject().put("udp",true));
         return new JSONObject().put("log",new JSONObject().put("loglevel","warning")).put("inbounds",new JSONArray().put(inbound)).put("outbounds", new JSONArray().put(outbound));
     }
+    private JSONObject secureConfig(String network, int port, String security) throws Exception {
+        JSONObject cfg=config("vless",network,port,false);
+        JSONObject stream=cfg.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings").put("security",security);
+        if("reality".equals(security)) {
+            require(!realityKey.isEmpty(),"Missing fixture public key");
+            stream.put("realitySettings",new JSONObject().put("serverName","fixture.test").put("fingerprint","chrome").put("password",realityKey).put("shortId","0123456789abcdef"));
+        } else {
+            require(!certPin.isEmpty(),"Missing fixture pin");
+            stream.put("tlsSettings",new JSONObject().put("serverName","fixture.test").put("pinnedPeerCertSha256",certPin).put("verifyPeerCertByName","fixture.test"));
+        }
+        if("hysteria".equals(network)) {
+            JSONObject out=cfg.getJSONArray("outbounds").getJSONObject(0);
+            out.put("protocol","hysteria").put("settings",new JSONObject().put("version",2).put("address",HOST).put("port",port));
+            stream.put("hysteriaSettings",new JSONObject().put("version",2).put("auth","fixture-password"));
+        }
+        return cfg;
+    }
     private static void run(JSONObject cfg) throws Exception {
         JSONObject payload = new JSONObject().put("xrayJson",cfg.toString());
         invoke("testXray",payload);
@@ -62,7 +80,7 @@ public final class LabInstrumentation extends Instrumentation {
     private static void request(boolean viaSocks) throws Exception {
         Proxy p = viaSocks ? new Proxy(Proxy.Type.SOCKS,new InetSocketAddress("127.0.0.1",10808)) : Proxy.NO_PROXY;
         HttpURLConnection conn = (HttpURLConnection)new URL("http://198.18.0.1:18080/check").openConnection(p);
-        conn.setConnectTimeout(5000); conn.setReadTimeout(5000);
+        conn.setConnectTimeout(10000); conn.setReadTimeout(10000); conn.setRequestProperty("Connection","close");
         try {
             require(conn.getResponseCode()==200,"HTTP status "+conn.getResponseCode());
             try (InputStream in=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()) {
@@ -111,7 +129,19 @@ public final class LabInstrumentation extends Instrumentation {
             check("VLESS XHTTP SOCKS traffic and stop", () -> {
                 try { run(config("vless","xhttp",18444,false)); request(true); } finally { stop(); }
             });
-            check("Core restart after XHTTP", () -> {
+            check("VLESS TCP REALITY traffic", () -> {
+                try { run(secureConfig("tcp",18446,"reality")); request(true); } finally { stop(); }
+            });
+            check("VLESS XHTTP REALITY traffic", () -> {
+                try { run(secureConfig("xhttp",18447,"reality")); request(true); } finally { stop(); }
+            });
+            check("VLESS XHTTP TLS pinned traffic", () -> {
+                try { run(secureConfig("xhttp",18448,"tls")); request(true); } finally { stop(); }
+            });
+            check("Hysteria2 QUIC TLS pinned traffic", () -> {
+                try { run(secureConfig("hysteria",18449,"tls")); request(true); } finally { stop(); }
+            });
+            check("Core restart after secure transports", () -> {
                 try { run(config("vless","tcp",18443,false)); request(true); } finally { stop(); }
             });
             check("Reject invalid config", () -> {

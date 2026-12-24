@@ -3,8 +3,11 @@ set -euo pipefail
 LAB=/tmp/xray-lab
 python3 experiments/xray-android/fixture.py "$LAB" > "$LAB/http.log" 2>&1 &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" 2>/dev/null || true; if [[ -n "${XRAY_PID:-}" ]]; then kill "$XRAY_PID" 2>/dev/null || true; fi' EXIT
+trap 'kill "$HTTP_PID" 2>/dev/null || true; if [[ -n "${TLS_PID:-}" ]]; then kill "$TLS_PID" 2>/dev/null || true; fi; if [[ -n "${XRAY_PID:-}" ]]; then kill "$XRAY_PID" 2>/dev/null || true; fi' EXIT
 for n in {1..20}; do [[ -s "$LAB/server.json" ]] && break; sleep 1; done
+openssl s_server -accept 127.0.0.1:18445 -cert "$LAB/tls-cert.pem" -key "$LAB/tls-key.pem" -tls1_3 -alpn h2 -www > "$LAB/tls.log" 2>&1 &
+TLS_PID=$!
+mapfile -t PARAMS < "$LAB/client-params.txt"
 "$LAB/libxray-linux-x64/xray" run -config "$LAB/server.json" -set-dns=false > "$LAB/server.log" 2>&1 &
 XRAY_PID=$!
 sleep 2
@@ -14,7 +17,7 @@ adb install -r experiments/xray-android/app/build/outputs/apk/debug/app-debug.ap
 adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 120 adb shell am instrument -w -r org.vento.xraylab/.LabInstrumentation | tee "$LAB/instrumentation.log"
+timeout 180 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab/.LabInstrumentation | tee "$LAB/instrumentation.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/android.log"
 set -e
@@ -22,3 +25,7 @@ test "$rc" = 0
 grep -F 'FAILURES=0' "$LAB/instrumentation.log"
 grep -F 'PASS Actual VPN TUN + VLESS/TCP + HTTP fixture' "$LAB/instrumentation.log"
 grep -F 'PASS VLESS XHTTP SOCKS traffic and stop' "$LAB/instrumentation.log"
+grep -F 'PASS VLESS TCP REALITY traffic' "$LAB/instrumentation.log"
+grep -F 'PASS VLESS XHTTP REALITY traffic' "$LAB/instrumentation.log"
+grep -F 'PASS VLESS XHTTP TLS pinned traffic' "$LAB/instrumentation.log"
+grep -F 'PASS Hysteria2 QUIC TLS pinned traffic' "$LAB/instrumentation.log"
