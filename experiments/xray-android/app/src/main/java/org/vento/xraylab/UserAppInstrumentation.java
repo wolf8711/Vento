@@ -50,10 +50,7 @@ public final class UserAppInstrumentation extends Instrumentation {
             s.setSoTimeout(10000);
             s.getOutputStream().write("GET /check HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             s.getOutputStream().flush();
-            ByteArrayOutputStream body=new ByteArrayOutputStream();byte[] b=new byte[512];int n;
-            while((n=s.getInputStream().read(b))!=-1){body.write(b,0,n);require(body.size()<65536,"HTTP too large");}
-            String text=body.toString("UTF-8");
-            require(text.startsWith("HTTP/1.0 200 ")&&text.endsWith("\r\n\r\n"+MARKER),"Fixture mismatch");
+            FixtureHttp.requireResponse(s.getInputStream(),MARKER);
         }
     }
     private String first(){return "vless://"+UUID+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#Test-TCP";}
@@ -185,6 +182,10 @@ public final class UserAppInstrumentation extends Instrumentation {
                 final int index=i;
                 check("UI TUN "+names[i],()->{require(count()==names.length,"Extended list unavailable");connectAndCheck(index);});
             }
+            check("Repeat TCP REALITY after all protocol switches",()->{
+                require(count()==names.length,"Extended list unavailable");
+                connectAndCheck(1);connectAndCheck(1);
+            });
             check("Repeat XHTTP REALITY after all protocol switches",()->{
                 runOnMainSync(()->{
                     ((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(second());

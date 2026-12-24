@@ -3,10 +3,8 @@ set -euo pipefail
 LAB=/tmp/xray-lab
 python3 experiments/xray-android/fixture.py "$LAB" > "$LAB/http.log" 2>&1 &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" 2>/dev/null || true; if [[ -n "${TLS_PID:-}" ]]; then kill "$TLS_PID" 2>/dev/null || true; fi; if [[ -n "${XRAY_PID:-}" ]]; then kill "$XRAY_PID" 2>/dev/null || true; fi' EXIT
+trap 'kill "$HTTP_PID" 2>/dev/null || true; if [[ -n "${XRAY_PID:-}" ]]; then kill "$XRAY_PID" 2>/dev/null || true; fi' EXIT
 for n in {1..20}; do [[ -s "$LAB/server.json" ]] && break; sleep 1; done
-openssl s_server -accept 127.0.0.1:18445 -cert "$LAB/tls-cert.pem" -key "$LAB/tls-key.pem" -tls1_3 -alpn h2 -www > "$LAB/tls.log" 2>&1 &
-TLS_PID=$!
 mapfile -t PARAMS < "$LAB/client-params.txt"
 "$LAB/libxray-linux-x64/xray" run -config "$LAB/server.json" -set-dns=false > "$LAB/server.log" 2>&1 &
 XRAY_PID=$!
@@ -48,7 +46,7 @@ set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 21
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 22
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 23
 grep -Fx 'PASS Sanitized skip reasons for mixed provider response and limit reporting' "$LAB/user-app.log"
 grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
 grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"
@@ -58,6 +56,7 @@ grep -Fx 'PASS Import eleven extended protocol profiles in real Activity' "$LAB/
 for name in 'VLESS XHTTP' 'VLESS TCP REALITY' 'VLESS XHTTP TLS' 'Hysteria2 QUIC TLS' 'VLESS WebSocket TLS' 'VLESS gRPC TLS' 'VMess TCP' 'Trojan TLS' 'Shadowsocks AEAD' 'Shadowsocks 2022' 'VLESS HTTPUpgrade TLS'; do
   grep -Fx "PASS UI TUN $name" "$LAB/user-app.log"
 done
+grep -Fx 'PASS Repeat TCP REALITY after all protocol switches' "$LAB/user-app.log"
 grep -Fx 'PASS Repeat XHTTP REALITY after all protocol switches' "$LAB/user-app.log"
 
 grep -Fx 'PASS Real HTTPS subscriptions remain separate and refresh independently' "$LAB/user-app.log"

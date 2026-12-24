@@ -29,7 +29,32 @@ vmess={"listen":"127.0.0.1","port":18452,"protocol":"vmess","settings":{"clients
 trojan={"listen":"127.0.0.1","port":18453,"protocol":"trojan","settings":{"clients":[{"password":"fixture-password"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}}
 ss={"listen":"127.0.0.1","port":18454,"protocol":"shadowsocks","settings":{"method":"aes-256-gcm","password":"fixture:password","network":"tcp,udp"}}
 ss2022={"listen":"127.0.0.1","port":18455,"protocol":"shadowsocks","settings":{"method":"2022-blake3-aes-128-gcm","password":base64.b64encode(b"fixture-key-1234").decode(),"network":"tcp,udp"}}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[http_out,dns_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.53/32"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
+
+# A REALITY destination must handle simultaneous TLS handshakes. openssl
+# s_server -www handles a single connection at a time; Android's background
+# probes can otherwise hold it open and starve the actual test connection.
+decoy_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+decoy_context.minimum_version=ssl.TLSVersion.TLSv1_3
+decoy_context.maximum_version=ssl.TLSVersion.TLSv1_3
+decoy_context.load_cert_chain(str(cert),str(cert_key))
+decoy_context.set_alpn_protocols(["h2"])
+class RealityDecoyHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(10)
+        try:
+            with decoy_context.wrap_socket(self.request,server_side=True) as conn:
+                # A correctly established TLS connection may be a REALITY
+                # handshake probe, not an HTTP request. Keep it bounded.
+                conn.settimeout(3)
+                conn.recv(4096)
+        except (ssl.SSLError,OSError):
+            pass
+class ThreadedDecoy(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True
+    daemon_threads=True
+decoy=ThreadedDecoy(("127.0.0.1",18445),RealityDecoyHandler)
+threading.Thread(target=decoy.serve_forever,daemon=True).start()
 
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):

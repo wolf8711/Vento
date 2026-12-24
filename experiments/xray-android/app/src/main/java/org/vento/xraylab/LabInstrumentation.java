@@ -127,16 +127,7 @@ public final class LabInstrumentation extends Instrumentation {
             socket.setSoTimeout(10000);
             socket.getOutputStream().write("GET /check HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
-            byte[] buf = new byte[512];
-            int n;
-            while((n=socket.getInputStream().read(buf))!=-1) {
-                body.write(buf,0,n);
-                require(body.size()<65536,"Fixture response too large");
-            }
-            String response=body.toString("UTF-8");
-            require(response.startsWith("HTTP/1.0 200 "),"Wrong HTTP status");
-            require(response.endsWith("\r\n\r\n"+MARKER),"Wrong fixture response");
+            FixtureHttp.requireResponse(socket.getInputStream(),MARKER);
         }
     }
     private void tunTraffic(LabVpn vpn, JSONObject cfg, boolean requireDefault) throws Exception {
