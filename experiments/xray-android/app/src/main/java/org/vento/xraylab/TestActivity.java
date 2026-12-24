@@ -20,12 +20,12 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private TestProfiles.Result imported=new TestProfiles.Result();
     private ArrayList<TestSubscriptions.Group> groups=new ArrayList<>();
-    private TextView status, info, probeStatus, providerInfo;
+    private TextView status, info, probeStatus, providerInfo, sessionInfo;
     private EditText input,groupName;
     private ListView profiles;
     private Spinner groupPicker;
@@ -55,9 +55,10 @@ public final class TestActivity extends Activity {
     private ServerAdapter serverAdapter;
     private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler=new Handler(Looper.getMainLooper());
+    private final Runnable sessionTick=()->showSession();
     private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
-    private boolean initializing=true,storageError,probing;
-    private String pending;
+    private boolean initializing=true,storageError,probing,visible;
+    private String pending,pendingLabel;
     private TestAuto.Request pendingAuto;
     private TestProfiles.Result autoScope;
     private String autoSessionToken;
@@ -81,12 +82,13 @@ public final class TestActivity extends Activity {
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView header=label("VENTO",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=label("XRAY · TEST 0.14",11,MUTED);top.addView(version);
+        TextView version=label("XRAY · TEST 0.15",11,MUTED);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
         top.addView(logs,new LinearLayout.LayoutParams(dp(48),dp(48)));page.addView(top);
         status=label("Отключено",16,FG);status.setMaxLines(3);page.addView(status);
+        sessionInfo=label("",13,FG);sessionInfo.setId(SESSION_ID);sessionInfo.setMaxLines(3);sessionInfo.setVisibility(View.GONE);page.addView(sessionInfo);
         LinearLayout action=new LinearLayout(this);
         connect=button("Подключить");connect.setId(CONNECT_ID);
         connect.setBackgroundTintList(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff334452,ACCENT}));
@@ -222,7 +224,7 @@ public final class TestActivity extends Activity {
     }
     private void space(LinearLayout layout,int height){View v=new View(this);layout.addView(v,new LinearLayout.LayoutParams(-1,dp(height)));}
     @Override protected void onStart(){
-        super.onStart();registerReceiver(receiver,new IntentFilter(TestVpnService.STATUS));
+        super.onStart();visible=true;registerReceiver(receiver,new IntentFilter(TestVpnService.STATUS));
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         networkCallback=new ConnectivityManager.NetworkCallback(){
             @Override public void onCapabilitiesChanged(Network n,android.net.NetworkCapabilities c){if(!isDestroyed()&&networkCallback==this)refreshState();}
@@ -233,14 +235,26 @@ public final class TestActivity extends Activity {
         refreshState();showPingSummary();
     }
     @Override protected void onStop(){
+        visible=false;
         if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}
         if(networkCallback!=null){getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);networkCallback=null;}
-        mainHandler.removeCallbacks(expirePing);
+        mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);
         unregisterReceiver(receiver);super.onStop();
     }
     @Override protected void onDestroy(){if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}worker.shutdownNow();super.onDestroy();}
+    private void showSession(){
+        mainHandler.removeCallbacks(sessionTick);
+        long started=TestVpnService.connectedAtElapsed;
+        if(!TestVpnService.active||started<=0){sessionInfo.setVisibility(View.GONE);sessionInfo.setText("");return;}
+        long seconds=Math.max(0,(SystemClock.elapsedRealtime()-started)/1000);
+        String time=String.format(java.util.Locale.ROOT,"%02d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60);
+        String name=TestVpnService.connectedName;
+        sessionInfo.setText((name.isEmpty()?"":name+" · ")+time);
+        sessionInfo.setVisibility(View.VISIBLE);
+        if(visible)mainHandler.postDelayed(sessionTick,Math.max(1,1000-(SystemClock.elapsedRealtime()-started)%1000));
+    }
     private void refreshState(){
-        status.setText(TestVpnService.status);
+        status.setText(TestVpnService.status);showSession();
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError&&pingCheck==null;
@@ -291,7 +305,7 @@ public final class TestActivity extends Activity {
         int index=selectedProfile;
         if(index<0||index>=imported.rows.size()||!TestNetworkRows.connectable(imported.rows.get(index)))return;
         pendingAuto=null;autoScope=null;
-        try{pending=imported.rows.get(index).profile.serialized().toString();}catch(Exception e){status.setText("Ошибка конфигурации сервера");return;}
+        try{pending=imported.rows.get(index).profile.serialized().toString();pendingLabel=imported.rows.get(index).name;}catch(Exception e){status.setText("Ошибка конфигурации сервера");return;}
         Intent permission=VpnService.prepare(this);
         if(permission!=null)startActivityForResult(permission,VPN_PERMISSION);
         else startVpn();
@@ -300,7 +314,7 @@ public final class TestActivity extends Activity {
         super.onActivityResult(requestCode,resultCode,data);
         if(requestCode==VPN_PERMISSION){
             if(resultCode==RESULT_OK){if(pendingAuto!=null)startAuto();else startVpn();}
-            else{pending=null;pendingAuto=null;status.setText("Разрешение VPN не предоставлено");}
+            else{pending=null;pendingLabel=null;pendingAuto=null;status.setText("Разрешение VPN не предоставлено");}
         }
     }
     private void chooseAuto(){
@@ -321,7 +335,7 @@ public final class TestActivity extends Activity {
             TestAuto.Plan remaining=plan.remaining(history.tried);
             if(remaining==plan)autoHistory.remove(imported);else plan=remaining;
         }
-        pending=null;autoScope=imported;
+        pending=null;pendingLabel=null;autoScope=imported;
         pendingAuto=new TestAuto.Request(plan,physical,autoProbeForTest==null?TestAuto.defaultProbe():autoProbeForTest);
         Intent permission=VpnService.prepare(this);
         if(permission!=null)startActivityForResult(permission,VPN_PERMISSION);else startAuto();
@@ -342,8 +356,8 @@ public final class TestActivity extends Activity {
     }
     private void startVpn(){
         if(pending==null)return;
-        startForegroundService(new Intent(this,TestVpnService.class).setAction(TestVpnService.START).putExtra(TestVpnService.EXTRA_OUTBOUND,pending));
-        pending=null;
+        startForegroundService(new Intent(this,TestVpnService.class).setAction(TestVpnService.START).putExtra(TestVpnService.EXTRA_OUTBOUND,pending).putExtra(TestVpnService.EXTRA_LABEL,pendingLabel));
+        pending=null;pendingLabel=null;
     }
     private void restoreGroups(){
         worker.execute(()->{
@@ -829,7 +843,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.14");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.15");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

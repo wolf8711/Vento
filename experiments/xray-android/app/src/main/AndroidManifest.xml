@@ -15,4 +15,5 @@
     </application>
     <instrumentation android:name=".LabInstrumentation" android:targetPackage="org.vento.xraylab" android:label="Xray laboratory"/>
     <instrumentation android:name=".UserAppInstrumentation" android:targetPackage="org.vento.xraylab" android:label="Vento Xray test application"/>
+    <instrumentation android:name=".UpgradeInstrumentation" android:targetPackage="org.vento.xraylab" android:label="Synthetic upgrade fixture"/>
 </manifest>

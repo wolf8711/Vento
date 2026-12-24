@@ -191,10 +191,28 @@ public final class UserAppInstrumentation extends Instrumentation {
                     clickConnect(0);
                     waitFor(()->TestVpnService.active&&!TestVpnService.busy,"UI VPN failed");
                     http("198.18.0.1","10.78.0.2");http("2001:db8:78::1","fd78::2");
+                    long connected=TestVpnService.connectedAtElapsed;
+                    require(connected>0&&"Test-TCP".equals(TestVpnService.connectedName),"Wrong actual connected name/timestamp");
+                    AtomicReference<String> oldTimer=new AtomicReference<>("");
+                    runOnMainSync(()->oldTimer.set(((TextView)ui.findViewById(TestActivity.SESSION_ID)).getText().toString()));
+                    require(oldTimer.get().startsWith("Test-TCP · "),"Session name missing");
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity did not close during VPN");
+                    SystemClock.sleep(1200);
+                    Intent reopened=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ui=(TestActivity)startActivitySync(reopened);
+                    waitFor(()->{AtomicBoolean ok=new AtomicBoolean();runOnMainSync(()->{
+                        TextView session=ui.findViewById(TestActivity.SESSION_ID);
+                        ok.set(session.getVisibility()==android.view.View.VISIBLE&&session.getText().toString().startsWith("Test-TCP · ")
+                            &&!oldTimer.get().equals(session.getText().toString()));});return ok.get();},"Session name or timer reset after Activity reopen");
+                    require(TestVpnService.active&&TestVpnService.connectedAtElapsed==connected,"VPN service timer restarted");
+                    waitFor(()->groups()==1&&count()==2,"Active Activity did not restore subscription");
+                    http("198.18.0.1","10.78.0.2");
+                    captureFixture("session-ui",TestActivity.SESSION_ID);
                     runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
                 } finally {stopped();}
             });
             check("Switch via UI to FULL TUN XHTTP REALITY and disconnect",()->{
+                require(TestVpnService.connectedAtElapsed==0&&TestVpnService.connectedName.isEmpty(),"Disconnected session left stale timer or name");
                 require(ui!=null,"No Activity");
                 try{
                     clickConnect(1);
@@ -344,6 +362,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     AtomicInteger chosen=new AtomicInteger(-1);
                     runOnMainSync(()->chosen.set(ui.selectedProfileIndex()));
                     require(chosen.get()==1,"AUTO winner not shown in UI");
+                    runOnMainSync(()->require(((TextView)ui.findViewById(TestActivity.SESSION_ID)).getText().toString().startsWith("Good · "),"AUTO connected label or timer missing"));
                     captureFixture("auto-ui",TestActivity.AUTO_ID);
                 }finally{stopped();}
                 // An in-flight check must be cancellable, and must not advance to another candidate.

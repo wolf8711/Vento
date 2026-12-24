@@ -13,3 +13,5 @@ Separate package org.vento.xraylab, not the original Vento package. Independent 
 - 0.13: local server search within the active subscription by original name or protocol; result positions map back to source indices, no network requests or selection changes caused by filtering. Connect is disabled for a hidden selected row; AUTO and ping remain subscription scoped.
 
 - 0.14: exact selected row survives provider reorder; changed or removed configuration clears the selection instead of silently choosing a replacement. Comparison uses complete validated protocol settings and provider label, including chain and group members, without storing credentials in UI preferences or logs. Rounded, single-line compact controls.
+
+- 0.15: one actual connected-server name and elapsed session timer, based on monotonic service state, preserved while Activity closes/reopens. The timer only runs when native VPN is active; a manual start is still explicitly not Internet proof. No provider labels enter the diagnostics.

@@ -78,10 +78,15 @@ grep -Fx "PASS Selected subscription TCP checks, UDP unmeasured, provider order 
 grep -Fx "PASS AUTO only selected subscription, rejects failed HTTPS, accepts local TLS 204, cancels cleanly" "$LAB/user-app.log"
 
 # Screenshots are from synthetic fixture Activity, never a user's subscriptions.
-for screen in ping-ui auto-ui provider-ui large-list-ui; do
+for screen in ping-ui auto-ui provider-ui large-list-ui session-ui; do
   if ! adb exec-out run-as org.vento.xraylab cat "files/$screen.png" > "$LAB/$screen.png" || ! test -s "$LAB/$screen.png"; then
     rm -f "$LAB/$screen.png"
     echo "SCREENSHOT_UNAVAILABLE $screen"
   fi
 done
 grep -Fx "PASS Virtualized 1500-row server list, real row selection, search and subscription scroll retention" "$LAB/user-app.log"
+# CI scratch emulator only: validate the seed for the next exact-version upgrade test.
+adb shell am force-stop org.vento.xraylab
+adb shell pm clear org.vento.xraylab | grep -Fx Success
+timeout 45 adb shell am instrument -w -r -e mode seed org.vento.xraylab/.UpgradeInstrumentation | tee "$LAB/upgrade-seed.log"
+grep -Fx 'PASS UPGRADE_SEED' "$LAB/upgrade-seed.log"

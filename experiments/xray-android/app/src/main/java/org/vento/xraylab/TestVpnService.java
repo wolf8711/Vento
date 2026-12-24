@@ -19,7 +19,9 @@ public final class TestVpnService extends VpnService {
     static volatile int autoSelected=-1;
     static volatile TestAuto.Report autoReport;
     static final String STATUS="org.vento.xraylab.STATUS";
-    static final String EXTRA_OUTBOUND="outbound";
+    static final String EXTRA_OUTBOUND="outbound", EXTRA_LABEL="label";
+    static volatile long connectedAtElapsed=0;
+    static volatile String connectedName="";
     static volatile String status="Отключено";
     static volatile boolean busy=false, active=false;
     private static final String CHANNEL="vento_xray_test";
@@ -45,11 +47,11 @@ public final class TestVpnService extends VpnService {
             if(!wanted.get()&&!closed.get()){startForeground(9,notification("Подключение"));finishConnection("Нет запроса AUTO");}
             return START_NOT_STICKY;
         }
-        autoSelected=-1;autoReport=null;
+        autoSelected=-1;autoReport=null;connectedAtElapsed=0;connectedName="";
         startForeground(9,notification("Подключение"));
         update(automatic?"AUTO: поиск…":"Подключение…",true,false);
-        String raw=intent.getStringExtra(EXTRA_OUTBOUND);
-        worker.execute(()->{if(automatic)autoConnect(request);else connect(raw);});
+        String raw=intent.getStringExtra(EXTRA_OUTBOUND),label=intent.getStringExtra(EXTRA_LABEL);
+        worker.execute(()->{if(automatic)autoConnect(request);else connect(raw,label);});
         return START_NOT_STICKY;
     }
     private void update(String value,boolean working,boolean running) {
@@ -241,17 +243,20 @@ public final class TestVpnService extends VpnService {
         }
         throw new IllegalStateException("VPN route not ready");
     }
-    private boolean publishConnected(String message,int selected){
+    private boolean publishConnected(String message,int selected,String label){
         synchronized(stateLock){
             if(!wanted.get()||closed.get())return false;
+            String clean=label==null?"":label.replaceAll("[\\p{Cntrl}]"," ").trim();
+            connectedName=clean.contains("://")?"":clean.substring(0,Math.min(clean.length(),120));
+            connectedAtElapsed=SystemClock.elapsedRealtime();
             autoSelected=selected;update(message,false,true);return true;
         }
     }
-    private void connect(String raw){
+    private void connect(String raw,String label){
         boolean keep=false;
         try{
             Network vpn=attempt(raw,null,Long.MAX_VALUE);
-            keep=vpn!=null&&publishConnected("VPN запущен · проверьте интернет",-1);
+            keep=vpn!=null&&publishConnected("VPN запущен · проверьте интернет",-1,label);
         }finally{if(!keep)finishConnection(wanted.get()?lastError:"Отключено");}
     }
     private boolean restorePhysical(Network expected,long deadline){
@@ -306,7 +311,7 @@ public final class TestVpnService extends VpnService {
                 Network vpn=attempt(candidate.profile.serialized().toString(),request.physical,deadline);
                 if(vpn!=null&&verifyAuto(request,vpn,deadline)){
                     autoReport=new TestAuto.Report(request,tried,true,false);
-                    if(publishConnected("AUTO · HTTPS доступен · "+candidate.profile.name,candidate.index)){
+                    if(publishConnected("AUTO · HTTPS доступен",candidate.index,candidate.profile.name)){
                         keep=true;TestDiagnostics.elapsed("AUTO_ACCEPT attempts="+attempts+" index="+candidate.index,start);return;
                     }
                 }
@@ -347,7 +352,7 @@ public final class TestVpnService extends VpnService {
     }
     private void finishConnection(String message) {
         if(!closed.compareAndSet(false,true))return;
-        wanted.set(false);releaseResources();autoSelected=-1;
+        wanted.set(false);releaseResources();autoSelected=-1;connectedAtElapsed=0;connectedName="";
         stopForeground(true);stopSelf();
         update(message,false,false);
     }
