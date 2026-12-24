@@ -131,7 +131,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 matched=hwid==SubscriptionHandler.registered_hwid
             if not matched:
                 reply(b"",{"x-hwid-max-devices-reached":"true"});return
-            if self.headers.get("User-Agent")!="Vento-Xray-Test/0.9":
+            if self.headers.get("User-Agent")!="Vento-Xray-Test/0.10":
                 self.send_error(403);return
             if path.path=="/denied-base64":
                 import base64

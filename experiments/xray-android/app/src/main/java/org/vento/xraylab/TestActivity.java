@@ -5,6 +5,8 @@ import android.content.*;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.VpnService;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.*;
 import android.text.InputType;
 import android.view.*;
@@ -18,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private TestProfiles.Result imported=new TestProfiles.Result();
@@ -27,7 +29,18 @@ public final class TestActivity extends Activity {
     private EditText input,groupName;
     private Spinner profiles,groupPicker;
     private CheckBox compareFormats;
-    private Button load, connect, updateGroup, deleteGroup, probe;
+    private Button load, connect, updateGroup, deleteGroup, probe,ping;
+    private TextView pingInfo;
+    private TestPing.Check pingCheck;
+    private boolean pingCancelled;
+    // Keep measurements separate for every subscription. Refresh replaces the Result
+    // object and invalidates its old measurements, even if names/ports repeat.
+    private final java.util.WeakHashMap<TestProfiles.Result,TestPing.Batch> pingCache=new java.util.WeakHashMap<>();
+    private Network displayNetwork;
+    private ArrayAdapter<TestProfiles.Row> serverAdapter;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private final Handler mainHandler=new Handler(Looper.getMainLooper());
+    private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
     private boolean initializing=true,storageError,probing;
     private String pending;
     private boolean importing;
@@ -44,7 +57,7 @@ public final class TestActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(20),dp(26),dp(20),dp(24));
         scroll.addView(page);
         TextView header=label("VENTO  XRAY",30,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);page.addView(header);
-        page.addView(label("TEST 0.9 · отдельная экспериментальная версия",13,MUTED));
+        page.addView(label("TEST 0.10 · отдельная экспериментальная версия",13,MUTED));
         status=label("Отключено",19,FG);space(page,18);page.addView(status);
         page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
         page.addView(label("При запросе подписки провайдеру передаётся стабильный идентификатор этого приложения для учёта разрешённых устройств.",12,MUTED));
@@ -64,6 +77,8 @@ public final class TestActivity extends Activity {
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
         updateGroup=button("Обновить");updateGroup.setId(UPDATE_ID);deleteGroup=button("Удалить");deleteGroup.setId(DELETE_ID);
         row.addView(updateGroup,new LinearLayout.LayoutParams(0,-2,1));row.addView(deleteGroup,new LinearLayout.LayoutParams(0,-2,1));page.addView(row);
+        ping=button("Пинг TCP");ping.setId(PING_ID);ping.setOnClickListener(v->checkPing());page.addView(ping);
+        pingInfo=label("",12,MUTED);pingInfo.setId(PING_INFO_ID);page.addView(pingInfo);
         providerInfo=label("",12,MUTED);providerInfo.setId(PROVIDER_INFO_ID);providerInfo.setVisibility(View.GONE);page.addView(providerInfo);
         page.addView(label("Серверы выбранной подписки (недоступные отмечены)",15,ACCENT));
         profiles=new Spinner(this,Spinner.MODE_DROPDOWN);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
@@ -98,16 +113,38 @@ public final class TestActivity extends Activity {
         Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextSize(15);return b;
     }
     private void space(LinearLayout layout,int height){View v=new View(this);layout.addView(v,new LinearLayout.LayoutParams(-1,dp(height)));}
-    @Override protected void onStart(){super.onStart();registerReceiver(receiver,new IntentFilter(TestVpnService.STATUS));refreshState();}
-    @Override protected void onStop(){unregisterReceiver(receiver);super.onStop();}
-    @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+    @Override protected void onStart(){
+        super.onStart();registerReceiver(receiver,new IntentFilter(TestVpnService.STATUS));
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        networkCallback=new ConnectivityManager.NetworkCallback(){
+            @Override public void onCapabilitiesChanged(Network n,android.net.NetworkCapabilities c){if(!isDestroyed()&&networkCallback==this)refreshState();}
+            @Override public void onLost(Network n){if(!isDestroyed()&&networkCallback==this)refreshState();}
+        };
+        try{manager.registerDefaultNetworkCallback(networkCallback,mainHandler);}
+        catch(Exception ignored){networkCallback=null;}
+        refreshState();showPingSummary();
+    }
+    @Override protected void onStop(){
+        if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}
+        if(networkCallback!=null){getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);networkCallback=null;}
+        mainHandler.removeCallbacks(expirePing);
+        unregisterReceiver(receiver);super.onStop();
+    }
+    @Override protected void onDestroy(){if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}worker.shutdownNow();super.onDestroy();}
     private void refreshState(){
         status.setText(TestVpnService.status);
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
-        boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError;
+        boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError&&pingCheck==null;
+        Network current=TestPing.physical(getSystemService(ConnectivityManager.class));
+        if(!java.util.Objects.equals(displayNetwork,current)){
+            displayNetwork=current;
+            if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();
+            if(pingCheck==null)showPingSummary();
+        }
+        if(pingCheck!=null&&(current==null||!pingCheck.network.equals(current))){pingCancelled=true;pingCheck.cancel();}
         int rowIndex=profiles.getSelectedItemPosition();
-        connect.setEnabled(running||busy||(editable&&rowIndex>=0&&rowIndex<imported.rows.size()&&imported.rows.get(rowIndex).profile!=null));
+        connect.setEnabled(running||busy||(editable&&rowIndex>=0&&rowIndex<imported.rows.size()&&TestNetworkRows.connectable(imported.rows.get(rowIndex))));
         probe.setEnabled(running&&!probing);
         if(!running)probeStatus.setText("");
         load.setEnabled(editable);
@@ -117,13 +154,15 @@ public final class TestActivity extends Activity {
         boolean chosen=index>=0&&index<groups.size();
         updateGroup.setEnabled(editable&&chosen&&!groups.get(index).url.isEmpty());
         deleteGroup.setEnabled(editable&&chosen);
+        ping.setText(pingCheck==null?"Пинг TCP":"Остановить пинг");
+        ping.setEnabled(pingCheck!=null&&!pingCancelled||editable&&chosen&&current!=null&&!imported.rows.isEmpty());
     }
     private void toggle(){
         if(TestVpnService.active||TestVpnService.busy){
             startService(new Intent(this,TestVpnService.class).setAction(TestVpnService.STOP));return;
         }
         int index=profiles.getSelectedItemPosition();
-        if(index<0||index>=imported.rows.size()||imported.rows.get(index).profile==null)return;
+        if(index<0||index>=imported.rows.size()||!TestNetworkRows.connectable(imported.rows.get(index)))return;
         try{pending=imported.rows.get(index).profile.serialized().toString();}catch(Exception e){status.setText("Ошибка конфигурации сервера");return;}
         Intent permission=VpnService.prepare(this);
         if(permission!=null)startActivityForResult(permission,VPN_PERMISSION);
@@ -165,11 +204,75 @@ public final class TestActivity extends Activity {
         String details=index>=0&&index<groups.size()?providerSummary(groups.get(index).provider):"";
         providerInfo.setText(details);providerInfo.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
         imported=index>=0&&index<groups.size()?groups.get(index).result:new TestProfiles.Result();
-        ArrayAdapter<TestProfiles.Row> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,imported.rows);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);profiles.setAdapter(adapter);
+        serverAdapter=new ArrayAdapter<TestProfiles.Row>(this,android.R.layout.simple_spinner_item,imported.rows){
+            private View apply(View view,int position){if(view instanceof TextView)((TextView)view).setText(pingDisplay(position));return view;}
+            @Override public View getView(int position,View convert,ViewGroup parent){return apply(super.getView(position,convert,parent),position);}
+            @Override public View getDropDownView(int position,View convert,ViewGroup parent){return apply(super.getDropDownView(position,convert,parent),position);}
+        };
+        serverAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);profiles.setAdapter(serverAdapter);
+        showPingSummary();
         // Keep provider order, but default to the first actually connectable row.
-        for(int i=0;i<imported.rows.size();i++)if(imported.rows.get(i).profile!=null){profiles.setSelection(i);break;}
+        for(int i=0;i<imported.rows.size();i++)if(TestNetworkRows.connectable(imported.rows.get(i))){profiles.setSelection(i);break;}
         refreshState();
+    }
+    String pingDisplay(int position){
+        if(position<0||position>=imported.rows.size())return "";
+        TestProfiles.Row row=imported.rows.get(position);
+        if(TestNetworkRows.marker(row.name)!=0)return row.name+" · Раздел провайдера";
+        TestPing.Batch cached=pingCache.get(imported);
+        if(cached==null||!cached.network.equals(displayNetwork))return row.toString();
+        TestPing.Measurement measured=cached.lookup(row);
+        if(measured!=null)return row+" · TCP "+(measured.ms>0?measured.ms+" мс":"нет ответа");
+        if(row.profile!=null&&TestPing.endpoint(row)==null)return row+" · TCP не применим";
+        return row.toString();
+    }
+    private void showPingSummary(){
+        mainHandler.removeCallbacks(expirePing);
+        TestPing.Batch batch=pingCache.get(imported);
+        if(batch==null||!batch.network.equals(displayNetwork)){
+            pingInfo.setText("TCP — доступность порта, не проверка VPN.");return;
+        }
+        int fresh=0,ok=0;long nextExpiry=Long.MAX_VALUE;
+        long now=SystemClock.elapsedRealtime();
+        for(TestPing.Measurement m:batch.values.values())if(m.fresh()){fresh++;if(m.ms>0)ok++;nextExpiry=Math.min(nextExpiry,m.at+TestPing.FRESH_MS);}
+        if(nextExpiry!=Long.MAX_VALUE)mainHandler.postDelayed(expirePing,Math.max(1,nextExpiry-now+1));
+        if(fresh==0){
+            pingInfo.setText(batch.eligible==0?"TCP не применим к этим записям.":"Нет свежего TCP-замера. Повторите проверку.");return;
+        }
+        pingInfo.setText("TCP: "+fresh+" из "+batch.eligible+" адресов · ответили "+ok+
+            " · не применим к "+batch.unsupported+" записей"+(fresh<batch.eligible?" · повтор — оставшиеся":"")+"\nНе подтверждает доступ к интернету через VPN.");
+    }
+    private void checkPing(){
+        if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();ping.setEnabled(false);pingInfo.setText("Остановка проверки…");return;}
+        if(importing||initializing||storageError)return;
+        final TestProfiles.Result scope=imported;
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        Network network=TestPing.physical(cm);
+        if(network==null||scope.rows.isEmpty())return;
+        TestPing.Check check=new TestPing.Check(cm,network);
+        pingCheck=check;pingCancelled=false;
+        TestPing.Batch previous=pingCache.get(scope);
+        refreshState();pingInfo.setText("TCP-проверка выбранной подписки…");
+        worker.execute(()->{
+            long start=TestDiagnostics.now();
+            TestDiagnostics.event("PING_START rows="+scope.rows.size());
+            TestPing.Batch batch;
+            try{batch=check.run(scope.rows,previous);}
+            catch(Exception e){batch=null;}
+            final TestPing.Batch result=batch;
+            TestDiagnostics.elapsed(result==null?"PING_FAILED":("PING_FINISHED measured="+result.values.size()+" eligible="+result.eligible+" cancelled="+(result.cancelled?1:0)),start);
+            runOnUiThread(()->{
+                if(isDestroyed()||pingCheck!=check)return;
+                boolean stopped=pingCancelled||result==null||result.cancelled;
+                pingCheck=null;pingCancelled=false;
+                Network current=TestPing.physical(cm);
+                if(!stopped&&network.equals(current)&&imported==scope)pingCache.put(scope,result);
+                refreshState();
+                if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();
+                showPingSummary();
+                if(stopped)pingInfo.setText("Проверка остановлена или сеть изменилась. Старые измерения не изменены.");
+            });
+        });
     }
     private void loadProfiles(boolean refresh){
         int selected=groupPicker.getSelectedItemPosition();
@@ -472,7 +575,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.9");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.10");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

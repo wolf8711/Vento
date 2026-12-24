@@ -199,6 +199,52 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitFor(()->count()==links.length&&groups()==2,"Extended UI import failed");
                 selectGroup(0,2);selectGroup(1,links.length);
             });
+            check("Selected subscription TCP checks, UDP unmeasured, provider order unchanged",()->{
+                TestProfiles.Result markers=TestProfiles.parse(first().replace("#Test-TCP","#Ordinary")+"\n"+
+                    first().replace("#Test-TCP","#"+Uri.encode("▼ Белые списки ▼"))+"\n"+
+                    first().replace("#Test-TCP","#Same-name")+"\n"+
+                    first().replace("#Test-TCP","#"+Uri.encode("▲ Только мобильный интернет ▲"))+"\n"+
+                    first().replace("#Test-TCP","#"+Uri.encode("Обход LTE · Germany"))+"\n"+
+                    first().replace("#Test-TCP","#"+Uri.encode("Если мобильный не грузит — LTE")));
+                require(markers.rows.size()==6,"Provider marker fixture missing");
+                java.util.List<TestNetworkRows.Role> roles=TestNetworkRows.roles(markers.rows);
+                require(roles.equals(java.util.Arrays.asList(TestNetworkRows.Role.ORDINARY,TestNetworkRows.Role.MARKER,
+                    TestNetworkRows.Role.MOBILE,TestNetworkRows.Role.MARKER,TestNetworkRows.Role.MOBILE,TestNetworkRows.Role.ORDINARY)),
+                    "Provider network section classification changed");
+                require(!TestNetworkRows.connectable(markers.rows.get(1))&&TestPing.endpoint(markers.rows.get(1))==null,
+                    "Provider section marker became a pingable server");
+                ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
+                Network physical=TestPing.physical(cm);require(physical!=null,"Physical fixture network unavailable");
+                TestProfiles.Result dup=TestProfiles.parse(first()+"\n"+first().replace("#Test-TCP","#Duplicate"));
+                require(dup.rows.size()==2,"Duplicate fixture missing");
+                TestPing.Check aborted=new TestPing.Check(cm,physical);aborted.cancel();
+                TestPing.Batch stoppedBatch=aborted.run(dup.rows,null);
+                require(stoppedBatch.cancelled&&stoppedBatch.eligible==1&&stoppedBatch.values.isEmpty(),"Cancelled/deduplicated check was not safe");
+                selectGroup(1,11);
+                runOnMainSync(()->ui.findViewById(TestActivity.PING_ID).performClick());
+                waitFor(()->importReady(),"TCP check did not finish");
+                AtomicReference<String> tcp=new AtomicReference<>(),udp=new AtomicReference<>(),summary=new AtomicReference<>();
+                runOnMainSync(()->{
+                    tcp.set(ui.pingDisplay(0));udp.set(ui.pingDisplay(3));
+                    summary.set(((TextView)ui.findViewById(TestActivity.PING_INFO_ID)).getText().toString());
+                });
+                require(tcp.get().startsWith("XHTTP")&&tcp.get().matches(".*TCP [0-9]+ мс$"),"Actual TCP latency missing");
+                require(udp.get().startsWith("Hysteria2")&&udp.get().contains("TCP не применим"),"UDP incorrectly assigned a TCP result");
+                require(summary.get().contains("10 из 10")&&summary.get().contains("ответили 10"),"Incorrect TCP count");
+                selectGroup(0,2);
+                runOnMainSync(()->tcp.set(ui.pingDisplay(0)));
+                require(!tcp.get().matches(".*TCP [0-9]+ мс$"),"Ping leaked into another subscription");
+                selectGroup(1,11);
+                runOnMainSync(()->tcp.set(ui.pingDisplay(0)));
+                require(tcp.get().matches(".*TCP [0-9]+ мс$"),"Ping not retained within selected group");
+                try{
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN for ping guard failed");
+                    AtomicBoolean enabled=new AtomicBoolean(true);
+                    runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.PING_ID).isEnabled()));
+                    require(!enabled.get(),"Ping attempted while VPN running");
+                    http("198.18.0.1","10.78.0.2");
+                }finally{stopped();}
+            });
             String[] names={"VLESS XHTTP","VLESS TCP REALITY","VLESS XHTTP TLS","Hysteria2 QUIC TLS","VLESS WebSocket TLS","VLESS gRPC TLS","VMess TCP","Trojan TLS","Shadowsocks AEAD","Shadowsocks 2022","VLESS HTTPUpgrade TLS"};
             for(int i=0;i<names.length;i++){
                 final int index=i;

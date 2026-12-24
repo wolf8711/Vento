@@ -1,0 +1,135 @@
+package org.vento.xraylab;
+
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.SystemClock;
+import org.json.JSONObject;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Explicit TCP port check, not a tunnel/protocol latency measurement. */
+final class TestPing {
+    static final long FRESH_MS=15*60_000L;
+    static final int TIME_BUDGET_MS=25_000, PER_ENDPOINT_MS=2500;
+    private static final ExecutorService sockets=Executors.newFixedThreadPool(8,r->{
+        Thread t=new Thread(r,"vento-tcp-check");t.setDaemon(true);return t;
+    });
+    static Network physical(ConnectivityManager cm){
+        if(cm==null||TestVpnService.active||TestVpnService.busy)return null;
+        Network n=cm.getActiveNetwork();
+        NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+        return caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            &&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            &&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)?n:null;
+    }
+    static final class Endpoint {
+        final String host;final int port;
+        Endpoint(String host,int port){this.host=host;this.port=port;}
+        @Override public boolean equals(Object other){return other instanceof Endpoint&&port==((Endpoint)other).port&&host.equals(((Endpoint)other).host);}
+        @Override public int hashCode(){return Objects.hash(host,port);}
+    }
+    static Endpoint endpoint(TestProfiles.Row row){
+        TestProfiles.Profile p=row.profile;
+        if(!TestNetworkRows.connectable(row)||p.group!=null||p.dependencies.length()>0)return null;
+        JSONObject s=p.outbound.optJSONObject("settings"),stream=p.outbound.optJSONObject("streamSettings");
+        if(s==null||stream==null||"hysteria".equals(p.outbound.optString("protocol")))return null;
+        int port=s.optInt("port",0);String address=s.optString("address","");
+        if(address.isEmpty()||port<1||port>65535)return null;
+        return new Endpoint(address,port);
+    }
+    static final class Measurement {
+        final int ms;final long at;
+        // -1 means no TCP answer, not that the VPN server is unusable.
+        Measurement(int ms){this.ms=ms;this.at=SystemClock.elapsedRealtime();}
+        boolean fresh(){return SystemClock.elapsedRealtime()-at<FRESH_MS;}
+    }
+    static final class Batch {
+        final Network network;
+        final Map<Endpoint,Measurement> values;
+        final boolean cancelled;
+        final int eligible,unsupported;
+        Batch(Network network,Map<Endpoint,Measurement> values,boolean cancelled,int eligible,int unsupported){
+            this.network=network;this.values=Collections.unmodifiableMap(new LinkedHashMap<>(values));
+            this.cancelled=cancelled;this.eligible=eligible;this.unsupported=unsupported;
+        }
+        Measurement lookup(TestProfiles.Row row){Measurement m=values.get(endpoint(row));return m!=null&&m.fresh()?m:null;}
+    }
+    static final class Check {
+        final ConnectivityManager cm;
+        final Network network;
+        final AtomicBoolean cancelled=new AtomicBoolean();
+        final Set<Socket> open=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
+        Check(ConnectivityManager cm,Network network){this.cm=cm;this.network=network;}
+        void cancel(){
+            cancelled.set(true);
+            for(Socket s:open)try{s.close();}catch(Exception ignored){}
+        }
+        private boolean valid(){return !cancelled.get()&&network.equals(physical(cm));}
+        private Measurement measure(Endpoint ep,long deadline){
+            if(!valid()||Thread.currentThread().isInterrupted()||SystemClock.elapsedRealtime()>=deadline)return null;
+            long end=Math.min(deadline,SystemClock.elapsedRealtime()+PER_ENDPOINT_MS);
+            try{
+                InetAddress[] addresses=network.getAllByName(ep.host);
+                for(InetAddress addr:addresses){
+                    long left=end-SystemClock.elapsedRealtime();
+                    if(left<=0||!valid()||Thread.currentThread().isInterrupted())break;
+                    Socket socket=new Socket(Proxy.NO_PROXY);
+                    open.add(socket);
+                    try(Socket ignored=socket){
+                        if(!valid())return null;
+                        network.bindSocket(socket);
+                        long start=SystemClock.elapsedRealtime();
+                        socket.connect(new InetSocketAddress(addr,ep.port),(int)Math.min(left,PER_ENDPOINT_MS));
+                        if(!valid())return null;
+                        return new Measurement((int)Math.max(1,SystemClock.elapsedRealtime()-start));
+                    }catch(java.io.IOException e){/* try the next address within the shared deadline */}
+                    finally{open.remove(socket);}
+                }
+            }catch(Exception e){/* keep diagnostics free of endpoint addresses */}
+            return valid()&&!Thread.currentThread().isInterrupted()&&SystemClock.elapsedRealtime()<deadline?new Measurement(-1):null;
+        }
+        Batch run(List<TestProfiles.Row> rows,Batch previous){
+            LinkedHashSet<Endpoint> pending=new LinkedHashSet<>();
+            int unsupported=0;
+            for(TestProfiles.Row row:rows){Endpoint ep=endpoint(row);if(ep==null)unsupported++;else pending.add(ep);}
+            int eligible=pending.size();
+            Map<Endpoint,Measurement> values=new LinkedHashMap<>();
+            // A second explicit run prioritizes any endpoints that were not yet measured.
+            if(previous!=null&&network.equals(previous.network)){
+                for(Endpoint ep:pending){Measurement m=previous.values.get(ep);if(m!=null&&m.fresh())values.put(ep,m);}
+                if(values.size()<eligible)pending.removeAll(values.keySet());
+                else values.clear(); // all measured: remeasure them
+            }
+            Set<Future<Map.Entry<Endpoint,Measurement>>> submitted=new HashSet<>();
+            Iterator<Endpoint> iterator=pending.iterator();
+            ExecutorCompletionService<Map.Entry<Endpoint,Measurement>> completion=new ExecutorCompletionService<>(sockets);
+            long deadline=SystemClock.elapsedRealtime()+TIME_BUDGET_MS;
+            boolean invalid;
+            try{
+                while(valid()&&SystemClock.elapsedRealtime()<deadline){
+                    while(iterator.hasNext()&&submitted.size()<8){
+                        Endpoint ep=iterator.next();
+                        submitted.add(completion.submit(()->new AbstractMap.SimpleImmutableEntry<>(ep,measure(ep,deadline))));
+                    }
+                    if(submitted.isEmpty())break;
+                    Future<Map.Entry<Endpoint,Measurement>> f=completion.poll(200,TimeUnit.MILLISECONDS);
+                    if(f==null)continue;submitted.remove(f);
+                    try{
+                        Map.Entry<Endpoint,Measurement> value=f.get();
+                        if(value.getValue()!=null)values.put(value.getKey(),value.getValue());
+                    }catch(ExecutionException|CancellationException ignored){}
+                }
+            }catch(InterruptedException e){Thread.currentThread().interrupt();}
+            finally{
+                invalid=!valid()||Thread.currentThread().isInterrupted();
+                cancel();
+                for(Future<?> f:submitted)f.cancel(true);
+            }
+            if(invalid)values.clear();
+            return new Batch(network,values,invalid,eligible,unsupported);
+        }
+    }
+}
