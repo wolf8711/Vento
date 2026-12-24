@@ -10,6 +10,7 @@ import android.text.InputType;
 import android.view.*;
 import android.widget.*;
 import java.util.concurrent.*;
+import java.util.ArrayList;
 import java.io.*;
 import java.net.*;
 import javax.net.ssl.HttpsURLConnection;
@@ -17,14 +18,16 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private TestProfiles.Result imported=new TestProfiles.Result();
+    private ArrayList<TestSubscriptions.Group> groups=new ArrayList<>();
     private TextView status, info;
-    private EditText input;
-    private Spinner profiles;
-    private Button load, connect;
+    private EditText input,groupName;
+    private Spinner profiles,groupPicker;
+    private Button load, connect, updateGroup, deleteGroup, probe;
+    private boolean initializing=true,storageError,probing;
     private String pending;
     private boolean importing;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
@@ -40,30 +43,44 @@ public final class TestActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(20),dp(26),dp(20),dp(24));
         scroll.addView(page);
         TextView header=label("VENTO  XRAY",30,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);page.addView(header);
-        page.addView(label("TEST  ·  отдельная экспериментальная версия",13,MUTED));
+        page.addView(label("TEST 0.3 · отдельная экспериментальная версия",13,MUTED));
         status=label("Отключено",19,FG);space(page,18);page.addView(status);
         page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
         space(page,18);
-        input=new EditText(this);input.setId(INPUT_ID);input.setSaveEnabled(false);
+        groupName=new EditText(this);groupName.setSaveEnabled(false);groupName.setSingleLine(true);groupName.setTextColor(FG);groupName.setHintTextColor(MUTED);groupName.setHint("Название новой подписки (необязательно)");page.addView(groupName);
+        input=new EditText(this);input.setId(INPUT_ID);input.setSaveEnabled(false);input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setTextColor(FG);input.setHintTextColor(MUTED);input.setHint("VLESS, VMess, Trojan, SS, Hysteria2, JSON / HTTPS");
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setMinLines(3);input.setMaxLines(5);input.setGravity(Gravity.TOP|Gravity.START);
         page.addView(input,new LinearLayout.LayoutParams(-1,-2));
         load=button("Импортировать");load.setId(IMPORT_ID);page.addView(load);
-        info=label("Вставьте ссылку или список. Подписка может занять отдельное место у провайдера.",13,MUTED);page.addView(info);
+        info=label("Загрузка подписок…",13,MUTED);page.addView(info);
         space(page,12);
+        page.addView(label("Подписки и списки",15,ACCENT));
+        groupPicker=new Spinner(this,Spinner.MODE_DROPDOWN);groupPicker.setId(GROUPS_ID);groupPicker.setSaveEnabled(false);page.addView(groupPicker,new LinearLayout.LayoutParams(-1,dp(48)));
+        LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+        updateGroup=button("Обновить");updateGroup.setId(UPDATE_ID);deleteGroup=button("Удалить");deleteGroup.setId(DELETE_ID);
+        row.addView(updateGroup,new LinearLayout.LayoutParams(0,-2,1));row.addView(deleteGroup,new LinearLayout.LayoutParams(0,-2,1));page.addView(row);
+        page.addView(label("Серверы выбранной подписки",15,ACCENT));
         profiles=new Spinner(this,Spinner.MODE_DROPDOWN);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
         page.addView(profiles,new LinearLayout.LayoutParams(-1,dp(54)));
         connect=button("Подключить");connect.setId(CONNECT_ID);page.addView(connect);
         space(page,12);
         page.addView(label("Поддержка теста: VLESS TCP / REALITY / XHTTP / WS / gRPC / TLS, VMess, Trojan, Shadowsocks, Hysteria2. DNS: Cloudflare через VPN. Не проверяет автоматически доступность интернета или работу LTE.",13,MUTED));
         space(page,16);
+        probe=button("Проверить интернет (HTTPS)");probe.setOnClickListener(v->probeInternet());page.addView(probe);
+        Button logs=button("Журнал / скопировать");logs.setId(LOG_ID);logs.setOnClickListener(v->showLogs());page.addView(logs);
         TextView license=label("Исходники и лицензии",14,ACCENT);
         license.setOnClickListener(v->showLicenses());page.addView(license);
         setContentView(scroll);
-        load.setOnClickListener(v->loadProfiles());
+        load.setOnClickListener(v->loadProfiles(false));
+        updateGroup.setOnClickListener(v->loadProfiles(true));deleteGroup.setOnClickListener(v->confirmDelete());
         connect.setOnClickListener(v->toggle());
-        refreshState();
+        groupPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){showGroup(position);}
+            @Override public void onNothingSelected(AdapterView<?> parent){showGroup(-1);}
+        });
+        refreshState();restoreGroups();
     }
     private int dp(int value){return (int)(getResources().getDisplayMetrics().density*value+0.5f);}
     private TextView label(String value,int size,int color){
@@ -80,10 +97,16 @@ public final class TestActivity extends Activity {
         status.setText(TestVpnService.status);
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
-        connect.setEnabled(running||busy||(!importing&&!imported.profiles.isEmpty()));
-        load.setEnabled(!running&&!busy&&!importing);
-        input.setEnabled(!running&&!busy&&!importing);
-        profiles.setEnabled(!running&&!busy&&!importing);
+        boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError;
+        connect.setEnabled(running||busy||(editable&&!imported.profiles.isEmpty()));
+        probe.setEnabled(running&&!probing);
+        load.setEnabled(editable);
+        input.setEnabled(editable);groupName.setEnabled(editable);
+        profiles.setEnabled(editable);groupPicker.setEnabled(editable);
+        int index=groupPicker.getSelectedItemPosition();
+        boolean chosen=index>=0&&index<groups.size();
+        updateGroup.setEnabled(editable&&chosen&&!groups.get(index).url.isEmpty());
+        deleteGroup.setEnabled(editable&&chosen);
     }
     private void toggle(){
         if(TestVpnService.active||TestVpnService.busy){
@@ -105,44 +128,151 @@ public final class TestActivity extends Activity {
         startForegroundService(new Intent(this,TestVpnService.class).setAction(TestVpnService.START).putExtra(TestVpnService.EXTRA_OUTBOUND,pending));
         pending=null;
     }
-    private void loadProfiles(){
-        String body=input.getText().toString().trim();
-        if(body.isEmpty()){info.setText("Вставьте ссылку или конфигурацию.");return;}
-        importing=true;info.setText("Импорт…");refreshState();
+    private void restoreGroups(){
         worker.execute(()->{
-            try {
-                String text=body;
-                if(body.startsWith("https://")&&!body.contains("\n"))text=fetch(body);
-                TestProfiles.Result parsed=TestProfiles.parse(text);
+            long start=TestDiagnostics.now();
+            try{
+                ArrayList<TestSubscriptions.Group> restored=TestSubscriptions.load(this);
+                TestDiagnostics.elapsed("STORE_LOAD groups="+restored.size(),start);
                 runOnUiThread(()->{
-                    if(isDestroyed())return;
-                    importing=false;
-                    if(parsed.profiles.isEmpty()){
-                        info.setText("Поддерживаемых серверов нет. Список не изменён.");
-                    } else {
-                        imported=parsed;
-                        ArrayAdapter<TestProfiles.Profile> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,parsed.profiles);
-                        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-                        profiles.setAdapter(adapter);
-                        input.setText("");
-                        info.setText("Серверов: "+parsed.profiles.size()+" · пропущено: "+parsed.skipped);
-                    }
-                    refreshState();
+                    if(isDestroyed())return;initializing=false;groups=restored;
+                    bindGroups(groups.size()-1);
+                    info.setText(groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();
                 });
-            } catch(Throwable e){
-                runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Ошибка импорта. Попробуйте вставить отдельную ссылку.");refreshState();});
+            }catch(Exception e){
+                TestDiagnostics.elapsed("STORE_LOAD_FAILED",start);
+                runOnUiThread(()->{if(isDestroyed())return;initializing=false;storageError=true;info.setText("Ошибка сохранённых подписок. Данные не перезаписаны.");refreshState();});
             }
         });
     }
-    private static String fetch(String address) throws Exception {
+    private void bindGroups(int index){
+        ArrayAdapter<TestSubscriptions.Group> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,groups);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);groupPicker.setAdapter(adapter);
+        if(index>=0&&index<groups.size())groupPicker.setSelection(index);
+        showGroup(index);
+    }
+    private void showGroup(int index){
+        imported=index>=0&&index<groups.size()?groups.get(index).result:new TestProfiles.Result();
+        ArrayAdapter<TestProfiles.Profile> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,imported.profiles);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);profiles.setAdapter(adapter);
+        refreshState();
+    }
+    private void loadProfiles(boolean refresh){
+        int selected=groupPicker.getSelectedItemPosition();
+        TestSubscriptions.Group old=refresh&&selected>=0&&selected<groups.size()?groups.get(selected):null;
+        if(refresh&&(old==null||old.url.isEmpty()))return;
+        String body=old==null?input.getText().toString().trim():old.url;
+        String label=old==null?groupName.getText().toString().trim():old.name;
+        if(body.isEmpty()){info.setText("Вставьте ссылку или конфигурацию.");return;}
+        if(body.startsWith("https://")&&body.contains("\n")){info.setText("Добавляйте каждую HTTPS-подписку отдельно.");return;}
+        boolean isUrl=body.startsWith("https://")&&!body.contains("\n");
+        ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
+        int target=refresh?selected:-1;
+        if(isUrl&&!refresh)for(int i=0;i<next.size();i++)if(body.equals(next.get(i).url)){target=i;break;}
+        if(target<0&&next.size()>=TestSubscriptions.MAX_GROUPS){info.setText("Лимит теста: 20 подписок.");return;}
+        final int replace=target;
+        importing=true;info.setText(refresh?"Обновление…":"Импорт…");refreshState();
+        worker.execute(()->{
+            long start=TestDiagnostics.now();
+            TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":"PASTE"));
+            try {
+                String text=body,providerTitle="";
+                if(isUrl){Fetched response=fetch(body);text=response.body;providerTitle=response.title;}
+                TestProfiles.Result parsed=TestProfiles.parse(text);
+                if(parsed.profiles.isEmpty())throw new IOException("No supported profiles");
+                int index=replace<0?next.size():replace;
+                String fallback=replace>=0?next.get(replace).name:(isUrl?"Подписка ":"Список ")+(index+1);
+                String title=TestSubscriptions.label(label,TestSubscriptions.label(providerTitle,fallback));
+                TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed);
+                if(replace<0)next.add(group);else next.set(replace,group);
+                TestSubscriptions.save(this,next);
+                TestDiagnostics.elapsed("IMPORT_OK profiles="+parsed.profiles.size()+" skipped="+parsed.skipped+" groups="+next.size(),start);
+                runOnUiThread(()->{
+                    if(isDestroyed())return;importing=false;groups=next;bindGroups(index);
+                    input.setText("");groupName.setText("");
+                    info.setText("Серверов: "+parsed.profiles.size()+" · пропущено: "+parsed.skipped+" · подписок: "+next.size());refreshState();
+                });
+            } catch(Exception e){
+                TestDiagnostics.elapsed("IMPORT_FAILED",start);
+                runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
+            }
+        });
+    }
+    private void confirmDelete(){
+        int index=groupPicker.getSelectedItemPosition();if(index<0||index>=groups.size())return;
+        new AlertDialog.Builder(this).setTitle("Удалить выбранную подписку?").setMessage(groups.get(index).name)
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteAt(index)).show();
+    }
+    void deleteAt(int index){
+        ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);next.remove(index);
+        importing=true;refreshState();
+        worker.execute(()->{
+            try{
+                TestSubscriptions.save(this,next);TestDiagnostics.event("GROUP_DELETED groups="+next.size());
+                runOnUiThread(()->{if(isDestroyed())return;groups=next;importing=false;bindGroups(Math.min(index,next.size()-1));info.setText("Подписок: "+groups.size());refreshState();});
+            }catch(Exception e){
+                TestDiagnostics.event("GROUP_DELETE_FAILED");
+                runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Не удалось удалить подписку.");refreshState();});
+            }
+        });
+    }
+    private void probeInternet(){
+        if(!TestVpnService.active||probing)return;
+        probing=true;refreshState();
+        worker.execute(()->{
+            long start=TestDiagnostics.now();String display="HTTPS-проверка не прошла";
+            HttpsURLConnection conn=null;
+            try{
+                android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+                android.net.Network network=cm.getActiveNetwork();
+                android.net.NetworkCapabilities caps=network==null?null:cm.getNetworkCapabilities(network);
+                if(caps==null||!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))throw new IOException();
+                // Explicit user action only; use the VPN Network, never a physical fallback.
+                conn=(HttpsURLConnection)network.openConnection(new URL("https://connectivitycheck.gstatic.com/generate_204"));
+                conn.setConnectTimeout(8000);conn.setReadTimeout(8000);conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
+                int code=conn.getResponseCode();
+                if(!TestVpnService.active||!network.equals(cm.getActiveNetwork()))throw new IOException();
+                TestDiagnostics.elapsed("VPN_HTTPS_RESULT code="+code,start);
+                display=code==204?"HTTPS доступен через VPN: "+(TestDiagnostics.now()-start)+" мс":"HTTPS ответ: "+code;
+            }catch(Exception e){TestDiagnostics.elapsed("VPN_HTTPS_FAILED",start);}
+            finally{if(conn!=null)conn.disconnect();}
+            String result=display;
+            runOnUiThread(()->{if(isDestroyed())return;probing=false;refreshState();info.setText(result);});
+        });
+    }
+    private void showLogs(){
+        String snapshot=TestDiagnostics.snapshot();
+        TextView log=label(snapshot,12,FG);log.setTextIsSelectable(true);
+        ScrollView scroll=new ScrollView(this);scroll.addView(log);
+        new AlertDialog.Builder(this).setTitle("Диагностика Vento Xray").setView(scroll)
+            .setPositiveButton("Скопировать",(d,w)->{
+                android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                clipboard.setPrimaryClip(ClipData.newPlainText("Vento diagnostics",snapshot));
+                Toast.makeText(this,"Журнал скопирован",Toast.LENGTH_SHORT).show();
+            }).setNeutralButton("Очистить",(d,w)->TestDiagnostics.clear()).setNegativeButton("Закрыть",null).show();
+    }
+    private static final class Fetched {
+        final String body,title;
+        Fetched(String body,String title){this.body=body;this.title=title;}
+    }
+    private static String providerTitle(String header){
+        if(header==null)return "";
+        if(header.startsWith("base64:")){
+            try{header=new String(android.util.Base64.decode(header.substring(7),android.util.Base64.DEFAULT),StandardCharsets.UTF_8);}
+            catch(IllegalArgumentException e){return "";}
+        }
+        // Never show raw links or provider tokens as a title.
+        return header.contains("://")?"":header;
+    }
+    private static Fetched fetch(String address) throws Exception {
         URL original=new URL(address),current=original;
         if(!"https".equals(original.getProtocol()) || original.getUserInfo()!=null)throw new IOException();
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.2");conn.setRequestProperty("Accept","application/json, text/plain, */*");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.3");conn.setRequestProperty("Accept","application/json, text/plain, */*");
             try {
-                int code=conn.getResponseCode();
+                int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(code>=300&&code<400){
                     String location=conn.getHeaderField("Location");if(location==null)throw new IOException();
                     URL next=new URL(current,location);
@@ -153,7 +283,8 @@ public final class TestActivity extends Activity {
                 try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] buffer=new byte[8192];int n;
                     while((n=in.read(buffer))!=-1){if(out.size()+n>2_000_000)throw new IOException();out.write(buffer,0,n);}
-                    return out.toString("UTF-8");
+                    TestDiagnostics.event("FETCH_BYTES count="+out.size());
+                    return new Fetched(out.toString("UTF-8"),providerTitle(conn.getHeaderField("profile-title")));
                 }
             } finally {conn.disconnect();}
         }

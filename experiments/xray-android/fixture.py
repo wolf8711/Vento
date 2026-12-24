@@ -2,7 +2,7 @@ import base64, hashlib, http.server, json, pathlib, ssl, subprocess, sys, socket
 root=pathlib.Path(sys.argv[1]).resolve()
 cert=root/"tls-cert.pem"
 cert_key=root/"tls-key.pem"
-subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test","-keyout",str(cert_key),"-out",str(cert)], check=True)
+subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test,IP:10.0.2.2","-keyout",str(cert_key),"-out",str(cert)], check=True)
 private_pem=subprocess.check_output(["openssl","genpkey","-algorithm","X25519"])
 priv_der=subprocess.check_output(["openssl","pkey","-outform","DER"],input=private_pem)
 pub_der=subprocess.check_output(["openssl","pkey","-pubout","-outform","DER"],input=private_pem)
@@ -64,4 +64,28 @@ class DnsHandler(socketserver.BaseRequestHandler):
         print("DNS",name,qtype,"answered",bool(answer),flush=True)
 dns=socketserver.ThreadingUDPServer(("127.0.0.1",18053),DnsHandler)
 threading.Thread(target=dns.serve_forever,daemon=True).start()
+class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
+    updates=0
+    lock=threading.Lock()
+    def do_GET(self):
+        if self.path not in ("/sub1","/sub2"): self.send_error(404); return
+        def link(port,name):
+            return "vless://"+user["id"]+"@10.0.2.2:"+str(port)+"?encryption=none&type=tcp&security=none#"+name
+        if self.path=="/sub1":
+            with self.lock:
+                SubscriptionHandler.updates+=1
+                version=SubscriptionHandler.updates
+            rows=[link(18443,"Alpha")]
+            if version>1: rows.append(link(18443,"Alpha%20updated"))
+            title="Fixture Alpha"
+        else:
+            rows=[link(18443,"Beta")]
+            title="Fixture Beta"
+        body="\n".join(rows).encode()
+        self.send_response(200);self.send_header("Content-Length",str(len(body)));self.send_header("profile-title",title);self.end_headers();self.wfile.write(body)
+subscription=http.server.ThreadingHTTPServer(("127.0.0.1",18456),SubscriptionHandler)
+context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(str(cert),str(cert_key))
+subscription.socket=context.wrap_socket(subscription.socket,server_side=True)
+threading.Thread(target=subscription.serve_forever,daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1",18080),Handler).serve_forever()

@@ -41,7 +41,7 @@ adb shell am force-stop org.vento.xraylab
 adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 540 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/user-app.log"
+timeout 600 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/user-app.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/user-android.log"
 set -e
@@ -56,3 +56,8 @@ for name in 'VLESS XHTTP' 'VLESS TCP REALITY' 'VLESS XHTTP TLS' 'Hysteria2 QUIC 
   grep -Fx "PASS UI TUN $name" "$LAB/user-app.log"
 done
 grep -Fx 'PASS Repeat XHTTP REALITY after all protocol switches' "$LAB/user-app.log"
+
+grep -Fx 'PASS Real HTTPS subscriptions remain separate and refresh independently' "$LAB/user-app.log"
+grep -Fx 'PASS Encrypted groups restore after Activity recreation' "$LAB/user-app.log"
+grep -Fx 'PASS Bounded diagnostic log has stage timings and no secret values' "$LAB/user-app.log"
+grep -Fx 'PASS Remove one group without modifying the others' "$LAB/user-app.log"

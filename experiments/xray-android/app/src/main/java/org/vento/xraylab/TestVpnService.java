@@ -100,19 +100,32 @@ public final class TestVpnService extends VpnService {
             .put("inbounds",new JSONArray().put(inbound)).put("outbounds",new JSONArray().put(outbound));
     }
     private void connect(String raw) {
-        String result="Ошибка: обычная сеть недоступна";
+        long started=TestDiagnostics.now(),step=started;
+        String phase="NETWORK",result="Ошибка: обычная сеть недоступна";
+        TestDiagnostics.event("VPN_START");
         try {
             if(!wanted.get())return;
             Network physical=physicalNetwork();
+            ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+            NetworkCapabilities caps=cm.getNetworkCapabilities(physical);
+            String transport=caps==null?"UNKNOWN":caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)?"CELLULAR":caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?"WIFI":caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)?"ETHERNET":"OTHER";
+            TestDiagnostics.elapsed("VPN_NETWORK_OK type="+transport,step);
+            phase="PERMISSION";step=TestDiagnostics.now();
             result="Ошибка: разрешение VPN";
             if(VpnService.prepare(this)!=null)throw new IllegalStateException("VPN permission missing");
+            TestDiagnostics.elapsed("VPN_PERMISSION_OK",step);phase="RESOLVE";step=TestDiagnostics.now();
             ensureController();
             owner.set(this);
             result="Ошибка: разрешение адреса или параметры сервера";
             JSONObject cfg=resolvedConfig(raw,physical);
+            JSONObject out=cfg.getJSONArray("outbounds").getJSONObject(0);
+            JSONObject stream=out.getJSONObject("streamSettings");
+            TestDiagnostics.elapsed("VPN_CONFIG_OK protocol="+out.getString("protocol")+" transport="+stream.getString("network")+" security="+stream.getString("security"),step);
+            phase="VALIDATE";step=TestDiagnostics.now();
             JSONObject payload=new JSONObject().put("xrayJson",cfg.toString());
             result="Ошибка: ядро отклонило конфигурацию";
             invoke("testXray",payload);
+            TestDiagnostics.elapsed("VPN_VALIDATE_OK",step);phase="TUN";step=TestDiagnostics.now();
             if(!wanted.get())return;
             // Do not call allowBypass; protect only native outbound sockets.
             result="Ошибка: настройка TUN";
@@ -129,19 +142,24 @@ public final class TestVpnService extends VpnService {
             Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
             LibXray.setAndroidTunFd(fd);
             if(!Integer.toString(fd).equals(LibXray.getAndroidTunFd()))throw new IllegalStateException("TUN fd");
+            TestDiagnostics.elapsed("VPN_TUN_OK",step);phase="CORE";step=TestDiagnostics.now();
             // Attempted starts must be cleaned even if the native method fails halfway.
             result="Ошибка: запуск Xray";
             startedCore=true;
             invoke("runXray",payload);
             if(!invoke("getXrayState",null).optBoolean("running"))throw new IllegalStateException("Core stopped");
+            TestDiagnostics.elapsed("VPN_CORE_OK",step);phase="ROUTE";step=TestDiagnostics.now();
             if(!wanted.get())return;
             result="Ошибка: маршрут VPN не готов";
             awaitVpnReady();
             if(!wanted.get())return;
+            TestDiagnostics.elapsed("VPN_ROUTE_OK",step);TestDiagnostics.elapsed("VPN_READY",started);
             update("VPN запущен · проверьте интернет",false,true);
             return;
         } catch(Throwable e) {
             // Never disclose a profile, token, endpoint or native config in UI/logs.
+            String category=e instanceof UnknownHostException?"DNS":e instanceof SecurityException?"PERMISSION":e instanceof java.io.IOException?"IO":"CONFIG_OR_CORE";
+            TestDiagnostics.elapsed("VPN_FAILED phase="+phase+" category="+category,started);
             if(!wanted.get())result="Отключено";
         } finally {
             if(!active||!wanted.get())finishConnection(result);
@@ -167,12 +185,14 @@ public final class TestVpnService extends VpnService {
     }
     private void cancel() {
         wanted.set(false);
+        TestDiagnostics.event("VPN_STOP_REQUEST");
         update("Отключение…",true,false);
         try {worker.execute(()->finishConnection("Отключено"));}
         catch(RejectedExecutionException ignored){}
     }
     private void finishConnection(String message) {
         wanted.set(false);
+        long start=TestDiagnostics.now();
         try {
             if(startedCore)invoke("stopXray",null);
         } catch(Throwable ignored) {}
@@ -181,6 +201,7 @@ public final class TestVpnService extends VpnService {
             ParcelFileDescriptor fd=tun;tun=null;
             if(fd!=null)try{fd.close();}catch(Exception ignored){}
             owner.compareAndSet(this,null);
+            TestDiagnostics.elapsed("VPN_CLOSED",start);
             update(message,false,false);
             stopForeground(true);
             stopSelf();

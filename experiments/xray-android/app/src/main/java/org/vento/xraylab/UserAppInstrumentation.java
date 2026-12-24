@@ -14,12 +14,12 @@ import org.json.*;
 public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
-    private String key,pin;
+    private String key,pin,certDer;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -84,6 +84,10 @@ public final class UserAppInstrumentation extends Instrumentation {
             runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
         } finally {stopped();}
     }
+    private int groups(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getCount()));return n.get();}
+    private void selectGroup(int index,int servers)throws Exception{runOnMainSync(()->((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).setSelection(index));waitFor(()->{AtomicInteger chosen=new AtomicInteger();runOnMainSync(()->chosen.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()));return chosen.get()==index&&count()==servers;},"Wrong selected subscription");SystemClock.sleep(120);}
+    private boolean importReady(){AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->ready.set(ui.findViewById(TestActivity.IMPORT_ID).isEnabled()));return ready.get();}
+    private void paste(String body)throws Exception{waitFor(()->importReady(),"Import not ready");runOnMainSync(()->{((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(body);ui.findViewById(TestActivity.IMPORT_ID).performClick();});}
     private int count(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).getCount()));return n.get();}
     private void clickConnect(int selected){runOnMainSync(()->{((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).setSelection(selected);ui.findViewById(TestActivity.CONNECT_ID).performClick();});}
     @Override public void onStart(){
@@ -101,6 +105,7 @@ public final class UserAppInstrumentation extends Instrumentation {
             check("Open real test application and import two profiles",()->{
                 Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ui=(TestActivity)startActivitySync(i);
+                waitFor(()->importReady(),"Initial encrypted store not ready");
                 runOnMainSync(()->{
                     ((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(first()+"\n"+second());
                     ui.findViewById(TestActivity.IMPORT_ID).performClick();
@@ -139,7 +144,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                     ((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(String.join("\n",links));
                     ui.findViewById(TestActivity.IMPORT_ID).performClick();
                 });
-                waitFor(()->count()==links.length,"Extended UI import failed");
+                waitFor(()->count()==links.length&&groups()==2,"Extended UI import failed");
+                selectGroup(0,2);selectGroup(1,links.length);
             });
             String[] names={"VLESS XHTTP","VLESS TCP REALITY","VLESS XHTTP TLS","Hysteria2 QUIC TLS","VLESS WebSocket TLS","VLESS gRPC TLS","VMess TCP","Trojan TLS","Shadowsocks AEAD","Shadowsocks 2022"};
             for(int i=0;i<names.length;i++){
@@ -151,8 +157,56 @@ public final class UserAppInstrumentation extends Instrumentation {
                     ((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(second());
                     ui.findViewById(TestActivity.IMPORT_ID).performClick();
                 });
-                waitFor(()->count()==1,"Reimport failed");
+                waitFor(()->count()==1&&groups()==3,"Reimport failed");
                 connectAndCheck(0);connectAndCheck(0);
+            });
+            check("Real HTTPS subscriptions remain separate and refresh independently",()->{
+                javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+                // Trust only the ephemeral local fixture certificate, in instrumentation process only.
+                try{
+                    byte[] der=android.util.Base64.decode(certDer,android.util.Base64.DEFAULT);
+                    java.security.cert.Certificate signed=java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(der));
+                    java.security.KeyStore trust=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+                    trust.load(null,null);trust.setCertificateEntry("fixture",signed);
+                    javax.net.ssl.TrustManagerFactory tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+                    tm.init(trust);
+                    javax.net.ssl.SSLContext context=javax.net.ssl.SSLContext.getInstance("TLS");context.init(null,tm.getTrustManagers(),null);
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(context.getSocketFactory());
+                    paste("https://10.0.2.2:18456/sub1");
+                    waitFor(()->groups()==4&&count()==1&&importReady(),"Alpha HTTPS import");
+                    paste("https://10.0.2.2:18456/sub2");
+                    waitFor(()->groups()==5&&count()==1&&importReady(),"Beta HTTPS import");
+                    selectGroup(3,1);
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Alpha update unavailable");
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->groups()==5&&count()==2&&importReady(),"Independent refresh failed");
+                    selectGroup(4,1);selectGroup(0,2);selectGroup(1,10);
+                } finally {javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);}
+            });
+            check("Encrypted groups restore after Activity recreation",()->{
+                java.io.File file=new java.io.File(getTargetContext().getNoBackupFilesDir(),"subscriptions-v1.enc");
+                require(file.isFile(),"Encrypted file missing");
+                String raw=new String(java.nio.file.Files.readAllBytes(file.toPath()),StandardCharsets.ISO_8859_1);
+                require(!raw.contains(UUID)&&!raw.contains("fixture-password")&&!raw.contains("https://10.0.2.2"),"Plaintext secret found");
+                runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity not destroyed");
+                Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ui=(TestActivity)startActivitySync(i);
+                waitFor(()->groups()==5&&importReady(),"Stored groups not restored");
+                selectGroup(3,2);selectGroup(4,1);selectGroup(0,2);
+            });
+            check("Remove one group without modifying the others",()->{
+                selectGroup(3,2);runOnMainSync(()->ui.deleteAt(3));
+                waitFor(()->groups()==4&&count()==1&&importReady(),"Delete group failed");
+                selectGroup(0,2);selectGroup(1,10);selectGroup(3,1);
+                require(TestSubscriptions.load(getTargetContext()).size()==4,"Deletion not persisted");
+            });
+            check("Bounded diagnostic log has stage timings and no secret values",()->{
+                String log=TestDiagnostics.snapshot();
+                require(log.contains("VPN_READY ms=")&&log.contains("VPN_TUN_OK ms=")&&log.contains("IMPORT_OK profiles=")&&log.contains("FETCH_HTTP code=200")&&log.contains("STORE_LOAD groups=5"),"Required diagnostic labels missing");
+                require(!log.contains(UUID)&&!log.contains("fixture-password")&&!log.contains("10.0.2.2")&&!log.contains("https://")&&!log.contains(key),"Private details in log");
+                runOnMainSync(()->ui.findViewById(TestActivity.LOG_ID).performClick());
+                waitForIdleSync();
+                sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             });
         } finally {
             if(ui!=null)runOnMainSync(()->ui.finish());
