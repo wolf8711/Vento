@@ -18,6 +18,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
       - name: Fetch and verify official pinned artifacts
         run: |
           set -eux
@@ -31,6 +35,23 @@ jobs:
           unzip -q linux.zip
           chmod +x libxray-linux-x64/xray
           cp libxray-android/libXray.aar "$GITHUB_WORKSPACE/experiments/xray-android/app/libs/"
+      - name: Build libXray from pinned source with explicit Go TUN descriptor
+        run: |
+          set -eux
+          mkdir -p /tmp/xray-lab/source
+          curl --retry 3 -fL https://github.com/XTLS/libXray/archive/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e.tar.gz -o /tmp/xray-lab/source.tar.gz
+          tar -xzf /tmp/xray-lab/source.tar.gz -C /tmp/xray-lab/source --strip-components=1
+          cp experiments/xray-android/tun_fd_android.go /tmp/xray-lab/source/
+          cd /tmp/xray-lab/source
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
+          go mod download
+          go list -m all > /tmp/xray-lab/modules.log
+          gomobile init
+          gomobile bind -target android/amd64 -androidapi 24 -trimpath '-ldflags=-checklinkname=0 -s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384' -o "$GITHUB_WORKSPACE/experiments/xray-android/app/libs/libXray.aar" .
+          sha256sum "$GITHUB_WORKSPACE/experiments/xray-android/app/libs/libXray.aar" > /tmp/xray-lab/source-aar.log
       - name: Build isolated APK
         working-directory: experiments/xray-android
         run: gradle --no-daemon :app:assembleDebug

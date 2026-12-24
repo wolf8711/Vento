@@ -48,7 +48,7 @@ public final class LabInstrumentation extends Instrumentation {
             .put("settings", remote).put("streamSettings",stream);
         JSONObject inbound = tun ? new JSONObject().put("protocol","tun").put("tag","tun-in").put("settings",new JSONObject().put("name","vento-lab").put("mtu",1500)) :
             new JSONObject().put("listen","127.0.0.1").put("port",10808).put("protocol","socks").put("settings",new JSONObject().put("udp",true));
-        return new JSONObject().put("log",new JSONObject().put("loglevel","warning")).put("inbounds",new JSONArray().put(inbound)).put("outbounds", new JSONArray().put(outbound));
+        return new JSONObject().put("log",new JSONObject().put("loglevel","info")).put("inbounds",new JSONArray().put(inbound)).put("outbounds", new JSONArray().put(outbound));
     }
     private JSONObject secureConfig(String network, int port, String security) throws Exception {
         JSONObject cfg=config("vless",network,port,false);
@@ -107,7 +107,9 @@ public final class LabInstrumentation extends Instrumentation {
                 int fd=vpn.get().openTun();
                 // Set before the first load of the independently packaged Go runtime.
                 Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
-                line("TUN fd established: "+fd);
+                LibXray.setAndroidTunFd(fd);
+                require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
+                line("TUN fd established and visible from Go: "+fd);
             });
             check("Native AAR version", () -> line("Xray version: "+invoke("xrayVersion",null).getString("version")));
             check("Actual VPN TUN + VLESS/TCP + HTTP fixture", () -> {
