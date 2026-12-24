@@ -102,6 +102,25 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(TestProfiles.parse(r.profiles.get(1).outbound.toString()).profiles.size()==1,"JSON roundtrip");
                 require(TestProfiles.parse("hy2://password@10.0.2.2:18449?insecure=1").profiles.isEmpty(),"Insecure accepted");
             });
+            check("Sanitized skip reasons for mixed provider response and limit reporting",()->{
+                String secret="fixture-secret-unlisted";
+                String mixed=first()+"\n"+vless(18443,"type=unsupported-transport&security=none",secret)
+                    +"\n"+"hy2://"+secret+"@10.0.2.2:18449?obfs=salamander"
+                    +"\n"+"hy2://"+secret+"@10.0.2.2:18449?insecure=1"
+                    +"\n"+"tuic://"+secret+"@10.0.2.2:18449"
+                    +"\n"+secret+"://"+secret+"@10.0.2.2:18449";
+                TestProfiles.Result r=TestProfiles.parse(b64(mixed));
+                String detail=r.report();
+                require(r.profiles.size()==1&&r.skipped==5,"Mixed parser counts");
+                require(detail.contains("format=BASE64_TEXT")&&detail.contains("VLESS_TRANSPORT=1")&&detail.contains("HYSTERIA_HY2_OBFS=1")&&detail.contains("HYSTERIA_INSECURE_TLS=1")&&detail.contains("TUIC_PROTOCOL=1")&&detail.contains("UNKNOWN_PROTOCOL=1"),"Reason counters missing");
+                require(!detail.contains(secret)&&!detail.contains(UUID)&&!detail.contains("10.0.2.2"),"Sensitive details logged");
+                TestProfiles.Result json=TestProfiles.parse("{\"outbounds\":[{\"type\":\"vless\"},{\"type\":\"selector\"},{\"type\":\"direct\"}]}");
+                require(json.report().contains("VLESS_JSON_SCHEMA=1")&&json.report().contains("GROUP_JSON_SCHEMA=1")&&json.ignored==1,"JSON schema classification");
+                StringBuilder large=new StringBuilder();
+                for(int i=0;i<501;i++)large.append(first()).append('\n');
+                TestProfiles.Result cap=TestProfiles.parse(large.toString());
+                require(cap.profiles.size()==500&&cap.capped&&cap.report().contains("capped=1"),"Limit not reported");
+            });
             check("Open real test application and import two profiles",()->{
                 Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ui=(TestActivity)startActivitySync(i);
@@ -180,6 +199,9 @@ public final class UserAppInstrumentation extends Instrumentation {
                     waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Alpha update unavailable");
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->groups()==5&&count()==2&&importReady(),"Independent refresh failed");
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=2 received=1")&&importReady(),"Incomplete refresh not preserved");
+                    require(count()==2&&groups()==5,"Incomplete refresh lost servers");
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,10);
                 } finally {javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);}
             });
@@ -202,7 +224,7 @@ public final class UserAppInstrumentation extends Instrumentation {
             });
             check("Bounded diagnostic log has stage timings and no secret values",()->{
                 String log=TestDiagnostics.snapshot();
-                require(log.contains("VPN_READY ms=")&&log.contains("VPN_TUN_OK ms=")&&log.contains("IMPORT_OK profiles=")&&log.contains("FETCH_HTTP code=200")&&log.contains("STORE_LOAD groups=5"),"Required diagnostic labels missing");
+                require(log.contains("VPN_READY ms=")&&log.contains("VPN_TUN_OK ms=")&&log.contains("IMPORT_OK profiles=")&&log.contains("IMPORT_DETAIL format=")&&log.contains("FETCH_HTTP code=200")&&log.contains("STORE_LOAD groups=5"),"Required diagnostic labels missing");
                 require(!log.contains(UUID)&&!log.contains("fixture-password")&&!log.contains("10.0.2.2")&&!log.contains("https://")&&!log.contains(key),"Private details in log");
                 runOnMainSync(()->ui.findViewById(TestActivity.LOG_ID).performClick());
                 waitForIdleSync();

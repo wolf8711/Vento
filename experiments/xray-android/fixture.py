@@ -76,7 +76,8 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 SubscriptionHandler.updates+=1
                 version=SubscriptionHandler.updates
             rows=[link(18443,"Alpha")]
-            if version>1: rows.append(link(18443,"Alpha%20updated"))
+            if version==2: rows.append(link(18443,"Alpha%20updated"))
+            if version>=3: rows.append("tuic://fixture-unavailable@10.0.2.2:18457")
             title="Fixture Alpha"
         else:
             rows=[link(18443,"Beta")]

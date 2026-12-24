@@ -23,7 +23,7 @@ public final class TestActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private TestProfiles.Result imported=new TestProfiles.Result();
     private ArrayList<TestSubscriptions.Group> groups=new ArrayList<>();
-    private TextView status, info;
+    private TextView status, info, probeStatus;
     private EditText input,groupName;
     private Spinner profiles,groupPicker;
     private Button load, connect, updateGroup, deleteGroup, probe;
@@ -43,7 +43,7 @@ public final class TestActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(20),dp(26),dp(20),dp(24));
         scroll.addView(page);
         TextView header=label("VENTO  XRAY",30,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);page.addView(header);
-        page.addView(label("TEST 0.3 · отдельная экспериментальная версия",13,MUTED));
+        page.addView(label("TEST 0.4 · отдельная экспериментальная версия",13,MUTED));
         status=label("Отключено",19,FG);space(page,18);page.addView(status);
         page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
         space(page,18);
@@ -65,11 +65,11 @@ public final class TestActivity extends Activity {
         profiles=new Spinner(this,Spinner.MODE_DROPDOWN);profiles.setId(PROFILES_ID);profiles.setSaveEnabled(false);
         page.addView(profiles,new LinearLayout.LayoutParams(-1,dp(54)));
         connect=button("Подключить");connect.setId(CONNECT_ID);page.addView(connect);
-        space(page,12);
-        page.addView(label("Поддержка теста: VLESS TCP / REALITY / XHTTP / WS / gRPC / TLS, VMess, Trojan, Shadowsocks, Hysteria2. DNS: Cloudflare через VPN. Не проверяет автоматически доступность интернета или работу LTE.",13,MUTED));
-        space(page,16);
         probe=button("Проверить интернет (HTTPS)");probe.setOnClickListener(v->probeInternet());page.addView(probe);
+        probeStatus=label("",13,MUTED);page.addView(probeStatus);
         Button logs=button("Журнал / скопировать");logs.setId(LOG_ID);logs.setOnClickListener(v->showLogs());page.addView(logs);
+        space(page,12);
+        page.addView(label("Поддержка: VLESS TCP / REALITY / XHTTP / WS / gRPC / TLS, VMess, Trojan, Shadowsocks, Hysteria2. Запуск VPN ещё не означает, что интернет доступен. Для подтверждения нажмите HTTPS-проверку.",13,MUTED));
         TextView license=label("Исходники и лицензии",14,ACCENT);
         license.setOnClickListener(v->showLicenses());page.addView(license);
         setContentView(scroll);
@@ -100,6 +100,7 @@ public final class TestActivity extends Activity {
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError;
         connect.setEnabled(running||busy||(editable&&!imported.profiles.isEmpty()));
         probe.setEnabled(running&&!probing);
+        if(!running)probeStatus.setText("");
         load.setEnabled(editable);
         input.setEnabled(editable);groupName.setEnabled(editable);
         profiles.setEnabled(editable);groupPicker.setEnabled(editable);
@@ -175,25 +176,37 @@ public final class TestActivity extends Activity {
         worker.execute(()->{
             long start=TestDiagnostics.now();
             TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":"PASTE"));
+            String phase="FETCH";
             try {
                 String text=body,providerTitle="";
                 if(isUrl){Fetched response=fetch(body);text=response.body;providerTitle=response.title;}
+                phase="PARSE";
                 TestProfiles.Result parsed=TestProfiles.parse(text);
-                if(parsed.profiles.isEmpty())throw new IOException("No supported profiles");
+                TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
+                if(parsed.profiles.isEmpty()){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
+                if(replace>=0&&(parsed.skipped>0||parsed.capped)&&parsed.profiles.size()<next.get(replace).result.profiles.size()){
+                    TestDiagnostics.elapsed("REFRESH_PRESERVED old="+next.get(replace).result.profiles.size()+" received="+parsed.profiles.size(),start);
+                    runOnUiThread(()->{
+                        if(isDestroyed())return;importing=false;
+                        info.setText("Получен неполный список: "+parsed.profiles.size()+". Предыдущие серверы сохранены. Причины в журнале.");
+                        refreshState();
+                    });return;
+                }
                 int index=replace<0?next.size():replace;
                 String fallback=replace>=0?next.get(replace).name:(isUrl?"Подписка ":"Список ")+(index+1);
                 String title=TestSubscriptions.label(label,TestSubscriptions.label(providerTitle,fallback));
                 TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed);
                 if(replace<0)next.add(group);else next.set(replace,group);
+                phase="SAVE";
                 TestSubscriptions.save(this,next);
                 TestDiagnostics.elapsed("IMPORT_OK profiles="+parsed.profiles.size()+" skipped="+parsed.skipped+" groups="+next.size(),start);
                 runOnUiThread(()->{
                     if(isDestroyed())return;importing=false;groups=next;bindGroups(index);
                     input.setText("");groupName.setText("");
-                    info.setText("Серверов: "+parsed.profiles.size()+" · пропущено: "+parsed.skipped+" · подписок: "+next.size());refreshState();
+                    info.setText("Серверов: "+parsed.profiles.size()+" · пропущено: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · достигнут предел 500":"")+(parsed.skipped>0?"\nПричины — в журнале.":""));refreshState();
                 });
             } catch(Exception e){
-                TestDiagnostics.elapsed("IMPORT_FAILED",start);
+                TestDiagnostics.elapsed("IMPORT_FAILED phase="+phase+" category="+failureCategory(e),start);
                 runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
             }
         });
@@ -218,27 +231,42 @@ public final class TestActivity extends Activity {
     }
     private void probeInternet(){
         if(!TestVpnService.active||probing)return;
-        probing=true;refreshState();
+        probing=true;refreshState();probeStatus.setText("Проверка интернета через VPN…");
         worker.execute(()->{
             long start=TestDiagnostics.now();String display="HTTPS-проверка не прошла";
+            TestDiagnostics.event("VPN_HTTPS_START");
             HttpsURLConnection conn=null;
             try{
                 android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
                 android.net.Network network=cm.getActiveNetwork();
                 android.net.NetworkCapabilities caps=network==null?null:cm.getNetworkCapabilities(network);
-                if(caps==null||!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))throw new IOException();
+                if(caps==null||!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))throw new IllegalStateException();
                 // Explicit user action only; use the VPN Network, never a physical fallback.
                 conn=(HttpsURLConnection)network.openConnection(new URL("https://connectivitycheck.gstatic.com/generate_204"));
                 conn.setConnectTimeout(8000);conn.setReadTimeout(8000);conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
                 int code=conn.getResponseCode();
-                if(!TestVpnService.active||!network.equals(cm.getActiveNetwork()))throw new IOException();
+                if(!TestVpnService.active||!network.equals(cm.getActiveNetwork()))throw new IllegalStateException();
                 TestDiagnostics.elapsed("VPN_HTTPS_RESULT code="+code,start);
                 display=code==204?"HTTPS доступен через VPN: "+(TestDiagnostics.now()-start)+" мс":"HTTPS ответ: "+code;
-            }catch(Exception e){TestDiagnostics.elapsed("VPN_HTTPS_FAILED",start);}
+            }catch(Exception e){
+                String category=e instanceof IllegalStateException?"VPN_CHANGED":failureCategory(e);
+                TestDiagnostics.elapsed("VPN_HTTPS_FAILED category="+category,start);
+                display="HTTPS-проверка не прошла: "+category;
+            }
             finally{if(conn!=null)conn.disconnect();}
             String result=display;
-            runOnUiThread(()->{if(isDestroyed())return;probing=false;refreshState();info.setText(result);});
+            runOnUiThread(()->{if(isDestroyed())return;probing=false;refreshState();if(TestVpnService.active)probeStatus.setText(result);});
         });
+    }
+    private static String failureCategory(Exception e){
+        if(e instanceof java.net.UnknownHostException)return "DNS";
+        if(e instanceof javax.net.ssl.SSLException)return "TLS";
+        if(e instanceof java.net.SocketTimeoutException)return "TIMEOUT";
+        if(e instanceof java.net.ConnectException)return "CONNECT";
+        if(e instanceof SecurityException)return "PERMISSION";
+        if(e instanceof org.json.JSONException)return "JSON";
+        if(e instanceof IOException)return "IO";
+        return "INVALID";
     }
     private void showLogs(){
         String snapshot=TestDiagnostics.snapshot();
@@ -270,7 +298,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.3");conn.setRequestProperty("Accept","application/json, text/plain, */*");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.4");conn.setRequestProperty("Accept","application/json, text/plain, */*");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(code>=300&&code<400){
