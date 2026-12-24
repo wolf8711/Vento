@@ -86,6 +86,16 @@ public final class UserAppInstrumentation extends Instrumentation {
     private void selectGroup(int index,int servers)throws Exception{runOnMainSync(()->((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).setSelection(index));waitFor(()->{AtomicInteger chosen=new AtomicInteger();runOnMainSync(()->chosen.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()));return chosen.get()==index&&count()==servers;},"Wrong selected subscription");SystemClock.sleep(120);}
     private boolean importReady(){AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->ready.set(ui.findViewById(TestActivity.IMPORT_ID).isEnabled()));return ready.get();}
     private void paste(String body)throws Exception{waitFor(()->importReady(),"Import not ready");runOnMainSync(()->{((EditText)ui.findViewById(TestActivity.INPUT_ID)).setText(body);ui.findViewById(TestActivity.IMPORT_ID).performClick();});}
+    private void pasteCompared(String body)throws Exception{
+        waitFor(()->importReady(),"Import not ready");
+        runOnMainSync(()->((CheckBox)ui.findViewById(TestActivity.COMPARE_ID)).setChecked(true));
+        paste(body);
+    }
+    private int lastImportRequests(){
+        String log=TestDiagnostics.snapshot();
+        int start=Math.max(log.lastIndexOf("IMPORT_START"),log.lastIndexOf("REFRESH_START"));
+        return start<0?0:log.substring(start).split("FETCH_HTTP code=",-1).length-1;
+    }
     private int count(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).getCount()));return n.get();}
     private void clickConnect(int selected){runOnMainSync(()->{((Spinner)ui.findViewById(TestActivity.PROFILES_ID)).setSelection(selected);ui.findViewById(TestActivity.CONNECT_ID).performClick();});}
     @Override public void onStart(){
@@ -329,17 +339,28 @@ public final class UserAppInstrumentation extends Instrumentation {
                     javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(context.getSocketFactory());
                     paste("https://10.0.2.2:18456/sub1");
                     waitFor(()->groups()==4&&count()==1&&importReady(),"Alpha HTTPS import");
+                    require(lastImportRequests()==1,"Default import queried alternate formats");
+                    TestSubscriptions.ProviderInfo meta=TestSubscriptions.load(getTargetContext()).get(3).provider;
+                    require(meta.upload==120&&meta.download==345&&meta.total==1000000&&meta.expire==1924992000L&&meta.interval==6&&meta.received>0&&meta.notice.equals("First provider line\nSecond provider line"),"Provider metadata lost");
+                    AtomicReference<String> detail=new AtomicReference<>();
+                    runOnMainSync(()->detail.set(((TextView)ui.findViewById(TestActivity.PROVIDER_INFO_ID)).getText().toString()));
+                    require(detail.get().contains("First provider line\nSecond provider line"),"Provider notice missing from UI");
                     paste("https://10.0.2.2:18456/sub2");
                     waitFor(()->groups()==5&&count()==1&&importReady(),"Beta HTTPS import");
+                    require(TestSubscriptions.load(getTargetContext()).get(4).provider.notice.isEmpty(),"Metadata leaked across subscriptions");
                     selectGroup(3,1);
                     waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Alpha update unavailable");
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->groups()==5&&count()==2&&importReady(),"Independent refresh failed");
+                    require(lastImportRequests()==1,"Refresh queried alternate formats");
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=2 received=1")&&importReady(),"Incomplete refresh not preserved");
                     require(count()==2&&groups()==5,"Incomplete refresh lost servers");
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);
                     paste("https://10.0.2.2:18456/formats?token=fixture%2Fvalue");
+                    waitFor(()->groups()==6&&count()==1&&importReady(),"Default provider format");
+                    require(lastImportRequests()==1,"Default comparison not disabled");
+                    pasteCompared("https://10.0.2.2:18456/formats?token=fixture%2Fvalue");
                     waitFor(()->groups()==6&&count()==3&&importReady(),"Full Xray format not selected");
                     require(TestDiagnostics.snapshot().contains("FORMAT_SELECTED source=XRAY_JSON accepted=3"),"Xray format selected log");
                     AtomicReference<String> firstName=new AtomicReference<>(),lastName=new AtomicReference<>();
@@ -351,7 +372,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     connectAndCheck(1);
                     runOnMainSync(()->ui.deleteAt(5));
                     waitFor(()->groups()==5&&importReady(),"Delete format fixture");
-                    paste("https://10.0.2.2:18456/sb?token=fixture%2Fvalue");
+                    pasteCompared("https://10.0.2.2:18456/sb?token=fixture%2Fvalue");
                     waitFor(()->groups()==6&&count()==2&&importReady(),"Full sing-box format not selected");
                     require(TestDiagnostics.snapshot().contains("FORMAT_SELECTED source=SINGBOX_JSON accepted=2"),"sing-box format selected log");
                     connectAndCheck(0);
@@ -359,26 +380,32 @@ public final class UserAppInstrumentation extends Instrumentation {
                     waitFor(()->groups()==5&&importReady(),"Delete sing-box fixture");
                     // Actual HTTPS provider checks: same stable ID on initial and alternate format,
                     // informational quota announcement must not be interpreted as a denial.
-                    paste("https://10.0.2.2:18456/hwid");
+                    pasteCompared("https://10.0.2.2:18456/hwid");
                     waitFor(()->groups()==6&&count()==2&&importReady(),"HWID provider import");
                     String stable=TestActivity.providerHwid(getTargetContext(),new URL("https://10.0.2.2:18456/hwid"));
                     require(stable.equals(TestActivity.providerHwid(getTargetContext(),new URL("https://10.0.2.2:18456/hwid/json"))),"Identity changed by format");
                     require(!stable.equals(TestActivity.providerHwid(getTargetContext(),new URL("https://fixture.test:18456/hwid"))),"Identity not origin scoped");
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->groups()==6&&count()==2&&importReady(),"HWID refresh failed");
+                    require(lastImportRequests()==1&&TestSubscriptions.load(getTargetContext()).get(5).format.equals("XRAY_JSON"),"Selected format refresh fanned out");
                     require(!TestDiagnostics.snapshot().contains(stable),"Device identifier leaked");
                     runOnMainSync(()->ui.deleteAt(5));
                     waitFor(()->groups()==5&&importReady(),"Delete HWID fixture");
                     paste("https://10.0.2.2:18456/denied");
                     waitFor(()->TestDiagnostics.snapshot().contains("category=PROVIDER_RESTRICTED_DEVICE_LIMIT")&&importReady(),"Device limit not respected");
-                    require(groups()==5,"Rejected subscription added");
-                    paste("https://10.0.2.2:18456/fallback");
+                    require(groups()==5&&lastImportRequests()==1,"Rejected subscription added or retried");
+                    pasteCompared("https://10.0.2.2:18456/denied-base64");
+                    waitFor(()->TestDiagnostics.snapshot().contains("category=PROVIDER_RESTRICTED_NOTICE_HEADER")&&importReady(),"Encoded provider denial not respected");
+                    require(groups()==5&&lastImportRequests()==1,"Encoded denial retried");
+                    pasteCompared("https://10.0.2.2:18456/fallback");
                     waitFor(()->groups()==6&&count()==31&&importReady(),"Full provider import");
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
-                    waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=31 received=8 previous=XRAY_JSON incoming=BASE")&&importReady(),"Clean fallback not preserved");
+                    waitFor(()->TestDiagnostics.snapshot().contains("IMPORT_FAILED phase=FETCH category=HTTP")&&importReady(),"Missing selected format not reported");
+                    require(lastImportRequests()==1,"Unavailable format retried alternatives");
                     require(count()==31&&groups()==6,"Clean fallback lost servers");
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->count()==12&&importReady(),"Authoritative legitimate removal not accepted");
+                    require(lastImportRequests()==1,"Authoritative refresh made extra requests");
                     require(TestSubscriptions.load(getTargetContext()).get(5).format.equals("XRAY_JSON"),"Format provenance not retained");
                     runOnMainSync(()->ui.deleteAt(5));
                     waitFor(()->groups()==5&&importReady(),"Delete fallback fixture");

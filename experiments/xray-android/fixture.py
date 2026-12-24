@@ -131,6 +131,12 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 matched=hwid==SubscriptionHandler.registered_hwid
             if not matched:
                 reply(b"",{"x-hwid-max-devices-reached":"true"});return
+            if self.headers.get("User-Agent")!="Vento-Xray-Test/0.9":
+                self.send_error(403);return
+            if path.path=="/denied-base64":
+                import base64
+                notice=base64.b64encode(b"Device limit reached").decode()
+                reply(uri("Not-authorized").encode(),{"announce":"base64:"+notice});return
             if path.path.startswith("/denied"):
                 reply(b"",{"x-hwid-max-devices-reached":"true"});return
             if path.path=="/hwid":
@@ -138,10 +144,12 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             if path.path=="/hwid/json":
                 reply(json.dumps({"configs":[document("HWID-A"),document("HWID-B")]}).encode());return
             if path.path=="/fallback":
-                with self.lock: SubscriptionHandler.fallback_version+=1
+                if SubscriptionHandler.fallback_version!=0: self.send_error(429);return
                 reply("\n".join(uri("Base-"+str(n)) for n in range(8)).encode());return
             if path.path=="/fallback/json":
-                version=SubscriptionHandler.fallback_version
+                with self.lock:
+                    SubscriptionHandler.fallback_version+=1
+                    version=SubscriptionHandler.fallback_version
                 if version==2: self.send_error(404);return
                 count=31 if version==1 else 12
                 reply(json.dumps({"configs":[document("Provider-"+str(n)) for n in range(count)]}).encode());return
@@ -174,7 +182,13 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             rows=[link(18443,"Beta")]
             title="Fixture Beta"
         body="\n".join(rows).encode()
-        self.send_response(200);self.send_header("Content-Length",str(len(body)));self.send_header("profile-title",title);self.end_headers();self.wfile.write(body)
+        self.send_response(200);self.send_header("Content-Length",str(len(body)));self.send_header("profile-title",title)
+        if self.path=="/sub1":
+            import base64
+            self.send_header("announce","base64:"+base64.b64encode(b"First provider line\nSecond provider line").decode())
+            self.send_header("subscription-userinfo","upload=120; download=345; total=1000000; expire=1924992000")
+            self.send_header("profile-update-interval","6")
+        self.end_headers();self.wfile.write(body)
 subscription=http.server.ThreadingHTTPServer(("127.0.0.1",18456),SubscriptionHandler)
 context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(str(cert),str(cert_key))

@@ -17,10 +17,26 @@ final class TestSubscriptions {
     static final int MAX_GROUPS=20;
     private static final int MAX_BYTES=24_000_000;
     private static final String ALIAS="vento-xray-test-subscriptions-v1";
+    /** Only provider-supplied values; missing fields remain unknown. */
+    static final class ProviderInfo {
+        final String notice;
+        final long upload,download,total,expire,interval,received;
+        ProviderInfo(String notice,long upload,long download,long total,long expire,long interval,long received){
+            this.notice=notice;this.upload=upload;this.download=download;this.total=total;this.expire=expire;this.interval=interval;this.received=received;
+        }
+        static ProviderInfo empty(){return new ProviderInfo("",-1,-1,-1,-1,-1,0);}
+        JSONObject json()throws JSONException{return new JSONObject().put("notice",notice).put("upload",upload).put("download",download).put("total",total).put("expire",expire).put("interval",interval).put("received",received);}
+        static ProviderInfo read(JSONObject obj){
+            if(obj==null)return empty();
+            return new ProviderInfo(obj.optString("notice",""),obj.optLong("upload",-1),obj.optLong("download",-1),obj.optLong("total",-1),obj.optLong("expire",-1),obj.optLong("interval",-1),obj.optLong("received",0));
+        }
+    }
     static final class Group {
         final String name,url,format;
         final TestProfiles.Result result;
-        Group(String name,String url,TestProfiles.Result result,String format){this.name=name;this.url=url;this.result=result;this.format=format;}
+        final ProviderInfo provider;
+        Group(String name,String url,TestProfiles.Result result,String format){this(name,url,result,format,ProviderInfo.empty());}
+        Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider){this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;}
         @Override public String toString(){return name+" · "+result.rows.size()+" записей";}
     }
     private static SecretKey key() throws Exception {
@@ -79,7 +95,7 @@ final class TestSubscriptions {
                 result.skipped=Math.max(result.skipped,row.optInt("skipped",0));
             }
             result.ignored=row.optInt("ignored",0); result.capped=row.optBoolean("capped",false);result.format=row.optString("bodyFormat","TEXT");
-            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN")));
+            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN"),ProviderInfo.read(row.optJSONObject("provider"))));
         }
         return groups;
     }
@@ -94,7 +110,7 @@ final class TestSubscriptions {
                 if(entry.profile!=null)rows.put(new JSONObject().put("accepted",true));
                 else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason));
             }
-            a.put(new JSONObject().put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows));
+            a.put(new JSONObject().put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
         }
         byte[] plain=a.toString().getBytes(StandardCharsets.UTF_8);
         if(plain.length>MAX_BYTES)throw new IOException("Store size limit");
