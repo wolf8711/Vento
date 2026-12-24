@@ -194,7 +194,7 @@ public final class LabInstrumentation extends Instrumentation {
             check("Actual VPN TUN + VLESS/XHTTP/REALITY", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18447,"reality",true),false));
             check("Actual VPN TUN + VLESS/XHTTP/TLS", () -> tunTraffic(vpn.get(),secureConfig("xhttp",18448,"tls",true),false));
             check("Actual VPN TUN + Hysteria2/QUIC/TLS", () -> tunTraffic(vpn.get(),secureConfig("hysteria",18449,"tls",true),false));
-            check("VPN restart after switching transports", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true)));
+            check("VPN restart after switching transports", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true),true));
             // No VPN during isolated SOCKS probes; the single callback is now in pass-through mode.
             check("VLESS TCP SOCKS traffic and stop", () -> {
                 try { run(config("vless","tcp",18443,false)); request(true); } finally { stop(); }
