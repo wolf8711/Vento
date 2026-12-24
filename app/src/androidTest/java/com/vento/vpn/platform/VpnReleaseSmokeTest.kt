@@ -253,13 +253,30 @@ class VpnReleaseSmokeTest {
             fail("Missing inline setting: $label")
         }
         revealSetting("Предпочтительный IP")
-        revealSetting("1380")
-        clickText("1380")
         val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
-        assertEquals(1380, connection.getInt("tun_mtu", -1))
-        revealSetting("1500")
-        clickText("1500")
-        assertEquals(1500, connection.getInt("tun_mtu", -1))
+        fun selectMtu(value: Int) {
+            val selector = By.text(value.toString()).clickable(true)
+            repeat(18) {
+                val bounds = device.findObject(selector)?.visibleBounds
+                val height = device.displayHeight
+                if (bounds != null && bounds.centerY() in (height / 5)..(height * 4 / 5)) {
+                    device.click(bounds.centerX(), bounds.centerY())
+                    val deadline = SystemClock.elapsedRealtime() + 5000
+                    while (connection.getInt("tun_mtu", -1) != value && SystemClock.elapsedRealtime() < deadline) {
+                        SystemClock.sleep(100)
+                    }
+                    assertEquals(value, connection.getInt("tun_mtu", -1))
+                    device.waitForIdle()
+                    return
+                }
+                val delta = if (bounds != null && bounds.centerY() < height / 5) height / 4 else -height / 4
+                device.swipe(device.displayWidth / 3, height / 2, device.displayWidth / 3, height / 2 + delta, 40)
+                device.waitForIdle()
+            }
+            fail("Missing clickable MTU preset: $value")
+        }
+        selectMtu(1380)
+        selectMtu(1500)
         revealSetting("Подробная проверка пинга")
         clickText("Подробная проверка пинга")
         assertTrue(device.wait(Until.hasObject(By.textContains("Серверов: 2 · Замеров")), 8_000))
