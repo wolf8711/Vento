@@ -41,7 +41,7 @@ adb shell am force-stop org.vento.xraylab
 adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 240 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/user-app.log"
+timeout 540 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/user-app.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/user-android.log"
 set -e
@@ -50,3 +50,9 @@ grep -F 'APP_FAILURES=0' "$LAB/user-app.log"
 grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
 grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"
 grep -Fx 'PASS Switch via UI to FULL TUN XHTTP REALITY and disconnect' "$LAB/user-app.log"
+
+grep -Fx 'PASS Import ten extended protocol profiles in real Activity' "$LAB/user-app.log"
+for name in 'VLESS XHTTP' 'VLESS TCP REALITY' 'VLESS XHTTP TLS' 'Hysteria2 QUIC TLS' 'VLESS WebSocket TLS' 'VLESS gRPC TLS' 'VMess TCP' 'Trojan TLS' 'Shadowsocks AEAD' 'Shadowsocks 2022'; do
+  grep -Fx "PASS UI TUN $name" "$LAB/user-app.log"
+done
+grep -Fx 'PASS Repeat XHTTP REALITY after all protocol switches' "$LAB/user-app.log"

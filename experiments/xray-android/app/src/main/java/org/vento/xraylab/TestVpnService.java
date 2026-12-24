@@ -86,6 +86,10 @@ public final class TestVpnService extends VpnService {
         // Choose IPv4 when available; the TUN still captures IPv6 application traffic.
         for(InetAddress addr:addresses)if(addr instanceof Inet4Address){chosen=addr;break;}
         settings.put("address",chosen.getHostAddress());
+        if("ws".equals(stream.optString("network"))) {
+            JSONObject ws=stream.optJSONObject("wsSettings");
+            if(ws!=null&&ws.optString("host").isEmpty()&&(!ws.has("headers")||ws.optJSONObject("headers")==null||!ws.optJSONObject("headers").has("Host")))ws.put("host",hostname);
+        }
         if("xhttp".equals(stream.optString("network"))) {
             JSONObject x=stream.optJSONObject("xhttpSettings");
             if(x!=null&&x.optString("host").isEmpty())x.put("host",hostname);
@@ -96,18 +100,22 @@ public final class TestVpnService extends VpnService {
             .put("inbounds",new JSONArray().put(inbound)).put("outbounds",new JSONArray().put(outbound));
     }
     private void connect(String raw) {
-        String result="Не удалось запустить VPN. Проверьте конфигурацию и сеть.";
+        String result="Ошибка: обычная сеть недоступна";
         try {
             if(!wanted.get())return;
             Network physical=physicalNetwork();
+            result="Ошибка: разрешение VPN";
             if(VpnService.prepare(this)!=null)throw new IllegalStateException("VPN permission missing");
             ensureController();
             owner.set(this);
+            result="Ошибка: разрешение адреса или параметры сервера";
             JSONObject cfg=resolvedConfig(raw,physical);
             JSONObject payload=new JSONObject().put("xrayJson",cfg.toString());
+            result="Ошибка: ядро отклонило конфигурацию";
             invoke("testXray",payload);
             if(!wanted.get())return;
             // Do not call allowBypass; protect only native outbound sockets.
+            result="Ошибка: настройка TUN";
             ParcelFileDescriptor descriptor=new Builder().setSession("Vento Xray TEST")
                 .addAddress("10.78.0.2",30).addAddress("fd78::2",64)
                 .addRoute("0.0.0.0",0).addRoute("::",0)
@@ -122,10 +130,12 @@ public final class TestVpnService extends VpnService {
             LibXray.setAndroidTunFd(fd);
             if(!Integer.toString(fd).equals(LibXray.getAndroidTunFd()))throw new IllegalStateException("TUN fd");
             // Attempted starts must be cleaned even if the native method fails halfway.
+            result="Ошибка: запуск Xray";
             startedCore=true;
             invoke("runXray",payload);
             if(!invoke("getXrayState",null).optBoolean("running"))throw new IllegalStateException("Core stopped");
             if(!wanted.get())return;
+            result="Ошибка: маршрут VPN не готов";
             awaitVpnReady();
             if(!wanted.get())return;
             update("VPN запущен · проверьте интернет",false,true);

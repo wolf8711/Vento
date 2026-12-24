@@ -45,7 +45,7 @@ public final class TestActivity extends Activity {
         page.addView(label("Перед тестом отключите основной Vento. Это приложение его не заменяет. При отключении VPN обычный интернет восстанавливается.",13,MUTED));
         space(page,18);
         input=new EditText(this);input.setId(INPUT_ID);input.setSaveEnabled(false);
-        input.setTextColor(FG);input.setHintTextColor(MUTED);input.setHint("VLESS, Hysteria2, JSON или HTTPS-подписка");
+        input.setTextColor(FG);input.setHintTextColor(MUTED);input.setHint("VLESS, VMess, Trojan, SS, Hysteria2, JSON / HTTPS");
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setMinLines(3);input.setMaxLines(5);input.setGravity(Gravity.TOP|Gravity.START);
         page.addView(input,new LinearLayout.LayoutParams(-1,-2));
@@ -56,7 +56,7 @@ public final class TestActivity extends Activity {
         page.addView(profiles,new LinearLayout.LayoutParams(-1,dp(54)));
         connect=button("Подключить");connect.setId(CONNECT_ID);page.addView(connect);
         space(page,12);
-        page.addView(label("Поддержка теста: VLESS TCP / REALITY / XHTTP / TLS, Hysteria2. DNS: Cloudflare через VPN. Не проверяет автоматически доступность интернета или работу LTE.",13,MUTED));
+        page.addView(label("Поддержка теста: VLESS TCP / REALITY / XHTTP / WS / gRPC / TLS, VMess, Trojan, Shadowsocks, Hysteria2. DNS: Cloudflare через VPN. Не проверяет автоматически доступность интернета или работу LTE.",13,MUTED));
         space(page,16);
         TextView license=label("Исходники и лицензии",14,ACCENT);
         license.setOnClickListener(v->showLicenses());page.addView(license);
@@ -140,7 +140,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.1");conn.setRequestProperty("Accept","application/json, text/plain, */*");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.2");conn.setRequestProperty("Accept","application/json, text/plain, */*");
             try {
                 int code=conn.getResponseCode();
                 if(code>=300&&code<400){
