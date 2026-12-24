@@ -97,13 +97,13 @@ class VentoUpgradeTransactionTest {
                 .put("members", org.json.JSONArray(ids)).put("default", ids.firstOrNull() ?: org.json.JSONObject.NULL))
             order.put("@group:$tag")
         }
-        // Deliberately interleave a labelled LTE entry in the incoming list.
+        // Mirror the provider sample with LTE between its two section markers.
         document("auto", auto.name, "xray-config:auto", listOf(auto.identity))
         document("fi", fi.name, "xray-config:single", listOf(fi.identity))
-        document("lte", lte.name, "xray-config:single", listOf(lte.identity))
         document("pl", pl.name, "xray-config:single", listOf(pl.identity))
         document("de", de.name, "xray-config:single", listOf(de.identity))
         document("mobile-start", "▼ Белые списки ▼", "xray-config:header", emptyList())
+        document("lte", lte.name, "xray-config:single", listOf(lte.identity))
         document("mobile-end", "▲ Только мобильный интернет ▲", "xray-config:header", emptyList())
         val source = "https://layout-fixture.invalid/sub"
         val key = SubscriptionKey.key(prefs, source)
@@ -163,6 +163,10 @@ class VentoUpgradeTransactionTest {
         val mobile = device.findObject(By.text("Обход LTE · Эстония"))
         val ordinary = device.findObject(By.text("Германия #1"))
         if (ordinary != null) assertTrue(ordinary.visibleBounds.top < mobile.visibleBounds.top)
+        val start = device.findObject(By.text("▼ Белые списки ▼"))
+        val end = device.findObject(By.text("▲ Только мобильный интернет ▲"))
+        if (start != null) assertTrue(start.visibleBounds.top < mobile.visibleBounds.top)
+        if (end != null) assertTrue(mobile.visibleBounds.top < end.visibleBounds.top)
         capture("vento-provider-lte.png")
     }
 
