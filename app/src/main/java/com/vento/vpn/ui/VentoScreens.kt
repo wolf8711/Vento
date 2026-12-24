@@ -1,5 +1,6 @@
 package com.vento.vpn.ui
 
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -176,10 +177,45 @@ private fun ScreenColumn(modifier: Modifier = Modifier, content: @Composable Col
 }
 
 @Composable
+private fun VentoMark(palette: Int, modifier: Modifier) {
+    val ribbons = remember {
+        listOf(
+            "M24,53 C34,47 42,50 50,61 C53,65 57,67 62,65 C58,70 54,75 50,77 C44,73 42,66 37,60 C33,55 29,53 24,53 Z",
+            "M44,71 C51,76 56,60 65,51 C71,45 78,43 84,43 C73,49 69,60 62,70 C55,80 48,81 44,71 Z",
+            "M50,56 C58,45 66,40 77,39 C65,43 61,49 56,56 L53,60 Z",
+        ).map { androidx.compose.ui.graphics.vector.PathParser().parsePathString(it).toPath() }
+    }
+    val inks = remember(palette) {
+        when (palette) {
+            1 -> listOf(Color(0xFF298DF5), Color(0xFF83F5FF), Color(0xFF26CCFF))
+            2 -> listOf(Color(0xFF26BE92), Color(0xFFADFFE0), Color(0xFF62E9B7))
+            3 -> listOf(Color(0xFF9985FF), Color(0xFFFFB7DE), Color(0xFF79B7FF))
+            else -> listOf(Color(0xFF25ABF0), Color(0xFF58F5D6), Color(0xFF23CCC8))
+        }
+    }
+    Canvas(modifier) {
+        val factor = minOf(size.width / 60f, size.height / 40f)
+        withTransform({
+            translate(size.width / 2f, size.height / 2f)
+            scale(factor, factor, androidx.compose.ui.geometry.Offset.Zero)
+            translate(-54f, -59f)
+        }) {
+            ribbons.forEachIndexed { index, path -> drawPath(path, inks[index]) }
+        }
+    }
+}
+
+@Composable
 private fun Header(title: String, subtitle: String) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Muted)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (subtitle.startsWith("Vento ")) {
+                VentoMark(0, Modifier.size(22.dp, 16.dp))
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Muted)
+        }
     }
 }
 
@@ -1505,8 +1541,11 @@ internal fun HomeDashboard(
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = Color(0xFFE7E4F5), modifier = Modifier.size(19.dp))
             }
-                Text("Vento", modifier = Modifier.weight(1f).padding(start = 6.dp),
-                    fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Row(Modifier.weight(1f).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    VentoMark(appearance.background, Modifier.size(29.dp, 21.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Vento", fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+                }
                 if (powerStyle == 3) autoControl()
             Box {
                 FilledIconButton(
