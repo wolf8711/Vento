@@ -254,22 +254,23 @@ class VpnReleaseSmokeTest {
             assertEquals(index + 1, layout.getInt("power_water_style", -1))
         }
         clickDescription("Повторить анимацию")
-        clickText("Скорость на главной")
-        assertFalse(layout.getBoolean("live_traffic", true))
-        clickText("Скорость на главной")
-        assertTrue(layout.getBoolean("live_traffic", false))
         fun revealSetting(label: String, reverse: Boolean = false) {
             val x = device.displayWidth / 3
             val top = device.displayHeight / 3
             val bottom = device.displayHeight * 2 / 3
             repeat(24) {
                 val bounds = device.findObject(By.text(label))?.visibleBounds
-                if (bounds != null && bounds.centerY() in 1..(device.displayHeight * 9 / 10)) return
+                if (bounds != null && bounds.centerY() in 1..(device.displayHeight * 4 / 5)) return
                 device.swipe(x, if (reverse) top else bottom, x, if (reverse) bottom else top, 32)
                 device.waitForIdle()
             }
             fail("Missing inline setting: $label")
         }
+        revealSetting("Скорость на главной")
+        clickText("Скорость на главной")
+        assertFalse(layout.getBoolean("live_traffic", true))
+        clickText("Скорость на главной")
+        assertTrue(layout.getBoolean("live_traffic", false))
         revealSetting("Предпочтительный IP")
         val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
         fun selectMtu(value: Int) {
