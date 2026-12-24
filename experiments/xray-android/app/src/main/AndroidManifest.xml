@@ -1,10 +1,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <application android:label="Vento Xray laboratory" android:debuggable="true" android:usesCleartextTraffic="true">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <application android:label="Vento Xray TEST" android:theme="@android:style/Theme.Material.NoActionBar" android:debuggable="true" android:usesCleartextTraffic="true">
+        <activity android:name=".TestActivity" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+        <service android:name=".TestVpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
+            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+        </service>
         <service android:name=".LabVpn" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
         </service>
     </application>
     <instrumentation android:name=".LabInstrumentation" android:targetPackage="org.vento.xraylab" android:label="Xray laboratory"/>
+    <instrumentation android:name=".UserAppInstrumentation" android:targetPackage="org.vento.xraylab" android:label="Vento Xray test application"/>
 </manifest>

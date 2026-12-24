@@ -4,10 +4,10 @@ android {
     compileSdk 35
     defaultConfig {
         applicationId 'org.vento.xraylab'
-        minSdk 24
+        minSdk 29
         targetSdk 32
-        versionCode 1
-        versionName '1'
+        versionCode 2
+        versionName '0.1-test'
     }
 }
 dependencies { implementation files('libs/libXray.aar') }

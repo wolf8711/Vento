@@ -36,3 +36,17 @@ grep -Fx 'PASS TUN IPv6 HTTP fixture' "$LAB/instrumentation.log"
 grep -Fx 'PASS Android VPN DNS resolution' "$LAB/instrumentation.log"
 grep -Fx 'PASS Dual-stack VPN lifecycle' "$LAB/instrumentation.log"
 grep -F "DNS b'vento-fixture.test' 1 answered True" "$LAB/http.log"
+# End the lab's Go process before running the real Activity and VPN service.
+adb shell am force-stop org.vento.xraylab
+adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
+adb logcat -c
+set +e
+timeout 240 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/user-app.log"
+rc=${PIPESTATUS[0]}
+adb logcat -d > "$LAB/user-android.log"
+set -e
+test "$rc" = 0
+grep -F 'APP_FAILURES=0' "$LAB/user-app.log"
+grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
+grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"
+grep -Fx 'PASS Switch via UI to FULL TUN XHTTP REALITY and disconnect' "$LAB/user-app.log"
