@@ -257,6 +257,11 @@ class VentoUpgradeTransactionTest {
             val settings = device.wait(Until.findObject(By.desc("Настройки")), 15_000)
             assertNotNull("Home settings entry missing", settings)
             settings!!.click()
+            // The installed baseline still uses the nested settings menu.
+            device.waitForIdle()
+            if (device.wait(Until.hasObject(By.text("Основные")), 3000)) {
+                scrollToText("Дополнительно")
+            }
             scrollToText("Обновление приложения")
         }
         scrollToText("Установить скачанный APK")
