@@ -19,7 +19,7 @@ import javax.net.ssl.HttpsURLConnection;
 import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
-    private static final int VPN_PERMISSION=45;
+    private static final int VPN_PERMISSION=45, OPEN_FILE=46;
     static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -37,6 +37,9 @@ public final class TestActivity extends Activity {
     private Button add;
     private LinearLayout importPanel;
     private AlertDialog importDialog;
+    private android.net.Uri importFile;
+    private Button chooseFile, clearFile;
+    private TextView fileInfo;
     private TextView serverTitle;
     private EditText serverSearch;
     private Button searchToggle;
@@ -152,7 +155,7 @@ public final class TestActivity extends Activity {
         setContentView(page);
         makeImportPanel();
         add.setOnClickListener(v->showImport());
-        load.setOnClickListener(v->{if(importDialog!=null)importDialog.dismiss();loadProfiles(false);});
+        load.setOnClickListener(v->{loadProfiles(false);if(importing&&importDialog!=null)importDialog.dismiss();});
         updateGroup.setOnClickListener(v->loadProfiles(true));deleteGroup.setOnClickListener(v->confirmDelete());
         connect.setOnClickListener(v->toggle());
         groupPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
@@ -172,6 +175,15 @@ public final class TestActivity extends Activity {
         input.setTextColor(FG);input.setHintTextColor(MUTED);input.setHint("Ссылка HTTPS или конфигурация");
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setMinLines(3);input.setMaxLines(5);input.setGravity(Gravity.TOP|Gravity.START);importPanel.addView(input,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout fileActions=new LinearLayout(this);fileActions.setOrientation(LinearLayout.HORIZONTAL);
+        chooseFile=button("Выбрать файл");clearFile=button("Убрать");
+        fileActions.addView(chooseFile,new LinearLayout.LayoutParams(0,-2,1));
+        fileActions.addView(clearFile,new LinearLayout.LayoutParams(-2,-2));
+        importPanel.addView(fileActions);
+        fileInfo=label("",11,MUTED);importPanel.addView(fileInfo);
+        chooseFile.setOnClickListener(v->chooseImportFile());
+        clearFile.setOnClickListener(v->setImportFile(null));
+        clearFile.setVisibility(View.GONE);fileInfo.setVisibility(View.GONE);
         compareFormats=new CheckBox(this);compareFormats.setText("Сравнить форматы (до 3 запросов)");compareFormats.setTextColor(MUTED);compareFormats.setTextSize(13);compareFormats.setId(COMPARE_ID);compareFormats.setSaveEnabled(false);importPanel.addView(compareFormats);
         load=button("Импортировать");load.setId(IMPORT_ID);importPanel.addView(load);
     }
@@ -180,9 +192,33 @@ public final class TestActivity extends Activity {
         if(importPanel.getParent() instanceof ViewGroup)((ViewGroup)importPanel.getParent()).removeView(importPanel);
         ScrollView scroll=new ScrollView(this);scroll.addView(importPanel);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить подписку / серверы").setView(scroll).setNegativeButton("Отмена",null).create();
-        importDialog=dialog;dialog.setOnDismissListener(d->{if(importDialog==dialog)importDialog=null;});
+        importDialog=dialog;dialog.setOnDismissListener(d->{if(importDialog==dialog){importDialog=null;setImportFile(null);}});
         dialog.show();
     }
+    private void chooseImportFile(){
+        if(!load.isEnabled())return;
+        Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(picker,OPEN_FILE);}
+        catch(ActivityNotFoundException e){Toast.makeText(this,"Нет системного выбора файлов",Toast.LENGTH_SHORT).show();}
+    }
+    private void setImportFile(android.net.Uri uri){
+        importFile=uri;
+        boolean chosen=uri!=null;
+        if(chosen){input.setText("");compareFormats.setChecked(false);}
+        input.setVisibility(chosen?View.GONE:View.VISIBLE);
+        compareFormats.setVisibility(chosen?View.GONE:View.VISIBLE);
+        clearFile.setVisibility(chosen?View.VISIBLE:View.GONE);
+        fileInfo.setVisibility(chosen?View.VISIBLE:View.GONE);
+        fileInfo.setText(chosen?"Файл выбран · импорт только локального содержимого, до 4 МБ":"");
+    }
+    // Inject only the result of the Android document picker in CI; the real
+    // confirmation button handles the file using the same UI path.
+    void fileResultForTest(android.net.Uri uri){
+        add.performClick();
+        onActivityResult(OPEN_FILE,RESULT_OK,new Intent().setData(uri));
+    }
+    void confirmFileForTest(){load.performClick();}
     boolean importReadyForTest(){return load.isEnabled();}
     void pasteForTest(String value,boolean compare){
         add.performClick();input.setText(value);compareFormats.setChecked(compare);load.performClick();
@@ -284,7 +320,7 @@ public final class TestActivity extends Activity {
         probe.setVisibility(running?View.VISIBLE:View.GONE);probeStatus.setVisibility(running?View.VISIBLE:View.GONE);
         if(!running)probeStatus.setText("");
         load.setEnabled(editable);add.setEnabled(editable);
-        input.setEnabled(editable);groupName.setEnabled(editable);compareFormats.setEnabled(editable);
+        input.setEnabled(editable);groupName.setEnabled(editable);compareFormats.setEnabled(editable);chooseFile.setEnabled(editable);clearFile.setEnabled(editable);
         groupPicker.setEnabled(editable);
         int index=groupPicker.getSelectedItemPosition();
         boolean chosen=index>=0&&index<groups.size();
@@ -325,6 +361,13 @@ public final class TestActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==OPEN_FILE){
+            if(resultCode==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme())&&load.isEnabled()){
+                if(importDialog==null)showImport();
+                if(importDialog!=null)setImportFile(data.getData());
+            }
+            return;
+        }
         if(requestCode==VPN_PERMISSION){
             if(resultCode==RESULT_OK){if(pendingAuto!=null)startAuto();else startVpn();}
             else{pending=null;pendingLabel=null;pendingAuto=null;status.setText("Разрешение VPN не предоставлено");}
@@ -551,11 +594,12 @@ public final class TestActivity extends Activity {
         int selected=groupPicker.getSelectedItemPosition();
         TestSubscriptions.Group old=refresh&&selected>=0&&selected<groups.size()?groups.get(selected):null;
         if(refresh&&(old==null||old.url.isEmpty()))return;
+        final android.net.Uri localFile=refresh?null:importFile;
         String body=old==null?input.getText().toString().trim():old.url;
         String label=old==null?groupName.getText().toString().trim():old.name;
-        if(body.isEmpty()){info.setText("Вставьте ссылку или конфигурацию.");return;}
+        if(localFile==null&&body.isEmpty()){info.setText("Вставьте ссылку, конфигурацию или выберите файл.");return;}
         if(body.startsWith("https://")&&body.contains("\n")){info.setText("Добавляйте каждую HTTPS-подписку отдельно.");return;}
-        boolean isUrl=body.startsWith("https://")&&!body.contains("\n");
+        boolean isUrl=localFile==null&&body.startsWith("https://")&&!body.contains("\n");
         ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
         int target=refresh?selected:-1;
         if(isUrl&&!refresh)for(int i=0;i<next.size();i++)if(body.equals(next.get(i).url)){target=i;break;}
@@ -571,7 +615,7 @@ public final class TestActivity extends Activity {
         importing=true;info.setText(refresh?"Обновление…":"Импорт…");refreshState();
         worker.execute(()->{
             long start=TestDiagnostics.now();
-            TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":"PASTE"));
+            TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":localFile!=null?"FILE":"PASTE"));
             String phase="FETCH";
             try {
                 String providerTitle="",providerFormat="PASTE";
@@ -581,7 +625,13 @@ public final class TestActivity extends Activity {
                     Selected response=compare?fetchBest(body):fetchSelected(body,priorFormat);
                     providerTitle=response.title;providerFormat=response.format;parsed=response.parsed;provider=response.provider;
                 }else{
-                    phase="PARSE";parsed=TestProfiles.parse(body);
+                    String localBody=body;
+                    if(localFile!=null){
+                        phase="FILE";
+                        localBody=TestLocalFile.read(getContentResolver(),localFile);
+                        TestDiagnostics.event("FILE_READ_OK");
+                    }
+                    phase="PARSE";parsed=TestProfiles.parse(localBody);
                 }
                 phase="PARSE";
                 TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
@@ -614,7 +664,7 @@ public final class TestActivity extends Activity {
                 });
             } catch(Exception e){
                 TestDiagnostics.elapsed("IMPORT_FAILED phase="+phase+" category="+failureCategory(e),start);
-                runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText(e instanceof FetchStatus&&((FetchStatus)e).restricted?restrictionMessage((FetchStatus)e):"Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
+                runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText(e instanceof TestLocalFile.InvalidFile?"Файл должен содержать конфигурацию UTF-8 до 4 МБ, а не ссылку HTTPS. Предыдущие подписки сохранены.":e instanceof FetchStatus&&((FetchStatus)e).restricted?restrictionMessage((FetchStatus)e):"Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
             }
         });
     }
@@ -675,6 +725,7 @@ public final class TestActivity extends Activity {
     }
     private static String failureCategory(Exception e){
         if(e instanceof FetchStatus)return ((FetchStatus)e).restricted?"PROVIDER_RESTRICTED_"+((FetchStatus)e).reason:"HTTP";
+        if(e instanceof TestLocalFile.InvalidFile)return "INVALID_FILE";
         if(e instanceof java.net.UnknownHostException)return "DNS";
         if(e instanceof javax.net.ssl.SSLException)return "TLS";
         if(e instanceof java.net.SocketTimeoutException)return "TIMEOUT";

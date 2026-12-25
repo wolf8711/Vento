@@ -766,6 +766,43 @@ public final class UserAppInstrumentation extends Instrumentation {
                 selectGroup(0,2);selectGroup(1,11);selectGroup(3,1);
                 require(TestSubscriptions.load(getTargetContext()).size()==4,"Deletion not persisted");
             });
+            check("Local SAF document import is explicit, offline and bounded",()->{
+                int before=groups();
+                ContentResolver resolver=getTargetContext().getContentResolver();
+                ContentValues values=new ContentValues();
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,"vento-ci-fixture-"+SystemClock.elapsedRealtime()+".txt");
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"text/plain");
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);
+                Uri uri=resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
+                require(uri!=null,"Synthetic document creation");
+                try{
+                    try(OutputStream out=resolver.openOutputStream(uri,"wt")){out.write(("\uFEFF"+first()+"\n"+second()).getBytes(StandardCharsets.UTF_8));}
+                    String logBefore=TestDiagnostics.snapshot();
+                    runOnMainSync(()->ui.fileResultForTest(uri));
+                    require(groups()==before&&TestDiagnostics.snapshot().equals(logBefore),"File selection started import without confirmation");
+                    runOnMainSync(()->ui.confirmFileForTest());
+                    waitFor(()->groups()==before+1&&count()==2&&importReady(),"Local document import");
+                    require(TestSubscriptions.load(getTargetContext()).get(before).url.isEmpty(),"File accidentally saved as subscription URL");
+                    String log=TestDiagnostics.snapshot();
+                    int start=log.lastIndexOf("IMPORT_START source=FILE");
+                    require(start>=0&&log.substring(start).contains("FILE_READ_OK")&&!log.substring(start).contains("FETCH_HTTP")&&!log.contains(uri.toString()),"File import network/privacy");
+                    runOnMainSync(()->ui.deleteAt(before));
+                    waitFor(()->groups()==before&&importReady(),"Local fixture removal");
+                    try(OutputStream out=resolver.openOutputStream(uri,"wt")){out.write("https://example.invalid/never-fetch".getBytes(StandardCharsets.UTF_8));}
+                    runOnMainSync(()->{ui.fileResultForTest(uri);ui.confirmFileForTest();});
+                    waitFor(()->TestDiagnostics.snapshot().contains("IMPORT_FAILED phase=FILE")&&importReady(),"HTTPS URL file was not rejected");
+                    require(groups()==before,"Invalid file changed stored groups");
+                    String failed=TestDiagnostics.snapshot();int attempt=failed.lastIndexOf("IMPORT_START source=FILE");
+                    require(attempt>=0&&!failed.substring(attempt).contains("FETCH_HTTP")&&!failed.contains("example.invalid"),"URL file triggered provider request or leak");
+                    try{TestLocalFile.readText(new ByteArrayInputStream(new byte[]{(byte)0xff}));throw new AssertionError("Invalid UTF-8 accepted");}
+                    catch(TestLocalFile.InvalidFile expected){}
+                    try{TestLocalFile.readText(new ByteArrayInputStream(new byte[TestProfiles.MAX_INPUT+1]));throw new AssertionError("Oversize accepted");}
+                    catch(TestLocalFile.InvalidFile expected){}
+                } finally {
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove synthetic local fixture");}
+                    resolver.delete(uri,null,null);
+                }
+            });
             check("Bounded diagnostic log has stage timings and no secret values",()->{
                 String log=TestDiagnostics.snapshot();
                 require(log.contains("VPN_READY ms=")&&log.contains("VPN_TUN_OK ms=")&&log.contains("IMPORT_OK profiles=")&&log.contains("IMPORT_DETAIL format=")&&log.contains("FETCH_HTTP code=200")&&log.contains("STORE_LOAD groups=5"),"Required diagnostic labels missing");
