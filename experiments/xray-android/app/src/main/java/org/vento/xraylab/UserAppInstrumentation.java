@@ -14,12 +14,12 @@ import org.json.*;
 public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
-    private String key,pin,certDer;
+    private String key,pin,certDer,transportOnly;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -178,8 +178,63 @@ public final class UserAppInstrumentation extends Instrumentation {
     }
     private int count(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((ListView)ui.findViewById(TestActivity.PROFILES_ID)).getCount()));return n.get();}
     private void clickConnect(int selected){runOnMainSync(()->{ui.selectProfile(selected,true);ui.findViewById(TestActivity.CONNECT_ID).performClick();});}
+    private void transportFixture() throws Exception {
+        require(android.os.Build.FINGERPRINT.contains("generic")||android.os.Build.FINGERPRINT.contains("sdk_gphone"),"Fixture only on emulator");
+        require("wifi".equals(transportOnly)||"cellular".equals(transportOnly),"Unknown fixture transport");
+        boolean mobile="cellular".equals(transportOnly);
+        ConnectivityManager manager=getTargetContext().getSystemService(ConnectivityManager.class);
+        int expected=mobile?NetworkCapabilities.TRANSPORT_CELLULAR:NetworkCapabilities.TRANSPORT_WIFI;
+        waitFor(()->{
+            Network n=manager.getActiveNetwork();
+            NetworkCapabilities c=n==null?null:manager.getNetworkCapabilities(n);
+            return c!=null&&c.hasTransport(expected)&&!c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                &&!c.hasTransport(mobile?NetworkCapabilities.TRANSPORT_WIFI:NetworkCapabilities.TRANSPORT_CELLULAR);
+        },"Requested actual physical transport unavailable");
+        Network original=manager.getActiveNetwork();
+        SystemClock.sleep(700);
+        require(original.equals(manager.getActiveNetwork()),"Physical transport was unstable");
+        ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        waitFor(()->importReady(),"Initial encrypted store not ready");
+        require(groups()==0,"Fixture requires empty synthetic store");
+        paste(first().replace("#Test-TCP","#Other-subscription"));
+        waitFor(()->groups()==1&&count()==1&&importReady(),"Other subscription");
+        String ordinary=first().replace("#Test-TCP","#Ordinary");
+        String lte=vless(18448,"type=xhttp&path=%2Ffixture&security=tls&sni=fixture.test&pinSHA256="+pin,"LTE-fixture");
+        paste(ordinary+"\n"+lte);
+        waitFor(()->groups()==2&&count()==2&&importReady(),"Selected subscription");
+        selectGroup(1,2);
+        // Deliberately select the wrong category manually; AUTO must ignore it.
+        runOnMainSync(()->ui.selectProfile(mobile?0:1,true));
+        javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+        try {
+            runOnMainSync(()->{
+                ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                ui.findViewById(TestActivity.AUTO_ID).performClick();
+            });
+            waitFor(()->TestVpnService.active&&!TestVpnService.busy,"AUTO did not find actual HTTPS");
+            int index=mobile?1:0;
+            require(TestVpnService.autoSelected==index,"AUTO picked wrong category");
+            String log=TestDiagnostics.snapshot();
+            require(log.contains("AUTO_START eligible=1 mobile="+(mobile?1:0)+" fallback=0"),"AUTO eligibility did not match actual network");
+            require(log.contains("AUTO_ACCEPT attempts=1 index="+index),"AUTO did not verify selected category");
+            http("198.18.0.1","10.78.0.2");
+            runOnMainSync(()->{
+                require(ui.selectedProfileIndex()==index,"Incorrect selected row");
+                String name=mobile?"LTE-fixture":"Ordinary";
+                require(((TextView)ui.findViewById(TestActivity.SESSION_ID)).getText().toString().startsWith(name+" · "),"Incorrect connected label");
+            });
+            captureFixture("auto-"+transportOnly+"-ui",TestActivity.AUTO_ID);
+        }finally{
+            stopped();
+            runOnMainSync(()->ui.autoProbeForTest=null);
+        }
+    }
     @Override public void onStart(){
         try{
+            if(!transportOnly.isEmpty()){
+                check("Actual "+transportOnly+" AUTO category and HTTPS through TUN",this::transportFixture);
+                return;
+            }
             check("Import parser VLESS XHTTP/REALITY and HY2",()->{
                 TestProfiles.Result r=TestProfiles.parse(first()+"\n"+second()+"\nhy2://fixture-password@10.0.2.2:18449?sni=fixture.test#Test-HY2");
                 require(r.profiles.size()==3,"Parser count");

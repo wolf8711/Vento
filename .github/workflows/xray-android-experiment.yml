@@ -87,13 +87,13 @@ jobs:
           readelf -h /tmp/xray-lab/arm64-libgojni.so | tee /tmp/xray-lab/arm64-elf.log
           grep -E 'Machine:.*AArch64' /tmp/xray-lab/arm64-elf.log
           sha256sum "$APK" > /tmp/xray-lab/apk-sha256.log
-      - name: Fetch exact verified 0.20 upgrade baseline (synthetic test only)
+      - name: Fetch exact verified 0.21 upgrade baseline (synthetic test only)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17817606469/zip" -o /tmp/xray-lab/upgrade-baseline.zip
-          echo '8694ab1456c2651d16a7a68a9cdce8351ce9b9eb40619a46fc51f63a2693bdcf  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17817931945/zip" -o /tmp/xray-lab/upgrade-baseline.zip
+          echo '0b1a5a35e88879677fb35756617a92702e9b74b1583282249efbdc2a04baccbb  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
           unzip -p /tmp/xray-lab/upgrade-baseline.zip app-debug.apk > /tmp/xray-lab/upgrade-baseline.apk
           test -s /tmp/xray-lab/upgrade-baseline.apk
       - name: Enable KVM

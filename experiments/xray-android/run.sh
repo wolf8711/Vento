@@ -99,6 +99,30 @@ for screen in ping-ui auto-ui provider-ui large-list-ui session-ui; do
 done
 grep -Fx "PASS Virtualized 1500-row server list, real row selection, search and subscription scroll retention" "$LAB/user-app.log"
 grep -E '^FRAME_METRICS list frames=[0-9]+ p50_ms=[0-9]+ p95_ms=[0-9]+ max_ms=[0-9]+ over32ms=[0-9]+ dropped_callbacks=[0-9]+$' "$LAB/user-app.log"
+# Repeat identical subscription fixtures on actual Wi-Fi and simulated cellular.
+# This is a disposable CI emulator, never a user's device or mobile operator.
+for transport in wifi cellular; do
+  adb shell am force-stop org.vento.xraylab
+  adb shell pm clear org.vento.xraylab | grep -Fx Success
+  adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
+  if [[ "$transport" == cellular ]]; then
+    adb shell svc data enable
+    adb shell svc wifi disable
+  fi
+  set +e
+  timeout 90 adb shell am instrument -w -r -e transportOnly "$transport" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/auto-$transport.log"
+  rc=${PIPESTATUS[0]}
+  adb logcat -d > "$LAB/auto-$transport-android.log"
+  if [[ "$transport" == cellular ]]; then
+    adb shell svc wifi enable
+    adb shell svc data disable
+  fi
+  set -e
+  test "$rc" = 0
+  grep -Fx 'APP_FAILURES=0' "$LAB/auto-$transport.log"
+  grep -Fx "PASS Actual $transport AUTO category and HTTPS through TUN" "$LAB/auto-$transport.log"
+  adb exec-out run-as org.vento.xraylab cat "files/auto-$transport-ui.png" > "$LAB/auto-$transport-ui.png" || rm -f "$LAB/auto-$transport-ui.png"
+done
 # CI scratch emulator only: validate the seed for the next exact-version upgrade test.
 adb shell am force-stop org.vento.xraylab
 adb shell pm clear org.vento.xraylab | grep -Fx Success
