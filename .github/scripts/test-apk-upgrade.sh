@@ -69,6 +69,8 @@ cleanup() {
   # Keep the actual screen even if a visual assertion fails.
   timeout 10 adb pull /data/local/tmp/vento-provider-layout.png "$out/provider-layout.png" >/dev/null 2>&1 || true
   timeout 10 adb pull /data/local/tmp/vento-provider-auto.png "$out/provider-auto.png" >/dev/null 2>&1 || true
+  timeout 10 adb pull /data/local/tmp/vento-provider-before-scroll.png "$out/provider-before-scroll.png" >/dev/null 2>&1 || true
+  timeout 10 adb pull /data/local/tmp/vento-provider-title-visible.png "$out/provider-title-visible.png" >/dev/null 2>&1 || true
   timeout 10 adb pull /data/local/tmp/vento-provider-lte.png "$out/provider-lte.png" >/dev/null 2>&1 || true
   timeout 10 adb pull /data/local/tmp/vento-provider-failure.png "$out/provider-failure.png" >/dev/null 2>&1 || true
   timeout 10 adb logcat -d -t 2000 > "$out/logcat.txt" 2>&1 || true

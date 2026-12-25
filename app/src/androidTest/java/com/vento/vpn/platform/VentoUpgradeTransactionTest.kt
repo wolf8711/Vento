@@ -156,28 +156,28 @@ class VentoUpgradeTransactionTest {
             fail("Provider row missing: $label; ${hierarchy.toString("UTF-8").take(18000)}")
         }
         fun scrollUntilRow(title: String, caption: String) {
-            // A visible lazy row title doesn't guarantee its second line is
-            // on-screen. Require both text nodes in the same viewport, ordered
-            // title above caption; a missing caption produces a real hierarchy.
-            scrollUntil(title)
-            scrollUntil(caption)
-            repeat(8) {
+            // Advance in short physical gestures, not accessibility page jumps
+            // that can skip a compact second line at a lazy-list boundary.
+            repeat(38) { step ->
                 val heading = device.findObject(By.text(title))
                 val subtitle = device.findObject(By.text(caption))
                 if (heading != null && subtitle != null && heading.visibleBounds.height() > 0 &&
                     subtitle.visibleBounds.height() > 0 && heading.visibleBounds.top < subtitle.visibleBounds.top) return
-                val direction = if (heading == null) androidx.test.uiautomator.Direction.UP else androidx.test.uiautomator.Direction.DOWN
-                val scroller = device.findObjects(By.scrollable(true)).maxByOrNull {
-                    val bounds = it.visibleBounds
-                    bounds.width() * bounds.height()
-                }
-                scroller?.let { runCatching { it.scroll(direction, 0.16f) }.getOrDefault(false) }
+                if (heading != null) capture("vento-provider-title-visible.png")
+                val down = if (heading != null) true else if (subtitle != null) false else step < 26
+                val from = if (down) device.displayHeight * 82 / 100 else device.displayHeight * 64 / 100
+                val to = if (down) device.displayHeight * 64 / 100 else device.displayHeight * 82 / 100
+                device.swipe(device.displayWidth * 2 / 3, from, device.displayWidth * 2 / 3, to, 36)
                 device.waitForIdle()
+                SystemClock.sleep(300)
             }
             capture("vento-provider-failure.png")
             val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
-            fail("Provider title and caption not visible together: $title / $caption; ${hierarchy.toString("UTF-8").take(18000)}")
+            fail("Provider title and caption not visible together: $title / $caption; ${hierarchy.toString("UTF-8").takeLast(30000)}")
         }
+        // The selected hidden fixture member resolves to a logical publication.
+        assertTrue("Hidden technical title leaked into the central label", device.wait(Until.hasObject(By.text("🇪🇺 АВТО-[LTE]📈[X1-8]")), 10_000))
+        capture("vento-provider-before-scroll.png")
         scrollUntilRow("АВТО-[LTE]📈[X1-8]", "Приоритет меньшего расхода · JSON")
         scrollUntilRow("АВТО-Игры 🎮", "Игровые серверы · JSON")
         capture("vento-provider-auto.png")

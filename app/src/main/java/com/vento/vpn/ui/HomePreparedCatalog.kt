@@ -190,3 +190,14 @@ internal fun HomePreparedCatalog.selectedPublishedRow(
         ?: rows.firstOrNull() ?: return null
     return preferred.url to match.key
 }
+
+/** The central button label and row highlight must resolve the same publication,
+ * including a saved hidden member with no previous source preference. */
+internal fun HomePreparedCatalog.publishedSelectionTitle(selection: Pair<String, String>?): String? {
+    val (source, rowKey) = selection ?: return null
+    return when (val row = sources[source]?.providerRows?.firstOrNull { it.key == rowKey }) {
+        is SubscriptionServerRow.Node -> row.profile.name.takeIf { it.isNotBlank() } ?: row.profile.server
+        is SubscriptionServerRow.Auto -> row.presented.group.name.takeUnless { row.presented.group.isUnavailable() || row.presented.group.isHeader() }
+        null -> null
+    }
+}

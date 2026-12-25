@@ -1647,7 +1647,8 @@ internal fun HomeDashboard(
                             (source?.groups?.any { it.group.name == title && it.members.any { member -> member.identity == profile.identity } } == true ||
                                 displayProfile.name == title)
                     }
-                    Text(autoTitle ?: selectedTitle ?: logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
+                    val publishedTitle = preparedCatalog?.publishedSelectionTitle(publishedSelection)
+                    Text(autoTitle ?: selectedTitle ?: publishedTitle ?: logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
                     if (showLiveTraffic && isConnected) LiveTraffic(connectedProfileIdentity)
                 } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)

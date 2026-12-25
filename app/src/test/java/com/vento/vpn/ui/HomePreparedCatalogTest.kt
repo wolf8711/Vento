@@ -100,4 +100,22 @@ class HomePreparedCatalogTest {
             assertEquals(a.identity, (result.last() as SubscriptionServerRow.Auto).presented.primaryMember()?.identity)
         }
     }
+    @Test fun hiddenMemberWithoutSavedSourceUsesSameLogicalTitleAsHighlightedRow() {
+        val hidden = profile("hidden.example", "internal-wire-2")
+        val normal = profile("normal.example", "France")
+        val profiles = listOf(hidden, normal)
+        val ids = profiles.mapTo(hashSetOf()) { it.identity }
+        val group = SingBoxConfigImporter.Group("auto-lte", "АВТО-LTE", "urltest", listOf(hidden.identity), hidden.identity)
+        val presentation = subscriptionListPresentation(profiles, listOf(group), true, ids)
+        val rows = logicalSubscriptionRows(profiles, presentation)
+        val source = HomePreparedSource("source", "key", profiles, listOf(group), presentation, rows,
+            null, 0, "Provider", emptyMap(), ids, openedHomeAutoScope("source", rows, true, emptyList())!!)
+        val catalog = HomePreparedCatalog(HomeCatalogRequest(profiles, listOf("source"), 0, 0, true),
+            mapOf("source" to source), emptyList(), null)
+        val selection = catalog.selectedPublishedRow(hidden.identity, null, null)
+        assertEquals("source" to "group:auto-lte", selection)
+        assertEquals("АВТО-LTE", catalog.publishedSelectionTitle(selection))
+        assertEquals("France", catalog.publishedSelectionTitle(catalog.selectedPublishedRow(normal.identity, null, null)))
+        assertNull(catalog.publishedSelectionTitle(null))
+    }
 }
