@@ -1,9 +1,20 @@
 package com.vento.vpn.core.profile
 
-import java.security.MessageDigest
 
-private fun secretDigest(value: String): String =
-    MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+private fun appendPreviewPart(target: StringBuilder, key: String, value: String?) {
+    value?.trim()?.takeIf(String::isNotEmpty)?.let { target.append('|').append(key).append('=').append(it) }
+}
+
+private fun secretDigest(value: String): String = sha256ProfileHex(value)
+
+/** Hash unambiguously framed fields; delimiter characters inside credentials/options are data. */
+private fun encodeIdentityParts(values: List<String>): String =
+    buildString { values.forEach { append(it.length).append(':').append(it) } }
+
+private fun identityDigest(parts: List<String>): String {
+    val canonical = buildString { parts.forEach { append(it.length).append(':').append(it) } }
+    return secretDigest(canonical)
+}
 
 data class WireGuardProfile(
     val privateKey: String,
@@ -17,10 +28,13 @@ data class WireGuardProfile(
     override val name: String,
     val allowedIps: List<String>,
     val persistentKeepalive: String?,
-    /** AmneziaWG parameters promoted onto the sing-box WireGuard endpoint. */
     val amneziaOptions: Map<String, String> = emptyMap()
 ) : VpnProfile {
-    override val identity get() = "wireguard:$server:$port:" + secretDigest(
+    override val identity = "wireguard:$server:$port:" + identityDigest(listOf(privateKey, peerPublicKey, presharedKey.orEmpty(),
+            encodeIdentityParts(addresses), encodeIdentityParts(allowedIps),
+            encodeIdentityParts(dns), mtu?.toString().orEmpty(),
+            persistentKeepalive.orEmpty(), encodeIdentityParts(amneziaOptions.toSortedMap().flatMap { listOf(it.key, it.value) })))
+    override val legacyIdentity get() = "wireguard:$server:$port:" + secretDigest(
         listOf(privateKey, peerPublicKey, presharedKey.orEmpty(),
             addresses.joinToString(","), allowedIps.joinToString(","),
             dns.joinToString(","), mtu?.toString().orEmpty(),
@@ -37,11 +51,16 @@ data class ShadowsocksProfile(
     override val port: Int,
     override val name: String,
     val plugin: String? = null,
-    val pluginOptions: String? = null
+    val pluginOptions: String? = null,
+    override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "ss:$server:$port:$method:" +
-        secretDigest(if (plugin.isNullOrBlank() && pluginOptions.isNullOrBlank()) password
-            else listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()).joinToString("|"))
+    override val identity = "ss:$server:$port:$method:" +
+        identityDigest(listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()))
+    override val legacyIdentity get() = "ss:$server:$port:$method:" +
+        secretDigest(
+            if (plugin.isNullOrBlank() && pluginOptions.isNullOrBlank()) password
+            else listOf(password, plugin.orEmpty(), pluginOptions.orEmpty()).joinToString("|")
+        )
     override val protocol get() = "Shadowsocks"
     override fun toString() = "ShadowsocksProfile(server=$server, port=$port, method=$method, plugin=$plugin)"
 }
@@ -58,9 +77,24 @@ data class HysteriaProfile(
     val serverName: String?,
     val fingerprint: String?,
     val insecure: Boolean,
-    val alpn: List<String>
+    val alpn: List<String>,
+    override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "hysteria:$server:$port:" + secretDigest(
+    override val identity = "hysteria:$server:$port:" + identityDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty(), upMbps?.toString().orEmpty(),
+            downMbps?.toString().orEmpty(), serverName.orEmpty(), fingerprint.orEmpty(),
+            insecure.toString(), encodeIdentityParts(alpn)))
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("hysteria:$server:$port:").append(secretDigest(listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")))
+        appendPreviewPart(this, "sni", serverName)
+        appendPreviewPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        append("|up=").append(upMbps).append("|down=").append(downMbps)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
+    override val legacyIdentity get() = "hysteria:$server:$port:" + secretDigest(
         if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) auth
         else listOf(auth, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
     )
@@ -79,12 +113,24 @@ data class Hysteria2Profile(
     val fingerprint: String?,
     val insecure: Boolean,
     val alpn: List<String>,
-    /** Normalized sing-box port ranges, e.g. ["443:443", "8443:8445"]. */
     val serverPorts: List<String> = emptyList(),
-    /** Port hopping interval in sing-box duration syntax, e.g. "10s". */
-    val hopInterval: String? = null
+    val hopInterval: String? = null,
+    override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "hysteria2:$server:$port:" + secretDigest(
+    override val identity = "hysteria2:$server:$port:" + identityDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverName.orEmpty(),
+            fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn),
+            encodeIdentityParts(serverPorts), hopInterval.orEmpty()))
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("hysteria2:$server:$port:").append(secretDigest(listOf(password, obfs.orEmpty(), obfsPassword.orEmpty(), serverPorts.joinToString(","), hopInterval.orEmpty()).joinToString("|")))
+        appendPreviewPart(this, "sni", serverName)
+        appendPreviewPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
+    override val legacyIdentity get() = "hysteria2:$server:$port:" + secretDigest(
         if (serverPorts.isEmpty() && hopInterval.isNullOrBlank()) {
             if (obfs.isNullOrBlank() && obfsPassword.isNullOrBlank()) password
             else listOf(password, obfs.orEmpty(), obfsPassword.orEmpty()).joinToString("|")
@@ -106,9 +152,49 @@ data class TuicProfile(
     val serverName: String?,
     val fingerprint: String?,
     val insecure: Boolean,
-    val alpn: List<String>
+    val alpn: List<String>,
+    override val description: String? = null
 ) : VpnProfile {
-    override val identity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
+    override val identity = "tuic:$server:$port:" + identityDigest(listOf(uuid, password, congestionControl, udpRelayMode, serverName.orEmpty(),
+            fingerprint.orEmpty(), insecure.toString(), encodeIdentityParts(alpn)))
+
+    // Identity written by the previous #21 test build (not used for new imports).
+    override val previewIdentity get() = buildString {
+        append("tuic:$server:$port:$uuid:").append(secretDigest(password))
+        appendPreviewPart(this, "cc", congestionControl)
+        appendPreviewPart(this, "relay", udpRelayMode)
+        appendPreviewPart(this, "sni", serverName)
+        appendPreviewPart(this, "fp", fingerprint)
+        append("|insecure=").append(insecure)
+        if (alpn.isNotEmpty()) append("|alpn=").append(alpn.joinToString(","))
+    }
+
+    override val legacyIdentity get() = "tuic:$server:$port:$uuid:" + secretDigest(password)
     override val protocol get() = "TUIC"
     override fun toString() = "TuicProfile(server=$server, port=$port)"
+}
+
+
+/** Standard HTTP and SOCKS5 forward-proxy profile. Credentials are never part of logs or display labels. */
+data class SimpleProxyProfile(
+    val proxyType: String,
+    override val server: String,
+    override val port: Int,
+    override val name: String,
+    val username: String? = null,
+    val password: String? = null,
+    override val description: String? = null
+) : VpnProfile {
+    init {
+        require(proxyType == "http" || proxyType == "socks") { "Unsupported simple proxy type" }
+        require(port in 1..65535)
+    }
+
+    override val identity: String = "$proxyType:$server:$port:" + identityDigest(listOf(username.orEmpty(), password.orEmpty()))
+    override val legacyIdentity: String
+        get() = "$proxyType:$server:$port:" + secretDigest(
+            listOf(username.orEmpty(), password.orEmpty()).joinToString("|")
+        )
+    override val protocol: String get() = if (proxyType == "socks") "SOCKS5" else "HTTP"
+    override fun toString() = "SimpleProxyProfile(type=$proxyType, server=$server, port=$port, name=$name)"
 }

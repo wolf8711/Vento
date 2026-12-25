@@ -23,4 +23,33 @@ class VlessSubscriptionParserTest {
     @Test fun rejectsEmptyOrUnsupportedSubscription() {
         assertThrows(VlessParseException::class.java) { VlessSubscriptionParser.parse("vmess://not-supported") }
     }
+
+    @Test fun subscriptionDnsAllowsPublicAddressesAndRejectsPrivateOrReservedRanges() {
+        val publicAddresses = listOf(
+            "8.8.8.8",
+            "1.1.1.1",
+            "2001:4860:4860::8888"
+        )
+        publicAddresses.forEach { host ->
+            assertEquals(true, isPublicInternetAddress(java.net.InetAddress.getByName(host)))
+        }
+
+        val blockedAddresses = listOf(
+            "127.0.0.1",
+            "10.0.0.8",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "198.18.0.1",
+            "192.0.2.1",
+            "2001:db8::1",
+            "fc00::1",
+            "fe80::1",
+            "::1"
+        )
+        blockedAddresses.forEach { host ->
+            assertEquals(false, isPublicInternetAddress(java.net.InetAddress.getByName(host)))
+        }
+    }
 }

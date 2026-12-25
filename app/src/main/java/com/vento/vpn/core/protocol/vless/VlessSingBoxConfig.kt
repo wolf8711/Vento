@@ -152,7 +152,7 @@ object VlessSingBoxConfig {
         wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE,
         runtimePolicy: String? = null
     ): String {
-        require(profile.network in setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp")) {
+        require(profile.network in setOf("tcp", "ws", "grpc", "http", "httpupgrade", "xhttp")) {
             "Транспорт VLESS ${profile.network} пока не поддерживается."
         }
         require(profile.security in setOf("none", "tls", "reality")) {
@@ -204,6 +204,12 @@ object VlessSingBoxConfig {
             "grpc" -> {
                 val transport = JSONObject().put("type", "grpc")
                 profile.serviceName?.let { transport.put("service_name", it) }
+                outbound.put("transport", transport)
+            }
+            "http" -> {
+                val transport = JSONObject().put("type", "http")
+                profile.path?.let { transport.put("path", it) }
+                transport.put("host", JSONArray().put(profile.hostHeader?.takeIf { it.isNotBlank() } ?: profile.server))
                 outbound.put("transport", transport)
             }
             "httpupgrade" -> {

@@ -1,0 +1,20 @@
+# The test runner loads this shared AndroidX class during instrumentation onCreate.
+# Applied only to CI's x86_64 target APK; the shipped ARM64 rules remain unchanged.
+-keep class androidx.tracing.** { *; }
+
+# AndroidJUnitRunner also uses shared Kotlin stdlib entry points outside app reachability.
+-keep class kotlin.** { *; }
+
+# Instrumentation calls these target-app APIs directly. AGP applies the target's
+# name mapping to test bytecode but cannot resurrect removed/rewritten methods.
+# Keep the cross-APK boundary intact; all rules here are x86_64 smoke-only.
+-keep class com.vento.vpn.platform.VentoApkInstaller { *; }
+-keep class com.vento.vpn.platform.VentoProbeSession { *; }
+-keep class com.vento.vpn.platform.VentoProbeSession$* { *; }
+-keep class com.vento.vpn.platform.SubscriptionKey { *; }
+-keep class com.vento.vpn.core.diagnostics.DiagnosticsStore { *; }
+-keep class com.vento.vpn.core.profile.VpnProfileStore { *; }
+-keep interface com.vento.vpn.core.profile.VpnProfile { *; }
+-keep class com.vento.vpn.core.profile.SimpleProxyProfile { *; }
+
+-keep class com.vento.vpn.platform.SubscriptionRequestIdentity { *; }
