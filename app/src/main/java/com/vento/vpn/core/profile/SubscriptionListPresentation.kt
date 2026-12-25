@@ -130,11 +130,12 @@ internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lower
 
 internal fun SingBoxConfigImporter.Group.isHeader(): Boolean =
     type == "xray-config:header" || isSectionHeaderTitle(name)
+internal fun SingBoxConfigImporter.Group.isUnavailable(): Boolean = type in setOf("xray-config:unsupported", "clash-load-balance")
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
-    !isHeader() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single")
+    !isHeader() && !isUnavailable() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single")
 
 internal fun PresentedSubscriptionGroup.primaryMember(): VpnProfile? =
-    members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()
+    if (group.isUnavailable()) null else members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()
 
 /** Search logical entries by title; never expose internal candidates as independent rows. */
 internal fun filterSubscriptionPresentation(

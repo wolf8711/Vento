@@ -188,4 +188,30 @@ class SubscriptionRequestIdentityTest {
         assertEquals(20, choose(links(20)).parsed.entries.size)
         assertTrue(choose(links(20)).parsed.groups.isEmpty())
     }
+    @Test fun completeLogicalJsonPublicationsWinEvenWhenPhysicalCountsDiffer() {
+        val plain = "socks5://a.example:1080#AUTO%20Fast\nsocks5://b.example:1080#AUTO%20Games\nsocks5://c.example:1080#Austria"
+        // Two logical groups share a physical endpoint. All names still exist.
+        val json = """{"outbounds":[{"type":"urltest","tag":"AUTO Fast","outbounds":["proxy1"]},
+            {"type":"urltest","tag":"AUTO Games","outbounds":["proxy1"]},
+            {"type":"socks","tag":"proxy1","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"Austria","server":"c.example","server_port":1080}]}"""
+        val result = SubscriptionRequestIdentity.choose(auto, 3, { option -> response(if (option.value == "@json") json else plain) },
+            { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) }, previousLabels = mapOf("AUTO Fast" to 1, "AUTO Games" to 1, "Austria" to 1))
+        assertEquals("@json", result.winner)
+        assertEquals(2, result.parsed.entries.size)
+        assertEquals(2, result.parsed.groups.size)
+        SubscriptionRequestIdentity.checkReplacement(3, "@vento", false, result,
+            previousLabels = mapOf("AUTO Fast" to 1, "AUTO Games" to 1, "Austria" to 1))
+    }
+
+    @Test fun cachedResponseLosingAutoDoesNotTriggerMoreProviderRequestsOrOverwrite() {
+        var calls = 0
+        val result = SubscriptionRequestIdentity.choose(auto, 2, { calls++; response(links(3)) },
+            { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) }, reuseFirst = true, previousGroups = 2)
+        assertEquals(1, calls)
+        assertThrows(IllegalStateException::class.java) {
+            SubscriptionRequestIdentity.checkReplacement(2, result.winner, false, result, previousGroups = 2)
+        }
+    }
+
 }

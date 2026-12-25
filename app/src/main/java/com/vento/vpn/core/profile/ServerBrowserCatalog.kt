@@ -48,22 +48,24 @@ internal fun browserRows(rows: List<SubscriptionServerRow>, id: String, url: Str
     networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }.mapNotNull { marked ->
             when(val row = marked.row) {
                 is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, id, url, title, cellular = marked.mobile)
-                is SubscriptionServerRow.Auto -> row.presented.primaryMember()?.let { primary ->
+                is SubscriptionServerRow.Auto -> (row.presented.primaryMember() ?: row.presented.members.firstOrNull()
+                    ?.takeIf { row.presented.group.isUnavailable() })?.let { primary ->
                     ServerBrowserEntry(primary.withDisplayName(row.presented.group.name), id, url, title, row.presented, marked.mobile)
                 }
             }
         }
 
 internal val ServerBrowserEntry.automatic: Boolean get() = logicalGroup?.group?.isAutomatic() == true
+internal val ServerBrowserEntry.unavailable: Boolean get() = logicalGroup?.group?.isUnavailable() == true
 internal val ServerBrowserEntry.probeIds: Set<String> get() =
-    if (automatic) logicalGroup!!.members.mapTo(linkedSetOf()) { it.identity } else setOf(profile.identity)
+    if (unavailable) emptySet() else if (automatic) logicalGroup!!.members.mapTo(linkedSetOf()) { it.identity } else setOf(profile.identity)
 
 internal fun browserSelection(
     entries: List<ServerBrowserEntry>, id: String?, url: String?, title: String?
 ): String? {
     if (id == null) return null
     val candidates = entries.filter { row ->
-        if (row.automatic) row.logicalGroup!!.members.any { it.identity == id }
+        if (row.unavailable) false else if (row.automatic) row.logicalGroup!!.members.any { it.identity == id }
         else row.profile.identity == id
     }
     val scoped = candidates.filter { it.sourceUrl == url }.ifEmpty { candidates }

@@ -409,6 +409,10 @@ object ClashYamlImporter {
                 "select" -> "selector"
                 "url-test" -> "urltest"
                 "fallback" -> "fallback"
+                // The logical row exists even though current libbox bridge does
+                // not execute Mihomo's balancing algorithm. Keep membership and
+                // provider label for display; do not convert it to FASTEST.
+                "load-balance" -> "clash-load-balance".also { skipped += "proxy-group:$rawType" }
                 else -> { skipped += "proxy-group:$rawType"; return@forEachIndexed }
             }
             val groupName = g.str("name").ifBlank { "group-${index + 1}" }

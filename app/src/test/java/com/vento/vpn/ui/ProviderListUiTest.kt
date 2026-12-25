@@ -23,4 +23,12 @@ class ProviderListUiTest {
         val socks = VpnShareLinkParser.parse("socks5://fixture.example:1080#Node")
         assertEquals("SOCKS5 / TCP", providerProtocolLine(socks))
     }
+    @Test fun providerCaptionIsVisibleAndMixedGroupDoesNotInheritAnArbitraryProtocol() {
+        val profile = VpnShareLinkParser.parse("socks5://fixture.example:1080#Node")
+        val group = SingBoxConfigImporter.Group("auto", "АВТО-[LTE]📈[X1-8]", "xray-balancer:leastPing",
+            listOf(profile.identity, "other"), profile.identity, description = "Приоритет меньшего расхода")
+        assertEquals("Приоритет меньшего расхода · JSON", providerRowSubtitle(profile, group, group.description))
+        assertEquals("JSON", providerRowSubtitle(profile, group.copy(description = null), null))
+        assertEquals("SOCKS5 / TCP", providerRowSubtitle(profile, null, null))
+    }
 }

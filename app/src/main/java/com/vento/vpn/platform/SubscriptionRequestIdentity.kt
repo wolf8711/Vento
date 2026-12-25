@@ -9,8 +9,13 @@ import com.vento.vpn.core.profile.isGenericProxyLabel
 import com.vento.vpn.core.profile.subscriptionListPresentation
 import com.vento.vpn.core.profile.logicalSubscriptionRows
 import com.vento.vpn.core.profile.encodeProviderOrder
+import com.vento.vpn.core.profile.decodeSubscriptionProfileNames
 import com.vento.vpn.core.profile.globalAutoScope
 import com.vento.vpn.core.profile.isHeader
+import com.vento.vpn.core.profile.isAutomatic
+import com.vento.vpn.core.profile.isUnavailable
+import com.vento.vpn.core.profile.SingBoxConfigImporter
+import com.vento.vpn.core.profile.SubscriptionServerRow
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.VlessSubscriptionClient
@@ -125,12 +130,49 @@ object SubscriptionRequestIdentity {
         IllegalStateException("Vento получил $received вместо $previous. Прежний полный список серверов сохранён; доступность форматов зависит от провайдера.")
 
     internal fun checkReplacement(
-        previousSize: Int, previousWinner: String?, changingMode: Boolean, result: Download
+        previousSize: Int, previousWinner: String?, changingMode: Boolean, result: Download,
+        previousGroups: Int = 0, protectGroups: Boolean = true,
+        previousLabels: Map<String, Int> = emptyMap()
     ) {
         val count = result.parsed.entries.size
-        if (count < previousSize && (changingMode || previousWinner != result.winner)) {
+        val labelsPreserved = protectsPublications(result.parsed, previousLabels, previousGroups)
+        if (count < previousSize && (changingMode || previousWinner != result.winner) && !labelsPreserved) {
             throw SmallerSubscriptionException(previousSize, count)
         }
+        if (protectGroups && previousGroups > automaticGroupCount(result.parsed.groups)) {
+            throw IllegalStateException("Провайдер прислал меньше групп AUTO. Прежняя структура подписки сохранена.")
+        }
+    }
+
+    private fun automaticGroupCount(groups: List<SingBoxConfigImporter.Group>) =
+        groups.count { (it.isAutomatic() || it.isUnavailable()) && it.memberTags.isNotEmpty() }
+
+    private fun publishedLabels(parsed: VpnSubscriptionParser.ParsedSubscription): Map<String, Int> {
+        val profiles = parsed.entries.map { it.second }
+        return logicalSubscriptionRows(profiles, subscriptionListPresentation(profiles, parsed.groups, true),
+            encodeProviderOrder(parsed.entries, parsed.providerOrder)).map { row ->
+                when (row) {
+                    is SubscriptionServerRow.Node -> row.profile.name
+                    is SubscriptionServerRow.Auto -> row.presented.group.name
+                }
+            }.groupingBy { it }.eachCount()
+    }
+
+    private fun protectsPublications(parsed: VpnSubscriptionParser.ParsedSubscription,
+        previousLabels: Map<String, Int>, previousGroups: Int): Boolean {
+        if (previousLabels.isEmpty() || automaticGroupCount(parsed.groups) <= previousGroups) return false
+        val labels = publishedLabels(parsed)
+        return previousLabels.all { (name, count) -> (labels[name] ?: 0) >= count }
+    }
+
+    /** Read persisted publication labels, not just physical identities. Unknown
+     * old labels disable the exception rather than inventing previous coverage. */
+    private fun previousPublicationLabels(ids: Set<String>, names: Map<String, String>,
+        groups: List<SingBoxConfigImporter.Group>): Map<String, Int> {
+        val groupOnly = groups.flatMapTo(hashSetOf()) { it.memberOnlyTags ?: it.memberTags }
+        val independent = ids - groupOnly
+        if (independent.any { names[it].isNullOrBlank() }) return emptyMap()
+        return (groups.map { it.name } + independent.map { names.getValue(it) }).groupingBy { it }.eachCount()
     }
 
     internal fun candidates(mode: String): List<UserAgentOption> =
@@ -157,6 +199,20 @@ object SubscriptionRequestIdentity {
         val currentIds = current.entries.mapTo(hashSetOf()) { it.second.identity }
         fun docCount(parsed: VpnSubscriptionParser.ParsedSubscription) =
             parsed.groups.count { it.type.startsWith("xray-config:") || it.type.startsWith("xray-balancer:") }
+        val candidateAuto = automaticGroupCount(candidate.groups)
+        val currentAuto = automaticGroupCount(current.groups)
+        // A provider can publish a logical AUTO entry in JSON while the text
+        // feed repeats endpoints. If every prior publication is still present
+        // (labels and multiplicity), fewer internal candidates are not a loss
+        // of visible rows. Never mix responses or sacrifice a missing node.
+        if (candidateAuto != currentAuto) {
+            val preferred = if (candidateAuto > currentAuto) candidate else current
+            val other = if (preferred === candidate) current else candidate
+            val preferredLabels = publishedLabels(preferred)
+            if (publishedLabels(other).all { (name, count) -> (preferredLabels[name] ?: 0) >= count }) {
+                return preferred === candidate
+            }
+        }
         // When the physical coverage is equal, prefer actual named JSON document
         // boundaries instead of exposing the same candidates as a flat list.
         if (candidateIds == currentIds && docCount(candidate) != docCount(current)) {
@@ -202,7 +258,9 @@ object SubscriptionRequestIdentity {
         previousSize: Int,
         fetch: (UserAgentOption) -> SubscriptionFetchResult,
         parse: (SubscriptionFetchResult, UserAgentOption) -> VpnSubscriptionParser.ParsedSubscription,
-        reuseFirst: Boolean = false
+        reuseFirst: Boolean = false,
+        previousGroups: Int = 0,
+        previousLabels: Map<String, Int> = emptyMap()
     ): Download {
         val results = mutableListOf<String>()
         var best: Download? = null
@@ -243,15 +301,26 @@ object SubscriptionRequestIdentity {
                 continue
             }
             val count = parsed.entries.size
-            results += "$label: $count"
+            val logical = publishedLabels(parsed).values.sum()
+            results += "$label: $count · записей $logical · AUTO ${automaticGroupCount(parsed.groups)}"
             val current = best
-            if (current == null || isPreferred(parsed, current.parsed)) {
-                best = Download(response, parsed, format.value, "")
+            fun suitable(p: VpnSubscriptionParser.ParsedSubscription) =
+                automaticGroupCount(p.groups) >= previousGroups &&
+                    (p.entries.size >= previousSize || protectsPublications(p, previousLabels, previousGroups))
+            val prefer = current == null || when {
+                suitable(parsed) != suitable(current.parsed) -> suitable(parsed)
+                else -> isPreferred(parsed, current.parsed)
             }
-            if (reuseFirst && format == formats.first() && firstFailure == null && count >= previousSize) break
+            if (prefer) best = Download(response, parsed, format.value, "")
+            if (reuseFirst && format == formats.first() && firstFailure == null) {
+                // No extra paid-provider requests on background group loss.
+                // The caller rejects the replacement and keeps the previous catalog.
+                if (automaticGroupCount(parsed.groups) < previousGroups || count >= previousSize) break
+            }
         }
         val selected = best ?: throw (firstFailure ?: IllegalArgumentException("Подписка пуста"))
-        if (firstFailure != null && selected.parsed.entries.size < previousSize) {
+        if (firstFailure != null && selected.parsed.entries.size < previousSize &&
+            !protectsPublications(selected.parsed, previousLabels, previousGroups)) {
             error("Не все форматы загрузились. Сохранён прежний список ($previousSize серверов).")
         }
         val stats = selected.parsed.linkStats
@@ -272,16 +341,25 @@ object SubscriptionRequestIdentity {
         val reuse = background && requestedMode == null && cached != null
         val formats = if (reuse) options.sortedBy { it != cached } else options
         val client = VlessSubscriptionClient()
-        val previous = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().size
+        val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+        val previous = previousIds.size
+        val oldGroups = SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key", null))
+        val previousGroups = automaticGroupCount(oldGroups)
+        val previousLabels = previousPublicationLabels(previousIds,
+            decodeSubscriptionProfileNames(prefs.getString("profile_names_$key", null)), oldGroups)
         return choose(formats, previous, { option ->
             client.downloadWithMetadata(formatUrl(url, option.value), headers(context, option.value))
         }, { response, option ->
             SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url, headers(context, option.value))
-        }, reuseFirst = reuse).also { result ->
+        }, reuseFirst = reuse, previousGroups = previousGroups, previousLabels = previousLabels).also { result ->
             val parsed = result.parsed
             val presentation = subscriptionListPresentation(parsed.entries.map { it.second }, parsed.groups, true)
             DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} identity=Vento format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} formats=${result.counts}")
-            if (requestedMode == null || requestedMode == AUTO || approvedSize != (previous to result.parsed.entries.size)) checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result)
+            val explicitFormat = requestedMode != null && requestedMode != AUTO
+            if (!explicitFormat || approvedSize != (previous to result.parsed.entries.size)) {
+                checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result,
+                    previousGroups = previousGroups, protectGroups = !explicitFormat, previousLabels = previousLabels)
+            }
             // During the one-time migration from impersonated clients, don't silently
             // flatten existing provider AUTO/LTE documents even at equal node counts.
             if (winner != null && formatOptions.none { it.value == winner }) {

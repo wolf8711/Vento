@@ -32,34 +32,6 @@ private val ProviderMuted = Color(0xFFA9B9CB)
 private val ProviderSelected = Color(0xFF9DADC1)
 private val ProviderAccent = Color(0xFFA7B0FE)
 
-internal data class ProviderTitleParts(val flag: String?, val title: String)
-
-/** Only detach a flag that is literally present in the provider's label. */
-internal fun providerTitleParts(raw: String): ProviderTitleParts {
-    val title = raw.trim()
-    if (title.codePointCount(0, title.length) < 3) return ProviderTitleParts(null, title)
-    val first = title.codePointAt(0)
-    val offset = Character.charCount(first)
-    val second = title.codePointAt(offset)
-    if (first !in 0x1F1E6..0x1F1FF || second !in 0x1F1E6..0x1F1FF) return ProviderTitleParts(null, title)
-    val end = offset + Character.charCount(second)
-    val rest = title.substring(end).trimStart()
-    return if (rest.isBlank()) ProviderTitleParts(null, title) else ProviderTitleParts(title.substring(0, end), rest)
-}
-
-internal fun providerProtocolLine(profile: VpnProfile, group: SingBoxConfigImporter.Group? = null): String {
-    val transport = when (profile) {
-        is HysteriaProfile, is Hysteria2Profile, is TuicProfile -> listOf("QUIC", "TLS")
-        else -> profile.transportLabel().split(" · ")
-    }
-    val parts = (listOf(profile.protocolDisplayName()) + transport).map { it.trim().uppercase(java.util.Locale.ROOT) }
-        .filter { it.isNotBlank() }.distinct()
-    // JSON is a source-format label, not a transport protocol. Only apply when
-    // the importer has actually preserved an Xray JSON document/balancer.
-    val isJson = group?.type?.let { it.startsWith("xray-config:") || it.startsWith("xray-balancer:") } == true
-    return (parts + if (isJson) listOf("JSON") else emptyList()).joinToString(" / ")
-}
-
 internal fun providerHeaderSubtitle(source: HomePreparedSource): String {
     val date = source.updatedLabel
     if (!source.url.startsWith("https://", true)) return "Импортировано: $date"
@@ -118,15 +90,18 @@ internal fun ProviderServerRow(
                 Text(parts.title, color = if (marker) ProviderMuted else Color.White,
                     style = if (marker) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium,
                     fontWeight = if (selected || marker) FontWeight.SemiBold else FontWeight.Medium)
-                if (!marker && profile != null) {
-                    val line = remember(profile.protocol, profile.transportLabel(), group?.type) { providerProtocolLine(profile, group) }
+                if (!marker && (profile != null || group != null)) {
+                    val line = remember(profile?.protocol, profile?.transportLabel(), group, caption) {
+                        providerRowSubtitle(profile, group, caption)
+                    }
                     val chip = look == 2 || look == 6
                     val ink = when {
                         chip -> protocolInk(line)
                         look == 1 || look == 3 -> lookTint(look)
                         else -> ProviderMuted
                     }
-                    Text(line + sourceLabel?.let { " · $it" }.orEmpty() + status?.let { " · $it" }.orEmpty(), color = ink,
+                    val subtitle = listOfNotNull(line.takeIf { it.isNotBlank() }, sourceLabel, status).joinToString(" · ")
+                    if (subtitle.isNotBlank()) Text(subtitle, color = ink,
                         modifier = if (chip) Modifier.background(ink.copy(alpha = .13f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp) else Modifier,
                         fontSize = 10.sp, lineHeight = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)

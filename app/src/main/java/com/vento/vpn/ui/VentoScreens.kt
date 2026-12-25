@@ -109,6 +109,7 @@ import com.vento.vpn.core.profile.SubscriptionServerRow
 import com.vento.vpn.core.profile.filterSubscriptionPresentation
 import com.vento.vpn.core.profile.isHeader
 import com.vento.vpn.core.profile.isAutomatic
+import com.vento.vpn.core.profile.isUnavailable
 import com.vento.vpn.core.profile.primaryMember
 import com.vento.vpn.core.profile.selectableSubscriptionProfiles
 import com.vento.vpn.core.profile.AutoCandidateScope
@@ -1752,11 +1753,11 @@ internal fun HomeDashboard(
                         val primary = row.presented.primaryMember()
                         val active = publishedSelection?.first == url && publishedSelection?.second == row.key
                         val pending = primary != null && (pendingSelectionId == primary.identity || (isConnecting && selectedKey == primary.identity))
-                        val enabled = !group.isHeader() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
+                        val enabled = !group.isHeader() && !group.isUnavailable() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
                         ProviderServerRow(
                             look = listStyle, title = group.name, profile = primary, group = group, description = group.description,
                             marker = group.isHeader(), selected = active, enabled = enabled,
-                            status = when { active && isConnected -> "Подключено"; pending && !group.isAutomatic() -> "Подключение…"; else -> null },
+                            status = when { group.isUnavailable() -> "Не поддерживается"; active && isConnected -> "Подключено"; pending && !group.isAutomatic() -> "Подключение…"; else -> null },
                             onClick = {
                                 if (group.isAutomatic()) {
                                     logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} provider_auto_click count=${members.size}")
@@ -3169,8 +3170,8 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                         val primary = row.presented.primaryMember()
                                                         val members = row.presented.members
                                                         ProviderServerRow(group.name, primary, group, group.description,
-                                                            marker = group.isHeader(), selected = highlighted, status = status,
-                                                            enabled = !group.isHeader() && primary != null,
+                                                            marker = group.isHeader(), selected = highlighted, status = if (group.isUnavailable()) "Не поддерживается" else status,
+                                                            enabled = !group.isHeader() && !group.isUnavailable() && primary != null,
                                                             onClick = {
                                                                 if (group.isAutomatic()) onAutoGroupSelected(url, members.map { it.identity }.toSet(), group.name)
                                                                 else primary?.let { library.select(url, it.withDisplayName(group.name)) }
@@ -3350,18 +3351,6 @@ private fun StatTile(title: String, value: String, modifier: Modifier = Modifier
     }
 }
 
-internal fun VpnProfile.protocolDisplayName(): String = when (this) {
-    is VlessVpnProfile -> "VLESS"
-    is VmessProfile -> "VMess"
-    is TrojanProfile -> "Trojan"
-    is ShadowsocksProfile -> "Shadowsocks"
-    is HysteriaProfile -> "Hysteria"
-    is Hysteria2Profile -> "Hysteria2"
-    is TuicProfile -> "TUIC"
-    is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard" else "AmneziaWG"
-    is SimpleProxyProfile -> if (proxyType == "socks") "SOCKS5" else "HTTP"
-}
-
 /** Source protocol/transport metadata in the same compact typography in every screen. */
 @Composable
 internal fun CompactServerMeta(profile: VpnProfile, modifier: Modifier = Modifier) {
@@ -3379,18 +3368,6 @@ private fun VpnProfile.compactServerMeta(): String {
 private fun VpnProfile.displayServerTitle(): String {
     val label = name.trim()
     return label.ifBlank { server }
-}
-
-internal fun VpnProfile.transportLabel(): String = when (this) {
-    is VlessVpnProfile -> "${value.network.uppercase()} · ${value.security.uppercase()}"
-    is VmessProfile -> "${network.uppercase()} · ${if (tls) "TLS" else "без TLS"}"
-    is TrojanProfile -> "${network.uppercase()} · ${if (tlsEnabled) "TLS" else "без TLS"}"
-    is ShadowsocksProfile -> method.uppercase()
-    is HysteriaProfile -> "UDP · QUIC"
-    is Hysteria2Profile -> "UDP · QUIC"
-    is TuicProfile -> "UDP · QUIC"
-    is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard · UDP" else "AmneziaWG · UDP"
-    is SimpleProxyProfile -> "TCP"
 }
 
 private fun VpnProfile.serverDetails(): String = when (this) {

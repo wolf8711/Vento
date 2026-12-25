@@ -173,15 +173,17 @@ internal fun ServersHub(
                 val caption = if (entry.logicalGroup == null) entry.profile.description else entry.logicalGroup.group.description
                 ProviderServerRow(
                     title = entry.profile.name, profile = entry.profile, group = entry.logicalGroup?.group,
-                    description = caption, selected = isSelected, enabled = library.pending == null,
-                    status = if (isSelected) if (activeId != null) "Подключено" else "Выбран" else null,
+                    description = caption, selected = isSelected, enabled = library.pending == null && !entry.unavailable,
+                    status = if (entry.unavailable) "Не поддерживается" else if (isSelected) if (activeId != null) "Подключено" else "Выбран" else null,
                     sourceLabel = if (filter == null) entry.sourceTitle else null,
                     onClick = {
-                        if (entry.automatic) entry.sourceUrl?.let { onAutoGroupSelected(it, entry.probeIds, entry.profile.name) }
+                        if (entry.unavailable) Unit
+                        else if (entry.automatic) entry.sourceUrl?.let { onAutoGroupSelected(it, entry.probeIds, entry.profile.name) }
                         else library.select(entry.sourceUrl, entry.profile)
                     }
                 ) {
-                    if (entry.automatic) SubscriptionToolbarIcon(Icons.Default.Speed, "Пинг группы", enabled = !library.manual,
+                    if (entry.unavailable) Unit
+                    else if (entry.automatic) SubscriptionToolbarIcon(Icons.Default.Speed, "Пинг группы", enabled = !library.manual,
                         onClick = { library.ping(entry.probeIds, entry.sourceUrl) })
                     else HomePingAction(pings[id], id in library.checking, !library.manual) {
                         library.ping(setOf(id), entry.sourceUrl)

@@ -25,8 +25,8 @@ object VpnSubscriptionParser {
             "tuic", "wireguard", "awg", "socks", "socks5", "http", "snell", "ssr", "ssh", "naive",
             "wireguard:reserved", "socks-tls", "http-tls", "shadowsocks-plugin-options",
             "proxy-group", "proxy-group-cycle", "proxy-group-member", "proxy-group-member-unresolved",
-            "proxy-group-provider-unresolved", "proxy-group-empty", "proxy-entry", "clash-dns", "clash-rule",
-            "xray-dns", "xray-rule", "dns", "routing", "shadowsocks-plugin", "endpoint", "share-link", "uri")
+            "proxy-group-provider-unresolved", "proxy-group-empty", "proxy-group-unsupported", "proxy-entry", "clash-dns", "clash-rule",
+            "xray-dns", "xray-rule", "json-document", "dns", "routing", "shadowsocks-plugin", "endpoint", "share-link", "uri")
         return types.map { value ->
             when {
                 value in safeTokens -> value
@@ -425,9 +425,23 @@ object VpnSubscriptionParser {
         fun collect(value: Any?, depth: Int = 0, linksAllowed: Boolean = true, inheritedTitle: String? = null) {
             if (depth > 64) throw VpnShareLinkParseException("Слишком глубокая вложенность JSON")
             when (value) {
-                is JSONArray -> for (i in 0 until value.length()) {
-                    val child = value.opt(i)
-                    if (child is String && linksAllowed) addLink(child, inheritedTitle) else collect(child, depth + 1, linksAllowed, inheritedTitle)
+                is JSONArray -> {
+                    // A raw sing-box outbound array is one graph when it contains
+                    // control outbounds. Parsing each element as an independent
+                    // document loses all selector/urltest references before resolution.
+                    val items = (0 until value.length()).map { value.opt(it) }
+                    val graph = items.isNotEmpty() && items.all { item ->
+                        item is JSONObject && item.has("type") && !item.has("protocol") &&
+                            !item.has("endpoints") && (item.opt("outbounds") !is JSONArray ||
+                                item.optString("type").lowercase() in setOf("selector", "urltest", "fallback"))
+                    } && items.any { item -> (item as JSONObject).optString("type").lowercase() in setOf("selector", "urltest", "fallback") }
+                    if (graph) {
+                        val document = JSONObject().put("outbounds", value)
+                        inheritedTitle?.let { document.put("remarks", it) }
+                        addDocument(document)
+                    } else for (child in items) {
+                        if (child is String && linksAllowed) addLink(child, inheritedTitle) else collect(child, depth + 1, linksAllowed, inheritedTitle)
+                    }
                 }
                 is JSONObject -> {
                     val title = providerConfigTitle(value) ?: inheritedTitle
@@ -473,6 +487,8 @@ object VpnSubscriptionParser {
         val runtimePolicies = mutableListOf<String?>()
         val groupTags = mutableSetOf<String>()
         val independentIds = mutableSetOf<String>()
+        val independentPublications = linkedMapOf<String, MutableList<VpnProfile>>()
+        val aliasTags = hashMapOf<String, String>()
         val order = mutableListOf<String>()
         fun addOrder(token: String, promote: Boolean = false) {
             if (promote) order.remove(token)
@@ -483,17 +499,39 @@ object VpnSubscriptionParser {
             if (title == null || (!isGenericProxyLabel(profile.name) && profile.name != profile.server)) return entry
             return renameImportedEntry(entry, title)
         }
-        fun addIndependent(entry: Pair<String, VpnProfile>, title: String?): Boolean {
+        fun addIndependent(entry: Pair<String, VpnProfile>, title: String?): String? {
             val named = namedEntry(entry, title)
-            val id = named.second.identity
+            val p = named.second
+            val id = p.identity
+            val publications = independentPublications.getOrPut(id) { mutableListOf() }
+            if (publications.any { it.name == p.name && it.description == p.description }) return null
+            fun alias(profile: VpnProfile): String {
+                val base = "json-alias:${groups.size}"
+                var tag = base
+                var suffix = 2
+                while (!groupTags.add(tag)) tag = "$base#${suffix++}"
+                groups += SingBoxConfigImporter.Group(tag, profile.name, "uri-alias:single",
+                    listOf(id), id, description = profile.description)
+                return providerGroupOrderToken(tag)
+            }
             if (independentIds.add(id)) {
-                val promoted = entries.containsKey(id)
-                if (promoted) entries.remove(id)
+                if (entries.containsKey(id)) entries.remove(id)
                 entries[id] = named
-                return promoted
+                publications += p
+                // A hidden group candidate might already have an order token;
+                // its independent publication belongs at the current position.
+                order.remove(id)
+                return id
             }
             entries.putIfAbsent(id, named)
-            return false
+            if (publications.size == 1) {
+                val first = alias(publications.first())
+                aliasTags[id] = first
+                val position = order.indexOf(id)
+                if (position >= 0) order[position] = first else addOrder(first)
+            }
+            publications += p
+            return alias(p)
         }
 
         // Preserve the actual sequence of mixed JSON documents, URI entries and wrappers.
@@ -505,21 +543,26 @@ object VpnSubscriptionParser {
                     if (link.startsWith("vpn://", ignoreCase = true)) AmneziaVpnLinkImporter.parseAll(link)
                     else listOf(link to VpnShareLinkParser.parse(link))
                 }.onSuccess { items -> items.forEach { entry ->
-                    addOrder(entry.second.identity, addIndependent(entry, input.title))
+                    addIndependent(entry, input.title)?.let { addOrder(it) }
                 } }.onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
                 return@forEach
             }
-            val imported = SingBoxConfigImporter.parse(document.toString())
+            val imported = runCatching { SingBoxConfigImporter.parse(document.toString()) }.getOrElse {
+                // A malformed independent document must not suppress valid named
+                // publications before/after it in the provider's JSON array.
+                skipped += "json-document"
+                return@forEach
+            }
             val title = providerConfigTitle(document)
             val groupOnly = imported.groups.flatMap { it.memberOnlyTags ?: it.memberTags }.toSet()
             val singleDocumentNames = imported.groups.filter { it.type == "xray-config:single" }
                 .mapNotNull { group -> group.memberTags.singleOrNull()?.let { it to group.name } }.toMap()
-            val promotedIds = hashSetOf<String>()
+            val independentTokens = hashMapOf<String, String>()
             imported.entries.forEachIndexed { index, entry ->
                 val independent = entry.second.identity !in groupOnly
                 if (independent) {
                     val label = if (imported.entries.size == 1) title else title?.let { "$it · ${index + 1}" }
-                    if (addIndependent(entry, label)) promotedIds += entry.second.identity
+                    addIndependent(entry, label)?.let { independentTokens[entry.second.identity] = it }
                 } else {
                     val named = singleDocumentNames[entry.second.identity]?.let { renameImportedEntry(entry, it) } ?: entry
                     // Prefer a separately titled single-server document over a generic
@@ -539,14 +582,16 @@ object VpnSubscriptionParser {
                 groupTokenMap[providerGroupOrderToken(group.tag)] = providerGroupOrderToken(tag)
             }
             imported.providerOrder.forEach { token ->
-                addOrder(groupTokenMap[token] ?: token, token in promotedIds)
+                val mapped = groupTokenMap[token] ?: independentTokens[token]
+                if (mapped != null) addOrder(mapped)
+                else if (token !in independentIds && token !in groupOnly) addOrder(token)
             }
             runtimePolicies += imported.runtimePolicy
         }
         return SingBoxConfigImporter.Result(
             entries.values.toList(), skipped.toList(), groups.map { group ->
                 val original = group.memberOnlyTags ?: group.memberTags
-                val hidden = original.filterNot { it in independentIds }
+                val hidden = original.filterNot { it in independentIds && it !in aliasTags }
                 if (hidden == original) group else group.copy(memberOnlyTags = hidden)
             },
             mergeRuntimePolicies(runtimePolicies), order
