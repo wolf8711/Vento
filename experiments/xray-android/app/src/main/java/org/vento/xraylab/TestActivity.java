@@ -53,9 +53,12 @@ public final class TestActivity extends Activity {
     private TextView pingInfo;
     private TestPing.Check pingCheck;
     private boolean pingCancelled;
-    // Keep measurements separate for every subscription. Refresh replaces the Result
-    // object and invalidates its old measurements, even if names/ports repeat.
-    private final java.util.WeakHashMap<TestProfiles.Result,TestPing.Batch> pingCache=new java.util.WeakHashMap<>();
+    // Only the exact immutable group snapshot can restore fresh TCP measurements.
+    private String currentSnapshot(){
+        return currentGroup>=0&&currentGroup<groups.size()&&groups.get(currentGroup).result==imported
+            ?groups.get(currentGroup).snapshotId:null;
+    }
+    private TestPing.Batch cachedPing(){return TestPing.cached(currentSnapshot());}
     private Network displayNetwork;
     private ServerAdapter serverAdapter;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -87,7 +90,7 @@ public final class TestActivity extends Activity {
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView header=label("VENTO",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=label("XRAY · TEST 0.17",11,MUTED);top.addView(version);
+        TextView version=label("XRAY · TEST 0.18",11,MUTED);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
@@ -333,7 +336,7 @@ public final class TestActivity extends Activity {
         Network physical=TestPing.physical(manager);
         if(physical==null){status.setText("AUTO: нет обычной сети");return;}
         boolean cellular=TestAuto.cellular(manager,physical);
-        TestPing.Batch cached=pingCache.get(imported);
+        TestPing.Batch cached=cachedPing();
         if(cached!=null&&!physical.equals(cached.network))cached=null;
         TestAuto.Plan plan=TestAuto.plan(imported.rows,cellular,cached);
         if(plan.candidates.isEmpty()){
@@ -466,7 +469,7 @@ public final class TestActivity extends Activity {
             holder.subtitle.setTextColor(row.profile==null&&!marker?0xffdba66c:MUTED);
             holder.line.setBackground(chosen?holder.outline:null);
             holder.latency.setText("");holder.latency.setTextColor(MUTED);
-            TestPing.Batch cached=pingCache.get(imported);
+            TestPing.Batch cached=cachedPing();
             if(!marker&&cached!=null&&cached.network.equals(displayNetwork)){
                 TestPing.Measurement measured=cached.lookup(row);
                 if(measured!=null){
@@ -488,7 +491,7 @@ public final class TestActivity extends Activity {
         if(position<0||position>=imported.rows.size())return "";
         TestProfiles.Row row=imported.rows.get(position);
         if(TestNetworkRows.marker(row.name)!=0)return row.name+" · Раздел провайдера";
-        TestPing.Batch cached=pingCache.get(imported);
+        TestPing.Batch cached=cachedPing();
         if(cached==null||!cached.network.equals(displayNetwork))return row.toString();
         TestPing.Measurement measured=cached.lookup(row);
         if(measured!=null)return row+" · TCP "+(measured.ms>0?measured.ms+" мс":"нет ответа");
@@ -497,7 +500,7 @@ public final class TestActivity extends Activity {
     }
     private void showPingSummary(){
         mainHandler.removeCallbacks(expirePing);
-        TestPing.Batch batch=pingCache.get(imported);
+        TestPing.Batch batch=cachedPing();
         if(batch==null||!batch.network.equals(displayNetwork)){
             pingInfo.setText("TCP — доступность порта, не проверка VPN.");return;
         }
@@ -515,12 +518,13 @@ public final class TestActivity extends Activity {
         if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();ping.setEnabled(false);pingInfo.setText("Остановка проверки…");return;}
         if(importing||initializing||storageError)return;
         final TestProfiles.Result scope=imported;
+        final String snapshot=currentSnapshot();
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
         Network network=TestPing.physical(cm);
         if(network==null||scope.rows.isEmpty())return;
         TestPing.Check check=new TestPing.Check(cm,network);
         pingCheck=check;pingCancelled=false;
-        TestPing.Batch previous=pingCache.get(scope);
+        TestPing.Batch previous=TestPing.cached(snapshot);
         refreshState();pingInfo.setText("TCP-проверка выбранной подписки…");
         worker.execute(()->{
             long start=TestDiagnostics.now();
@@ -535,7 +539,7 @@ public final class TestActivity extends Activity {
                 boolean stopped=pingCancelled||result==null||result.cancelled;
                 pingCheck=null;pingCancelled=false;
                 Network current=TestPing.physical(cm);
-                if(!stopped&&network.equals(current)&&imported==scope)pingCache.put(scope,result);
+                if(!stopped&&network.equals(current)&&imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot()))TestPing.remember(snapshot,result);
                 refreshState();
                 if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();
                 showPingSummary();
@@ -558,6 +562,7 @@ public final class TestActivity extends Activity {
         if(target<0&&next.size()>=TestSubscriptions.MAX_GROUPS){info.setText("Лимит теста: 20 подписок.");return;}
         final int replace=target;
         final TestProfiles.Result previous=replace>=0?next.get(replace).result:null;
+        final String previousSnapshot=replace>=0?next.get(replace).snapshotId:null;
         final RowState previousChoice=previous==null?null:previous==imported
                 ?new RowState(selectedProfile,0,0):rowStates.get(previous);
         final boolean compare=isUrl&&!refresh&&compareFormats.isChecked();
@@ -598,6 +603,7 @@ public final class TestActivity extends Activity {
                 boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;
                 phase="SAVE";
                 TestSubscriptions.save(this,next);
+                TestPing.forget(previousSnapshot);
                 TestDiagnostics.elapsed("IMPORT_OK profiles="+parsed.profiles.size()+" skipped="+parsed.skipped+" groups="+next.size(),start);
                 runOnUiThread(()->{
                     if(isDestroyed())return;importing=false;
@@ -618,11 +624,11 @@ public final class TestActivity extends Activity {
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteAt(index)).show();
     }
     void deleteAt(int index){
-        ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);next.remove(index);
+        ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);String removedSnapshot=next.remove(index).snapshotId;
         importing=true;refreshState();
         worker.execute(()->{
             try{
-                TestSubscriptions.save(this,next);TestDiagnostics.event("GROUP_DELETED groups="+next.size());
+                TestSubscriptions.save(this,next);TestPing.forget(removedSnapshot);TestDiagnostics.event("GROUP_DELETED groups="+next.size());
                 runOnUiThread(()->{if(isDestroyed())return;groups=next;importing=false;bindGroups(Math.min(index,next.size()-1));info.setText("Подписок: "+groups.size());refreshState();});
             }catch(Exception e){
                 TestDiagnostics.event("GROUP_DELETE_FAILED");
@@ -861,7 +867,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.17");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.18");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

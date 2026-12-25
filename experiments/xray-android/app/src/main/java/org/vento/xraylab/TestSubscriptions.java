@@ -32,11 +32,16 @@ final class TestSubscriptions {
         }
     }
     static final class Group {
-        final String name,url,format;
+        final String name,url,format,snapshotId;
         final TestProfiles.Result result;
         final ProviderInfo provider;
         Group(String name,String url,TestProfiles.Result result,String format){this(name,url,result,format,ProviderInfo.empty());}
-        Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider){this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;}
+        Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider){
+            this(name,url,result,format,provider,UUID.randomUUID().toString());
+        }
+        private Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider,String snapshotId){
+            this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;this.snapshotId=snapshotId;
+        }
         @Override public String toString(){return name+" · "+result.rows.size()+" записей";}
     }
     private static SecretKey key() throws Exception {
@@ -59,6 +64,7 @@ final class TestSubscriptions {
         cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Arrays.copyOfRange(raw,1,13)));
         JSONArray a=new JSONArray(new String(cipher.doFinal(raw,13,raw.length-13),StandardCharsets.UTF_8));
         if(a.length()>MAX_GROUPS)throw new IOException("Too many groups");
+        HashSet<String> snapshotIds=new HashSet<>();
         for(int i=0;i<a.length();i++){
             JSONObject row=a.getJSONObject(i);
             JSONArray profiles=row.getJSONArray("profiles");
@@ -95,7 +101,15 @@ final class TestSubscriptions {
                 result.skipped=Math.max(result.skipped,row.optInt("skipped",0));
             }
             result.ignored=row.optInt("ignored",0); result.capped=row.optBoolean("capped",false);result.format=row.optString("bodyFormat","TEXT");
-            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN"),ProviderInfo.read(row.optJSONObject("provider"))));
+            // Legacy encrypted records have no ID. Derive a stable local-only ID from
+            // the exact serialized row/index without storing or logging its contents.
+            String snapshot=row.optString("snapshotId","");
+            if(!snapshot.matches("[a-zA-Z0-9_-]{20,96}")||snapshotIds.contains(snapshot)){
+                byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest((i+"\0"+row.toString()).getBytes(StandardCharsets.UTF_8));
+                snapshot=android.util.Base64.encodeToString(digest,android.util.Base64.NO_WRAP|android.util.Base64.URL_SAFE|android.util.Base64.NO_PADDING);
+            }
+            if(!snapshotIds.add(snapshot))throw new IOException("Duplicate snapshot");
+            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN"),ProviderInfo.read(row.optJSONObject("provider")),snapshot));
         }
         return groups;
     }
@@ -110,7 +124,7 @@ final class TestSubscriptions {
                 if(entry.profile!=null)rows.put(new JSONObject().put("accepted",true));
                 else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason));
             }
-            a.put(new JSONObject().put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
+            a.put(new JSONObject().put("snapshotId",group.snapshotId).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
         }
         byte[] plain=a.toString().getBytes(StandardCharsets.UTF_8);
         if(plain.length>MAX_BYTES)throw new IOException("Store size limit");

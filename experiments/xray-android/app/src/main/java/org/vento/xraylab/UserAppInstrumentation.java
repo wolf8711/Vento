@@ -433,6 +433,25 @@ public final class UserAppInstrumentation extends Instrumentation {
                     http("198.18.0.1","10.78.0.2");
                 }finally{stopped();}
             });
+            check("Fresh TCP measurements survive Activity reopen without another check or cross-subscription reuse",()->{
+                selectGroup(1,11);
+                AtomicReference<String> old=new AtomicReference<>("");
+                runOnMainSync(()->old.set(ui.pingDisplay(0)));
+                require(old.get().matches(".*TCP [0-9]+ мс$"),"Previous TCP measurement unavailable");
+                String snapshot=TestSubscriptions.load(getTargetContext()).get(1).snapshotId;
+                TestPing.Batch original=TestPing.cached(snapshot);
+                require(original!=null,"Missing original cache");
+                long requestCount=java.util.Arrays.stream(TestDiagnostics.snapshot().split("\\n")).filter(line->line.contains("PING_START")).count();
+                runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity did not close");
+                ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                waitFor(()->groups()==2&&count()==11&&importReady(),"Selected subscription not restored");
+                runOnMainSync(()->require(old.get().equals(ui.pingDisplay(0)),"Existing TCP measurement lost on reopen"));
+                require(TestPing.cached(snapshot)==original,"Cache replaced on reopen");
+                require(java.util.Arrays.stream(TestDiagnostics.snapshot().split("\\n")).filter(line->line.contains("PING_START")).count()==requestCount,"Reopen triggered another TCP check");
+                selectGroup(0,2);
+                runOnMainSync(()->require(!ui.pingDisplay(0).matches(".*TCP [0-9]+ мс$"),"Another subscription inherited cached TCP"));
+                selectGroup(1,11);
+            });
             check("AUTO only selected subscription, rejects failed HTTPS, accepts local TLS 204, cancels cleanly",()->{
                 String wrong=first().replace(UUID,"00000000-0000-4000-8000-000000000001").replace("#Test-TCP","#Bad");
                 paste(wrong+"\n"+first().replace("#Test-TCP","#Good"));
@@ -623,6 +642,10 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->detail.set(((TextView)ui.findViewById(TestActivity.PROVIDER_INFO_ID)).getText().toString()));
                     require(detail.get().contains("First provider line\nSecond provider line"),"Provider notice missing from UI");
                     captureFixture("provider-ui",TestActivity.PROVIDER_INFO_ID);
+                    String oldSnapshot=TestSubscriptions.load(getTargetContext()).get(3).snapshotId;
+                    runOnMainSync(()->ui.findViewById(TestActivity.PING_ID).performClick());
+                    waitFor(()->importReady(),"Alpha TCP check failed");
+                    require(TestPing.cached(oldSnapshot)!=null,"Alpha cache missing before refresh");
                     paste("https://10.0.2.2:18456/sub2");
                     waitFor(()->groups()==5&&count()==1&&importReady(),"Beta HTTPS import");
                     require(TestSubscriptions.load(getTargetContext()).get(4).provider.notice.isEmpty(),"Metadata leaked across subscriptions");
@@ -631,6 +654,12 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->groups()==5&&count()==2&&importReady(),"Independent refresh failed");
                     require(lastImportRequests()==1,"Refresh queried alternate formats");
+                    String refreshedSnapshot=TestSubscriptions.load(getTargetContext()).get(3).snapshotId;
+                    require(!oldSnapshot.equals(refreshedSnapshot)&&TestPing.cached(oldSnapshot)==null&&TestPing.cached(refreshedSnapshot)==null,"Successful refresh reused stale TCP cache");
+                    runOnMainSync(()->ui.findViewById(TestActivity.PING_ID).performClick());
+                    waitFor(()->importReady(),"Refreshed Alpha TCP check failed");
+                    TestPing.Batch refreshedCache=TestPing.cached(refreshedSnapshot);
+                    require(refreshedCache!=null,"Refreshed Alpha cache unavailable");
                     runOnMainSync(()->{
                         require(ui.selectedProfileIndex()==1,"Selected exact profile lost after provider reorder");
                         ListView list=ui.findViewById(TestActivity.PROFILES_ID);
@@ -641,6 +670,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                     waitFor(()->TestDiagnostics.snapshot().contains("REFRESH_PRESERVED old=2 received=1")&&importReady(),"Incomplete refresh not preserved");
                     require(count()==2&&groups()==5,"Incomplete refresh lost servers");
+                    require(TestSubscriptions.load(getTargetContext()).get(3).snapshotId.equals(refreshedSnapshot)&&TestPing.cached(refreshedSnapshot)==refreshedCache,"Failed refresh lost fresh TCP results");
                     runOnMainSync(()->require(ui.selectedProfileIndex()==1,"Failed refresh changed selected profile"));
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);
                     paste("https://10.0.2.2:18456/formats?token=fixture%2Fvalue");

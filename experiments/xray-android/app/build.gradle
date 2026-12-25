@@ -6,8 +6,8 @@ android {
         applicationId 'org.vento.xraylab'
         minSdk 29
         targetSdk 32
-        versionCode 18
-        versionName '0.17-test'
+        versionCode 19
+        versionName '0.18-test'
     }
 }
 dependencies { implementation files('libs/libXray.aar') }

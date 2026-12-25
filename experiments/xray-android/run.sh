@@ -48,7 +48,7 @@ set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 21
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 31
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 32
 grep -Fx 'PASS Sanitized skip reasons for mixed provider response and limit reporting' "$LAB/user-app.log"
 grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
 grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"
@@ -78,6 +78,7 @@ grep -Fx 'PASS Empty gRPC service and custom VLESS credential pass real TUN' "$L
 grep -q "^PASS Complete logical server list preserves unavailable names and provider order" "$LAB/user-app.log"
 grep -Fx 'PASS Provider balancer is one connectable logical row; actual round-robin TUN' "$LAB/user-app.log"
 grep -Fx "PASS Selected subscription TCP checks, UDP unmeasured, provider order unchanged" "$LAB/user-app.log"
+grep -Fx "PASS Fresh TCP measurements survive Activity reopen without another check or cross-subscription reuse" "$LAB/user-app.log"
 grep -Fx "PASS AUTO only selected subscription, rejects failed HTTPS, accepts local TLS 204, cancels cleanly" "$LAB/user-app.log"
 
 # Screenshots are from synthetic fixture Activity, never a user's subscriptions.

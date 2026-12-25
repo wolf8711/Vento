@@ -57,6 +57,16 @@ final class TestPing {
         }
         Measurement lookup(TestProfiles.Row row){Measurement m=values.get(endpoint(row));return m!=null&&m.fresh()?m:null;}
     }
+    // Process-only bounded cache. A new import/refresh receives a new encrypted
+    // snapshot ID; no measurement data is written to disk or shared with providers.
+    private static final LinkedHashMap<String,Batch> cache=new LinkedHashMap<>(16,0.75f,true);
+    static synchronized Batch cached(String id){return id==null?null:cache.get(id);}
+    static synchronized void remember(String id,Batch batch){
+        if(id==null||batch==null||batch.cancelled)return;
+        cache.put(id,batch);
+        while(cache.size()>TestSubscriptions.MAX_GROUPS)cache.remove(cache.keySet().iterator().next());
+    }
+    static synchronized void forget(String id){if(id!=null)cache.remove(id);}
     static final class Check {
         final ConnectivityManager cm;
         final Network network;
