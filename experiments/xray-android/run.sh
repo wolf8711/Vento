@@ -57,7 +57,7 @@ set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 21
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 34
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 35
 grep -Fx 'PASS Sanitized skip reasons for mixed provider response and limit reporting' "$LAB/user-app.log"
 grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
 grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"

@@ -808,6 +808,45 @@ public final class UserAppInstrumentation extends Instrumentation {
                     resolver.delete(uri,null,null);
                 }
             });
+            check("Clash YAML named rows, safe schema and real TUN traffic",()->{
+                String yaml="proxies:\n"
+                    +"  - name: 'Польша fixture #1'\n    type: vless\n    server: 10.0.2.2\n    port: 18443\n    uuid: "+UUID+"\n"
+                    +"  - {name: TUIC fixture, type: tuic, server: 10.0.2.2, port: 18443}\n"
+                    +"  - name: 'WS TLS fixture'\n    type: vless\n    server: 10.0.2.2\n    port: 18450\n    uuid: "+UUID+"\n    network: ws\n    ws-opts: {path: /fixture}\n    tls: true\n    servername: fixture.test\n    fingerprint: '"+pin+"'\n"
+                    +"  - name: 'REALITY fixture'\n    type: vless\n    server: 10.0.2.2\n    port: 18446\n    uuid: "+UUID+"\n    tls: true\n    servername: fixture.test\n    client-fingerprint: chrome\n    reality-opts: {public-key: '"+key+"', short-id: '0123456789abcdef'}\n"
+                    +"  - {name: 'Hysteria2 fixture', type: hysteria2, server: 10.0.2.2, port: 18449, password: fixture-password, sni: fixture.test, fingerprint: '"+pin+"'}\n"
+                    +"  - {name: 'Unsafe fixture', type: trojan, server: 10.0.2.2, port: 18453, password: fixture-password, skip-cert-verify: true}\n"
+                    +"proxy-groups:\n  - {name: 'Auto fixture', type: url-test, proxies: ['Польша fixture #1']}\n"
+                    +"proxy-providers:\n  External fixture: {type: http, url: 'https://example.invalid/never-fetch'}\n";
+                TestProfiles.Result parsed=TestProfiles.parse(yaml);
+                require("YAML".equals(parsed.format)&&parsed.rows.size()==8&&parsed.profiles.size()==4&&parsed.skipped==4,"Wrong YAML profile counts");
+                String[] expected={"Польша fixture #1","TUIC fixture","WS TLS fixture","REALITY fixture","Hysteria2 fixture","Unsafe fixture","Auto fixture","External fixture"};
+                for(int i=0;i<expected.length;i++)require(expected[i].equals(parsed.rows.get(i).name),"YAML provider row order/name lost");
+                require("INSECURE_TLS".equals(parsed.rows.get(5).reason)&&"CLASH_GROUP".equals(parsed.rows.get(6).reason)&&"CLASH_EXTERNAL_PROVIDER".equals(parsed.rows.get(7).reason),"Unsupported YAML rows were not honest");
+                TestProfiles.Result b64Yaml=TestProfiles.parse(b64(yaml));
+                require("BASE64_YAML".equals(b64Yaml.format)&&b64Yaml.rows.size()==8,"Base64 YAML not detected");
+                JSONObject simple=new JSONObject().put("proxies",new JSONArray().put(new JSONObject().put("name","Clash JSON fixture").put("type","vless").put("server","10.0.2.2").put("port",18443).put("uuid",UUID)));
+                require(TestProfiles.parse(simple.toString()).profiles.size()==1,"Clash JSON row not parsed");
+                String[] malformed={
+                    "proxies: []\nproxies: []\n",
+                    "proxies: &nodes [{name: fixture, type: tuic}]\nproxy-groups: *nodes\n",
+                    "proxies: !!java.util.ArrayList []\n"
+                };
+                for(String bad:malformed){
+                    try{TestProfiles.parse(bad);throw new AssertionError("Unsafe YAML accepted");}catch(Exception expectedFailure){}
+                }
+                int before=groups();
+                try{
+                    paste(yaml);waitFor(()->groups()==before+1&&count()==8&&importReady(),"YAML UI import");
+                    String log=TestDiagnostics.snapshot();int start=log.lastIndexOf("IMPORT_START source=PASTE");
+                    require(start>=0&&!log.substring(start).contains("FETCH_HTTP")&&!log.contains("example.invalid"),"YAML external provider fetched or logged");
+                    TestSubscriptions.Group persisted=TestSubscriptions.load(getTargetContext()).get(before);
+                    for(int i=0;i<expected.length;i++)require(expected[i].equals(persisted.result.rows.get(i).name),"YAML stored names changed");
+                    connectAndCheck(0);connectAndCheck(2);connectAndCheck(3);connectAndCheck(4);
+                } finally {
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove YAML fixture");}
+                }
+            });
             check("Exact APK version and explicit diagnostic TXT export",()->{
                 android.content.pm.PackageInfo packageInfo=getTargetContext().getPackageManager().getPackageInfo(getTargetContext().getPackageName(),0);
                 String actual=packageInfo.versionName.replaceFirst("-test$","");

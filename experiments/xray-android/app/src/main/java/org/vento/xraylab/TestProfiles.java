@@ -46,6 +46,9 @@ final class TestProfiles {
         switch(reason){
             case "PROTOCOL":return "Протокол пока не поддерживается";
             case "JSON_SCHEMA":case "GROUP_BALANCER":return "Формат или группа пока не поддерживается";
+            case "CLASH_GROUP":return "Группа пока не поддерживается";
+            case "CLASH_EXTERNAL_PROVIDER":return "Внешний список не загружен";
+            case "CLASH_EXTRA":return "Параметры Clash/Mihomo пока не поддерживаются";
             case "TRANSPORT":return "Транспорт пока не поддерживается";
             case "REALITY_KEY":return "Нет ключа REALITY";
             case "REALITY_SNI":return "Нет имени сервера REALITY";
@@ -126,7 +129,9 @@ final class TestProfiles {
     static Result parse(String input) throws Exception {
         Result result=new Result();
         if(input==null || input.length()>MAX_INPUT) throw new IllegalArgumentException("Invalid input size");
-        parseText(clean(input),result,0);
+        String raw=input.trim();if(raw.startsWith("\uFEFF"))raw=raw.substring(1);
+        if(looksLikeClash(raw))parseClashYaml(raw,result,0);
+        else parseText(clean(input),result,0);
         return result;
     }
     private static String clean(String input){
@@ -152,7 +157,9 @@ final class TestProfiles {
         }
         if(!input.contains("://")) {
             try {
-                String decoded=clean(decode64(input));
+                String raw=decode64(input).trim();if(raw.startsWith("\uFEFF"))raw=raw.substring(1);
+                if(looksLikeClash(raw)){parseClashYaml(raw,result,depth+1);return;}
+                String decoded=clean(raw);
                 if(decoded.contains("://")||decoded.startsWith("{")||decoded.startsWith("[")){result.format="BASE64_TEXT";parseText(decoded,result,depth+1);return;}
             }catch(IllegalArgumentException ignored){}
         }
@@ -163,6 +170,180 @@ final class TestProfiles {
             try { result.accept(parseUri(line)); }
             catch(Exception e){result.skip(scheme(line),reason(e),uriName(line));}
         }
+    }
+    private static boolean looksLikeClash(String text){
+        return java.util.regex.Pattern.compile("(?m)^(?:proxies|proxy-groups|proxy-providers)\\s*:").matcher(text).find();
+    }
+    private static void parseClashYaml(String text,Result result,int depth)throws Exception{
+        require(text.length()<=MAX_INPUT,"YAML_SIZE");
+        org.yaml.snakeyaml.LoaderOptions options=new org.yaml.snakeyaml.LoaderOptions();
+        options.setAllowDuplicateKeys(false);options.setAllowRecursiveKeys(false);
+        options.setMaxAliasesForCollections(0);options.setNestingDepthLimit(24);options.setCodePointLimit(MAX_INPUT);
+        Object root=new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(options)).load(text);
+        require(root instanceof Map,"YAML_SCHEMA");
+        result.format=depth>0?"BASE64_YAML":"YAML";
+        // Only local proxy sections are materialized. Routing, provider URLs,
+        // headers, scripts and arbitrary root configuration are never executed.
+        JSONObject sections=new JSONObject();
+        for(Map.Entry<?,?> entry:((Map<?,?>)root).entrySet()){
+            Object key=entry.getKey();
+            if("proxies".equals(key)||"proxy-groups".equals(key)||"proxy-providers".equals(key))
+                sections.put((String)key,clashJson(entry.getValue(),0));
+        }
+        parseClashSections(sections,result);
+    }
+    private static Object clashJson(Object value,int depth)throws Exception{
+        require(depth<=24,"YAML_NESTING");
+        if(value==null)return JSONObject.NULL;
+        if(value instanceof String||value instanceof Boolean||value instanceof Number)return value;
+        if(value instanceof Map){
+            JSONObject obj=new JSONObject();
+            for(Map.Entry<?,?> entry:((Map<?,?>)value).entrySet()){
+                require(entry.getKey() instanceof String,"YAML_KEY");
+                obj.put((String)entry.getKey(),clashJson(entry.getValue(),depth+1));
+            }
+            return obj;
+        }
+        if(value instanceof List){
+            JSONArray arr=new JSONArray();
+            for(Object item:(List<?>)value)arr.put(clashJson(item,depth+1));
+            return arr;
+        }
+        throw new Rejected("YAML_VALUE");
+    }
+    private static boolean clashContainer(JSONObject obj){
+        if(obj.has("proxy-groups")||obj.has("proxy-providers"))return true;
+        JSONArray list=obj.optJSONArray("proxies");JSONObject first=list==null?null:list.optJSONObject(0);
+        return first!=null&&first.has("server")&&first.has("port")&&!first.has("server_port");
+    }
+    private static void parseClashSections(JSONObject obj,Result result)throws Exception{
+        Iterator<String> keys=obj.keys();
+        while(keys.hasNext()&&!result.full()){
+            String key=keys.next();
+            if("proxies".equals(key)){
+                JSONArray proxies=obj.optJSONArray(key);require(proxies!=null,"YAML_SCHEMA");
+                parseClashRows(proxies,result);
+            }else if("proxy-groups".equals(key)){
+                JSONArray groups=obj.optJSONArray(key);require(groups!=null,"YAML_SCHEMA");
+                for(int i=0;i<groups.length()&&!result.full();i++){
+                    JSONObject group=groups.optJSONObject(i);
+                    result.skip("group","CLASH_GROUP",jsonName(group));
+                }
+            }else if("proxy-providers".equals(key)){
+                JSONObject providers=obj.optJSONObject(key);require(providers!=null,"YAML_SCHEMA");
+                Iterator<String> names=providers.keys();
+                while(names.hasNext()&&!result.full()){
+                    String name=names.next();JSONObject provider=providers.optJSONObject(name);
+                    if(provider!=null&&"inline".equals(provider.optString("type"))&&provider.optJSONArray("payload")!=null){
+                        parseClashRows(provider.getJSONArray("payload"),result);
+                    }else result.skip("group","CLASH_EXTERNAL_PROVIDER",name);
+                }
+            }
+        }
+    }
+    private static void parseClashRows(JSONArray list,Result result){
+        for(int i=0;i<list.length()&&!result.full();i++){
+            JSONObject row=list.optJSONObject(i);
+            if(row==null){result.skip("","MALFORMED");continue;}
+            acceptClashRow(row,result);
+        }
+    }
+    private static void acceptClashRow(JSONObject row,Result result){
+        try{result.accept(fromClash(row));}
+        catch(Exception e){result.skip(row.optString("type"),reason(e),jsonName(row));}
+    }
+    private static boolean clashBool(JSONObject row,String key,boolean fallback){
+        if(!row.has(key))return fallback;
+        Object value=row.opt(key);require(value instanceof Boolean,"CLASH_EXTRA");
+        return (Boolean)value;
+    }
+    private static String clashString(JSONObject row,String key,String fallback){
+        if(!row.has(key))return fallback;
+        Object value=row.opt(key);require(value instanceof String,"CLASH_EXTRA");
+        return (String)value;
+    }
+    private static JSONObject fromClashOptions(JSONObject row,String key,String... allowed){
+        if(!row.has(key))return new JSONObject();
+        JSONObject opts=row.optJSONObject(key);require(opts!=null&&onlyKeys(opts,allowed),"CLASH_EXTRA");
+        return opts;
+    }
+    private static Profile fromClash(JSONObject row)throws Exception{
+        String type=clashString(row,"type",""),name=clashString(row,"name","");
+        require(Arrays.asList("vless","vmess","trojan","ss","hysteria2").contains(type),"PROTOCOL");
+        // A narrowly supported schema; do not silently discard traffic-affecting fields.
+        HashSet<String> allowed=new HashSet<>(Arrays.asList("name","type","server","port","udp","network","tls","servername","sni","skip-cert-verify","client-fingerprint","fingerprint","alpn","reality-opts","ws-opts","grpc-opts","xhttp-opts","httpupgrade-opts"));
+        if("vless".equals(type))allowed.addAll(Arrays.asList("uuid","flow","encryption"));
+        if("vmess".equals(type))allowed.addAll(Arrays.asList("uuid","alterId","cipher"));
+        if("trojan".equals(type)||"ss".equals(type)||"hysteria2".equals(type))allowed.add("password");
+        if("ss".equals(type))allowed.add("cipher");
+        require(onlyKeys(row,allowed.toArray(new String[0])),"CLASH_EXTRA");
+        require(clashBool(row,"udp",true),"CLASH_EXTRA");
+        require(!clashBool(row,"skip-cert-verify",false),"INSECURE_TLS");
+        String host=clashString(row,"server",""),portText=row.optString("port","");
+        require(portText.matches("[0-9]{1,5}"),"ENDPOINT");
+        int port=Integer.parseInt(portText);
+        require(port>0&&port<=65535&&!host.isEmpty(),"ENDPOINT");
+        String protocol="ss".equals(type)?"shadowsocks":"hysteria2".equals(type)?"hysteria":type;
+        JSONObject settings=new JSONObject().put("address",host).put("port",port);
+        if("vless".equals(type))settings.put("id",clashString(row,"uuid","")).put("encryption",clashString(row,"encryption","none")).put("flow",clashString(row,"flow",""));
+        else if("vmess".equals(type)){
+            require(!row.has("alterId")||"0".equals(row.optString("alterId")),"ALTER_ID");
+            settings.put("id",clashString(row,"uuid","")).put("alterId",0).put("security",clashString(row,"cipher","auto"));
+        }else settings.put("password",clashString(row,"password",""));
+        if("ss".equals(type))settings.put("method",clashString(row,"cipher",""));
+        String network=normalizeNetwork(clashString(row,"network","tcp"));
+        JSONObject stream=new JSONObject().put("network",network).put("security","none");
+        String path="",authority="",mode="",service="";
+        if("ws".equals(network)){
+            JSONObject opts=fromClashOptions(row,"ws-opts","path","headers","max-early-data","early-data-header-name");
+            path=clashString(opts,"path","");
+            require(!opts.has("max-early-data")||"0".equals(opts.optString("max-early-data")),"WS_EARLY_DATA");
+            require(clashString(opts,"early-data-header-name","").isEmpty(),"WS_EARLY_DATA");
+            JSONObject headers=fromClashOptions(opts,"headers","Host","host");
+            require(headers.length()<=1,"TRANSPORT_HEADERS");
+            authority=clashString(headers,"Host",clashString(headers,"host",""));
+        }else if("grpc".equals(network)){
+            JSONObject opts=fromClashOptions(row,"grpc-opts","grpc-service-name");
+            service=clashString(opts,"grpc-service-name","");
+        }else if("xhttp".equals(network)){
+            JSONObject opts=fromClashOptions(row,"xhttp-opts","path","host","mode");
+            path=clashString(opts,"path","");authority=clashString(opts,"host","");mode=clashString(opts,"mode","");
+        }else if("httpupgrade".equals(network)){
+            JSONObject opts=fromClashOptions(row,"httpupgrade-opts","path","host");
+            path=clashString(opts,"path","");authority=clashString(opts,"host","");
+        }
+        for(String opt:new String[]{"ws","grpc","xhttp","httpupgrade"})
+            require(!row.has(opt+"-opts")||opt.equals(network),"CLASH_EXTRA");
+        if("ss".equals(type)||"hysteria2".equals(type))require("tcp".equals(network),"TRANSPORT");
+        setTransport(stream,network,path,authority,mode,service,"");
+        boolean tls=clashBool(row,"tls","trojan".equals(type)||"hysteria2".equals(type));
+        String sni=clashString(row,"servername",clashString(row,"sni",host)),fp=clashString(row,"client-fingerprint","");
+        require(!row.has("servername")||!row.has("sni")||row.optString("servername").equals(row.optString("sni")),"CLASH_EXTRA");
+        String certPin=clashString(row,"fingerprint","").replace(":","");
+        if(!certPin.isEmpty())require(certPin.matches("(?i)[0-9a-f]{64}"),"TLS_EXTRA");
+        require(tls||(!row.has("reality-opts")&&fp.isEmpty()&&certPin.isEmpty()&&!row.has("alpn")&&!row.has("sni")&&!row.has("servername")),"SECURITY");
+        if(row.has("reality-opts")){
+            require("vless".equals(type)&&tls&&certPin.isEmpty()&&!row.has("alpn"),"SECURITY");
+            JSONObject reality=fromClashOptions(row,"reality-opts","public-key","short-id");
+            JSONObject out=new JSONObject().put("serverName",sni).put("password",clashString(reality,"public-key","")).put("shortId",clashString(reality,"short-id","")).put("fingerprint",fp.isEmpty()?"chrome":fp);
+            stream.put("security","reality").put("realitySettings",out);
+        }else if(tls){
+            JSONObject out=new JSONObject().put("serverName",sni);
+            if(!fp.isEmpty())out.put("fingerprint",fp);
+            if(!certPin.isEmpty())out.put("pinnedPeerCertSha256",certPin);
+            if(row.has("alpn")){
+                JSONArray alpn=row.optJSONArray("alpn");require(alpn!=null,"TLS_EXTRA");
+                for(int i=0;i<alpn.length();i++)require(alpn.opt(i) instanceof String,"TLS_EXTRA");
+                out.put("alpn",alpn);
+            }
+            stream.put("security","tls").put("tlsSettings",out);
+        }
+        if("ss".equals(type))require(!tls,"SECURITY");
+        if("hysteria2".equals(type)){
+            require(tls&&!settings.optString("password").isEmpty(),"CREDENTIAL");
+            String auth=settings.getString("password");settings.remove("password");settings.put("version",2);stream.put("network","hysteria").put("hysteriaSettings",new JSONObject().put("version",2).put("auth",auth));
+        }
+        return validateOutbound(new JSONObject().put("protocol",protocol).put("settings",settings).put("streamSettings",stream),name.trim().isEmpty()?"Запись без названия":name);
     }
     private static void parseJson(Object raw,Result result,int depth) throws Exception {
         if(depth>4){result.skip("","NESTING");return;}
@@ -179,6 +360,8 @@ final class TestProfiles {
         }
         if(!(raw instanceof JSONObject)){result.skip("","MALFORMED");return;}
         JSONObject obj=(JSONObject)raw;
+        if(clashContainer(obj)){parseClashSections(obj,result);return;}
+        if(obj.has("type")&&obj.has("server")&&obj.has("port")&&!obj.has("server_port")){acceptClashRow(obj,result);return;}
         if(!obj.has("protocol")&&!obj.has("type")&&!obj.has("outbounds")){
             String link=obj.optString("link",obj.optString("url",""));
             if(!link.isEmpty()&&link.contains("://")&&!link.startsWith("https://")&&!link.startsWith("http://")){

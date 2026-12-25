@@ -995,7 +995,7 @@ public final class TestActivity extends Activity {
         throw new IOException();
     }
     private void showLicenses(){
-        String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением.\n\n"
+        String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
             +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"

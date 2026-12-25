@@ -76,19 +76,24 @@ jobs:
         run: |
           set -eux
           APK=experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk
+          YAML_JAR=$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.yaml/snakeyaml/2.4" -type f -name snakeyaml-2.4.jar -print -quit)
+          test -s "$YAML_JAR"
+          echo "ef779af5d29a9dde8cc70ce0341f5c6f7735e23edff9685ceaa9d35359b7bb7f  $YAML_JAR" | sha256sum -c
+          unzip -Z1 "$APK" | grep -Fx assets/snakeyaml-2.4-Apache-2.0.txt
+          unzip -Z1 "$APK" | grep -Fx assets/snakeyaml-2.4-NOTICE.txt
           unzip -Z1 "$APK" | grep -Fx lib/x86_64/libgojni.so
           unzip -Z1 "$APK" | grep -Fx lib/arm64-v8a/libgojni.so
           unzip -p "$APK" lib/arm64-v8a/libgojni.so > /tmp/xray-lab/arm64-libgojni.so
           readelf -h /tmp/xray-lab/arm64-libgojni.so | tee /tmp/xray-lab/arm64-elf.log
           grep -E 'Machine:.*AArch64' /tmp/xray-lab/arm64-elf.log
           sha256sum "$APK" > /tmp/xray-lab/apk-sha256.log
-      - name: Fetch exact verified 0.19 upgrade baseline (synthetic test only)
+      - name: Fetch exact verified 0.20 upgrade baseline (synthetic test only)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17816971339/zip" -o /tmp/xray-lab/upgrade-baseline.zip
-          echo '827d42a8fa13e38bc2f6ac485325a543508eab328b15a22f954fa7ba64a2b21c  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17817606469/zip" -o /tmp/xray-lab/upgrade-baseline.zip
+          echo '8694ab1456c2651d16a7a68a9cdce8351ce9b9eb40619a46fc51f63a2693bdcf  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
           unzip -p /tmp/xray-lab/upgrade-baseline.zip app-debug.apk > /tmp/xray-lab/upgrade-baseline.apk
           test -s /tmp/xray-lab/upgrade-baseline.apk
       - name: Enable KVM

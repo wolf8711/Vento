@@ -22,6 +22,7 @@ Separate package org.vento.xraylab, not the original Vento package. Independent 
 
 - 0.17: manual HTTPS verification belongs to the exact active VPN session/network, uses independent bounded workers, cancels on stop or leaving the Activity, ignores late results after reconnect. Instrumented test keeps an old result delayed while the next session performs a real pinned local TLS 204 request; old completion cannot overwrite it. No provider request is made by this test.
 
+- 0.21: bounded safe Clash/Mihomo YAML (including Base64 and common JSON proxy rows), common VLESS/VMess/Trojan/SS/Hysteria2 transports; original named rows and order, unknown options/groups remain unavailable, no external proxy-provider fetch. SnakeYAML 2.4 (Apache-2.0) is pinned; notices included.
 - 0.20: build label, diagnostics and Vento User-Agent derive from the actual APK version; explicit SAF TXT export of the sanitized bounded log; separate measured/answered/no-answer TCP counts.
 - 0.19: offline user-selected SAF configuration files; UTF-8 text/JSON/Base64 up to 4 MB, explicit import, no subscription URL fetch from file.
 - 0.18: fresh TCP measurements stay in a bounded in-process cache for the exact encrypted subscription snapshot and physical Network when the Activity reopens; no extra requests on restore, no cross-group or post-refresh reuse. Successful replacement/removal evicts the prior cache; failed refresh preserves it. Older encrypted files without snapshot IDs load safely and retain stable IDs until saved. Measurements are never persisted to disk.
