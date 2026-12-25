@@ -82,7 +82,7 @@ public final class TestActivity extends Activity {
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView header=label("VENTO",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=label("XRAY · TEST 0.15",11,MUTED);top.addView(version);
+        TextView version=label("XRAY · TEST 0.16",11,MUTED);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
@@ -843,7 +843,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.15");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.16");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

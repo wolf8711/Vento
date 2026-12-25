@@ -11,6 +11,8 @@ XRAY_PID=$!
 sleep 2
 kill -0 "$XRAY_PID"
 curl -fsS http://127.0.0.1:18080/check | grep -Fx VENTO_XRAY_FIXTURE_OK
+# Test actual version upgrade of synthetic data BEFORE ordinary runtime tests.
+bash experiments/xray-android/upgrade-run.sh
 adb install -r experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk
 adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
 adb logcat -c
@@ -85,6 +87,7 @@ for screen in ping-ui auto-ui provider-ui large-list-ui session-ui; do
   fi
 done
 grep -Fx "PASS Virtualized 1500-row server list, real row selection, search and subscription scroll retention" "$LAB/user-app.log"
+grep -E '^FRAME_METRICS list frames=[0-9]+ p50_ms=[0-9]+ p95_ms=[0-9]+ max_ms=[0-9]+ over32ms=[0-9]+ dropped_callbacks=[0-9]+$' "$LAB/user-app.log"
 # CI scratch emulator only: validate the seed for the next exact-version upgrade test.
 adb shell am force-stop org.vento.xraylab
 adb shell pm clear org.vento.xraylab | grep -Fx Success

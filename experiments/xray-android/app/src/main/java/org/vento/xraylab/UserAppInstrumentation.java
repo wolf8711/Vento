@@ -23,7 +23,13 @@ public final class UserAppInstrumentation extends Instrumentation {
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
-        catch(Throwable e){failures++;report.append("FAIL ").append(name).append(": ").append(e).append('\n');}
+        catch(Throwable e){
+            failures++;report.append("FAIL ").append(name).append(": ").append(e).append('\n');
+            // CI uses only synthetic profiles; report recent sanitized stage labels,
+            // never include the native configuration, endpoint, or subscription URL.
+            String[] stages=TestDiagnostics.snapshot().split("\\n");
+            for(int i=Math.max(1,stages.length-12);i<stages.length;i++)report.append("  stage ").append(stages[i]).append('\n');
+        }
     }
     private void waitFor(java.util.function.BooleanSupplier condition,String message) throws Exception {
         long end=SystemClock.elapsedRealtime()+20000;
@@ -67,6 +73,51 @@ public final class UserAppInstrumentation extends Instrumentation {
                 image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,file);
             }finally{image.recycle();}
         }catch(Exception ignored){}
+    }
+    private void measureListFrames()throws Exception {
+        // Observe actual Android Window frame timings, not CPU wall-clock estimates.
+        java.util.List<Long> frames=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        AtomicInteger dropped=new AtomicInteger();
+        HandlerThread thread=new HandlerThread("vento-test-frame-metrics");thread.start();
+        android.view.Window.OnFrameMetricsAvailableListener listener=(window,metrics,lost)->{
+            long nanos=metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION);
+            if(nanos>0&&! (metrics.getMetric(android.view.FrameMetrics.FIRST_DRAW_FRAME)==1))frames.add(nanos);
+            dropped.addAndGet(lost);
+        };
+        runOnMainSync(()->ui.getWindow().addOnFrameMetricsAvailableListener(listener,new Handler(thread.getLooper())));
+        try{
+            for(int i=0;i<6;i++){
+                final int next=i%2==0?1:-1;
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    list.smoothScrollBy(next*Math.max(300,list.getHeight()),260);
+                });
+                SystemClock.sleep(350);
+            }
+            // Measure actual search redraw and return to the same full provider list.
+            runOnMainSync(()->{
+                ui.findViewById(TestActivity.SEARCH_TOGGLE_ID).performClick();
+                ((EditText)ui.findViewById(TestActivity.SEARCH_ID)).setText("provider-7");
+            });
+            SystemClock.sleep(250);
+            runOnMainSync(()->ui.findViewById(TestActivity.SEARCH_TOGGLE_ID).performClick());
+            SystemClock.sleep(250);
+        }finally{
+            runOnMainSync(()->ui.getWindow().removeOnFrameMetricsAvailableListener(listener));
+            thread.quitSafely();thread.join(2000);
+        }
+        java.util.ArrayList<Long> samples;
+        synchronized(frames){samples=new java.util.ArrayList<>(frames);}
+        require(samples.size()>=6,"No usable scrolling frame metrics");
+        java.util.Collections.sort(samples);
+        long p50=samples.get((samples.size()-1)/2)/1_000_000L;
+        long p95=samples.get(Math.max(0,(int)Math.ceil(samples.size()*0.95)-1))/1_000_000L;
+        long max=samples.get(samples.size()-1)/1_000_000L;
+        long slow=samples.stream().filter(n->n>32_000_000L).count();
+        report.append("FRAME_METRICS list frames=").append(samples.size()).append(" p50_ms=").append(p50)
+            .append(" p95_ms=").append(p95).append(" max_ms=").append(max).append(" over32ms=").append(slow)
+            .append(" dropped_callbacks=").append(dropped.get()).append('\n');
+        require(count()==1500,"Frame measurement changed list content");
     }
     private javax.net.ssl.SSLSocketFactory fixtureTls()throws Exception{
         byte[] der=android.util.Base64.decode(certDer,android.util.Base64.DEFAULT);
@@ -240,6 +291,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 paste(large.toString());waitFor(()->groups()==3&&count()==1500&&importReady(),"Large UI subscription");
                 selectGroup(2,1500);
                 waitFor(()->{AtomicInteger childCount=new AtomicInteger();runOnMainSync(()->childCount.set(((ListView)ui.findViewById(TestActivity.PROFILES_ID)).getChildCount()));return childCount.get()>0&&childCount.get()<80;},"List was not virtualized");
+                measureListFrames();
                 AtomicReference<String> firstName=new AtomicReference<>(),lastName=new AtomicReference<>();
                 runOnMainSync(()->{
                     ListView list=ui.findViewById(TestActivity.PROFILES_ID);
@@ -442,10 +494,17 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(parsed.profiles.size()==1&&parsed.skipped==0,"Default gRPC parse "+parsed.report());
                 require("fixture-custom".equals(parsed.profiles.get(0).outbound.getJSONObject("settings").getString("id")),"Credential changed");
                 require(TestProfiles.parse(vless(18446,"type=tcp&security=reality&sni=fixture.test","MissingKey")).report().contains("REALITY_KEY"),"Missing REALITY key not diagnosed");
-                paste(link);
-                waitFor(()->groups()==4&&count()==1&&importReady(),"Default gRPC UI import");
-                connectAndCheck(0);
-                runOnMainSync(()->ui.deleteAt(3));waitFor(()->groups()==3&&importReady(),"Delete gRPC fixture");
+                int before=groups();
+                try{
+                    paste(link);
+                    waitFor(()->groups()==before+1&&count()==1&&importReady(),"Default gRPC UI import");
+                    connectAndCheck(0);
+                }finally{
+                    // A transport failure must remain a failure, but must not contaminate
+                    // all following provider/storage assertions with a leftover test group.
+                    stopped();
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Delete gRPC fixture");}
+                }
             });
             check("Provider balancer is one connectable logical row; actual round-robin TUN",()->{
                 JSONObject one=TestProfiles.parse(first()).profiles.get(0).outbound.put("tag","member-a");

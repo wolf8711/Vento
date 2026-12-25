@@ -5,6 +5,7 @@ on:
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   emulator:
     runs-on: ubuntu-latest
@@ -81,6 +82,15 @@ jobs:
           readelf -h /tmp/xray-lab/arm64-libgojni.so | tee /tmp/xray-lab/arm64-elf.log
           grep -E 'Machine:.*AArch64' /tmp/xray-lab/arm64-elf.log
           sha256sum "$APK" > /tmp/xray-lab/apk-sha256.log
+      - name: Fetch exact verified 0.15 upgrade baseline (synthetic test only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17811321223/zip" -o /tmp/xray-lab/upgrade-baseline.zip
+          echo '1e3047721c46fb2d1215ac4555500db3b34991ae933222add85770b774a1c6bc  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
+          unzip -p /tmp/xray-lab/upgrade-baseline.zip app-debug.apk > /tmp/xray-lab/upgrade-baseline.apk
+          test -s /tmp/xray-lab/upgrade-baseline.apk
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

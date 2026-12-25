@@ -15,3 +15,7 @@ Separate package org.vento.xraylab, not the original Vento package. Independent 
 - 0.14: exact selected row survives provider reorder; changed or removed configuration clears the selection instead of silently choosing a replacement. Comparison uses complete validated protocol settings and provider label, including chain and group members, without storing credentials in UI preferences or logs. Rounded, single-line compact controls.
 
 - 0.15: one actual connected-server name and elapsed session timer, based on monotonic service state, preserved while Activity closes/reopens. The timer only runs when native VPN is active; a manual start is still explicitly not Internet proof. No provider labels enter the diagnostics.
+
+- 0.16: CI upgrade gate from exact verified 0.15 baseline. Both test APKs use the current CI debug key only for this synthetic install-over test. Actual seed -> adb install -r -> version, encrypted groups, provider metadata, original selected row and locally computed device ID checks, then discard fixture and run the entire runtime suite. The private delivery signer is never supplied to CI or repository.
+
+- 0.16 also measures actual Android Window frame durations while scrolling and searching a 1500-row synthetic list (p50/p95/max, frames over 32 ms, callbacks lost). Measurements describe the emulator, not the user’s device. Failure of an isolated gRPC fixture now cleans up its own synthetic group before subsequent tests, while keeping the original failure visible and recording recent sanitized stage labels.
