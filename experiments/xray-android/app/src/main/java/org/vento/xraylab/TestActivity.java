@@ -19,11 +19,13 @@ import javax.net.ssl.HttpsURLConnection;
 import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
-    private static final int VPN_PERMISSION=45, OPEN_FILE=46;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013;
+    private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService manualChecks=Executors.newFixedThreadPool(2);
+    private final ExecutorService logWriter=Executors.newSingleThreadExecutor();
+    private String pendingLogExport;
     private TestManualProbe.Check manualCheck;
     private long manualResultSession;
     private Network manualResultNetwork;
@@ -93,7 +95,7 @@ public final class TestActivity extends Activity {
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView header=label("VENTO",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=label("XRAY · TEST 0.18",11,MUTED);top.addView(version);
+        TextView version=label("XRAY · TEST "+TestDiagnostics.VERSION,11,MUTED);version.setId(VERSION_ID);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
@@ -286,7 +288,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}clearManualProbe();manualChecks.shutdownNow();worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -361,6 +363,12 @@ public final class TestActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==EXPORT_LOG){
+            String snapshot=pendingLogExport;pendingLogExport=null;
+            if(resultCode==RESULT_OK&&snapshot!=null&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme()))
+                writeLog(data.getData(),snapshot);
+            return;
+        }
         if(requestCode==OPEN_FILE){
             if(resultCode==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme())&&load.isEnabled()){
                 if(importDialog==null)showImport();
@@ -576,7 +584,8 @@ public final class TestActivity extends Activity {
             try{batch=check.run(scope.rows,previous);}
             catch(Exception e){batch=null;}
             final TestPing.Batch result=batch;
-            TestDiagnostics.elapsed(result==null?"PING_FAILED":("PING_FINISHED measured="+result.values.size()+" eligible="+result.eligible+" cancelled="+(result.cancelled?1:0)),start);
+            long answered=result==null?0:result.values.values().stream().filter(m->m.ms>=0).count();
+            TestDiagnostics.elapsed(result==null?"PING_FAILED":("PING_FINISHED measured="+result.values.size()+" answered="+answered+" no_answer="+(result.values.size()-answered)+" eligible="+result.eligible+" cancelled="+(result.cancelled?1:0)),start);
             runOnUiThread(()->{
                 if(isDestroyed()||pingCheck!=check)return;
                 boolean stopped=pingCancelled||result==null||result.cancelled;
@@ -739,12 +748,45 @@ public final class TestActivity extends Activity {
         String snapshot=TestDiagnostics.snapshot();
         TextView log=label(snapshot,12,FG);log.setTextIsSelectable(true);
         ScrollView scroll=new ScrollView(this);scroll.addView(log);
-        new AlertDialog.Builder(this).setTitle("Диагностика Vento Xray").setView(scroll)
+        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(12),0,dp(12),0);
+        Button save=button("Сохранить TXT");content.addView(save);content.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Диагностика Vento Xray").setView(content)
             .setPositiveButton("Скопировать",(d,w)->{
                 android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("Vento diagnostics",snapshot));
                 Toast.makeText(this,"Журнал скопирован",Toast.LENGTH_SHORT).show();
-            }).setNeutralButton("Очистить",(d,w)->TestDiagnostics.clear()).setNegativeButton("Закрыть",null).show();
+            }).setNeutralButton("Очистить",(d,w)->TestDiagnostics.clear()).setNegativeButton("Закрыть",null).create();
+        save.setOnClickListener(v->{dialog.dismiss();chooseLogDestination(snapshot);});
+        dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,Math.min(getResources().getDisplayMetrics().heightPixels*3/4,dp(620)));
+    }
+    private void chooseLogDestination(String snapshot){
+        Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"vento-diagnostics-"+TestDiagnostics.VERSION+".txt")
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        pendingLogExport=snapshot;
+        try{startActivityForResult(picker,EXPORT_LOG);}
+        catch(ActivityNotFoundException e){pendingLogExport=null;Toast.makeText(this,"Нет системного сохранения файлов",Toast.LENGTH_SHORT).show();}
+    }
+    private void writeLog(android.net.Uri uri,String snapshot){
+        logWriter.execute(()->{
+            boolean ok=false;
+            try{
+                try(OutputStream stream=getContentResolver().openOutputStream(uri,"wt")){
+                    if(stream==null)throw new IOException();
+                    stream.write(snapshot.getBytes(StandardCharsets.UTF_8));stream.flush();
+                }
+                ok=true;
+            }catch(Exception ignored){/* no filename, URI or exception contents in logs */}
+            final boolean saved=ok;
+            TestDiagnostics.event(saved?"LOG_EXPORT_OK":"LOG_EXPORT_FAILED");
+            runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?"Журнал сохранён":"Не удалось сохранить журнал",Toast.LENGTH_SHORT).show();});
+        });
+    }
+    // Only the system picker result is simulated; the real URI writer is tested.
+    void logResultForTest(String snapshot,android.net.Uri uri,boolean confirmed){
+        pendingLogExport=snapshot;
+        onActivityResult(EXPORT_LOG,confirmed?RESULT_OK:RESULT_CANCELED,new Intent().setData(uri));
     }
     private static final class Fetched {
         final String body,title;
@@ -918,7 +960,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.18");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/"+TestDiagnostics.VERSION);conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

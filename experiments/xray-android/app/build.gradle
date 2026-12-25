@@ -2,12 +2,13 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.vento.xraylab'
     compileSdk 35
+    buildFeatures { buildConfig true }
     defaultConfig {
         applicationId 'org.vento.xraylab'
         minSdk 29
         targetSdk 32
-        versionCode 20
-        versionName '0.19-test'
+        versionCode 21
+        versionName '0.20-test'
     }
 }
 dependencies { implementation files('libs/libXray.aar') }

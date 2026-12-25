@@ -59,6 +59,11 @@ public final class UserAppInstrumentation extends Instrumentation {
             FixtureHttp.requireResponse(s.getInputStream(),MARKER);
         }
     }
+    private String readFixtureText(InputStream in)throws IOException{
+        ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[4096];int n;
+        while((n=in.read(buffer))!=-1){if(out.size()+n>1000000)throw new IOException("Fixture output too large");out.write(buffer,0,n);}
+        return new String(out.toByteArray(),StandardCharsets.UTF_8);
+    }
     private void captureFixture(String name,int viewId){
         // Synthetic CI screen only. Screenshot failure is recorded in evidence but not a networking failure.
         try{
@@ -802,6 +807,31 @@ public final class UserAppInstrumentation extends Instrumentation {
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove synthetic local fixture");}
                     resolver.delete(uri,null,null);
                 }
+            });
+            check("Exact APK version and explicit diagnostic TXT export",()->{
+                android.content.pm.PackageInfo packageInfo=getTargetContext().getPackageManager().getPackageInfo(getTargetContext().getPackageName(),0);
+                String actual=packageInfo.versionName.replaceFirst("-test$","");
+                require(TestDiagnostics.snapshot().startsWith("Vento Xray TEST "+actual+" • build "+packageInfo.getLongVersionCode()+" • Android "),"Incorrect diagnostic build label");
+                runOnMainSync(()->require(("XRAY · TEST "+actual).contentEquals(((TextView)ui.findViewById(TestActivity.VERSION_ID)).getText()),"Wrong UI version label"));
+                ContentResolver resolver=getTargetContext().getContentResolver();
+                ContentValues values=new ContentValues();
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,"vento-ci-log-"+SystemClock.elapsedRealtime()+".txt");
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"text/plain");
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);
+                Uri uri=resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
+                require(uri!=null,"Synthetic log destination");
+                try{
+                    try(OutputStream out=resolver.openOutputStream(uri,"wt")){out.write("untouched".getBytes(StandardCharsets.UTF_8));}
+                    String snapshot=TestDiagnostics.snapshot();
+                    runOnMainSync(()->ui.logResultForTest(snapshot,uri,false));
+                    try(InputStream in=resolver.openInputStream(uri)){require("untouched".equals(readFixtureText(in)),"Cancelled log export touched destination");}
+                    runOnMainSync(()->ui.logResultForTest(snapshot,uri,true));
+                    waitFor(()->TestDiagnostics.snapshot().contains("LOG_EXPORT_OK"),"Log export did not finish");
+                    try(InputStream in=resolver.openInputStream(uri)){require(snapshot.equals(readFixtureText(in)),"Exported UTF-8 snapshot mismatch");}
+                    String log=TestDiagnostics.snapshot();
+                    require(!log.contains(uri.toString())&&!log.contains(UUID)&&!log.contains("fixture-password")&&!log.contains("https://"),"Secret in diagnostic log");
+                    require(log.contains("PING_FINISHED measured=")&&log.contains(" answered=")&&log.contains(" no_answer="),"Missing real TCP outcome counts");
+                } finally {resolver.delete(uri,null,null);}
             });
             check("Bounded diagnostic log has stage timings and no secret values",()->{
                 String log=TestDiagnostics.snapshot();

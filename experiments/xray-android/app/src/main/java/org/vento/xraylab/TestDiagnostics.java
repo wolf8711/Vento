@@ -8,6 +8,7 @@ import java.util.Locale;
 
 /** In-memory, bounded diagnostics. Only fixed labels and numeric metrics are written. */
 final class TestDiagnostics {
+    static final String VERSION=BuildConfig.VERSION_NAME.replaceFirst("-test$","");
     private static final ArrayDeque<String> lines=new ArrayDeque<>();
     private static final SimpleDateFormat time=new SimpleDateFormat("HH:mm:ss.SSS",Locale.ROOT);
     static long now(){return SystemClock.elapsedRealtime();}
@@ -17,7 +18,7 @@ final class TestDiagnostics {
     }
     static void elapsed(String event,long started){event(event+" ms="+Math.max(0,now()-started));}
     static synchronized String snapshot(){
-        StringBuilder text=new StringBuilder("Vento Xray TEST 0.18 • Android "+android.os.Build.VERSION.SDK_INT+"\n");
+        StringBuilder text=new StringBuilder("Vento Xray TEST "+VERSION+" • build "+BuildConfig.VERSION_CODE+" • Android "+android.os.Build.VERSION.SDK_INT+"\n");
         for(String line:lines)text.append(line).append('\n');
         return text.toString();
     }
