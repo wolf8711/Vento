@@ -90,15 +90,22 @@ class VentoUpgradeTransactionTest {
         val lte = save("vless://$uuid@192.0.2.3:443?security=tls&type=ws", "🇪🇪 Обход LTE · Эстония")
         val pl = save("vless://$uuid@192.0.2.4:443?security=tls&type=tcp", "🇵🇱 Польша #2")
         val de = save("hysteria2://fixture@192.0.2.5:443", "🇩🇪 Германия #1")
+        val hidden = save("vless://$uuid@192.0.2.6:443?security=tls&type=ws", "Технический узел fixture")
         val groups = org.json.JSONArray()
         val order = org.json.JSONArray()
-        fun document(tag: String, title: String, type: String, ids: List<String>) {
-            groups.put(org.json.JSONObject().put("tag", tag).put("name", title).put("type", type)
-                .put("members", org.json.JSONArray(ids)).put("default", ids.firstOrNull() ?: org.json.JSONObject.NULL))
+        fun document(tag: String, title: String, type: String, ids: List<String>, description: String? = null) {
+            val row = org.json.JSONObject().put("tag", tag).put("name", title).put("type", type)
+                .put("members", org.json.JSONArray(ids)).put("default", ids.firstOrNull() ?: org.json.JSONObject.NULL)
+            description?.let { row.put("description", it) }
+            groups.put(row)
             order.put("@group:$tag")
         }
         // Mirror the provider sample with LTE between its two section markers.
         document("auto", auto.name, "xray-config:auto", listOf(auto.identity))
+        document("auto-lte", "🇪🇺 АВТО-[LTE]📈[X1-8]", "xray-balancer:leastPing", listOf(lte.identity, hidden.identity),
+            "Приоритет меньшего расхода")
+        document("auto-games", "🇪🇺 АВТО-Игры 🎮", "xray-balancer:leastPing", listOf(auto.identity, hidden.identity),
+            "Игровые серверы")
         document("fi", fi.name, "xray-config:single", listOf(fi.identity))
         document("pl", pl.name, "xray-config:single", listOf(pl.identity))
         document("de", de.name, "xray-config:single", listOf(de.identity))
@@ -108,7 +115,7 @@ class VentoUpgradeTransactionTest {
         val source = "https://layout-fixture.invalid/sub"
         val key = SubscriptionKey.key(prefs, source)
         assertTrue(prefs.edit().putStringSet("urls", setOf(source))
-            .putStringSet("profiles_$key", setOf(auto.identity, fi.identity, lte.identity, pl.identity, de.identity))
+            .putStringSet("profiles_$key", setOf(auto.identity, fi.identity, lte.identity, pl.identity, de.identity, hidden.identity))
             .putString("custom_title_$key", "Provider · CI")
             .putString("groups_$key", groups.toString())
             .putString("provider_order_$key", order.toString())
@@ -148,6 +155,11 @@ class VentoUpgradeTransactionTest {
             val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
             fail("Provider row missing: $label; ${hierarchy.toString("UTF-8").take(18000)}")
         }
+        scrollUntil("АВТО-[LTE]📈[X1-8]")
+        assertTrue("Original provider LTE caption missing", device.hasObject(By.text("Приоритет меньшего расхода · JSON")))
+        scrollUntil("АВТО-Игры 🎮")
+        assertTrue("Original provider games caption missing", device.hasObject(By.text("Игровые серверы · JSON")))
+        assertFalse("Hidden member leaked into logical list", device.hasObject(By.text("Технический узел fixture")))
         scrollUntil("Финляндия #2")
         assertTrue("Actual JSON protocol caption missing", device.hasObject(By.text("HYSTERIA2 / QUIC / TLS / JSON")))
         assertFalse("Nested network tab unexpectedly shown", device.hasObject(By.text("Обычные")))
