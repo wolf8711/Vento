@@ -72,7 +72,7 @@ jobs:
             if (-not (Probe 'direct' '127.0.0.1' $false)) { throw 'Baseline TLS failure' }
             foreach ($mode in @('plain','wfp','vless-tcp','vless-xhttp')) {
               $name = "VentoFixture-$mode"
-              $settings = @{name=$name;desc='Wintun';gateway=@('198.18.47.1/30');mtu=1400;autoSystemRoutingTable=@('198.18.47.2/32');autoOutboundsInterface='auto'}
+              $settings = @{name=$name;desc='Wintun';gateway=@('198.18.47.1/30');mtu=1280;autoSystemRoutingTable=@('198.18.47.2/32');autoOutboundsInterface='auto'}
               if ($mode -ne 'plain') { $settings.autoSystemWfpBlockLeak=@('198.18.47.2/32:tcp/18443') }
               $config=@{log=@{loglevel='info'};inbounds=@(@{port=0;protocol='tun';tag='tun-in';settings=$settings});outbounds=@(@{protocol='freedom';settings=@{redirect='127.0.0.1:18443';firewall=@(@{action='allow';ip=@('127.0.0.1/32','198.18.47.2/32');port='18443'},@{action='block'})}})}
               $peer = $null
