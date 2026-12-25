@@ -1,6 +1,6 @@
 import re, base64, hashlib, http.server, json, pathlib, ssl, subprocess, sys, socket, socketserver, struct, threading
 root=pathlib.Path(sys.argv[1]).resolve()
-version=re.search(r"versionName\s+'([^']+)'",(pathlib.Path(__file__).parent/"app/build.gradle").read_text()).group(1).removesuffix("-test")
+EXPECTED_CLIENT_VERSION=re.search(r"versionName\s+'([^']+)'",(pathlib.Path(__file__).parent/"app/build.gradle").read_text()).group(1).removesuffix("-test")
 cert=root/"tls-cert.pem"
 cert_key=root/"tls-key.pem"
 subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test,IP:10.0.2.2,IP:198.18.0.1","-keyout",str(cert_key),"-out",str(cert)], check=True)
@@ -135,7 +135,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 matched=hwid==SubscriptionHandler.registered_hwid
             if not matched:
                 reply(b"",{"x-hwid-max-devices-reached":"true"});return
-            if self.headers.get("User-Agent")!="Vento-Xray-Test/"+version:
+            if self.headers.get("User-Agent")!="Vento-Xray-Test/"+EXPECTED_CLIENT_VERSION:
                 self.send_error(403);return
             if path.path=="/denied-base64":
                 import base64
