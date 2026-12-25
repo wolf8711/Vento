@@ -155,10 +155,32 @@ class VentoUpgradeTransactionTest {
             val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
             fail("Provider row missing: $label; ${hierarchy.toString("UTF-8").take(18000)}")
         }
-        scrollUntil("АВТО-[LTE]📈[X1-8]")
-        assertTrue("Original provider LTE caption missing", device.hasObject(By.text("Приоритет меньшего расхода · JSON")))
-        scrollUntil("АВТО-Игры 🎮")
-        assertTrue("Original provider games caption missing", device.hasObject(By.text("Игровые серверы · JSON")))
+        fun scrollUntilRow(title: String, caption: String) {
+            // A visible lazy row title doesn't guarantee its second line is
+            // on-screen. Require both text nodes in the same viewport, ordered
+            // title above caption; a missing caption produces a real hierarchy.
+            scrollUntil(title)
+            scrollUntil(caption)
+            repeat(8) {
+                val heading = device.findObject(By.text(title))
+                val subtitle = device.findObject(By.text(caption))
+                if (heading != null && subtitle != null && heading.visibleBounds.height() > 0 &&
+                    subtitle.visibleBounds.height() > 0 && heading.visibleBounds.top < subtitle.visibleBounds.top) return
+                val direction = if (heading == null) androidx.test.uiautomator.Direction.UP else androidx.test.uiautomator.Direction.DOWN
+                val scroller = device.findObjects(By.scrollable(true)).maxByOrNull {
+                    val bounds = it.visibleBounds
+                    bounds.width() * bounds.height()
+                }
+                scroller?.let { runCatching { it.scroll(direction, 0.16f) }.getOrDefault(false) }
+                device.waitForIdle()
+            }
+            capture("vento-provider-failure.png")
+            val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+            fail("Provider title and caption not visible together: $title / $caption; ${hierarchy.toString("UTF-8").take(18000)}")
+        }
+        scrollUntilRow("АВТО-[LTE]📈[X1-8]", "Приоритет меньшего расхода · JSON")
+        scrollUntilRow("АВТО-Игры 🎮", "Игровые серверы · JSON")
+        capture("vento-provider-auto.png")
         assertFalse("Hidden member leaked into logical list", device.hasObject(By.text("Технический узел fixture")))
         scrollUntil("Финляндия #2")
         assertTrue("Actual JSON protocol caption missing", device.hasObject(By.text("HYSTERIA2 / QUIC / TLS / JSON")))
