@@ -85,7 +85,7 @@ jobs:
                 $server | ConvertTo-Json -Depth 20 | Set-Content peer.json -Encoding utf8
                 $peer = Start-Process (Join-Path (Get-Location) 'xray.exe') -ArgumentList 'run','-config','peer.json' -PassThru -RedirectStandardOutput "$mode.peer.out" -RedirectStandardError "$mode.peer.err"
                 Start-Sleep 1
-                $config.outbounds=@(@{protocol='vless';settings=@{vnext=@(@{address='127.0.0.1';port=18444;users=@(@{id=$id;encryption='none'})})};streamSettings=$stream})
+                $config.outbounds=@(@{protocol='vless';settings=@{address='127.0.0.1';port=18444;id=$id;encryption='none'};streamSettings=$stream})
                 $config.inbounds+=@{listen='127.0.0.1';port=18445;protocol='http';settings=@{}}
               }
               $config | ConvertTo-Json -Depth 20 | Set-Content config.json -Encoding utf8
@@ -97,13 +97,14 @@ jobs:
                   Start-Sleep -Seconds 1
                 }
                 $r = Get-NetRoute -InterfaceAlias $name -DestinationPrefix '198.18.47.2/32' -ErrorAction SilentlyContinue
-                if (-not $r) { Write-Host "PROBE $mode adapter_missing"; continue }
+                if (-not $r) { throw "PROBE $mode adapter_missing" }
                 Write-Host "PROBE $mode route_ready"
-                $null = Probe "$mode-default" '198.18.47.2' $false
-                $null = Probe "$mode-tls12" '198.18.47.2' $true
+                if (-not (Probe "$mode-default" '198.18.47.2' $false)) { throw "$mode default TLS failed" }
+                if (-not (Probe "$mode-tls12" '198.18.47.2' $true)) { throw "$mode TLS 1.2 failed" }
                 if ($peer) {
                   & curl.exe -4 --proxy 'http://127.0.0.1:18445' --connect-to 'vento.test:18443:198.18.47.2:18443' --max-time 15 --cacert fixture.crt --output proxy-result.bin --write-out 'PROXY_HTTP=%{http_code} bytes=%{size_download}' 'https://vento.test:18443/'
                   Write-Host "PROBE $mode-proxy rc=$LASTEXITCODE"
+                  if ($LASTEXITCODE -ne 0 -or (Get-Item proxy-result.bin).Length -ne 294912) { throw "$mode proxy failed" }
                 }
               } finally {
                 Stop-Process -Id $core.Id -Force -ErrorAction SilentlyContinue
