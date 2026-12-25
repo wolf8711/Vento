@@ -100,18 +100,24 @@ public final class LabInstrumentation extends Instrumentation {
         ConnectivityManager manager = getTargetContext().getSystemService(ConnectivityManager.class);
         InetAddress target=InetAddress.getByName("198.18.0.1");
         long deadline=SystemClock.elapsedRealtime()+10000;
+        Network stable=null;long stableSince=0;
         while(SystemClock.elapsedRealtime()<deadline) {
             Network active = manager.getActiveNetwork();
             NetworkCapabilities caps = active == null ? null : manager.getNetworkCapabilities(active);
-            if(caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==wantVpn) {
-                if(!wantVpn) return active;
+            boolean ready=caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==wantVpn;
+            if(ready&&wantVpn){
                 LinkProperties links=manager.getLinkProperties(active);
-                if(links!=null && links.getLinkAddresses().stream().anyMatch(x -> "10.78.0.2".equals(x.getAddress().getHostAddress())) &&
-                    links.getRoutes().stream().anyMatch(x -> x.matches(target))) {
-                    line("Android active VPN network: "+active);
+                ready=links!=null&&links.getLinkAddresses().stream().anyMatch(x -> "10.78.0.2".equals(x.getAddress().getHostAddress()))
+                    &&links.getRoutes().stream().anyMatch(x -> x.matches(target));
+            }
+            if(ready){
+                long now=SystemClock.elapsedRealtime();
+                if(!active.equals(stable)){stable=active;stableSince=now;}
+                else if(now-stableSince>=500){
+                    if(wantVpn)line("Android active VPN network: "+active);
                     return active;
                 }
-            }
+            }else{stable=null;stableSince=0;}
             SystemClock.sleep(100);
         }
         throw new AssertionError("Android did not apply "+(wantVpn?"VPN":"physical")+" network");
@@ -199,6 +205,10 @@ public final class LabInstrumentation extends Instrumentation {
                     LibXray.setAndroidTunFd(fd);
                     require(Integer.toString(fd).equals(LibXray.getAndroidTunFd()),"Go TUN fd mismatch");
                     line("TUN fd established and visible from Go: "+fd);
+                    // Let ConnectivityService actually publish this descriptor-only
+                    // VPN before closing it. Otherwise a delayed CONNECTED callback
+                    // can briefly masquerade as the next traffic fixture's VPN.
+                    awaitNetwork(true);
                 } finally { vpn.get().closeTun(); awaitNetwork(false); }
             });
             check("Native AAR version", () -> line("Xray version: "+invoke("xrayVersion",null).getString("version")));
