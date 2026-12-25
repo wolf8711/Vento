@@ -1,0 +1,99 @@
+name: Windows TUN TLS isolation
+on:
+  push:
+    branches: [test/windows-tun-schannel-isolation]
+    paths: ['.github/workflows/test-windows-tun-schannel.yml']
+permissions:
+  contents: read
+jobs:
+  schannel:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Fetch pinned public test dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'vento-tun-isolation'
+          New-Item -ItemType Directory -Path $base -Force | Out-Null
+          cd $base
+          $url = 'https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-windows-64.zip'
+          Invoke-WebRequest $url -OutFile xray.zip
+          Invoke-WebRequest "$url.dgst" -OutFile xray.dgst
+          $actual = (Get-FileHash xray.zip -Algorithm SHA256).Hash
+          if ((Get-Content xray.dgst -Raw) -notmatch [regex]::Escape($actual)) { throw 'Xray checksum mismatch' }
+          Expand-Archive xray.zip .
+          Invoke-WebRequest 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile wintun.zip
+          if ((Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') { throw 'Wintun checksum mismatch' }
+          Expand-Archive wintun.zip .
+          Copy-Item wintun/bin/amd64/wintun.dll .
+          ./xray.exe version
+      - name: Native Windows TLS, scoped local TUN, firewall A/B
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cd (Join-Path $env:RUNNER_TEMP 'vento-tun-isolation')
+          $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
+          if (-not $openssl) { $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe' }
+          & $openssl req -x509 -newkey rsa:2048 -nodes -keyout fixture.key -out fixture.crt -days 1 -subj '/CN=vento.test' -addext 'subjectAltName=DNS:vento.test' -addext 'basicConstraints=critical,CA:TRUE'
+          if ($LASTEXITCODE -ne 0) { throw 'Test certificate generation failed' }
+          @'
+          import http.server, ssl
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body=b'VENTO-TLS-FIXTURE-'*16384
+                  self.send_response(200)
+                  self.send_header('Content-Length', str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+          server=http.server.ThreadingHTTPServer(('127.0.0.1', 18443), Handler)
+          context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          context.minimum_version=ssl.TLSVersion.TLSv1_2
+          context.set_alpn_protocols(['http/1.1'])
+          context.load_cert_chain('fixture.crt','fixture.key')
+          server.socket=context.wrap_socket(server.socket,server_side=True)
+          server.serve_forever()
+          '@ | Set-Content fixture.py -Encoding utf8
+          $srv = Start-Process python.exe -ArgumentList 'fixture.py' -PassThru -RedirectStandardError fixture.err
+          function Probe($label, $ip, $tls12) {
+            $a = @('-4','-v','--noproxy','*','--max-time','15','--cacert', (Join-Path (Get-Location) 'fixture.crt'),'--resolve',"vento.test:18443:$ip", '--out','result.bin','--write-out','HTTP=%{http_code} bytes=%{size_download}', 'https://vento.test:18443/')
+            if ($tls12) { $a = @('--tlsv1.2','--tls-max','1.2') + $a }
+            Remove-Item result.bin -ErrorAction SilentlyContinue
+            & curl.exe @a 2>&1 | ForEach-Object { Write-Host $_ }
+            $rc = $LASTEXITCODE
+            $len = if (Test-Path result.bin) { (Get-Item result.bin).Length } else { 0 }
+            $ok = (($rc -eq 0) -and ($len -eq 294912))
+            Write-Host "PROBE $label rc=$rc bytes=$len ok=$ok"
+            return $ok
+          }
+          try {
+            Start-Sleep 2
+            & curl.exe --version
+            if (-not (Probe 'direct' '127.0.0.1' $false)) { throw 'Baseline TLS failure' }
+            foreach ($mode in @('plain','wfp')) {
+              $name = "VentoFixture-$mode"
+              $settings = @{name=$name;desc='Wintun';gateway=@('198.18.47.1/30');mtu=1400;autoSystemRoutingTable=@('198.18.47.2/32');autoOutboundsInterface='auto'}
+              if ($mode -eq 'wfp') { $settings.autoSystemWfpBlockLeak=@('198.18.47.2/32:tcp/18443') }
+              $config=@{log=@{loglevel='info'};inbounds=@(@{port=0;protocol='tun';tag='tun-in';settings=$settings});outbounds=@(@{protocol='freedom';settings=@{redirect='127.0.0.1:18443';firewall=@(@{action='allow';ip=@('127.0.0.1/32','198.18.47.2/32');port='18443'},@{action='block'})}})}
+              $config | ConvertTo-Json -Depth 20 | Set-Content config.json -Encoding utf8
+              $core = Start-Process (Join-Path (Get-Location) 'xray.exe') -ArgumentList 'run','-config','config.json' -PassThru -RedirectStandardOutput "$mode.out" -RedirectStandardError "$mode.err"
+              try {
+                for ($i=0; $i -lt 20; $i++) {
+                  if (Get-NetRoute -InterfaceAlias $name -DestinationPrefix '198.18.47.2/32' -ErrorAction SilentlyContinue) { break }
+                  if ($core.HasExited) { break }
+                  Start-Sleep -Seconds 1
+                }
+                $r = Get-NetRoute -InterfaceAlias $name -DestinationPrefix '198.18.47.2/32' -ErrorAction SilentlyContinue
+                if (-not $r) { Write-Host "PROBE $mode adapter_missing"; continue }
+                Write-Host "PROBE $mode route_ready"
+                $null = Probe "$mode-default" '198.18.47.2' $false
+                $null = Probe "$mode-tls12" '198.18.47.2' $true
+              } finally {
+                Stop-Process -Id $core.Id -Force -ErrorAction SilentlyContinue
+                $core.WaitForExit()
+                Get-Content "$mode.out","$mode.err" -ErrorAction SilentlyContinue
+              }
+            }
+          } finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          }
