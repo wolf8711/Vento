@@ -1,0 +1,102 @@
+name: Windows alternative TUN diagnostic
+on:
+  push:
+    branches: [test/windows-tun-schannel-isolation]
+    paths: ['.github/workflows/test-windows-alternate-tun.yml', 'tests/windows-alternate-tun/**']
+permissions:
+  contents: read
+jobs:
+  alt-tun:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned public dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base=Join-Path $env:RUNNER_TEMP 'vento-alternate-tun'
+          New-Item -ItemType Directory -Path $base -Force | Out-Null
+          cd $base
+          New-Item -ItemType Directory -Path package | Out-Null
+          Invoke-WebRequest 'https://github.com/xjasonlyu/tun2socks/releases/download/v2.7.0/tun2socks-windows-amd64.zip' -OutFile alt.zip
+          if ((Get-FileHash alt.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c5d46e9452f6c9cc7c15ab9158d6d6a0169ceecd6bca019ce476b49337d2be43') { throw 'tun2socks checksum mismatch' }
+          Expand-Archive alt.zip alt
+          $alt=Get-ChildItem alt -Recurse -Filter '*.exe' | Select-Object -First 1
+          if (!$alt) { throw 'Missing executable' }
+          Copy-Item $alt.FullName package/tun2socks.exe
+          Invoke-WebRequest 'https://raw.githubusercontent.com/xjasonlyu/tun2socks/v2.7.0/LICENSE' -OutFile package/LICENSE-tun2socks.txt
+          Invoke-WebRequest 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile wintun.zip
+          if ((Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') { throw 'Wintun checksum mismatch' }
+          Expand-Archive wintun.zip .
+          Copy-Item wintun/bin/amd64/wintun.dll package/
+          Copy-Item wintun/LICENSE.txt package/LICENSE-Wintun.txt
+          Copy-Item "$env:GITHUB_WORKSPACE/tests/windows-alternate-tun/Test-AltTUN.ps1" package/
+          @'
+          @echo off
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Test-AltTUN.ps1"
+          echo.
+          echo Result: alt-tun-result.txt
+          pause
+          '@ | Set-Content package/Test-AltTUN.cmd -Encoding ascii
+          $url='https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-windows-64.zip'
+          Invoke-WebRequest $url -OutFile xray.zip
+          Invoke-WebRequest "$url.dgst" -OutFile xray.dgst
+          if ((Get-Content xray.dgst -Raw) -notmatch [regex]::Escape((Get-FileHash xray.zip -Algorithm SHA256).Hash)) { throw 'Xray checksum mismatch' }
+          Expand-Archive xray.zip .
+          ./package/tun2socks.exe --version
+      - name: Verify native Schannel TLS through gVisor TUN and Xray proxy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          cd (Join-Path $env:RUNNER_TEMP 'vento-alternate-tun')
+          $openssl=(Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
+          if (!$openssl) { $openssl='C:\Program Files\Git\usr\bin\openssl.exe' }
+          & $openssl req -x509 -newkey rsa:2048 -nodes -keyout fixture.key -out fixture.crt -days 1 -subj '/CN=vento.test' -addext 'subjectAltName=DNS:vento.test' -addext 'basicConstraints=critical,CA:TRUE'
+          if ($LASTEXITCODE -ne 0) { throw 'Certificate generation failed' }
+          @'
+          import http.server, ssl
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body=b'VENTO-TLS-FIXTURE-'*16384
+                  self.send_response(200)
+                  self.send_header('Content-Length', str(len(body)))
+                  self.end_headers(); self.wfile.write(body)
+          server=http.server.ThreadingHTTPServer(('127.0.0.1',18443), Handler)
+          ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain('fixture.crt','fixture.key')
+          server.socket=ctx.wrap_socket(server.socket,server_side=True)
+          server.serve_forever()
+          '@ | Set-Content fixture.py -Encoding utf8
+          $srv=Start-Process python.exe -ArgumentList 'fixture.py' -PassThru -RedirectStandardError fixture.err
+          try {
+            foreach($network in @('raw','xhttp')) {
+              $id='a0b0c0d0-0102-4304-8506-0708090a0b0c'
+              $stream=@{network=$network;security='none'}
+              if($network -eq 'xhttp'){ $stream.xhttpSettings=@{path='/fixture';mode='stream-one'} }
+              $peerConf=@{log=@{loglevel='info'};inbounds=@(@{listen='127.0.0.1';port=18444;protocol='vless';settings=@{clients=@(@{id=$id});decryption='none'};streamSettings=$stream});outbounds=@(@{protocol='freedom';settings=@{redirect='127.0.0.1:18443';firewall=@(@{action='allow';ip=@('127.0.0.1/32','198.18.47.2/32');port='18443'},@{action='block'})}})}
+              $clientConf=@{log=@{loglevel='info'};inbounds=@(@{listen='127.0.0.1';port=18445;protocol='http';settings=@{}});outbounds=@(@{protocol='vless';settings=@{address='127.0.0.1';port=18444;id=$id;encryption='none'};streamSettings=$stream})}
+              $peerConf | ConvertTo-Json -Depth 20 | Set-Content peer.json -Encoding utf8
+              $clientConf | ConvertTo-Json -Depth 20 | Set-Content client.json -Encoding utf8
+              $peer=Start-Process (Join-Path (Get-Location) 'xray.exe') -ArgumentList 'run','-config','peer.json' -PassThru -RedirectStandardOutput peer.out -RedirectStandardError peer.err
+              $client=Start-Process (Join-Path (Get-Location) 'xray.exe') -ArgumentList 'run','-config','client.json' -PassThru -RedirectStandardOutput client.out -RedirectStandardError client.err
+              try {
+                Start-Sleep 2
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path (Get-Location) 'package/Test-AltTUN.ps1') -Fixture -Cacert (Join-Path (Get-Location) 'fixture.crt')
+                $rc=$LASTEXITCODE
+                Copy-Item package/alt-tun-result.txt "$network-result.txt"
+                if ($rc -ne 0) { throw "Alternative $network TUN test failed" }
+                if (Get-NetRoute -DestinationPrefix '198.18.47.2/32' -ErrorAction SilentlyContinue) { throw 'Route cleanup failed' }
+              } finally {
+                foreach($p in @($client,$peer)){ if(!$p.HasExited){ Stop-Process -Id $p.Id -Force; $p.WaitForExit() } }
+                Get-Content client.out,client.err,peer.out,peer.err -ErrorAction SilentlyContinue
+              }
+            }
+          } finally { if(!$srv.HasExited){ Stop-Process -Id $srv.Id -Force } }
+          Remove-Item package/alt-tun-result.txt -ErrorAction SilentlyContinue
+          Copy-Item raw-result.txt,xhttp-result.txt package/
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Vento-AltTUN-Scoped-Test-x64
+          path: ${{ runner.temp }}/vento-alternate-tun/package
