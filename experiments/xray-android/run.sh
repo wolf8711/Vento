@@ -11,6 +11,15 @@ XRAY_PID=$!
 sleep 2
 kill -0 "$XRAY_PID"
 curl -fsS http://127.0.0.1:18080/check | grep -Fx VENTO_XRAY_FIXTURE_OK
+# This local fixture expects one stable underlying transport. Android's validation
+# can otherwise move an emulator from Wi-Fi to cellular after the intentionally
+# failing first AUTO candidate. The real app must stop on that change.
+test "${GITHUB_ACTIONS:-}" = true
+test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+adb shell svc wifi enable
+adb shell svc data disable
+sleep 3
+
 # Test actual version upgrade of synthetic data BEFORE ordinary runtime tests.
 bash experiments/xray-android/upgrade-run.sh
 adb install -r experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk

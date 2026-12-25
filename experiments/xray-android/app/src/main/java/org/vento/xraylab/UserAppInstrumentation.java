@@ -456,6 +456,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 String wrong=first().replace(UUID,"00000000-0000-4000-8000-000000000001").replace("#Test-TCP","#Bad");
                 paste(wrong+"\n"+first().replace("#Test-TCP","#Good"));
                 waitFor(()->groups()==3&&count()==2&&importReady(),"AUTO fixture import");
+                try{
                 selectGroup(2,2);
                 javax.net.ssl.SSLSocketFactory trust=fixtureTls();
                 runOnMainSync(()->{
@@ -487,9 +488,16 @@ public final class UserAppInstrumentation extends Instrumentation {
                     String log=TestDiagnostics.snapshot();String latest=log.substring(log.lastIndexOf("AUTO_START"));
                     require(latest.contains("AUTO_FINISH attempts=1 cancelled=1")&&!latest.contains("AUTO_ACCEPT"),"AUTO cancellation advanced or accepted");
                 }finally{stopped();runOnMainSync(()->ui.autoProbeForTest=null);}
-                runOnMainSync(()->ui.deleteAt(2));
-                waitFor(()->groups()==2&&importReady(),"AUTO fixture deletion");
-                selectGroup(1,11);
+                }finally{
+                    stopped();runOnMainSync(()->ui.autoProbeForTest=null);
+                    // Always remove just the local synthetic fixture, even if the
+                    // actual AUTO assertion failed. Never hide a later regression.
+                    if(groups()==3){
+                        runOnMainSync(()->ui.deleteAt(2));
+                        waitFor(()->groups()==2&&importReady(),"AUTO fixture deletion");
+                    }
+                    selectGroup(1,11);
+                }
             });
             String[] names={"VLESS XHTTP","VLESS TCP REALITY","VLESS XHTTP TLS","Hysteria2 QUIC TLS","VLESS WebSocket TLS","VLESS gRPC TLS","VMess TCP","Trojan TLS","Shadowsocks AEAD","Shadowsocks 2022","VLESS HTTPUpgrade TLS"};
             for(int i=0;i<names.length;i++){
