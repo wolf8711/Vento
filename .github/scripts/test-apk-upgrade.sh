@@ -70,7 +70,9 @@ cleanup() {
   timeout 10 adb pull /data/local/tmp/vento-provider-layout.png "$out/provider-layout.png" >/dev/null 2>&1 || true
   timeout 10 adb pull /data/local/tmp/vento-provider-auto.png "$out/provider-auto.png" >/dev/null 2>&1 || true
   timeout 10 adb pull /data/local/tmp/vento-provider-before-scroll.png "$out/provider-before-scroll.png" >/dev/null 2>&1 || true
-  timeout 10 adb pull /data/local/tmp/vento-provider-title-visible.png "$out/provider-title-visible.png" >/dev/null 2>&1 || true
+  for frame in $(seq 0 7); do
+    timeout 10 adb pull "/data/local/tmp/vento-provider-auto-frame-$frame.png" "$out/provider-auto-frame-$frame.png" >/dev/null 2>&1 || true
+  done
   timeout 10 adb pull /data/local/tmp/vento-provider-lte.png "$out/provider-lte.png" >/dev/null 2>&1 || true
   timeout 10 adb pull /data/local/tmp/vento-provider-failure.png "$out/provider-failure.png" >/dev/null 2>&1 || true
   timeout 10 adb logcat -d -t 2000 > "$out/logcat.txt" 2>&1 || true
@@ -162,6 +164,24 @@ timeout 95 adb shell screenrecord --size 720x1280 --bit-rate 2000000 --time-limi
 recorder=$!
 sleep 1
 phase provider-layout walkthrough
+# The instrumentation checks exact unique logical titles in the hierarchy. OCR
+# independently checks both original captions and row order on actual pixels,
+# avoiding stale UiAutomator accessibility bounds for the second line.
+for frame in $(seq 0 7); do
+  timeout 15 adb pull "/data/local/tmp/vento-provider-auto-frame-$frame.png" "$out/provider-auto-frame-$frame.png"
+done
+if ! command -v tesseract >/dev/null || ! tesseract --list-langs 2>/dev/null | grep -Fxq eng; then
+  sudo apt-get update -qq
+  sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+fi
+ocr_dir="$RUNNER_TEMP/vento-provider-ocr-data"
+mkdir -p "$ocr_dir"
+eng_data="$(find /usr/share/tesseract-ocr -name eng.traineddata -type f | head -n 1)"
+test -f "$eng_data"
+cp "$eng_data" "$ocr_dir/eng.traineddata"
+curl --fail --location --retry 3 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/rus.traineddata' -o "$ocr_dir/rus.traineddata"
+echo "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225  $ocr_dir/rus.traineddata" | sha256sum --check
+python3 "$root/.github/scripts/verify-provider-auto-pixels.py" "$out" "$ocr_dir"
 timeout 10 adb shell 'pkill -INT screenrecord' || true
 wait "$recorder" || true
 timeout 25 adb pull /data/local/tmp/vento-walkthrough.mp4 "$out/vento-walkthrough.mp4"
