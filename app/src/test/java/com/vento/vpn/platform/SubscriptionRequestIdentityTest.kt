@@ -214,4 +214,16 @@ class SubscriptionRequestIdentityTest {
         }
     }
 
+    @Test fun realAutomaticGroupOutranksMoreSingleNodeDocumentWrappersAtEqualPhysicalCoverage() {
+        fun xrayDoc(name: String, host: String) = """{"remarks":"$name","outbounds":[{"protocol":"socks","tag":"proxy",
+            "settings":{"servers":[{"address":"$host","port":1080}]}}]}"""
+        val docs = "[${xrayDoc("Austria", "a.example")},${xrayDoc("France", "b.example")}]"
+        val grouped = """{"outbounds":[{"type":"urltest","tag":"AUTO Fast","outbounds":["a","b"]},
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"b","server":"b.example","server_port":1080}]}"""
+        val result = SubscriptionRequestIdentity.choose(auto, 2, { option -> response(if (option.value == "@singbox") grouped else docs) },
+            { body, _ -> SubscriptionImportPipeline.parseDetailed(body.payload) })
+        assertEquals("@singbox", result.winner)
+        assertEquals("AUTO Fast", result.parsed.groups.single().name)
+    }
 }

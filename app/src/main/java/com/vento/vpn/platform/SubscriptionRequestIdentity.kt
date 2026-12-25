@@ -213,6 +213,12 @@ object SubscriptionRequestIdentity {
                 return preferred === candidate
             }
         }
+        // Equal physical coverage: explicit provider automatic groups outrank
+        // a larger number of single-node JSON document wrappers. They represent
+        // logical choices, not a count of physical aliases.
+        if (candidateIds == currentIds && candidateAuto != currentAuto) {
+            return candidateAuto > currentAuto
+        }
         // When the physical coverage is equal, prefer actual named JSON document
         // boundaries instead of exposing the same candidates as a flat list.
         if (candidateIds == currentIds && docCount(candidate) != docCount(current)) {
