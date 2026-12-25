@@ -272,6 +272,44 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
                 } finally {stopped();}
             });
+            check("HTTPS result belongs to current VPN session and delayed old check cannot block or overwrite it",()->{
+                java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.CountDownLatch completed=new java.util.concurrent.CountDownLatch(1);
+                AtomicReference<TestManualProbe.Check> oldCheck=new AtomicReference<>();
+                javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                try{
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"First HTTPS session unavailable");
+                    runOnMainSync(()->{
+                        ui.manualTaskForTest=check->{
+                            oldCheck.set(check);entered.countDown();
+                            // Deliberately ignore cancellation until the second session has a real result.
+                            try{while(release.getCount()!=0){try{release.await();}catch(InterruptedException ignored){}}return 503;}
+                            finally{completed.countDown();}
+                        };
+                        ui.findViewById(TestActivity.PROBE_ID).performClick();
+                    });
+                    require(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"Old HTTPS probe never started");
+                    long oldSession=TestVpnService.connectedAtElapsed;
+                    runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());stopped();
+                    waitFor(()->oldCheck.get()!=null&&oldCheck.get().cancelled.get(),"Old HTTPS check was not cancelled");
+                    clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Second HTTPS session unavailable");
+                    require(TestVpnService.connectedAtElapsed!=oldSession,"Session did not change");
+                    runOnMainSync(()->{
+                        ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust);
+                        require(ui.findViewById(TestActivity.PROBE_ID).isEnabled(),"Old request still blocks HTTPS button");
+                        ui.findViewById(TestActivity.PROBE_ID).performClick();
+                    });
+                    AtomicReference<String> result=new AtomicReference<>("");
+                    waitFor(()->{runOnMainSync(()->result.set(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString()));return result.get().startsWith("HTTPS доступен через VPN:");},"New HTTPS probe did not complete while old still delayed");
+                    String currentResult=result.get();release.countDown();
+                    require(completed.await(5,java.util.concurrent.TimeUnit.SECONDS),"Old HTTPS request did not return");
+                    SystemClock.sleep(300);waitForIdleSync();
+                    runOnMainSync(()->require(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString().equals(currentResult),"Old HTTPS completion overwrote the new session"));
+                    runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());stopped();
+                    runOnMainSync(()->require(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().length()==0,"Old HTTPS result persisted after stop"));
+                }finally{release.countDown();stopped();runOnMainSync(()->ui.manualTaskForTest=null);}
+            });
             check("Import eleven extended protocol profiles in real Activity",()->{
                 require(ui!=null&&!pin.isEmpty(),"Missing Activity or certificate pin");
                 String[] links=extended();

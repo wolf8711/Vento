@@ -20,9 +20,14 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService manualChecks=Executors.newFixedThreadPool(2);
+    private TestManualProbe.Check manualCheck;
+    private long manualResultSession;
+    private Network manualResultNetwork;
+    TestManualProbe.Task manualTaskForTest;
     private TestProfiles.Result imported=new TestProfiles.Result();
     private ArrayList<TestSubscriptions.Group> groups=new ArrayList<>();
     private TextView status, info, probeStatus, providerInfo, sessionInfo;
@@ -57,7 +62,7 @@ public final class TestActivity extends Activity {
     private final Handler mainHandler=new Handler(Looper.getMainLooper());
     private final Runnable sessionTick=()->showSession();
     private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
-    private boolean initializing=true,storageError,probing,visible;
+    private boolean initializing=true,storageError,visible;
     private String pending,pendingLabel;
     private TestAuto.Request pendingAuto;
     private TestProfiles.Result autoScope;
@@ -82,7 +87,7 @@ public final class TestActivity extends Activity {
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView header=label("VENTO",23,ACCENT);header.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         top.addView(header,new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=label("XRAY · TEST 0.16",11,MUTED);top.addView(version);
+        TextView version=label("XRAY · TEST 0.17",11,MUTED);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
@@ -96,9 +101,9 @@ public final class TestActivity extends Activity {
         auto=button("AUTO");auto.setId(AUTO_ID);auto.setContentDescription("AUTO по выбранной подписке");auto.setOnClickListener(v->chooseAuto());
         action.addView(connect,new LinearLayout.LayoutParams(0,dp(54),1));action.addView(auto,new LinearLayout.LayoutParams(0,dp(54),1));page.addView(action);
         LinearLayout connectionTools=new LinearLayout(this);
-        probe=button("HTTPS");probe.setContentDescription("Проверить интернет через VPN");probe.setOnClickListener(v->probeInternet());
+        probe=button("HTTPS");probe.setId(PROBE_ID);probe.setContentDescription("Проверить интернет через VPN");probe.setOnClickListener(v->probeInternet());
         connectionTools.addView(probe,new LinearLayout.LayoutParams(dp(84),dp(44)));
-        probeStatus=label("",12,MUTED);connectionTools.addView(probeStatus,new LinearLayout.LayoutParams(0,-2,1));
+        probeStatus=label("",12,MUTED);probeStatus.setId(PROBE_STATUS_ID);connectionTools.addView(probeStatus,new LinearLayout.LayoutParams(0,-2,1));
         page.addView(connectionTools);
         probe.setVisibility(View.GONE);probeStatus.setVisibility(View.GONE);
         info=label("Загрузка подписок…",12,MUTED);info.setMaxLines(2);info.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Подписки").setMessage(info.getText()).setPositiveButton("Закрыть",null).show());page.addView(info);
@@ -236,12 +241,13 @@ public final class TestActivity extends Activity {
     }
     @Override protected void onStop(){
         visible=false;
+        clearManualProbe();
         if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}
         if(networkCallback!=null){getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);networkCallback=null;}
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}clearManualProbe();manualChecks.shutdownNow();worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -267,7 +273,11 @@ public final class TestActivity extends Activity {
         if(pingCheck!=null&&(current==null||!pingCheck.network.equals(current))){pingCancelled=true;pingCheck.cancel();}
         int rowIndex=selectedProfile;
         connect.setEnabled(running||busy||(editable&&rowIndex>=0&&rowIndex<imported.rows.size()&&serverAdapter!=null&&serverAdapter.visiblePosition(rowIndex)>=0&&TestNetworkRows.connectable(imported.rows.get(rowIndex))));
-        probe.setEnabled(running&&!probing);
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        if(manualCheck!=null&&!manualCheck.current(manager))clearManualProbe();
+        if(manualResultSession!=0&&(!running||manualResultSession!=TestVpnService.connectedAtElapsed
+                ||!java.util.Objects.equals(manualResultNetwork,manager.getActiveNetwork())))clearManualProbe();
+        probe.setEnabled(running&&manualCheck==null);
         probe.setVisibility(running?View.VISIBLE:View.GONE);probeStatus.setVisibility(running?View.VISIBLE:View.GONE);
         if(!running)probeStatus.setText("");
         load.setEnabled(editable);add.setEnabled(editable);
@@ -620,33 +630,41 @@ public final class TestActivity extends Activity {
             }
         });
     }
+    private void clearManualProbe(){
+        TestManualProbe.Check previous=manualCheck;manualCheck=null;
+        if(previous!=null)previous.cancel();
+        manualResultSession=0;manualResultNetwork=null;probeStatus.setText("");
+    }
     private void probeInternet(){
-        if(!TestVpnService.active||probing)return;
-        probing=true;refreshState();probeStatus.setText("Проверка интернета через VPN…");
-        worker.execute(()->{
-            long start=TestDiagnostics.now();String display="HTTPS-проверка не прошла";
+        if(!TestVpnService.active||manualCheck!=null)return;
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        TestManualProbe.Check check=TestManualProbe.begin(manager);
+        if(check==null)return;
+        clearManualProbe();manualCheck=check;
+        TestManualProbe.Task task=manualTaskForTest==null?TestManualProbe.defaultTask():manualTaskForTest;
+        refreshState();if(manualCheck!=check)return;probeStatus.setText("Проверка интернета через VPN…");
+        check.future=manualChecks.submit(()->{
+            long start=TestDiagnostics.now();String display;
             TestDiagnostics.event("VPN_HTTPS_START");
-            HttpsURLConnection conn=null;
             try{
-                android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
-                android.net.Network network=cm.getActiveNetwork();
-                android.net.NetworkCapabilities caps=network==null?null:cm.getNetworkCapabilities(network);
-                if(caps==null||!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))throw new IllegalStateException();
-                // Explicit user action only; use the VPN Network, never a physical fallback.
-                conn=(HttpsURLConnection)network.openConnection(new URL("https://connectivitycheck.gstatic.com/generate_204"));
-                conn.setConnectTimeout(8000);conn.setReadTimeout(8000);conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
-                int code=conn.getResponseCode();
-                if(!TestVpnService.active||!network.equals(cm.getActiveNetwork()))throw new IllegalStateException();
+                int code=task.run(check);
+                if(!check.current(manager))throw new IllegalStateException();
                 TestDiagnostics.elapsed("VPN_HTTPS_RESULT code="+code,start);
                 display=code==204?"HTTPS доступен через VPN: "+(TestDiagnostics.now()-start)+" мс":"HTTPS ответ: "+code;
             }catch(Exception e){
-                String category=e instanceof IllegalStateException?"VPN_CHANGED":failureCategory(e);
-                TestDiagnostics.elapsed("VPN_HTTPS_FAILED category="+category,start);
+                String category=check.cancelled.get()||e instanceof IllegalStateException?"VPN_CHANGED":failureCategory(e);
+                TestDiagnostics.elapsed(("VPN_CHANGED".equals(category)?"VPN_HTTPS_CANCELLED":"VPN_HTTPS_FAILED")+" category="+category,start);
                 display="HTTPS-проверка не прошла: "+category;
             }
-            finally{if(conn!=null)conn.disconnect();}
             String result=display;
-            runOnUiThread(()->{if(isDestroyed())return;probing=false;refreshState();if(TestVpnService.active)probeStatus.setText(result);});
+            runOnUiThread(()->{
+                // Ignore old completions including a delayed callback after reconnect.
+                if(isDestroyed()||manualCheck!=check)return;
+                manualCheck=null;refreshState();
+                if(check.current(manager)){
+                    manualResultSession=check.session;manualResultNetwork=check.network;probeStatus.setText(result);
+                }else probeStatus.setText("");
+            });
         });
     }
     private static String failureCategory(Exception e){
@@ -843,7 +861,7 @@ public final class TestActivity extends Activity {
         for(int count=0;count<=3;count++){
             HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.16");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
+            conn.setRequestProperty("User-Agent","Vento-Xray-Test/0.17");conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
                 int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))

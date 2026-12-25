@@ -48,11 +48,12 @@ set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 21
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 30
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 31
 grep -Fx 'PASS Sanitized skip reasons for mixed provider response and limit reporting' "$LAB/user-app.log"
 grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
 grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"
 grep -Fx 'PASS Switch via UI to FULL TUN XHTTP REALITY and disconnect' "$LAB/user-app.log"
+grep -Fx 'PASS HTTPS result belongs to current VPN session and delayed old check cannot block or overwrite it' "$LAB/user-app.log"
 
 grep -Fx 'PASS Import eleven extended protocol profiles in real Activity' "$LAB/user-app.log"
 for name in 'VLESS XHTTP' 'VLESS TCP REALITY' 'VLESS XHTTP TLS' 'Hysteria2 QUIC TLS' 'VLESS WebSocket TLS' 'VLESS gRPC TLS' 'VMess TCP' 'Trojan TLS' 'Shadowsocks AEAD' 'Shadowsocks 2022' 'VLESS HTTPUpgrade TLS'; do

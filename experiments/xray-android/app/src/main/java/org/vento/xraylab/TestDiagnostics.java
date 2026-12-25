@@ -17,7 +17,7 @@ final class TestDiagnostics {
     }
     static void elapsed(String event,long started){event(event+" ms="+Math.max(0,now()-started));}
     static synchronized String snapshot(){
-        StringBuilder text=new StringBuilder("Vento Xray TEST 0.16 • Android "+android.os.Build.VERSION.SDK_INT+"\n");
+        StringBuilder text=new StringBuilder("Vento Xray TEST 0.17 • Android "+android.os.Build.VERSION.SDK_INT+"\n");
         for(String line:lines)text.append(line).append('\n');
         return text.toString();
     }
