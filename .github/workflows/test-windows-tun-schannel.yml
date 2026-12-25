@@ -56,7 +56,7 @@ jobs:
           '@ | Set-Content fixture.py -Encoding utf8
           $srv = Start-Process python.exe -ArgumentList 'fixture.py' -PassThru -RedirectStandardError fixture.err
           function Probe($label, $ip, $tls12) {
-            $a = @('-4','-v','--noproxy','*','--max-time','15','--cacert', (Join-Path (Get-Location) 'fixture.crt'),'--resolve',"vento.test:18443:$ip", '--out','result.bin','--write-out','HTTP=%{http_code} bytes=%{size_download}', 'https://vento.test:18443/')
+            $a = @('-4','-v','--noproxy','*','--max-time','15','--cacert', (Join-Path (Get-Location) 'fixture.crt'),'--resolve',"vento.test:18443:$ip", '--output','result.bin','--write-out','HTTP=%{http_code} bytes=%{size_download}', 'https://vento.test:18443/')
             if ($tls12) { $a = @('--tlsv1.2','--tls-max','1.2') + $a }
             Remove-Item result.bin -ErrorAction SilentlyContinue
             & curl.exe @a 2>&1 | ForEach-Object { Write-Host $_ }
