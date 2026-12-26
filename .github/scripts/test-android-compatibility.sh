@@ -85,6 +85,27 @@ run_suite device-identity 60 -e class com.vento.vpn.platform.VentoSubscriptionId
 run_suite install-staging 60 -e class com.vento.vpn.platform.VentoApkInstallSmokeTest
 run_suite file-import 120 -e class com.vento.vpn.platform.VentoFileImportSmokeTest -e fileFixture true
 run_suite provider-layout 150 -e class com.vento.vpn.platform.VentoUpgradeTransactionTest#upgradePhase -e upgradePhase layout
+# Independent visual assertion; duplicate accessibility labels are unreliable
+# on several Android releases even when both captions are visible in pixels.
+verify_provider_pixels() {
+    timeout 15 adb pull /data/local/tmp/vento-provider-unavailable.png "$out/vento-provider-unavailable.png" || return 1
+    if ! command -v tesseract >/dev/null; then
+        sudo apt-get update -qq || return 1
+        sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng || return 1
+    fi
+    local ocr="$RUNNER_TEMP/vento-provider-ocr-data"
+    mkdir -p "$ocr"
+    cp "$(find /usr/share/tesseract-ocr -name eng.traineddata -type f | head -n 1)" "$ocr/eng.traineddata" || return 1
+    curl --fail --location --retry 3 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/rus.traineddata' -o "$ocr/rus.traineddata" || return 1
+    echo "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225  $ocr/rus.traineddata" | sha256sum --check || return 1
+    python3 .github/scripts/verify-provider-unavailable-pixels.py "$out/vento-provider-unavailable.png" "$ocr"
+}
+if verify_provider_pixels 2>&1 | tee "$out/provider-visual.txt"; then
+    printf 'provider-visual\tPASS\n' | tee -a "$out/results.tsv"
+else
+    printf 'provider-visual\tFAIL\n' | tee -a "$out/results.tsv"
+    overall=1
+fi
 # This explicitly changes only the disposable emulator's VPN consent.
 run_suite vpn-lifecycle 150 -e class com.vento.vpn.platform.VentoVpnLifecycleFixtureTest -e lifecycleFixture true
 { echo "### Android API $api"; echo; cat "$out/results.tsv"; } >> "$GITHUB_STEP_SUMMARY"

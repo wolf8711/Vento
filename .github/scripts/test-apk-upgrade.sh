@@ -192,3 +192,4 @@ timeout 15 adb pull /data/local/tmp/vento-provider-lte.png "$out/provider-lte.pn
 
 timeout 15 adb pull /data/local/tmp/vento-provider-unavailable.png "$out/provider-unavailable.png"
 test -s "$out/provider-unavailable.png"
+python3 "$root/.github/scripts/verify-provider-unavailable-pixels.py" "$out/provider-unavailable.png" "$ocr_dir"

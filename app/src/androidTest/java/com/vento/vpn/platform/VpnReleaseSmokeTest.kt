@@ -261,7 +261,10 @@ class VpnReleaseSmokeTest {
             repeat(32) { step ->
                 val height = device.displayHeight
                 val bounds = device.findObject(By.text(label))?.visibleBounds
-                if (bounds != null && bounds.centerY() in (height / 10)..(height * 4 / 5)) return
+                // The fixed Settings header legitimately lives in the top
+                // tenth of the screen; the Back action is verified separately.
+                val topLimit = if (label == "Настройки") 1 else height / 10
+                if (bounds != null && bounds.centerY() in topLimit..(height * 4 / 5)) return
                 // After a theme change Android versions can restore a different
                 // scroll offset. Sweep both ways; don't repeatedly swipe at the
                 // same list edge when the actual control is above the viewport.
