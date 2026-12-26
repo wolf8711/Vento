@@ -10,9 +10,6 @@ import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.matchesAnyStoredIdentity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -62,7 +59,8 @@ class AutoConnectCoordinator private constructor(
                     finish(false, "Нет серверов для AUTO в выбранной области.")
                     return@Thread
                 }
-                val autoDeadline = SystemClock.elapsedRealtime() + AUTO_TOTAL_BUDGET_MS
+                val autoStarted = SystemClock.elapsedRealtime()
+                val autoDeadline = autoStarted + AUTO_TOTAL_BUDGET_MS
 
                 fun missingPoolMessage(upstream: AutoUpstream): String = when {
                     upstream == AutoUpstream.UNAVAILABLE -> "Нет физической сети Wi-Fi или мобильной связи."
@@ -138,7 +136,9 @@ class AutoConnectCoordinator private constructor(
                 log("network=$upstream pool=$poolLabel eligible=${all.size} ordinary=${scope.ordinaryCandidates.size} cellular=${scope.cellularCandidates.size}")
                 val freshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
                 onProgress("Auto: $networkLabel · $poolLabel · ${all.size}")
+                val scanStarted = SystemClock.elapsedRealtime()
                 val tcpLatencies = scanTcpCandidates(all.filterNot { isUdpAutoProtocol(it.protocol) }, scanNetwork)
+                log("CONNECT_TIMING stage=auto_tcp_scan mode=$mode ms=${SystemClock.elapsedRealtime() - scanStarted} completed=${tcpLatencies.size}")
 
                 if (cancelled.get()) {
                     finish(false, "Автоподключение отменено.")
@@ -203,6 +203,12 @@ class AutoConnectCoordinator private constructor(
                                     if (latency != null) "$latency мс · URLTest OK" else "Нет ответа · URLTest")
                                 .putLong("${candidate.identity}:outbound_probe_checked_at", System.currentTimeMillis())
                                 .apply()
+                            // FAST chooses the first currently verified viable proxy, not the
+                            // mathematically fastest. FASTEST continues its whole shortlist.
+                            if (shouldFinishAutoProbeSearch(mode == AutoConnectMode.FAST, latency)) {
+                                log("CONNECT_TIMING stage=auto_first_verified_proxy mode=$mode checks=${index + 1}")
+                                break
+                            }
                         }
                     }
                 }
@@ -258,7 +264,9 @@ class AutoConnectCoordinator private constructor(
                     val statusUpdatedAtBeforeStart = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
                     if (cancelled.get()) break
                     ownsAttempt = true
-                    context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+                    context.startService(Intent(context, VentoVpnService::class.java)
+                            .setAction(VentoVpnService.ACTION_START)
+                            .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                     val now = System.currentTimeMillis()
                     val proxyAt = pingPrefs.getLong("${profile.identity}:outbound_probe_checked_at", 0L)
                     val proxyOk = proxyAt >= now - PING_FRESHNESS_MS &&
@@ -269,6 +277,7 @@ class AutoConnectCoordinator private constructor(
                     val configuredTimeout = if (proxyOk || httpsOk) VERIFIED_ATTEMPT_TIMEOUT_MS else UNVERIFIED_ATTEMPT_TIMEOUT_MS
                     val attemptTimeout = minOf(configuredTimeout, remainingBudget)
                     log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk; общий лимит=${AUTO_TOTAL_BUDGET_MS / 1000} с")
+                    log("CONNECT_TIMING stage=auto_full_tun_request mode=$mode ms=${SystemClock.elapsedRealtime() - autoStarted} attempt=${index + 1}")
                     val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart, profile.identity, upstream)
                     if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
@@ -292,6 +301,7 @@ class AutoConnectCoordinator private constructor(
                     }
                     if (result == VentoVpnService.STATUS_CONNECTED) {
                         winner = profile
+                        log("CONNECT_TIMING stage=auto_connected mode=$mode ms=${SystemClock.elapsedRealtime() - autoStarted} attempt=${index + 1}")
                         break
                     }
                     lastFailure = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Сервер не подключился")
@@ -324,7 +334,9 @@ class AutoConnectCoordinator private constructor(
                         statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) == VentoVpnService.STATUS_DISCONNECTED) {
                         onProgress("Auto: рабочий сервер не найден, восстанавливаю прежний…")
                         val stamp = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
-                        context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+                        context.startService(Intent(context, VentoVpnService::class.java)
+                            .setAction(VentoVpnService.ACTION_START)
+                            .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                         val rollback = awaitAttempt(UNVERIFIED_ATTEMPT_TIMEOUT_MS, stamp, original?.identity, upstream)
                         if (!cancelled.get() && rollback == VentoVpnService.STATUS_CONNECTED) {
                             finish(false, "AUTO не нашёл рабочий сервер. Прежнее соединение восстановлено.")
@@ -356,42 +368,34 @@ class AutoConnectCoordinator private constructor(
         network: android.net.Network
     ): Map<String, Long> {
         if (profiles.isEmpty()) return emptyMap()
-        val workers = Executors.newFixedThreadPool(minOf(TCP_SCAN_WORKERS, profiles.size))
-        return try {
-            val tasks = profiles.map { profile ->
-                Callable<Pair<String, Long>?> {
-                    if (cancelled.get()) return@Callable null
-                    try {
-                        val address = network.getAllByName(profile.server).firstOrNull()
-                            ?: return@Callable null
-                        val started = SystemClock.elapsedRealtime()
-                        network.socketFactory.createSocket().use { socket ->
-                            socket.tcpNoDelay = true
-                            socket.connect(
-                                java.net.InetSocketAddress(address, profile.port),
-                                TCP_CONNECT_TIMEOUT_MS
-                            )
-                        }
-                        (profile.identity to (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L))
-                    } catch (_: Throwable) {
-                        null
-                    }
+        val fast = mode == AutoConnectMode.FAST
+        val scanOrder = if (fast) {
+            spreadAutoTcpCandidates(profiles, TCP_SCAN_WORKERS, (SystemClock.elapsedRealtime() % profiles.size).toInt())
+        } else profiles
+        val budget = if (fast) FAST_TCP_SCAN_BUDGET_MS else TCP_SCAN_TOTAL_TIMEOUT_MS
+        val reachable = collectAutoTcpEvidence(
+            scanOrder, TCP_SCAN_WORKERS, budget, cancelled::get
+        ) { profile, expired ->
+            try {
+                val address = network.getAllByName(profile.server).firstOrNull()
+                    ?: return@collectAutoTcpEvidence null
+                if (expired()) return@collectAutoTcpEvidence null
+                val started = SystemClock.elapsedRealtime()
+                network.socketFactory.createSocket().use { socket ->
+                    if (expired()) return@collectAutoTcpEvidence null
+                    socket.tcpNoDelay = true
+                    socket.connect(
+                        java.net.InetSocketAddress(address, profile.port),
+                        TCP_CONNECT_TIMEOUT_MS
+                    )
                 }
+                (profile.identity to (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L))
+            } catch (_: Throwable) {
+                null
             }
-            val futures = workers.invokeAll(tasks, TCP_SCAN_TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            val reachable = LinkedHashMap<String, Long>()
-            futures.forEach { future ->
-                if (!cancelled.get() && !future.isCancelled) {
-                    runCatching { future.get() }.getOrNull()?.let { (identity, latency) ->
-                        reachable[identity] = latency
-                    }
-                }
-            }
-            log("TCP pre-scan completed: ${reachable.size}/${profiles.size} reachable")
-            reachable
-        } finally {
-            workers.shutdownNow()
-        }
+        }.toMap()
+        log("TCP pre-scan completed: ${reachable.size}/${profiles.size} reachable")
+        return reachable
     }
 
     private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long, expectedIdentity: String?,
@@ -446,6 +450,7 @@ class AutoConnectCoordinator private constructor(
         private const val TCP_SCAN_WORKERS = 32
         private const val TCP_CONNECT_TIMEOUT_MS = 850
         private const val TCP_SCAN_TOTAL_TIMEOUT_MS = 10_000L
+        private const val FAST_TCP_SCAN_BUDGET_MS = 2_500L
         private const val UNVERIFIED_ATTEMPT_TIMEOUT_MS = 30_000L
         private const val VERIFIED_ATTEMPT_TIMEOUT_MS = 40_000L
         private const val STOP_TIMEOUT_MS = 4_000L
