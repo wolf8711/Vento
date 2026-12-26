@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        api: [30]
+        api: [36]
     steps:
       - uses: actions/checkout@v7
         with:
