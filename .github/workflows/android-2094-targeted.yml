@@ -1,0 +1,68 @@
+name: Android 2094 exact artifact targeted QA
+
+on:
+  pull_request:
+    branches:
+      - fix/provider-complete-catalog-20261226
+    paths:
+      - '.github/workflows/android-2094-targeted.yml'
+      - '.github/scripts/test-android-2094-targeted.sh'
+      - '.github/scripts/verify-android-2094-targeted.py'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qa-2094-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact-artifact-qa:
+    name: Exact #2094 API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: [29, 30, 31, 32, 33, 34, 35, 36]
+    env:
+      VENTO_NATIVE_APIS: '30'
+      VENTO_PROVIDER_APIS: '30 32 34 35'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Confirm production source and signer configuration unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 2b018b5d055ea4d7f31eb44070f6e2c3be765e1f HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 3
+          grep -Fx '.github/workflows/android-2094-targeted.yml' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/scripts/test-android-2094-targeted.sh' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/scripts/verify-android-2094-targeted.py' "$RUNNER_TEMP/qa-only-diff.txt"
+
+      - name: Download original optimized emulator APKs (not a rebuild)
+        uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52011287507
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+
+      - name: Run targeted real Android checks on byte-identical #2094 artifacts
+        shell: bash
+        run: bash .github/scripts/test-android-2094-targeted.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+
+      - name: Preserve exact-artifact QA evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exact-2094-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-targeted-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
