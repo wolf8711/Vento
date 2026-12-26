@@ -30,7 +30,7 @@ internal object FullRouteConnectivityCheck {
                 httpStatus in 200..399 && responseBytes > 0
     }
 
-    fun run(): Result {
+    fun run(cancelled: () -> Boolean = { false }): Result {
         var dns = false
         var tcp = false
         var tls = false
@@ -45,28 +45,30 @@ internal object FullRouteConnectivityCheck {
             "example.com" to "/"
         )) {
             try {
+                if (cancelled() || Thread.currentThread().isInterrupted) {
+                    stage = "CANCELLED"
+                    break
+                }
                 stage = "SYSTEM_DNS:$host"
                 val addresses = InetAddress.getAllByName(host)
                 check(addresses.isNotEmpty()) { "DNS returned no addresses for $host" }
                 dns = true
 
-                var connected: Socket? = null
-                var connectError: Exception? = null
-                for (address in addresses) {
-                    try {
-                        stage = "VPN_TCP:$host"
-                        connected = Socket().apply {
-                            soTimeout = TIMEOUT_MS
-                            connect(InetSocketAddress(address, PORT), TIMEOUT_MS)
-                        }
-                        tcp = true
-                        break
-                    } catch (error: Exception) {
-                        connectError = error
+                stage = "VPN_TCP:$host"
+                val plain = connectFullRouteAddresses(
+                    interleaveFullRouteAddresses(addresses.toList()), TIMEOUT_MS,
+                    cancelled = cancelled,
+                    open = { Socket() },
+                    connect = { socket, address, timeout ->
+                        socket.soTimeout = timeout
+                        socket.connect(InetSocketAddress(address, PORT), timeout)
                     }
-                }
-                val plain = connected ?: throw (connectError ?: IllegalStateException("TCP connect failed"))
+                )
+                tcp = true
                 plain.use {
+                    if (cancelled() || Thread.currentThread().isInterrupted) {
+                        throw java.io.InterruptedIOException("VPN connection cancelled")
+                    }
                     stage = "VPN_TLS:$host"
                     val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                         .createSocket(plain, host, PORT, true) as SSLSocket
@@ -95,13 +97,28 @@ internal object FullRouteConnectivityCheck {
                         val payload = ByteArray(2048)
                         val count = secure.inputStream.read(payload)
                         check(count > 0) { "HTTPS returned no response body (status=$code)" }
+                        if (cancelled() || Thread.currentThread().isInterrupted) {
+                            throw java.io.InterruptedIOException("VPN connection cancelled")
+                        }
                         status = code
                         bytes = count
                     }
                 }
-                if (status != null) return Result(dns, tcp, tls, status, bytes)
+                if (status != null) {
+                    if (cancelled() || Thread.currentThread().isInterrupted) {
+                        status = null
+                        bytes = 0
+                        stage = "CANCELLED"
+                        break
+                    }
+                    return Result(dns, tcp, tls, status, bytes)
+                }
             } catch (error: Exception) {
                 lastError = error
+                if (cancelled() || Thread.currentThread().isInterrupted) {
+                    stage = "CANCELLED"
+                    break
+                }
                 if (TlsTrustFailure.isTrustChainFailure(error)) {
                     stage = "VPN_TLS_CERTIFICATE_TRUST:$host"
                     // Do not retry other hosts after Android rejects the CA chain.

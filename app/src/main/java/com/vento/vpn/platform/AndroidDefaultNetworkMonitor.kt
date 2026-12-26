@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.vento.vpn.core.profile.AutoUpstream
+import com.vento.vpn.core.profile.autoUpstreamFromTransports
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import java.net.NetworkInterface
 import java.util.concurrent.CopyOnWriteArraySet
@@ -46,7 +48,8 @@ internal object AndroidDefaultNetworkMonitor {
     }
 
     /**
-     * Returns a validated physical INTERNET network, never the app's VPN.
+     * Returns a physical INTERNET network, preferring Android-validated connectivity,
+     * but also allowing an unvalidated mobile network. Never accepts the app's VPN.
      * Network.socketFactory created from this handle bypasses the VPN routing
      * table and is suitable for direct server latency measurements.
      */
@@ -75,6 +78,20 @@ internal object AndroidDefaultNetworkMonitor {
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             }.getOrDefault(false)
         }
+    }
+
+    /** Classify exactly the physical handle used for probing; a VPN can report both radios. */
+    fun autoUpstream(context: Context, network: Network?): AutoUpstream {
+        if (network == null) return AutoUpstream.UNAVAILABLE
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+            ?: return AutoUpstream.UNAVAILABLE
+        return autoUpstreamFromTransports(
+            internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        )
     }
 
     /**
@@ -183,11 +200,13 @@ internal object AndroidDefaultNetworkMonitor {
         onNetworkSwitch = onSwitch
         val cm = service.getSystemService(ConnectivityManager::class.java)
         manager = cm
+        val observerMode = physicalObserverMode(Build.VERSION.SDK_INT)
+        fun preferredCallback(network: Network): Network? = callbackPreferredPhysicalNetwork(observerMode, network)
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (isPhysicalInternet(cm, network)) {
                     physicalNetworks.add(network)
-                    chooseAndPublish(cm, network)
+                    chooseAndPublish(cm, preferredCallback(network))
                 }
             }
 
@@ -198,12 +217,12 @@ internal object AndroidDefaultNetworkMonitor {
                     chooseAndPublish(cm)
                 } else {
                     physicalNetworks.add(network)
-                    chooseAndPublish(cm, network)
+                    chooseAndPublish(cm, preferredCallback(network))
                 }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                if (physicalNetworks.contains(network)) chooseAndPublish(cm, network)
+                if (physicalNetworks.contains(network)) chooseAndPublish(cm, preferredCallback(network))
             }
 
             override fun onLost(network: Network) {
@@ -229,9 +248,10 @@ internal object AndroidDefaultNetworkMonitor {
             physicalNetworks.addAll(availablePhysical)
             if (activePhysical != null) physicalNetworks.add(activePhysical)
 
-            // Match LxBox's upstream tracking. A plain default-network callback
-            // follows the app's per-app default, which becomes Vento's VPN after
-            // startup and can miss the underlying Wi-Fi/LTE network switch.
+            // Observe NOT_VPN upstreams, never the app's own VPN. On Android
+            // 8–11 a passive callback only needs ACCESS_NETWORK_STATE, already
+            // declared by Vento. requestNetwork needs CHANGE_NETWORK_STATE
+            // and previously failed with SecurityException and no default interface.
             val request = NetworkRequest.Builder().apply {
                 addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
@@ -242,17 +262,18 @@ internal object AndroidDefaultNetworkMonitor {
                 }
             }.build()
             val mainHandler = Handler(Looper.getMainLooper())
-            when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+            registerPhysicalNetworkObserver(
+                observerMode,
+                bestMatching = {
                     cm.registerBestMatchingNetworkCallback(request, networkCallback, mainHandler)
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
-                    cm.requestNetwork(request, networkCallback, mainHandler)
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
-                    cm.registerDefaultNetworkCallback(networkCallback, mainHandler)
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ->
-                    cm.registerDefaultNetworkCallback(networkCallback)
-                else -> cm.requestNetwork(request, networkCallback)
-            }
+                },
+                passiveWithHandler = {
+                    cm.registerNetworkCallback(request, networkCallback, mainHandler)
+                },
+                passive = {
+                    cm.registerNetworkCallback(request, networkCallback)
+                }
+            ).getOrThrow()
             val initial = activePhysical
                 ?: availablePhysical.firstOrNull { network ->
                     runCatching {
@@ -264,6 +285,10 @@ internal object AndroidDefaultNetworkMonitor {
             chooseAndPublish(cm, initial)
         } catch (error: Exception) {
             Log.w(TAG, "Cannot register physical network callback", error)
+            // A failed observation is not permission to use a VPN/default
+            // network as upstream or report a stale physical interface.
+            runCatching { cm.unregisterNetworkCallback(networkCallback) }
+            callback = null
             physicalNetworks.clear()
             defaultNetwork = null
             publishUnavailable()

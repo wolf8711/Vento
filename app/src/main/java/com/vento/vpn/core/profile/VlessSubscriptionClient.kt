@@ -1,8 +1,98 @@
 package com.vento.vpn.core.profile
 
-import java.net.HttpURLConnection
-import java.net.URL
 import com.vento.vpn.BuildConfig
+import okhttp3.Dns
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Resolves once per OkHttp connection attempt and returns only globally routable
+ * addresses. OkHttp connects to these exact returned addresses, avoiding a second
+ * DNS lookup between validation and socket creation.
+ */
+internal object PublicOnlySubscriptionDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val resolved = Dns.SYSTEM.lookup(hostname)
+        if (resolved.isEmpty() || resolved.any { !isPublicInternetAddress(it) }) {
+            throw UnknownHostException("Subscription host resolves to a non-public address")
+        }
+        return resolved
+    }
+}
+
+internal fun isPublicInternetAddress(address: InetAddress): Boolean {
+    if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+        address.isLinkLocalAddress || address.isSiteLocalAddress ||
+        address.isMulticastAddress) return false
+    val b = address.address.map { it.toInt() and 0xff }
+    if (b.size == 4) {
+        val a = b[0]; val second = b[1]; val third = b[2]
+        return when {
+            a == 0 || a == 10 || a == 127 || a >= 224 -> false
+            a == 100 && second in 64..127 -> false // shared address space
+            a == 169 && second == 254 -> false
+            a == 172 && second in 16..31 -> false
+            a == 192 && second == 0 && third == 0 -> false
+            a == 192 && second == 0 && third == 2 -> false
+            a == 192 && second == 88 && third == 99 -> false
+            a == 192 && second == 168 -> false
+            a == 198 && second in 18..19 -> false
+            a == 198 && second == 51 && third == 100 -> false
+            a == 203 && second == 0 && third == 113 -> false
+            else -> true
+        }
+    }
+    if (b.size != 16) return false
+    // Accept only IPv6 global-unicast space (2000::/3), with special-use
+    // protocol/documentation ranges excluded below.
+    if ((b[0] and 0xe0) != 0x20) return false
+    if (b[0] == 0x20 && b[1] == 0x01) {
+        // IANA 2001::/23 is non-global except for explicitly allocated global anycast/service prefixes.
+        if (b[2] <= 0x01) {
+            val globalException =
+                // PCP, TURN, and DNS-SD anycast host addresses.
+                (b[2] == 0x00 && b[3] == 0x01 && b[4] == 0x00 && b[5] == 0x00 &&
+                    b[6] == 0x00 && b[7] == 0x00 && b[8] == 0x00 && b[9] == 0x00 &&
+                    b[10] == 0x00 && b[11] == 0x00 && b[12] == 0x00 && b[13] == 0x00 &&
+                    b[14] == 0x00 && b[15] in 1..3) ||
+                // AMT: 2001:3::/32.
+                (b[2] == 0x00 && b[3] == 0x03) ||
+                // AS112-v6: 2001:4:112::/48.
+                (b[2] == 0x00 && b[3] == 0x04 && b[4] == 0x01 && b[5] == 0x12) ||
+                // ORCHIDv2 and Drone Remote ID DETs are marked globally reachable by IANA.
+                (b[2] == 0x00 && ((b[3] and 0xf0) == 0x20 || (b[3] and 0xf0) == 0x30))
+            if (!globalException) return false
+        }
+        // Documentation: 2001:db8::/32.
+        if (b[2] == 0x0d && b[3] == 0xb8) return false
+    }
+    // Deprecated 6to4 transition space and documentation prefix.
+    if (b[0] == 0x20 && b[1] == 0x02) return false // 2002::/16
+    if (b[0] == 0x3f && b[1] == 0xff && (b[2] and 0xf0) == 0x00) return false // 3fff::/20
+    // Segment Routing SIDs are not globally reachable according to IANA.
+    if (b[0] == 0x5f && b[1] == 0x00) return false // 5f00::/16
+    return true
+}
+
+internal fun isDeviceLimitNotice(value: String): Boolean {
+    val normalized = value.lowercase().replace('ё', 'е')
+    return listOf(
+        "максимальн" to "устройств",
+        "лимит" to "устройств",
+        "maximum" to "device",
+        "max devices" to "",
+        "device limit" to "",
+        "too many devices" to ""
+    ).any { (first, second) ->
+        normalized.contains(first) && (second.isEmpty() || normalized.contains(second))
+    }
+}
 
 data class SubscriptionFetchResult(
     val payload: String,
@@ -28,77 +118,137 @@ data class SubscriptionFetchResult(
     val responseBytes: Int = payload.toByteArray(Charsets.UTF_8).size,
     val responseFormat: String = "unknown",
     val detectedUriCount: Int = 0,
-    val fetchedAtEpochMillis: Long = System.currentTimeMillis()
+    val detectedUriSchemes: Map<String, Int> = emptyMap(),
+    val fetchedAtEpochMillis: Long = System.currentTimeMillis(),
+    val effectiveUrl: String? = null,
+    val providerSortMode: Int? = null
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
 }
 
+/** Status is available to native format negotiation without inspecting provider text or retrying denial. */
+internal class SubscriptionHttpException(
+    val statusCode: Int,
+    message: String,
+    val deviceRestricted: Boolean = false
+) : IllegalStateException(message) {
+    val isOptionalFormatUnavailable: Boolean
+        get() = !deviceRestricted && (statusCode == 404 || statusCode == 406)
+}
+
 /** HTTPS-only subscription downloader. Reads standard subscription-userinfo metadata when supplied. */
 class VlessSubscriptionClient {
+    private companion object {
+        const val MAX_SUBSCRIPTION_BYTES = 10 * 1024 * 1024
+    }
+
+    private fun sameHttpsOrigin(first: HttpUrl, second: HttpUrl): Boolean =
+        first.scheme == "https" && second.scheme == "https" &&
+            first.host.equals(second.host, ignoreCase = true) && first.port == second.port
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            // OkHttp uses the returned addresses for the actual socket connection.
+            // This closes the DNS-check/second-resolution gap that exists with URLConnection.
+            .dns(PublicOnlySubscriptionDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     fun download(address: String): String = downloadWithMetadata(address).payload
 
     fun downloadWithMetadata(address: String, requestHeaders: Map<String, String> = emptyMap()): SubscriptionFetchResult {
-        require(address.startsWith("https://", true)) { "Подписка должна использовать HTTPS" }
-        var current = URL(address)
-        repeat(4) {
-            require(current.protocol.equals("https", true)) { "Разрешены только HTTPS-переадресации" }
-            val connection = (current.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 20000
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Vento-android/${BuildConfig.VERSION_NAME}")
-                setRequestProperty("Accept", "text/plain, application/json, */*")
-                requestHeaders.forEach { (name, value) ->
-                    if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) && value.isNotBlank() && value.length <= 512) {
-                        setRequestProperty(name, value)
-                    }
+        var current = runCatching { address.toHttpUrl() }.getOrElse {
+            throw IllegalArgumentException("Некорректный адрес подписки")
+        }
+        require(current.scheme == "https" && current.host.isNotBlank() &&
+            current.username.isEmpty() && current.password.isEmpty()) {
+            "Разрешены только HTTPS-адреса без встроенных учётных данных"
+        }
+        var activeRequestHeaders = requestHeaders
+        // Four redirects require a fifth request for the final destination.
+        repeat(5) {
+            require(current.scheme == "https") { "Разрешены только HTTPS-переадресации" }
+            // IP literals can bypass OkHttp's custom DNS, including on redirects.
+            val host = current.host
+            if (':' in host || host.all { it in '0'..'9' || it == '.' }) {
+                require(isPublicInternetAddress(InetAddress.getByName(host))) {
+                    "Недопустимый IP-адрес источника подписки"
                 }
             }
-            try {
-                val code = connection.responseCode
+            val requestBuilder = Request.Builder()
+                .url(current)
+                .get()
+                .header("User-Agent", "Vento/${BuildConfig.VERSION_NAME}")
+                .header("Accept", "*/*")
+            activeRequestHeaders.forEach { (name, value) ->
+                if (name.matches(Regex("[A-Za-z0-9-]{1,64}")) &&
+                    !name.equals("Host", true) &&
+                    !name.equals("Content-Length", true) &&
+                    value.isNotBlank() && value.length <= 512) {
+                    requestBuilder.header(name, value)
+                }
+            }
+            httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                val code = response.code
                 if (code in 300..399) {
-                    val location = connection.getHeaderField("Location") ?: error("Переадресация без адреса")
-                    current = URL(current, location)
-                    require(current.protocol.equals("https", true)) { "Небезопасная HTTP-переадресация запрещена" }
+                    val location = response.header("Location") ?: error("Переадресация без адреса")
+                    val redirected = current.resolve(location) ?: error("Некорректный адрес переадресации")
+                    require(redirected.scheme == "https" && redirected.username.isEmpty() &&
+                        redirected.password.isEmpty()) {
+                        "Небезопасная HTTPS-переадресация запрещена"
+                    }
+                    activeRequestHeaders = safeHeadersAfterRedirect(
+                        activeRequestHeaders,
+                        sameHttpsOrigin(current, redirected)
+                    )
+                    current = redirected
                 } else {
+                    val body = response.body
+                    // Standard device-limit headers can accompany a 200 notice or
+                    // a 404 response. Treat them as denial; don't try another format.
+                    fun flag(name: String) = response.header(name)?.trim()?.equals("true", true) == true
+                    if (flag("x-hwid-max-devices-reached") || flag("x-hwid-limit")) {
+                        throw SubscriptionHttpException(code,
+                            "Достигнут максимальный лимит устройств у провайдера. Список не изменён.", true)
+                    }
+                    if (flag("x-hwid-not-supported")) {
+                        throw SubscriptionHttpException(code,
+                            "Провайдер требует ID устройства. Проверьте отправку данных устройства в Vento.", true)
+                    }
                     if (code !in 200..299) {
-                        val providerNotice = firstHeader(connection, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
                         val errorBody = runCatching {
-                            connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(1200) }
-                        }.getOrNull().orEmpty()
-                        val bodyNotice = extractPayloadMetadata(errorBody)["device-limit-message"]
-                            ?: extractPayloadMetadata(errorBody)["announce"]
-                            ?: extractPayloadMetadata(errorBody)["sub-info-text"]
+                            response.peekBody(1200L).string()
+                        }.getOrDefault("")
+                        val providerNotice = firstHeader(response.headers, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
+                        val bodyMetadata = extractPayloadMetadata(errorBody)
+                        val bodyNotice = bodyMetadata["device-limit-message"]
+                            ?: bodyMetadata["announce"]
+                            ?: bodyMetadata["sub-info-text"]
                         val plainError = errorBody.trim().takeIf {
-                            it.isNotBlank() && it.length <= 500 && !it.startsWith("<!doctype", true) && !it.startsWith("<html", true)
+                            it.isNotBlank() && it.length <= 500 &&
+                                !it.startsWith("<!doctype", true) && !it.startsWith("<html", true)
                         }
                         val notice = providerNotice ?: bodyNotice ?: plainError
                         val deviceLimit = notice?.let(::isDeviceLimitNotice) == true || isDeviceLimitNotice(errorBody)
-                        error(
+                        throw SubscriptionHttpException(
+                            code,
                             when {
                                 deviceLimit -> "Достигнут максимальный лимит устройств у провайдера. Удалите лишнее устройство в личном кабинете и повторите импорт."
                                 !notice.isNullOrBlank() -> notice
                                 else -> "Сервер подписки ответил HTTP $code"
-                            }
+                            },
+                            deviceRestricted = deviceLimit
                         )
                     }
-                    val headerUserInfo = connection.getHeaderField("subscription-userinfo")
-                        ?: connection.getHeaderField("Subscription-Userinfo")
-                    val bytes = connection.inputStream.use { input ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        var total = 0
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            require(total <= 2 * 1024 * 1024) { "Файл подписки больше 2 МБ" }
-                            output.write(buffer, 0, count)
-                        }
-                        output.toByteArray()
-                    }
+                    val bytes = body?.byteStream()?.use { readBounded(it, MAX_SUBSCRIPTION_BYTES) }
+                        ?: ByteArray(0)
                     val payload = String(bytes, Charsets.UTF_8)
                     val metadata = extractPayloadMetadata(payload)
+                    val headerUserInfo = response.header("subscription-userinfo")
                     val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
                     return SubscriptionFetchResult(
                         payload = payload,
@@ -106,45 +256,69 @@ class VlessSubscriptionClient {
                         downloadBytes = info["download"],
                         totalBytes = info["total"],
                         expiresAtEpochSeconds = info["expire"],
-                        title = firstHeader(connection, "profile-title", "subscription-name", "x-subscription-name")
-                            ?.let(::cleanMetadataValue) ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"] ?: contentDispositionName(firstHeader(connection, "content-disposition")),
-                        description = firstHeader(connection, "profile-description", "subscription-description", "announce", "x-subscription-description")
-                            ?.let(::cleanMetadataValue) ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
-                        supportUrl = safeWebUrl(firstHeader(connection, "support-url") ?: metadata["support-url"]),
-                        webPageUrl = safeWebUrl(firstHeader(connection, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
-                        renewUrl = safeWebUrl(firstHeader(connection, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url") ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
-                        updateIntervalHours = parseUpdateInterval(firstHeader(connection, "profile-update-interval", "x-profile-update-interval") ?: metadata["profile-update-interval"]),
-                        subExpireEnabled = parseEnabled(firstHeader(connection, "sub-expire") ?: metadata["sub-expire"]),
-                        subExpireButtonLink = safeWebUrl(firstHeader(connection, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
-                        subInfoText = firstHeader(connection, "sub-info-text") ?: metadata["sub-info-text"],
-                        subInfoColor = (firstHeader(connection, "sub-info-color") ?: metadata["sub-info-color"])?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
-                        subInfoButtonText = (firstHeader(connection, "sub-info-button-text") ?: metadata["sub-info-button-text"])?.take(25),
-                        subInfoButtonLink = safeWebUrl(firstHeader(connection, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
-                        deviceLimitMessage = firstHeader(connection, "device-limit-message", "device-limit", "hwid-message") ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+                        title = firstHeader(response.headers, "profile-title", "subscription-name", "x-subscription-name")
+                            ?.let { cleanMetadataValue(it) } ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"]
+                            ?: contentDispositionName(firstHeader(response.headers, "content-disposition")),
+                        description = firstHeader(response.headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
+                            ?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
+                        supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
+                        webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
+                        renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
+                            ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
+                        updateIntervalHours = parseUpdateInterval(firstHeader(response.headers, "profile-update-interval", "x-profile-update-interval")
+                            ?: metadata["profile-update-interval"]),
+                        subExpireEnabled = parseEnabled(firstHeader(response.headers, "sub-expire") ?: metadata["sub-expire"]),
+                        subExpireButtonLink = safeWebUrl(firstHeader(response.headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
+                        subInfoText = firstHeader(response.headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
+                        subInfoColor = (firstHeader(response.headers, "sub-info-color") ?: metadata["sub-info-color"])
+                            ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
+                        subInfoButtonText = (firstHeader(response.headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
+                        subInfoButtonLink = safeWebUrl(firstHeader(response.headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
+                        deviceLimitMessage = firstHeader(response.headers, "device-limit-message", "device-limit", "hwid-message")
+                            ?: metadata["device-limit-message"] ?: metadata["device-limit"],
                         httpStatusCode = code,
-                        contentType = connection.contentType?.substringBefore(';')?.take(100),
+                        contentType = normalizeContentType(body?.contentType()?.toString()),
                         responseBytes = bytes.size,
                         responseFormat = classifyResponseFormat(payload),
-                        detectedUriCount = countShareUris(payload)
+                        detectedUriCount = countShareUriSchemes(payload).values.sum(),
+                        detectedUriSchemes = countShareUriSchemes(payload),
+                        effectiveUrl = current.toString(),
+                        providerSortMode = providerSortMode(firstHeader(response.headers, "subscriptions-sort-type") ?: metadata["subscriptions-sort-type"])
                     )
                 }
-            } finally { connection.disconnect() }
+            }
         }
         error("Слишком много переадресаций подписки")
     }
 
+    private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= limit) { "Файл подписки больше 10 МБ" }
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray()
+    }
 
-    private fun isDeviceLimitNotice(value: String): Boolean {
-        val normalized = value.lowercase().replace('ё', 'е')
-        return listOf(
-            "максимальн" to "устройств",
-            "лимит" to "устройств",
-            "maximum" to "device",
-            "max devices" to "",
-            "device limit" to "",
-            "too many devices" to ""
-        ).any { (first, second) ->
-            normalized.contains(first) && (second.isEmpty() || normalized.contains(second))
+    private fun firstHeader(headers: Headers, vararg names: String): String? =
+        names.asSequence().mapNotNull { headers[it] }.map { it.trim() }
+            .firstOrNull { it.isNotBlank() && it.length <= 2048 }
+
+
+    /** Keep server-controlled Content-Type values out of persistent diagnostics. */
+    private fun normalizeContentType(raw: String?): String? {
+        val mime = raw?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        return when (mime) {
+            "text/plain", "text/html", "application/json", "text/json",
+            "application/yaml", "text/yaml", "application/x-yaml", "text/x-yaml",
+            "application/octet-stream" -> mime
+            else -> "other"
         }
     }
 
@@ -161,37 +335,48 @@ class VlessSubscriptionClient {
         }
     }
 
-    private fun countShareUris(payload: String): Int =
-        Regex("(?i)(?:vless|vmess|trojan|ss|ssr|socks|http|https|hysteria2?|tuic|wireguard|vpn)://")
-            .findAll(payload).count().coerceAtMost(10000)
-
-    private fun firstHeader(connection: HttpURLConnection, vararg names: String): String? =
-        names.asSequence()
-            .mapNotNull { name -> connection.getHeaderField(name) }
-            .map { it.trim() }
-            .firstOrNull { it.isNotBlank() && it.length <= 2048 }
-
-    private fun cleanMetadataValue(raw: String): String? {
-        val value = raw.trim().removePrefix("\\uFEFF").trim()
-        if (value.isBlank() || value.length > 500) return null
-        if (value.startsWith("base64:", true)) {
-            val encoded = value.substringAfter(':').trim()
-            val decoded = runCatching {
-                String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8).trim()
-            }.getOrNull()
-            return decoded?.takeIf { it.isNotBlank() && it.length <= 120 && it.none(Char::isISOControl) }
-        }
-        if (value.startsWith("http://") || value.startsWith("https://")) return null
-        if (value.startsWith("vless://") || value.startsWith("vmess://") || value.startsWith("trojan://")) return null
-        return value.takeIf { it.length <= 160 && it.none(Char::isISOControl) }
+    /**
+     * Count every URI scheme, not only protocols Vento currently imports.
+     * This makes unsupported provider nodes visible in diagnostics without
+     * logging credentials, hosts, paths, or complete share links.
+     */
+    private fun countShareUriSchemes(payload: String): Map<String, Int> {
+        val direct = VpnSubscriptionParser.countUriSchemes(payload)
+        if (direct.isNotEmpty()) return direct
+        val compact = payload.filterNot(Char::isWhitespace)
+        if (compact.isEmpty() || compact.length > MAX_SUBSCRIPTION_BYTES) return emptyMap()
+        val decoded = runCatching {
+            val normalized = compact.replace('-', '+').replace('_', '/').trimEnd('=')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+        }.getOrNull() ?: return emptyMap()
+        return VpnSubscriptionParser.countUriSchemes(decoded)
     }
 
-    /** Reads provider metadata comments from the first ten lines, before the server list. */
-    private fun extractPayloadMetadata(payload: String): Map<String, String> {
+    private fun cleanMetadataValue(raw: String, multiline: Boolean = false): String? {
+        val value = raw.trim().removePrefix("\uFEFF").trim()
+        if (value.isBlank() || value.length > 8192) return null
+        val decoded = if (value.startsWith("base64:", true)) {
+            val encoded = value.substringAfter(':').trim().replace('-', '+').replace('_', '/')
+            runCatching {
+                val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
+                String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+            }.getOrNull() ?: return null
+        } else value
+        val clean = if (multiline) decoded.replace("\\r\\n", "\n").replace("\\n", "\n")
+            .replace("\r\n", "\n").replace('\r', '\n').trim() else decoded.trim()
+        if (!multiline && (clean.startsWith("http://") || clean.startsWith("https://"))) return null
+        if (listOf("vless://", "vmess://", "trojan://", "ss://", "hysteria2://").any { clean.startsWith(it, true) }) return null
+        return clean.takeIf { it.isNotBlank() && it.length <= 2048 && !it.contains('\uFFFD') &&
+            it.none { ch -> ch.isISOControl() && !(multiline && (ch == '\n' || ch == '\t')) } }
+    }
+
+    /** Read explicit metadata directives from all supported envelopes, not just ten lines. */
+    internal fun extractPayloadMetadata(payload: String): Map<String, String> {
         val candidates = ArrayList<String>()
         candidates += payload
         val compact = payload.trim()
-        if (compact.isNotEmpty() && compact.length <= 2 * 1024 * 1024 && compact.length % 4 == 0) {
+        if (compact.isNotEmpty() && compact.length <= MAX_SUBSCRIPTION_BYTES && compact.length % 4 == 0) {
             runCatching { candidates += String(java.util.Base64.getMimeDecoder().decode(compact), Charsets.UTF_8) }
         }
         val allowed = setOf(
@@ -200,11 +385,18 @@ class VlessSubscriptionClient {
             "profile-web-page-url", "subscription-userinfo", "profile-update-interval",
             "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
             "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
-            "device-limit", "device-limit-message"
+            "device-limit", "device-limit-message", "subscriptions-sort-type"
         )
         val result = linkedMapOf<String, String>()
+        fun clean(key: String, rawValue: String): String? =
+            if (key.endsWith("-url") || key.endsWith("-link")) {
+                rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+            } else cleanMetadataValue(rawValue, multiline = key in setOf("announce", "profile-description", "subscription-description", "sub-info-text"))
+        VpnSubscriptionParser.subscriptionMetadata(payload).forEach { (key, rawValue) ->
+            if (key in allowed) clean(key, rawValue)?.let { result[key] = it }
+        }
         for (candidate in candidates) {
-            for (line in candidate.lineSequence().take(10)) {
+            for (line in candidate.lineSequence().take(128)) {
                 val trimmed = line.trim().removePrefix("\\uFEFF")
                 val comment = trimmed.removePrefix("#").removePrefix(";").removePrefix("//").trim()
                 val separator = comment.indexOfAny(charArrayOf('=', ':'))
@@ -212,9 +404,7 @@ class VlessSubscriptionClient {
                 val key = comment.substring(0, separator).trim().lowercase()
                 if (key !in allowed || key in result) continue
                 val rawValue = comment.substring(separator + 1).trim()
-                val value = if (key.endsWith("-url") || key.endsWith("-link")) {
-                    rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
-                } else cleanMetadataValue(rawValue)
+                val value = clean(key, rawValue)
                 if (value != null) result[key] = value
             }
         }
@@ -254,7 +444,16 @@ class VlessSubscriptionClient {
             if (parts.size != 2) return@mapNotNull null
             val key = parts[0].trim().lowercase()
             if (key !in setOf("upload", "download", "total", "expire")) return@mapNotNull null
-            parts[1].trim().toLongOrNull()?.let { key to it }
+            parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }?.let { key to it }
         }.toMap()
     }
+}
+
+
+/** Device-identifying headers must never cross an HTTPS origin redirect. */
+internal fun safeHeadersAfterRedirect(
+    headers: Map<String, String>,
+    sameOrigin: Boolean
+): Map<String, String> = if (sameOrigin) headers else headers.filterKeys {
+    it.equals("User-Agent", ignoreCase = true) || it.equals("Accept", ignoreCase = true)
 }
