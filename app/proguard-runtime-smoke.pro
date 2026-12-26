@@ -18,3 +18,10 @@
 -keep class com.vento.vpn.core.profile.SimpleProxyProfile { *; }
 
 -keep class com.vento.vpn.platform.SubscriptionRequestIdentity { *; }
+
+# Real provider parser and serialized publication metadata are called directly
+# from the separate release instrumentation APK.
+-keep class com.vento.vpn.core.profile.SubscriptionImportPipeline { *; }
+-keep class com.vento.vpn.core.profile.VpnSubscriptionParser$ParsedSubscription { *; }
+-keep class com.vento.vpn.core.profile.SingBoxConfigImporter { *; }
+-keep class com.vento.vpn.core.profile.SingBoxConfigImporter$Group { *; }

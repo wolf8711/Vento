@@ -11,6 +11,8 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.SubscriptionImportPipeline
+import com.vento.vpn.core.profile.SingBoxConfigImporter
 import java.util.regex.Pattern
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -60,6 +62,11 @@ class VentoUpgradeTransactionTest {
         assertTrue(subscriptionPrefs.edit().putStringSet("urls", setOf(subscription))
             .putStringSet("profiles_$key", setOf(profile.identity))
             .putString("custom_title_$key", "CI Upgrade Fixture")
+            .putString("groups_$key", org.json.JSONArray().put(org.json.JSONObject()
+                .put("tag", "legacy-auto-fixture").put("name", "Legacy AUTO Fixture")
+                .put("type", "xray-config:auto").put("members", org.json.JSONArray(listOf(profile.identity)))
+                .put("default", profile.identity)).toString())
+            .putString("provider_order_$key", org.json.JSONArray(listOf("@group:legacy-auto-fixture")).toString())
             .putBoolean("auto_refresh_$key", false)
             .putBoolean("home_all_subscriptions_collapsed", true)
             .putInt("presentation_schema_$key", 4).commit())
@@ -112,10 +119,27 @@ class VentoUpgradeTransactionTest {
         document("mobile-start", "▼ Белые списки ▼", "xray-config:header", emptyList())
         document("lte", lte.name, "xray-config:single", listOf(lte.identity))
         document("mobile-end", "▲ Только мобильный интернет ▲", "xray-config:header", emptyList())
+        // Exercise the real production YAML import, then the actual saved catalog
+        // decoder and UI. These are isolated RFC 5737 endpoints, no network fetch.
+        val imported = SubscriptionImportPipeline.parseDetailed("""
+            proxies:
+              - {name: "Отдельный узел CI", type: socks5, server: 192.0.2.7, port: 1080}
+              - {name: "Недоступный узел CI", type: snell, server: 192.0.2.8, port: 443}
+            proxy-groups:
+              - {name: "Неполная группа CI", type: select, proxies: ["Отдельный узел CI", "Отсутствующий участник"]}
+        """.trimIndent())
+        assertEquals(1, imported.entries.size)
+        assertEquals(2, imported.groups.size)
+        store.saveAll(imported.entries)
+        // Place the imported fixture rows after the existing provider layout so
+        // the earlier rendered AUTO screenshots remain comparable.
+        val savedGroups = org.json.JSONArray(SingBoxConfigImporter.encodeGroups(imported.groups))
+        for (i in 0 until savedGroups.length()) groups.put(savedGroups.getJSONObject(i))
+        imported.providerOrder.forEach { order.put(it) }
         val source = "https://layout-fixture.invalid/sub"
         val key = SubscriptionKey.key(prefs, source)
         assertTrue(prefs.edit().putStringSet("urls", setOf(source))
-            .putStringSet("profiles_$key", setOf(auto.identity, fi.identity, lte.identity, pl.identity, de.identity, hidden.identity))
+            .putStringSet("profiles_$key", setOf(auto.identity, fi.identity, lte.identity, pl.identity, de.identity, hidden.identity) + imported.entries.map { it.second.identity })
             .putString("custom_title_$key", "Provider · CI")
             .putString("groups_$key", groups.toString())
             .putString("provider_order_$key", order.toString())
@@ -207,6 +231,27 @@ class VentoUpgradeTransactionTest {
         if (start != null) assertTrue(start.visibleBounds.top < mobile.visibleBounds.top)
         if (end != null) assertTrue(mobile.visibleBounds.top < end.visibleBounds.top)
         capture("vento-provider-lte.png")
+        scrollUntil("Недоступный узел CI")
+        assertEquals(1, device.findObjects(By.text("Недоступный узел CI")).size)
+        val unsupported = device.findObject(By.text("Недоступный узел CI"))
+        assertNotNull(unsupported)
+        // Compose accessibility exposes the disabled combinedClickable parent,
+        // not necessarily its text child. Never rely on stale screen bounds.
+        assertTrue("Unsupported publication is not explicitly disabled",
+            generateSequence(unsupported) { it.parent }.take(8).any { !it.isEnabled })
+        assertTrue("Unavailable status missing", device.findObjects(By.textContains("Не поддерживается")).isNotEmpty())
+        val selectedBefore = store.selected()?.identity
+        unsupported.click()
+        device.waitForIdle()
+        assertEquals("Unsupported publication changed the selected profile", selectedBefore, store.selected()?.identity)
+        capture("vento-provider-unavailable.png")
+        scrollUntil("Неполная группа CI")
+        val partial = device.findObject(By.text("Неполная группа CI"))
+        assertNotNull(partial)
+        assertTrue("Incomplete provider selector is not disabled",
+            generateSequence(partial) { it.parent }.take(8).any { !it.isEnabled })
+        val restored = SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key", null))
+        assertTrue(imported.groups.all { it in restored })
     }
 
     /** A slow, real UI walkthrough intended for human review, not a rendered mockup. */
@@ -339,5 +384,10 @@ class VentoUpgradeTransactionTest {
         assertTrue(subscription in prefs.getStringSet("urls", emptySet()).orEmpty())
         assertTrue(profileId in prefs.getStringSet("profiles_$key", emptySet()).orEmpty())
         assertEquals("CI Upgrade Fixture", prefs.getString("custom_title_$key", null))
+        val legacy = SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key", null)).single()
+        assertEquals("Legacy AUTO Fixture", legacy.name)
+        assertEquals(listOf(profileId), legacy.memberTags)
+        assertEquals(org.json.JSONArray(listOf("@group:legacy-auto-fixture")).toString(),
+            prefs.getString("provider_order_$key", null))
     }
 }
