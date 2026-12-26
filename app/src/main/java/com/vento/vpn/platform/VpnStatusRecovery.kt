@@ -21,3 +21,17 @@ internal fun vpnBlocksHeadlessProbe(state: String, desired: Boolean, serviceLive
     val recovered = recoverVpnState(state, desired, serviceLive)
     return recovered.state in setOf("connecting", "connected", "stopping") || recovered.desired
 }
+
+/** A UI status event is a hint, not an ordered command. The service persists
+ * the complete state before broadcasting; duplicate/late hints must not
+ * overwrite the user's immediate optimistic command feedback. */
+internal data class PersistedVpnUiStatus(val state: String, val message: String, val updatedAt: Long)
+
+internal class VpnUiStatusObserver {
+    private var lastApplied: PersistedVpnUiStatus? = null
+    fun accept(snapshot: PersistedVpnUiStatus): PersistedVpnUiStatus? {
+        if (snapshot == lastApplied) return null
+        lastApplied = snapshot
+        return snapshot
+    }
+}

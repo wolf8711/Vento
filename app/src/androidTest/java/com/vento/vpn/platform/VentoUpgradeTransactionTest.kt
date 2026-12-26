@@ -232,6 +232,21 @@ class VentoUpgradeTransactionTest {
         if (end != null) assertTrue(mobile.visibleBounds.top < end.visibleBounds.top)
         capture("vento-provider-lte.png")
         scrollUntil("Недоступный узел CI")
+        // A lazy row title may be visible just above the bottom navigation bar
+        // while its subtitle is clipped. Scroll the rest of the actual list
+        // into view rather than weakening the unavailable-status assertion.
+        for (step in 0 until 8) {
+            if (device.hasObject(By.text("Недоступный узел CI")) &&
+                device.hasObject(By.text("Неполная группа CI")) &&
+                device.findObjects(By.text("Не поддерживается")).size == 2) break
+            device.swipe(device.displayWidth * 2 / 3, device.displayHeight * 82 / 100,
+                device.displayWidth * 2 / 3, device.displayHeight * 56 / 100, 36)
+            device.waitForIdle()
+            SystemClock.sleep(250)
+        }
+        capture("vento-provider-unavailable.png")
+        assertEquals("Both unavailable publications must have a visible status", 2,
+            device.findObjects(By.text("Не поддерживается")).size)
         assertEquals(1, device.findObjects(By.text("Недоступный узел CI")).size)
         val unsupported = device.findObject(By.text("Недоступный узел CI"))
         assertNotNull(unsupported)

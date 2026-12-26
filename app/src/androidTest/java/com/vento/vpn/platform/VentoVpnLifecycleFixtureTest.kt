@@ -72,6 +72,20 @@ class VentoVpnLifecycleFixtureTest {
                     assertNotNull(button)
                     val before = SystemClock.elapsedRealtime()
                     button!!.click()
+                    // Android 13+ asks for notification permission before it
+                    // opens the VPN consent Activity. Exercise the real system
+                    // dialog instead of silently pre-granting it with adb.
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        val notificationAllow = device.wait(Until.findObject(
+                            By.res("com.android.permissioncontroller", "permission_allow_button")), 5_000)
+                            ?: device.findObject(By.res("com.google.android.permissioncontroller", "permission_allow_button"))
+                        notificationAllow?.let {
+                            it.click()
+                            device.waitForIdle()
+                        }
+                    }
                     if (VpnService.prepare(app) != null) {
                         val allow = device.wait(Until.findObject(By.res("android", "button1").pkg("com.android.vpndialogs")), 10_000)
                         assertNotNull("System VPN permission dialog missing", allow)
@@ -89,7 +103,10 @@ class VentoVpnLifecycleFixtureTest {
                     await("TUN not released after cancel", 12_000) {
                         !hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED
                     }
-                    assertTrue(device.wait(Until.hasObject(By.desc("Подключить VPN")), 8_000))
+                    if (!device.wait(Until.hasObject(By.desc("Подключить VPN")), 8_000)) {
+                        val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+                        fail("TUN stopped but Connect control did not return; state=${status.getString(VentoVpnService.KEY_STATE, null)}; ${hierarchy.toString("UTF-8").take(15000)}")
+                    }
                 }
                 assertTrue(journal.read().contains("START_TUN"))
                 assertTrue(journal.read().contains("STOP_TUN"))

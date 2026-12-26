@@ -72,7 +72,13 @@ internal object VentoApkInstaller {
     fun validate(context: Context, apk: File): UpdateApkIdentity {
         check(apk.isFile && apk.length() in 1..MAX_BYTES) { "Файл APK не найден или повреждён." }
         val pm = context.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        // Android 9/10's getPackageArchiveInfo only collects and verifies
+        // certificates when the legacy flag is also present. Request both,
+        // but continue comparing the modern active APK signer on API 28+.
+        // Never fall back to a historical certificate or accept missing signers.
+        val flags = if (Build.VERSION.SDK_INT >= 28)
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        else PackageManager.GET_SIGNATURES
         val candidate = pm.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: error("Не удалось прочитать APK. Распакуйте ZIP и выберите файл .apk.")
         val installed = pm.getPackageInfo(context.packageName, flags)

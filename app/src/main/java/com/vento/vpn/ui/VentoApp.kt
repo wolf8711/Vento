@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,6 +53,8 @@ import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.diagnostics.UiFrameSampler
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.platform.PersistedVpnUiStatus
+import com.vento.vpn.platform.VpnUiStatusObserver
 import com.vento.vpn.platform.AutoConnectCoordinator
 import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.core.profile.AutoCandidateScope
@@ -119,26 +122,43 @@ fun VentoApp() {
         // fresh composition. The service is authoritative after process recreation.
         VentoVpnService.reconcileOrphanedStatus(context)
         val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
-        vpnState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-            ?: VentoVpnService.STATUS_DISCONNECTED
-        vpnMessage = statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "VPN остановлен")
-            ?: "VPN остановлен"
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, intent: Intent?) {
-                if (intent?.action != VentoVpnService.ACTION_STATUS) return
-                vpnState = intent.getStringExtra(VentoVpnService.EXTRA_STATE)
-                    ?: statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_FAILED)
-                    ?: VentoVpnService.STATUS_FAILED
-                vpnMessage = intent.getStringExtra(VentoVpnService.EXTRA_MESSAGE)
-                    ?: statusPrefs.getString(VentoVpnService.KEY_MESSAGE, "Статус обновлён")
-                    ?: "Статус обновлён"
+        val observer = VpnUiStatusObserver()
+        fun syncPersistedStatus() {
+            // Read one atomic SharedPreferences snapshot, not potentially stale
+            // extras carried by delayed Android status broadcasts.
+            val values = statusPrefs.all
+            val snapshot = PersistedVpnUiStatus(
+                values[VentoVpnService.KEY_STATE] as? String ?: VentoVpnService.STATUS_DISCONNECTED,
+                values[VentoVpnService.KEY_MESSAGE] as? String ?: "VPN остановлен",
+                values[VentoVpnService.KEY_UPDATED_AT] as? Long ?: 0L
+            )
+            observer.accept(snapshot)?.let { latest ->
+                vpnState = latest.state
+                vpnMessage = latest.message
             }
         }
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == VentoVpnService.KEY_STATE ||
+                key == VentoVpnService.KEY_MESSAGE || key == VentoVpnService.KEY_UPDATED_AT) {
+                syncPersistedStatus()
+            }
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action == VentoVpnService.ACTION_STATUS) syncPersistedStatus()
+            }
+        }
+        statusPrefs.registerOnSharedPreferenceChangeListener(listener)
         ContextCompat.registerReceiver(
             context, receiver, IntentFilter(VentoVpnService.ACTION_STATUS),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        // Synchronize after registering to close the observation gap.
+        syncPersistedStatus()
+        onDispose {
+            statusPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+            runCatching { context.unregisterReceiver(receiver) }
+        }
     }
 
     val launchAutoCoordinator: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->

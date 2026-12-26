@@ -23,4 +23,24 @@ class VpnStatusRecoveryTest {
         assertFalse(vpnBlocksHeadlessProbe("disconnected", true, false))
         assertFalse(vpnBlocksHeadlessProbe("disconnected", false, true))
     }
+
+    @Test fun delayedDuplicateStatusDoesNotOverrideOptimisticUiOrTerminalStop() {
+        val observer = VpnUiStatusObserver()
+        val disconnected = PersistedVpnUiStatus("disconnected", "VPN остановлен", 1)
+        val connecting = PersistedVpnUiStatus("connecting", "Подключение", 2)
+        val stopping = PersistedVpnUiStatus("stopping", "Отключение", 3)
+        val stopped = PersistedVpnUiStatus("disconnected", "VPN остановлен", 4)
+        assertEquals(disconnected, observer.accept(disconnected))
+        // UI has just requested CONNECTING: the delayed same old event must
+        // not reset it before the service publishes a new persisted snapshot.
+        assertNull(observer.accept(disconnected))
+        assertEquals(connecting, observer.accept(connecting))
+        // User then requests STOPPING; ignore duplicates of CONNECTING.
+        assertNull(observer.accept(connecting))
+        assertEquals(stopping, observer.accept(stopping))
+        assertEquals(stopped, observer.accept(stopped))
+        // Even a delayed STOPPING broadcast is only a wake-up hint: its
+        // handler reads the current stopped snapshot, which is a duplicate.
+        assertNull(observer.accept(stopped))
+    }
 }

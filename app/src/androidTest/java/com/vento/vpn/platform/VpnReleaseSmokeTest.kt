@@ -258,13 +258,25 @@ class VpnReleaseSmokeTest {
             val x = device.displayWidth / 3
             val top = device.displayHeight / 3
             val bottom = device.displayHeight * 2 / 3
-            repeat(24) {
+            repeat(32) { step ->
+                val height = device.displayHeight
                 val bounds = device.findObject(By.text(label))?.visibleBounds
-                if (bounds != null && bounds.centerY() in 1..(device.displayHeight * 4 / 5)) return
-                device.swipe(x, if (reverse) top else bottom, x, if (reverse) bottom else top, 32)
+                if (bounds != null && bounds.centerY() in (height / 10)..(height * 4 / 5)) return
+                // After a theme change Android versions can restore a different
+                // scroll offset. Sweep both ways; don't repeatedly swipe at the
+                // same list edge when the actual control is above the viewport.
+                val upward = when {
+                    bounds != null && bounds.centerY() < height / 10 -> true
+                    bounds != null && bounds.centerY() > height * 4 / 5 -> false
+                    step >= 16 -> !reverse
+                    else -> reverse
+                }
+                device.swipe(x, if (upward) top else bottom, x, if (upward) bottom else top, 32)
                 device.waitForIdle()
+                SystemClock.sleep(90)
             }
-            fail("Missing inline setting: $label")
+            val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+            fail("Missing inline setting: $label; ${hierarchy.toString("UTF-8").take(15000)}")
         }
         revealSetting("Скорость на главной")
         clickText("Скорость на главной")
@@ -272,9 +284,17 @@ class VpnReleaseSmokeTest {
         clickText("Скорость на главной")
         assertTrue(layout.getBoolean("live_traffic", false))
         listOf("Океан", "Изумруд", "Северное сияние", "Классика").forEachIndexed { index, name ->
-            revealSetting("Готовая тема")
-            clickText("Готовая тема")
-            clickText("Стиль · $name")
+            val option = "Стиль · $name"
+            // Menu opening after recomposition is asynchronous on API 33.
+            // Re-find the actual control and retry only if the expected menu
+            // item is not available; selecting the theme is still mandatory.
+            for (attempt in 0 until 3) {
+                if (device.hasObject(By.text(option))) break
+                revealSetting("Готовая тема")
+                clickText("Готовая тема")
+                if (device.wait(Until.hasObject(By.text(option)), 2_500)) break
+            }
+            clickText(option)
             val id = (index + 1) % 4
             assertEquals(id, layout.getInt("home_background", -1))
             assertEquals(id, layout.getInt("home_servers", -1))

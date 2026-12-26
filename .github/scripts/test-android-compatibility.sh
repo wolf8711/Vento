@@ -72,6 +72,9 @@ run_suite() {
       printf '%s\tPASS\n' "$name" | tee -a "$out/results.tsv"
   else
       printf '%s\tFAIL\n' "$name" | tee -a "$out/results.tsv"
+      timeout 10 adb exec-out screencap -p > "$out/$name-failure.png" 2>/dev/null || true
+      timeout 10 adb shell uiautomator dump /data/local/tmp/vento-qa-failure.xml >/dev/null 2>&1 || true
+      timeout 10 adb pull /data/local/tmp/vento-qa-failure.xml "$out/$name-failure.xml" >/dev/null 2>&1 || true
       overall=1
   fi
 }
