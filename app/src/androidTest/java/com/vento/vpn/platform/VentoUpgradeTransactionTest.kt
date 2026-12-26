@@ -239,7 +239,8 @@ class VentoUpgradeTransactionTest {
         // not necessarily its text child. Never rely on stale screen bounds.
         assertTrue("Unsupported publication is not explicitly disabled",
             generateSequence(unsupported) { it.parent }.take(8).any { !it.isEnabled })
-        assertTrue("Unavailable status missing", device.findObjects(By.textContains("Не поддерживается")).isNotEmpty())
+        capture("vento-provider-unavailable.png")
+        assertTrue("Unavailable status missing", device.wait(Until.hasObject(By.text("Не поддерживается")), 5_000))
         val selectedBefore = store.selected()?.identity
         unsupported.click()
         device.waitForIdle()

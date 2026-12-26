@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      compatibility:
+        description: Run the full stable Android emulator matrix
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -304,7 +309,9 @@ jobs:
           retention-days: 14
 
   release-smoke:
-    name: Android 13 release runtime smoke
+    name: Android 13 release runtime smoke and upgrade
+    outputs:
+      apks-ready: ${{ steps.smoke-apks.outputs.artifact-id }}
     runs-on: ubuntu-latest
     needs: unit-test
     timeout-minutes: 40
@@ -360,6 +367,23 @@ jobs:
         shell: bash
         run: gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
 
+      - name: Preserve exact optimized emulator APKs for compatibility matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vento-compat-apks"
+          cp app/build/outputs/apk/release/*.apk "$RUNNER_TEMP/vento-compat-apks/target.apk"
+          cp app/build/outputs/apk/androidTest/release/*.apk "$RUNNER_TEMP/vento-compat-apks/test.apk"
+          sha256sum "$RUNNER_TEMP/vento-compat-apks/"*.apk
+      - name: Upload reusable emulator target and test APKs
+        id: smoke-apks
+        uses: actions/upload-artifact@v7
+        with:
+          name: compatibility-emulator-apks
+          path: ${{ runner.temp }}/vento-compat-apks/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Exercise optimized release UI and native libbox URLTest
         timeout-minutes: 18
         shell: bash
@@ -384,3 +408,73 @@ jobs:
             ${{ runner.temp }}/vento-smoke-gradle.txt
             ${{ runner.temp }}/vento-upgrade-results/**
           if-no-files-found: ignore
+
+  discover-compatibility:
+    name: Discover stable Android SDK emulator images
+    # Full matrix for this compatibility repair and explicit future QA runs.
+    if: ${{ (github.event_name == 'pull_request' && github.head_ref == 'fix/provider-complete-catalog-20261226') || (github.event_name == 'workflow_dispatch' && inputs.compatibility) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.images.outputs.matrix }}
+    steps:
+      - name: Discover stable x86_64 images for Android 10+
+        id: images
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          "$manager" --list --channel=0 > "$RUNNER_TEMP/sdk-stable-images.txt"
+          python - <<'PYTHON'
+          import json, os, re, pathlib
+          listing = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sdk-stable-images.txt"
+          images = {}
+          for line in listing.read_text().splitlines():
+              path = line.split("|", 1)[0].strip()
+              m = re.fullmatch(r"system-images;android-(\d+);(default|google_apis);x86_64", path)
+              if not m or int(m.group(1)) < 29:
+                  continue
+              api = int(m.group(1))
+              if api not in images or m.group(2) == "default":
+                  images[api] = path
+          assert images, "No stable Android 10+ x86_64 image is advertised"
+          matrix = {"include": [{"api": k, "image": v} for k, v in sorted(images.items())]}
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("matrix=" + json.dumps(matrix, separators=(",", ":")), file=out)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("### Stable Android compatibility matrix", file=out)
+              for api in range(29, max(37, max(images)) + 1):
+                  print(f"- API {api}: {images.get(api, 'no stable default/Google APIs x86_64 image (not tested)')}", file=out)
+          print(matrix)
+          PYTHON
+
+  android-compatibility:
+    name: Android compatibility API ${{ matrix.api }}
+    needs: [release-smoke, discover-compatibility]
+    # Run every available image even if a separate upgrade assertion failed,
+    # provided the optimized emulator APKs actually built successfully.
+    if: ${{ always() && needs.release-smoke.outputs.apks-ready != '' && needs.discover-compatibility.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.discover-compatibility.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Run real app feature suites on requested Android version
+        shell: bash
+        run: bash .github/scripts/test-android-compatibility.sh "${{ matrix.api }}" "${{ matrix.image }}" "$RUNNER_TEMP/vento-compat-apks"
+      - name: Upload per-version QA evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-compat-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-compat-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14

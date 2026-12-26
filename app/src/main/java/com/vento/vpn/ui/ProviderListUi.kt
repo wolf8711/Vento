@@ -100,11 +100,17 @@ internal fun ProviderServerRow(
                         look == 1 || look == 3 -> lookTint(look)
                         else -> ProviderMuted
                     }
-                    val subtitle = listOfNotNull(line.takeIf { it.isNotBlank() }, sourceLabel, status).joinToString(" · ")
+                    // An unsupported publication must show its status even if its
+                    // protocol/source/description line is truncated by the layout.
+                    val disabledPublication = group?.isUnavailable() == true
+                    val subtitle = listOfNotNull(line.takeIf { it.isNotBlank() }, sourceLabel,
+                        status.takeUnless { disabledPublication }).joinToString(" · ")
                     if (subtitle.isNotBlank()) Text(subtitle, color = ink,
                         modifier = if (chip) Modifier.background(ink.copy(alpha = .13f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp) else Modifier,
                         fontSize = 10.sp, lineHeight = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (disabledPublication) Text("Не поддерживается", color = Color(0xFFFFBD80),
+                        fontSize = 10.sp, lineHeight = 12.sp)
                 }
                 if (marker || details) caption?.let { Text(it, color = ProviderMuted, style = MaterialTheme.typography.labelSmall) }
             }

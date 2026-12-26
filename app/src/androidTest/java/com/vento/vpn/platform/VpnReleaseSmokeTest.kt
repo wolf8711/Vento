@@ -142,7 +142,7 @@ class VpnReleaseSmokeTest {
             .putBoolean("auto_refresh_$key", false)
             .putInt("presentation_schema_$key", 4).commit()
 
-        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         assertTrue(device.wait(Until.hasObject(By.desc("АВТО · ЭТА ПОДПИСКА")), 15_000))
         fun awaitLog(marker: String, timeout: Long = 15_000) {
             val end = SystemClock.elapsedRealtime() + timeout
