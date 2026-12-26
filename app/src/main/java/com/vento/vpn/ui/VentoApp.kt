@@ -197,11 +197,17 @@ fun VentoApp() {
     }
 
     fun requestVpnStart(message: String = "Запуск VPN…") {
+        // This is a requested connection, not a confirmed tunnel. Publish the busy
+        // UI state before dispatching; the service is still authoritative for CONNECTED.
+        vpnState = VentoVpnService.STATUS_CONNECTING
+        vpnMessage = message
+        val requestedAt = android.os.SystemClock.elapsedRealtime()
         runCatching {
-            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START))
+            context.startService(Intent(context, VentoVpnService::class.java)
+                .setAction(VentoVpnService.ACTION_START)
+                .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, requestedAt))
         }.onSuccess {
-            vpnState = VentoVpnService.STATUS_CONNECTING
-            vpnMessage = message
+            logUiEvent("CONNECT_TIMING stage=ui_start_dispatch ms=${android.os.SystemClock.elapsedRealtime() - requestedAt}")
         }.onFailure(::reportCommandFailure)
     }
 
@@ -295,7 +301,9 @@ fun VentoApp() {
             // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
             vpnState = VentoVpnService.STATUS_STOPPING
             vpnMessage = "Отключение VPN…"
-            context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+            runCatching {
+                context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+            }.onFailure(::reportCommandFailure)
             logUiEvent("VPN: запрошена остановка")
         } else {
             val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
