@@ -250,7 +250,7 @@ class VentoVpnService : VpnService() {
                                 throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
                             }
                             timing("interface_published")
-                            val fullProbe = FullRouteConnectivityCheck.run()
+                            val fullProbe = FullRouteConnectivityCheck.run { !isCurrentStart(requestGeneration) }
                             timing(if (fullProbe.passed) "https_verified" else "https_failed")
                             fullEngine.assertUpstreamSocketsProtected()
                             if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
@@ -322,7 +322,7 @@ class VentoVpnService : VpnService() {
                                     throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
                                 }
                                 timing("interface_published")
-                                val fullProbe = FullRouteConnectivityCheck.run()
+                                val fullProbe = FullRouteConnectivityCheck.run { !isCurrentStart(requestGeneration) }
                                 timing(if (fullProbe.passed) "https_verified" else "https_failed")
                                 candidateEngine.assertUpstreamSocketsProtected()
                                 if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
