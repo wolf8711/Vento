@@ -1,0 +1,63 @@
+name: Android 2095 exact artifact targeted QA
+
+on:
+  pull_request:
+    branches:
+      - fix/provider-complete-catalog-20261226
+    paths:
+      - '.github/workflows/android-2095-targeted.yml'
+      - '.github/scripts/test-android-2095-targeted.sh'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qa-2095-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact-artifact-qa:
+    name: Exact #2095 API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: [30]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Confirm production source and signer configuration unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only dc2c8e14392fd630f0603151b628a2ac586a62d4 HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 2
+          grep -Fx '.github/workflows/android-2095-targeted.yml' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/scripts/test-android-2095-targeted.sh' "$RUNNER_TEMP/qa-only-diff.txt"
+
+      - name: Download original optimized emulator APKs (not a rebuild)
+        uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52015036441
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+
+      - name: Run targeted real Android checks on byte-identical #2095 artifacts
+        shell: bash
+        run: bash .github/scripts/test-android-2095-targeted.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+
+      - name: Preserve exact-artifact QA evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exact-2095-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-targeted-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
