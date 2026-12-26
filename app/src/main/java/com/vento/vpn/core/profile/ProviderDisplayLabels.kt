@@ -117,3 +117,24 @@ internal fun sectionMarkerDirection(title: String?): Char? {
 }
 
 internal fun isSectionHeaderTitle(title: String?): Boolean = sectionMarkerDirection(title) != null
+
+/** Unsupported provider publications are metadata only: no synthetic endpoint,
+ * no share-link credentials and no eligible AUTO member. */
+internal fun unavailableProviderGroup(tag: String, name: String?, protocol: String?, format: String,
+    description: String? = null, reason: String = "Параметры не поддерживаются"): SingBoxConfigImporter.Group {
+    val title = name?.trim()?.takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+        ?: "Запись без названия"
+    val hint = protocol?.trim()?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9+_-]{1,32}")) }
+    return SingBoxConfigImporter.Group(tag, title, "provider-unavailable", emptyList(), null,
+        description = cleanProviderDescription(description), protocolHint = hint, sourceFormat = format,
+        unavailableReason = reason)
+}
+
+internal fun unavailableUriPublication(tag: String, link: String, explicitTitle: String? = null): SingBoxConfigImporter.Group {
+    val raw = link.substringAfter('#', "")
+    val descriptionPart = Regex("(?i)[?&]serverDescription=([^&]*)").find(raw)
+    fun decoded(value: String) = runCatching { java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrNull()
+    val label = decoded(raw.substring(0, descriptionPart?.range?.first ?: raw.length))
+    val description = descriptionPart?.groupValues?.getOrNull(1)?.let(::decoded)?.let(::decodeProviderDescription)
+    return unavailableProviderGroup(tag, explicitTitle ?: label, link.substringBefore("://", ""), "URI", description)
+}

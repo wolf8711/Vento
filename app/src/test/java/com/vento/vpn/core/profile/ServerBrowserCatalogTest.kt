@@ -24,14 +24,14 @@ class ServerBrowserCatalogTest {
                     encodeProviderOrder(secondEntries))
             )
         )
-        assertEquals(listOf("North full name", "South full name", "LTE from second provider", "Local"), rows.map { it.profile.name })
+        assertEquals(listOf("North full name", "South full name", "LTE from second provider", "Local"), rows.map { it.title })
         assertEquals(4, rows.map { it.key }.distinct().size)
-        assertEquals(3, rows.map { it.profile.identity }.distinct().size)
-        assertEquals(listOf("North full name", "South full name"), filterServerBrowserEntries(rows, "a", "", 0, emptyMap()).map { it.profile.name })
-        assertEquals(listOf("LTE from second provider"), filterServerBrowserEntries(rows, null, "LTE", 0, emptyMap()).map { it.profile.name })
-        assertEquals(listOf("Local"), filterServerBrowserEntries(rows, LOCAL_SERVER_SOURCE, "", 0, emptyMap()).map { it.profile.name })
+        assertEquals(3, rows.map { it.profile!!.identity }.distinct().size)
+        assertEquals(listOf("North full name", "South full name"), filterServerBrowserEntries(rows, "a", "", 0, emptyMap()).map { it.title })
+        assertEquals(listOf("LTE from second provider"), filterServerBrowserEntries(rows, null, "LTE", 0, emptyMap()).map { it.title })
+        assertEquals(listOf("Local"), filterServerBrowserEntries(rows, LOCAL_SERVER_SOURCE, "", 0, emptyMap()).map { it.title })
         assertEquals(listOf("South full name", "North full name", "Local", "LTE from second provider"),
-            filterServerBrowserEntries(rows, null, "", 2, mapOf(second.identity to "15 ms")).map { it.profile.name })
+            filterServerBrowserEntries(rows, null, "", 2, mapOf(second.identity to "15 ms")).map { it.title })
         assertEquals(rows.sortedBy { it.cellular }, filterServerBrowserEntries(rows, null, "", 2, emptyMap()))
     }
 
@@ -45,18 +45,18 @@ class ServerBrowserCatalogTest {
         val source = ServerBrowserSource("a", "https://a.example/sub", "Provider",
             published.map { it.identity }.toSet(), encodeSubscriptionProfileNames(pairs), encodeProviderOrder(pairs))
         val rows = serverBrowserEntries(published, listOf(source))
-        assertEquals(published.map { it.name }, rows.map { it.profile.name })
+        assertEquals(published.map { it.name }, rows.map { it.title })
         assertEquals(listOf(false, true, false, true), rows.map { it.cellular })
         assertEquals(rows, filterServerBrowserEntries(rows, null, "", 0, emptyMap()))
         for (mode in listOf(3, 2)) {
             assertEquals(listOf(ordinaryA, ordinaryB, mobileA, mobileB).map { it.name },
-                filterServerBrowserEntries(rows, null, "", mode, emptyMap()).map { it.profile.name })
+                filterServerBrowserEntries(rows, null, "", mode, emptyMap()).map { it.title })
         }
         val alpha = filterServerBrowserEntries(rows, "a", "", 1, emptyMap())
-        assertEquals(listOf(ordinaryB, ordinaryA, mobileB, mobileA).map { it.name }, alpha.map { it.profile.name })
+        assertEquals(listOf(ordinaryB, ordinaryA, mobileB, mobileA).map { it.name }, alpha.map { it.title })
         val fastMobile = mapOf(mobileA.identity to "1 ms", ordinaryB.identity to "50 ms", ordinaryA.identity to "90 ms", mobileB.identity to "2 ms")
         val ping = filterServerBrowserEntries(rows, "a", "", 2, fastMobile)
-        assertEquals(listOf(ordinaryB, ordinaryA, mobileA, mobileB).map { it.name }, ping.map { it.profile.name })
+        assertEquals(listOf(ordinaryB, ordinaryA, mobileA, mobileB).map { it.name }, ping.map { it.title })
     }
 
     @Test fun browsingAndClosingAreIndependentOfSelectedConnection() {

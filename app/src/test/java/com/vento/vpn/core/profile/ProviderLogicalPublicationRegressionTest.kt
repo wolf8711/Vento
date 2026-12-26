@@ -83,7 +83,7 @@ class ProviderLogicalPublicationRegressionTest {
         assertNull(presentation.groups.single().primaryMember())
         assertTrue(selectableSubscriptionProfiles(presentation).isEmpty())
         val catalog = browserRows(parsedRows(named), "source", "fixture", "Fixture")
-        assertEquals("AUTO Complex", catalog.single().profile.name)
+        assertEquals("AUTO Complex", catalog.single().title)
         assertTrue(catalog.single().unavailable)
         assertTrue(catalog.single().probeIds.isEmpty())
     }

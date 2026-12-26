@@ -175,12 +175,14 @@ object VpnSubscriptionParser {
         }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
         // The share identity deduplicates connections, not provider-visible publications.
-        val publications = mutableListOf<VpnProfile>()
+        data class Publication(val profile: VpnProfile? = null, val unavailable: SingBoxConfigImporter.Group? = null)
+        val publications = mutableListOf<Publication>()
+        val rejectedPublications = hashSetOf<String>()
         val publicationKeys = hashSetOf<Triple<String, String, String?>>()
         fun accept(entry: Pair<String, VpnProfile>): Boolean {
             val p = entry.second
             val previous = accepted.putIfAbsent(p.identity, entry)
-            if (publicationKeys.add(Triple(p.identity, p.name, p.description))) publications += p
+            if (publicationKeys.add(Triple(p.identity, p.name, p.description))) publications += Publication(profile = p)
             return previous != null
         }
         var lastError: Exception? = null
@@ -225,6 +227,8 @@ object VpnSubscriptionParser {
                     lastError = error
                     val scheme = link.substringBefore("://").lowercase().takeIf { it.matches(Regex("[a-z][a-z0-9+.-]*")) } ?: "unknown"
                     skippedUris["uri:$scheme"] = (skippedUris["uri:$scheme"] ?: 0) + 1
+                    if (rejectedPublications.add(link)) publications += Publication(unavailable =
+                        unavailableUriPublication("uri-unavailable:${publications.size}", link))
                 }
             }
         }
@@ -233,10 +237,15 @@ object VpnSubscriptionParser {
                 lastError?.message ?: "Не найдены поддерживаемые ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC или WireGuard"
             )
         val skipped = skippedUris.entries.map { (type, count) -> "$type:$count" }
-        val aliases = publications.groupingBy { it.identity }.eachCount().filterValues { it > 1 }.keys
+        val aliases = publications.mapNotNull { it.profile }.groupingBy { it.identity }.eachCount().filterValues { it > 1 }.keys
         val groups = mutableListOf<SingBoxConfigImporter.Group>()
-        val order = publications.mapIndexed { index, p ->
-            if (p.identity !in aliases) p.identity else {
+        val order = publications.mapIndexed { index, item ->
+            val p = item.profile
+            if (p == null) {
+                val group = requireNotNull(item.unavailable)
+                groups += group
+                providerGroupOrderToken(group.tag)
+            } else if (p.identity !in aliases) p.identity else {
                 val group = SingBoxConfigImporter.Group("uri-alias:$index", p.name,
                     "uri-alias:single", listOf(p.identity), p.identity, description = p.description)
                 groups += group
@@ -420,7 +429,9 @@ object VpnSubscriptionParser {
         val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "socks", "socks5", "http", "vpn")
         fun addLink(rawLink: String, title: String? = null) {
             val link = rawLink.trim()
-            if (link.substringBefore("://", "").lowercase() in supportedShareSchemes) inputs += JsonInput(link = link, title = title)
+            val scheme = link.substringBefore("://", "").lowercase()
+            if (scheme in supportedShareSchemes || (scheme.matches(Regex("[a-z][a-z0-9+.-]*")) &&
+                    scheme !in setOf("https", "happ", "incy"))) inputs += JsonInput(link = link, title = title)
         }
         fun collect(value: Any?, depth: Int = 0, linksAllowed: Boolean = true, inheritedTitle: String? = null) {
             if (depth > 64) throw VpnShareLinkParseException("Слишком глубокая вложенность JSON")
@@ -469,7 +480,7 @@ object VpnSubscriptionParser {
                             addDocument(document)
                         }
                         else -> value.keys().asSequence().forEach { key ->
-                            collect(value.opt(key), depth + 1, key in setOf("servers", "links", "proxies", "nodes"), title)
+                            collect(value.opt(key), depth + 1, key in setOf("servers", "links", "proxies", "nodes", "profiles", "configs", "items"), title)
                         }
                     }
                 }
@@ -493,6 +504,13 @@ object VpnSubscriptionParser {
         fun addOrder(token: String, promote: Boolean = false) {
             if (promote) order.remove(token)
             if (token !in order) order += token
+        }
+        fun keepUnavailable(group: SingBoxConfigImporter.Group) {
+            var tag = group.tag
+            var suffix = 2
+            while (!groupTags.add(tag)) tag = "${group.tag}#${suffix++}"
+            groups += group.copy(tag = tag)
+            addOrder(providerGroupOrderToken(tag))
         }
         fun namedEntry(entry: Pair<String, VpnProfile>, title: String?): Pair<String, VpnProfile> {
             val profile = entry.second
@@ -544,13 +562,19 @@ object VpnSubscriptionParser {
                     else listOf(link to VpnShareLinkParser.parse(link))
                 }.onSuccess { items -> items.forEach { entry ->
                     addIndependent(entry, input.title)?.let { addOrder(it) }
-                } }.onFailure { skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase() }
+                } }.onFailure {
+                    skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase()
+                    keepUnavailable(unavailableUriPublication("json-link-unavailable:${groups.size}", link, input.title))
+                }
                 return@forEach
             }
             val imported = runCatching { SingBoxConfigImporter.parse(document.toString()) }.getOrElse {
                 // A malformed independent document must not suppress valid named
                 // publications before/after it in the provider's JSON array.
                 skipped += "json-document"
+                val knownName = providerConfigTitle(document)
+                if (knownName != null) keepUnavailable(unavailableProviderGroup("json-document-unavailable:${groups.size}",
+                    knownName, null, "JSON", providerConfigDescription(document)))
                 return@forEach
             }
             val title = providerConfigTitle(document)

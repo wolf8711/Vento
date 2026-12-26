@@ -65,9 +65,14 @@ internal fun ServersHub(
     val remote = remember(catalog, filter) {
         catalog?.sources.orEmpty().values.filter { (filter == null || it.key == filter) && it.url.startsWith("https://", true) }.map { it.url }
     }
+    fun protocolLabel(row: ServerBrowserEntry): String = when {
+        row.automatic -> "AUTO"
+        row.unavailable -> "Недоступные"
+        else -> row.profile?.protocolDisplayName() ?: "Недоступные"
+    }
     val protocols = remember(entries, filter) {
         entries.asSequence().filter { filter == null || it.sourceId == filter }
-            .map { if (it.automatic) "AUTO" else it.profile.protocolDisplayName() }.distinct().sorted().toList()
+            .map { protocolLabel(it) }.distinct().sorted().toList()
     }
     val kind = protocol.takeIf { it in protocols }.orEmpty()
     val pings = library.pings
@@ -77,7 +82,7 @@ internal fun ServersHub(
             (filter == null || filter == row.sourceId) &&
                 (network == 0 || (network == 2) == row.cellular) &&
                 (!starredOnly || row.favoriteId in favorites) &&
-                (kind.isEmpty() || if (row.automatic) kind == "AUTO" else kind == row.profile.protocolDisplayName())
+                (kind.isEmpty() || kind == protocolLabel(row))
         }
     }
     val shown = remember(scoped, query, sort, sortingPings) {
@@ -145,7 +150,7 @@ internal fun ServersHub(
                     IconButton(onClick = {
                         if (library.manual) library.cancelPing()
                         else library.ping(shown.flatMapTo(linkedSetOf()) { it.probeIds }, sourceUrl)
-                    }, enabled = library.manual || shown.isNotEmpty()) {
+                    }, enabled = library.manual || shown.any { it.probeIds.isNotEmpty() }) {
                         Icon(if (library.manual) Icons.Default.Stop else Icons.Default.Speed,
                             if (library.manual) "Остановить пинг" else "Проверить найденные серверы")
                     }
@@ -168,24 +173,24 @@ internal fun ServersHub(
             }
             items(shown, key = { it.key }, contentType = { "server" }) { entry ->
                 val isSelected = selected == entry.key
-                val id = entry.profile.identity
+                val id = entry.profile?.identity
                 val favorite = entry.favoriteId in favorites
-                val caption = if (entry.logicalGroup == null) entry.profile.description else entry.logicalGroup.group.description
+                val caption = if (entry.logicalGroup == null) entry.profile?.description else entry.logicalGroup.group.description
                 ProviderServerRow(
-                    title = entry.profile.name, profile = entry.profile, group = entry.logicalGroup?.group,
+                    title = entry.title, profile = entry.profile, group = entry.logicalGroup?.group,
                     description = caption, selected = isSelected, enabled = library.pending == null && !entry.unavailable,
                     status = if (entry.unavailable) "Не поддерживается" else if (isSelected) if (activeId != null) "Подключено" else "Выбран" else null,
                     sourceLabel = if (filter == null) entry.sourceTitle else null,
                     onClick = {
                         if (entry.unavailable) Unit
-                        else if (entry.automatic) entry.sourceUrl?.let { onAutoGroupSelected(it, entry.probeIds, entry.profile.name) }
-                        else library.select(entry.sourceUrl, entry.profile)
+                        else if (entry.automatic) entry.sourceUrl?.let { onAutoGroupSelected(it, entry.probeIds, entry.title) }
+                        else entry.profile?.let { library.select(entry.sourceUrl, it) }
                     }
                 ) {
                     if (entry.unavailable) Unit
                     else if (entry.automatic) SubscriptionToolbarIcon(Icons.Default.Speed, "Пинг группы", enabled = !library.manual,
                         onClick = { library.ping(entry.probeIds, entry.sourceUrl) })
-                    else HomePingAction(pings[id], id in library.checking, !library.manual) {
+                    else if (id != null) HomePingAction(pings[id], id in library.checking, !library.manual) {
                         library.ping(setOf(id), entry.sourceUrl)
                     }
                     IconToggleButton(checked = favorite, onCheckedChange = { add ->

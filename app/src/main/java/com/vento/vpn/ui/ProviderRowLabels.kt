@@ -18,7 +18,7 @@ internal fun providerTitleParts(raw: String): ProviderTitleParts {
 }
 
 private fun providerJsonSource(group: SingBoxConfigImporter.Group?): Boolean =
-    group?.type?.let { it.startsWith("xray-config:") || it.startsWith("xray-balancer:") } == true
+    group?.sourceFormat == "JSON" || group?.type?.let { it.startsWith("xray-config:") || it.startsWith("xray-balancer:") } == true
 
 internal fun providerProtocolLine(profile: VpnProfile, group: SingBoxConfigImporter.Group? = null): String {
     val transport = when (profile) {
@@ -41,7 +41,11 @@ internal fun providerRowSubtitle(profile: VpnProfile?, group: SingBoxConfigImpor
     if (group != null && !caption.isNullOrBlank()) {
         return caption + if (providerJsonSource(group)) " · JSON" else ""
     }
-    if (group?.isUnavailable() == true || (group?.isAutomatic() == true && group.memberTags.size > 1)) {
+    if (group?.isUnavailable() == true) {
+        return listOfNotNull(group.protocolHint?.uppercase(java.util.Locale.ROOT), group.sourceFormat
+            ?: "JSON".takeIf { providerJsonSource(group) }).joinToString(" / ")
+    }
+    if (group?.isAutomatic() == true && group.memberTags.size > 1) {
         return if (providerJsonSource(group)) "JSON" else ""
     }
     return profile?.let { providerProtocolLine(it, group) }.orEmpty()

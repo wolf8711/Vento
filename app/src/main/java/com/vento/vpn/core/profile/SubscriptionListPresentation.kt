@@ -69,7 +69,11 @@ internal fun subscriptionListPresentation(
     val presentedGroups = groups.distinctBy { it.tag }.map { group ->
         val ids = resolve(group.memberTags)
         memberIds.addAll(group.memberOnlyTags?.let(::resolve) ?: ids)
-        PresentedSubscriptionGroup(group, ids.mapNotNull { positions[it] }.sorted().map { profiles[it] })
+        val memberPositions = ids.mapNotNull { positions[it] }.sorted()
+        val complete = memberPositions.size == group.memberTags.distinct().size
+        val displayed = if (!complete && !group.isHeader() && !group.isUnavailable()) group.copy(
+            type = "provider-unavailable", unavailableReason = "Часть серверов группы отсутствует") else group
+        PresentedSubscriptionGroup(displayed, memberPositions.map { profiles[it] })
     }
     return SubscriptionListPresentation(profiles.filterNot { it.identity in memberIds }, presentedGroups)
 }
@@ -130,7 +134,8 @@ internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lower
 
 internal fun SingBoxConfigImporter.Group.isHeader(): Boolean =
     type == "xray-config:header" || isSectionHeaderTitle(name)
-internal fun SingBoxConfigImporter.Group.isUnavailable(): Boolean = type in setOf("xray-config:unsupported", "clash-load-balance")
+internal fun SingBoxConfigImporter.Group.isUnavailable(): Boolean =
+    type in setOf("xray-config:unsupported", "clash-load-balance", "provider-unavailable")
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
     !isHeader() && !isUnavailable() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single")
 

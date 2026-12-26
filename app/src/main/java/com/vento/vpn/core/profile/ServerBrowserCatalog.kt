@@ -14,14 +14,16 @@ internal data class ServerBrowserSource(
 )
 
 internal data class ServerBrowserEntry(
-    val profile: VpnProfile,
+    val profile: VpnProfile?,
     val sourceId: String,
     val sourceUrl: String?,
     val sourceTitle: String,
     val logicalGroup: PresentedSubscriptionGroup? = null,
     val cellular: Boolean = false
 ) {
-    val key: String get() = "$sourceId:" + (logicalGroup?.let { "group:${it.group.tag}" } ?: profile.identity)
+    val key: String get() = "$sourceId:" + (logicalGroup?.let { "group:${it.group.tag}" } ?: requireNotNull(profile).identity)
+    val title: String get() = logicalGroup?.group?.name ?: requireNotNull(profile).name
+    val protocolHint: String? get() = profile?.protocol ?: logicalGroup?.group?.protocolHint
     val favoriteId: String by lazy { sha256ProfileHex(key) }
 }
 
@@ -48,9 +50,10 @@ internal fun browserRows(rows: List<SubscriptionServerRow>, id: String, url: Str
     networkMarkedRows(rows).filterNot { it.row.isSectionMarker() }.mapNotNull { marked ->
             when(val row = marked.row) {
                 is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, id, url, title, cellular = marked.mobile)
-                is SubscriptionServerRow.Auto -> (row.presented.primaryMember() ?: row.presented.members.firstOrNull()
-                    ?.takeIf { row.presented.group.isUnavailable() })?.let { primary ->
-                    ServerBrowserEntry(primary.withDisplayName(row.presented.group.name), id, url, title, row.presented, marked.mobile)
+                is SubscriptionServerRow.Auto -> {
+                    val primary = row.presented.primaryMember()
+                    if (primary == null && !row.presented.group.isUnavailable()) null
+                    else ServerBrowserEntry(primary?.withDisplayName(row.presented.group.name), id, url, title, row.presented, marked.mobile)
                 }
             }
         }
@@ -58,7 +61,7 @@ internal fun browserRows(rows: List<SubscriptionServerRow>, id: String, url: Str
 internal val ServerBrowserEntry.automatic: Boolean get() = logicalGroup?.group?.isAutomatic() == true
 internal val ServerBrowserEntry.unavailable: Boolean get() = logicalGroup?.group?.isUnavailable() == true
 internal val ServerBrowserEntry.probeIds: Set<String> get() =
-    if (unavailable) emptySet() else if (automatic) logicalGroup!!.members.mapTo(linkedSetOf()) { it.identity } else setOf(profile.identity)
+    if (unavailable) emptySet() else if (automatic) logicalGroup!!.members.mapTo(linkedSetOf()) { it.identity } else setOfNotNull(profile?.identity)
 
 internal fun browserSelection(
     entries: List<ServerBrowserEntry>, id: String?, url: String?, title: String?
@@ -66,10 +69,10 @@ internal fun browserSelection(
     if (id == null) return null
     val candidates = entries.filter { row ->
         if (row.unavailable) false else if (row.automatic) row.logicalGroup!!.members.any { it.identity == id }
-        else row.profile.identity == id
+        else row.profile?.identity == id
     }
     val scoped = candidates.filter { it.sourceUrl == url }.ifEmpty { candidates }
-    return (scoped.firstOrNull { it.profile.name == title } ?: scoped.firstOrNull { !it.automatic }
+    return (scoped.firstOrNull { it.title == title } ?: scoped.firstOrNull { !it.automatic }
         ?: scoped.firstOrNull())?.key
 }
 
@@ -83,21 +86,21 @@ internal fun filterServerBrowserEntries(
     val needle = query.trim()
     val filtered = entries.filter { row ->
         (sourceId == null || row.sourceId == sourceId) && (
-            needle.isEmpty() || row.profile.name.contains(needle, ignoreCase = true) ||
-                row.profile.server.contains(needle, ignoreCase = true) ||
-                row.profile.protocol.contains(needle, ignoreCase = true) ||
+            needle.isEmpty() || row.title.contains(needle, ignoreCase = true) ||
+                row.profile?.server?.contains(needle, ignoreCase = true) == true ||
+                row.protocolHint?.contains(needle, ignoreCase = true) == true ||
                 row.logicalGroup?.group?.description?.contains(needle, ignoreCase = true) == true ||
                 (row.automatic && row.logicalGroup!!.members.any { member ->
                     member.name.contains(needle, true) || member.server.contains(needle, true) || member.protocol.contains(needle, true)
                 }) ||
-                (row.logicalGroup == null && row.profile.description?.contains(needle, ignoreCase = true) == true) ||
+                (row.logicalGroup == null && row.profile?.description?.contains(needle, ignoreCase = true) == true) ||
                 row.sourceTitle.contains(needle, ignoreCase = true)
             )
     }
     fun latency(row: ServerBrowserEntry): Long? =
-        if (row.automatic) null else pings[row.profile.identity]?.substringBefore(" ")?.toLongOrNull()?.takeIf { it > 0 }
+        if (row.automatic || row.unavailable) null else row.profile?.identity?.let(pings::get)?.substringBefore(" ")?.toLongOrNull()?.takeIf { it > 0 }
     return when (sortMode) {
-        1 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { it.profile.name.lowercase() })
+        1 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { it.title.lowercase() })
         2 -> filtered.sortedWith(compareBy<ServerBrowserEntry> { it.cellular }.thenBy { latency(it) ?: Long.MAX_VALUE })
         3 -> filtered.sortedBy { it.cellular }
         else -> filtered

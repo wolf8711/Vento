@@ -82,7 +82,7 @@ class ProviderJsonDocumentRowsTest {
             physical.map { it.identity }.toSet(), encodeSubscriptionProfileNames(parsed.entries), encoded,
             SingBoxConfigImporter.encodeGroups(parsed.groups))
         val catalog = serverBrowserEntries(physical, listOf(source))
-        assertEquals(expected.filterNot(::isSectionHeaderTitle), catalog.map { it.profile.name })
+        assertEquals(expected.filterNot(::isSectionHeaderTitle), catalog.map { it.title })
     }
 
     @Test fun eachProviderDocumentKeepsOwnDescriptionEvenWithSharedEndpoint() {

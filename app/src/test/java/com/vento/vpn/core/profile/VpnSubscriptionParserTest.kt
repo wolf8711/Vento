@@ -583,7 +583,8 @@ class VpnSubscriptionParserTest {
 
         val parsed = VpnSubscriptionParser.parseDetailed(root)
         assertEquals(listOf("Standalone Node"), parsed.entries.map { it.second.name })
-        assertTrue(parsed.groups.isEmpty())
+        assertEquals(listOf("CYCLE A", "CYCLE B"), parsed.groups.map { it.name })
+        assertTrue(parsed.groups.all { it.isUnavailable() && it.memberTags.isEmpty() })
         assertTrue(parsed.skippedTypes.any { it.startsWith("proxy-group-cycle:") })
     }
 

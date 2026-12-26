@@ -161,13 +161,24 @@ object ClashYamlImporter {
             val name = bestProviderLabel(server, *providerLabelFields.map { p.str(it) }.toTypedArray(), p.str("tag"), description)
             val type = p.str("type").lowercase()
             val normalized = if (type == "ss") "shadowsocks" else type
+            fun preserveUnavailable() {
+                val tag = unique(selectorName.ifBlank { "unavailable-${index + 1}" }, used)
+                val display = JSONObject().put("type", "unsupported:$normalized").put("tag", tag).put("display_name", name)
+                description?.let { display.put("description", it) }
+                outbounds.put(display)
+                tagsByName.getOrPut(selectorName) { mutableListOf() } += tag
+                proxyNamesByTag[tag] = selectorName
+                proxyTypesByTag[tag] = normalized
+                if (providerName == null) inlineProxyTags += tag
+                else providerNodeTags.getOrPut(providerName) { mutableListOf() } += tag
+            }
             if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard", "socks5", "http")) {
-                skipped += type.ifBlank { "unknown" }; return@forEachIndexed
+                skipped += type.ifBlank { "unknown" }; run { preserveUnavailable(); return@forEachIndexed }
             }
             // TLS-wrapped simple proxies are not represented by Vento's current share-link model.
             if (normalized in setOf("socks5", "http") && p.bool("tls")) {
                 skipped += "$normalized-tls"
-                return@forEachIndexed
+                run { preserveUnavailable(); return@forEachIndexed }
             }
             val portsSpec = if (normalized == "hysteria2") p.str("ports", "mport") else ""
             val hoppingPorts = portsSpec.split(',').map(String::trim).filter(String::isNotBlank).mapNotNull { item ->
@@ -176,11 +187,11 @@ object ClashYamlImporter {
                 val high = if (parts.size == 2) parts[1].toIntOrNull() else low
                 if (low !in 1..65535 || high !in low..65535) null else "$low:$high"
             }
-            if (portsSpec.isNotBlank() && hoppingPorts.isEmpty()) { skipped += type; return@forEachIndexed }
+            if (portsSpec.isNotBlank() && hoppingPorts.isEmpty()) { skipped += type; run { preserveUnavailable(); return@forEachIndexed } }
             val port = p.value("port")?.toString()?.toIntOrNull()
                 ?.takeIf { it in 1..65535 }
                 ?: hoppingPorts.firstOrNull()?.substringBefore(':')?.toIntOrNull()
-            if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; return@forEachIndexed }
+            if (server.isBlank() || port == null || port !in 1..65535) { skipped += type; run { preserveUnavailable(); return@forEachIndexed } }
             val tag = unique(selectorName, used)
             val singBoxType = if (normalized == "socks5") "socks" else normalized
             val out = JSONObject().put("type", singBoxType).put("tag", tag).put("display_name", name).put("server", server).put("server_port", port)
@@ -188,7 +199,7 @@ object ClashYamlImporter {
             when (normalized) {
                 "vless", "vmess" -> {
                     val uuid = p.str("uuid")
-                    if (uuid.isBlank()) { skipped += type; return@forEachIndexed }
+                    if (uuid.isBlank()) { skipped += type; run { preserveUnavailable(); return@forEachIndexed } }
                     out.put("uuid", uuid)
                     if (normalized == "vless") p.str("flow").takeIf(String::isNotBlank)?.let { out.put("flow", it) }
                     else {
@@ -201,14 +212,14 @@ object ClashYamlImporter {
                     p.str("password").takeIf(String::isNotBlank)?.let { out.put("password", it) }
                     if (normalized == "socks5") out.put("version", "5")
                 }
-                "trojan" -> { val pass=p.str("password"); if(pass.isBlank()){skipped+=type;return@forEachIndexed};out.put("password",pass) }
+                "trojan" -> { val pass=p.str("password"); if(pass.isBlank()){skipped+=type;run { preserveUnavailable(); return@forEachIndexed }};out.put("password",pass) }
                 "shadowsocks" -> {
                     val method=p.str("cipher","method"); val pass=p.str("password")
-                    if(method.isBlank()||pass.isBlank()){skipped+=type;return@forEachIndexed}
+                    if(method.isBlank()||pass.isBlank()){skipped+=type;run { preserveUnavailable(); return@forEachIndexed }}
                     val plugin=p.str("plugin")
                     val pluginOpts=p.value("plugin-opts","plugin_opts") as? Map<*,*>
                     if(plugin.isNotBlank()){
-                        if(plugin !in setOf("obfs-local","v2ray-plugin")){skipped += "shadowsocks-plugin:$plugin";return@forEachIndexed}
+                        if(plugin !in setOf("obfs-local","v2ray-plugin")){skipped += "shadowsocks-plugin:$plugin";run { preserveUnavailable(); return@forEachIndexed }}
                         out.put("plugin",plugin)
                         val opts=pluginOpts?.entries?.mapNotNull { (key,value) ->
                             val k=key?.toString()?.trim().orEmpty()
@@ -218,12 +229,12 @@ object ClashYamlImporter {
                         }?.joinToString(";")
                         if(!opts.isNullOrBlank())out.put("plugin_opts",opts)
                     } else if(pluginOpts?.isNotEmpty()==true) {
-                        skipped += "shadowsocks-plugin-options";return@forEachIndexed
+                        skipped += "shadowsocks-plugin-options";run { preserveUnavailable(); return@forEachIndexed }
                     }
                     out.put("method",method).put("password",pass)
                 }
                 "hysteria" -> {
-                    val auth=p.str("auth-str","auth"); if(auth.isBlank()){skipped+=type;return@forEachIndexed}
+                    val auth=p.str("auth-str","auth"); if(auth.isBlank()){skipped+=type;run { preserveUnavailable(); return@forEachIndexed }}
                     out.put("auth_str",auth)
                     p.value("up","up-mbps","up_mbps")?.toString()?.let(::bandwidth)?.let { out.put("up_mbps",it) }
                     p.value("down","down-mbps","down_mbps")?.toString()?.let(::bandwidth)?.let { out.put("down_mbps",it) }
@@ -231,7 +242,7 @@ object ClashYamlImporter {
                 }
                 "hysteria2" -> {
                     val pass=p.str("password")
-                    if(pass.isBlank()){skipped+=type;return@forEachIndexed}
+                    if(pass.isBlank()){skipped+=type;run { preserveUnavailable(); return@forEachIndexed }}
                     out.put("password",pass)
                     if(hoppingPorts.isNotEmpty()){
                         out.remove("server_port")
@@ -245,16 +256,16 @@ object ClashYamlImporter {
                 }
                 "tuic" -> {
                     val uuid=p.str("uuid");val pass=p.str("password")
-                    if(uuid.isBlank()||pass.isBlank()){skipped+=type;return@forEachIndexed}
+                    if(uuid.isBlank()||pass.isBlank()){skipped+=type;run { preserveUnavailable(); return@forEachIndexed }}
                     out.put("uuid",uuid).put("password",pass)
                     p.str("congestion-controller","congestion_control").takeIf(String::isNotBlank)?.let { out.put("congestion_control",it) }
                     p.str("udp-relay-mode","udp_relay_mode").takeIf(String::isNotBlank)?.let { out.put("udp_relay_mode",it) }
                 }
                 "wireguard" -> {
                     val config = clashWireGuardConfig(p, name)
-                    if (config == null) { skipped += "wireguard"; return@forEachIndexed }
+                    if (config == null) { skipped += "wireguard"; run { preserveUnavailable(); return@forEachIndexed } }
                     val profile = runCatching { VpnShareLinkParser.parse(config) as? WireGuardProfile }.getOrNull()
-                    if (profile == null) { skipped += "wireguard"; return@forEachIndexed }
+                    if (profile == null) { skipped += "wireguard"; run { preserveUnavailable(); return@forEachIndexed } }
                     val peer = JSONObject()
                         .put("address", profile.server).put("port", profile.port)
                         .put("public_key", profile.peerPublicKey)
@@ -337,7 +348,7 @@ object ClashYamlImporter {
             val group = groupsByName[groupName] ?: return emptyList()
             if (!resolvingGroups.add(groupName)) {
                 skipped += "proxy-group-cycle:$groupName"
-                return emptyList()
+                return listOf("@unresolved-cycle:$groupName")
             }
             val members = linkedSetOf<String>()
             val includedTags = linkedSetOf<String>()
@@ -352,7 +363,7 @@ object ClashYamlImporter {
                     groupsByName.containsKey(member) -> members += resolveGroupMembers(member)
                     member.equals("DIRECT", true) || member.equals("REJECT", true) ||
                         member.equals("GLOBAL", true) || member.equals("PASS", true) -> skipped += "proxy-group-member:$member"
-                    else -> skipped += "proxy-group-member-unresolved:$member"
+                    else -> { skipped += "proxy-group-member-unresolved:$member"; members += "@unresolved-member:$member" }
                 }
             }
 
@@ -367,6 +378,7 @@ object ClashYamlImporter {
                 val tags = providerNodeTags[providerName]
                 if (tags.isNullOrEmpty()) {
                     skipped += "proxy-group-provider-unresolved"
+                    members += "@unresolved-provider:$providerName"
                     return
                 }
                 val definition = providerDefinitions[providerName] as? Map<*, *>
@@ -413,11 +425,11 @@ object ClashYamlImporter {
                 // not execute Mihomo's balancing algorithm. Keep membership and
                 // provider label for display; do not convert it to FASTEST.
                 "load-balance" -> "clash-load-balance".also { skipped += "proxy-group:$rawType" }
-                else -> { skipped += "proxy-group:$rawType"; return@forEachIndexed }
+                else -> "unsupported:$rawType".also { skipped += "proxy-group:$rawType" }
             }
             val groupName = g.str("name").ifBlank { "group-${index + 1}" }
             val members = resolveGroupMembers(groupName)
-            if (members.isNotEmpty()) {
+            if (members.isNotEmpty() || groupName.isNotBlank()) {
                 val groupTag = unique(groupName, used)
                 val out = JSONObject().put("type", type).put("tag", groupTag).put("display_name", groupName).put("outbounds", JSONArray(members))
                 cleanProviderDescription(g.str("serverDescription", "server-description", "description"))?.let { out.put("description", it) }
@@ -432,7 +444,8 @@ object ClashYamlImporter {
         if (endpoints.length() > 0) document.put("endpoints", endpoints)
         val result=SingBoxConfigImporter.parse(document.toString())
         val policy = buildRuntimePolicy(root, skipped)
-        return result.copy(skippedTypes=(skipped+result.skippedTypes).distinct(), runtimePolicy=policy)
+        return result.copy(skippedTypes=(skipped+result.skippedTypes).distinct(), runtimePolicy=policy,
+            groups = result.groups.map { it.copy(sourceFormat = "YAML") })
     }
 
 

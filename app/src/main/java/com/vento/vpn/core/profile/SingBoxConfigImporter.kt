@@ -19,7 +19,10 @@ object SingBoxConfigImporter {
         val defaultTag: String?,
         /** Null means all members are internal; explicit empty means all are also standalone. */
         val memberOnlyTags: List<String>? = null,
-        val description: String? = null
+        val description: String? = null,
+        val protocolHint: String? = null,
+        val sourceFormat: String? = null,
+        val unavailableReason: String? = null
     )
 
     data class Result(
@@ -41,6 +44,9 @@ object SingBoxConfigImporter {
                 .put("default", group.defaultTag ?: JSONObject.NULL)
             group.memberOnlyTags?.let { encoded.put("member_only", JSONArray(it)) }
             group.description?.let { encoded.put("description", it) }
+            group.protocolHint?.let { encoded.put("protocol_hint", it) }
+            group.sourceFormat?.let { encoded.put("source_format", it) }
+            group.unavailableReason?.let { encoded.put("unavailable_reason", it) }
             array.put(encoded)
         }
         return array.toString()
@@ -54,7 +60,8 @@ object SingBoxConfigImporter {
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val members = item.optJSONArray("members") ?: JSONArray()
                 val tags = (0 until members.length()).mapNotNull { members.optString(it).takeIf(String::isNotBlank) }
-                if (tags.isEmpty() && item.optString("type") != "xray-config:header") null else Group(
+                val type = item.optString("type")
+                if (tags.isEmpty() && type !in setOf("xray-config:header", "xray-config:unsupported", "provider-unavailable", "clash-load-balance")) null else Group(
                     tag = item.optString("tag"),
                     name = item.optString("name"),
                     type = item.optString("type"),
@@ -63,7 +70,10 @@ object SingBoxConfigImporter {
                     memberOnlyTags = item.optJSONArray("member_only")?.let { array ->
                         (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
                     },
-                    description = (item.opt("description") as? String)?.takeIf(String::isNotBlank)
+                    description = (item.opt("description") as? String)?.takeIf(String::isNotBlank),
+                    protocolHint = (item.opt("protocol_hint") as? String)?.takeIf(String::isNotBlank),
+                    sourceFormat = (item.opt("source_format") as? String)?.takeIf(String::isNotBlank),
+                    unavailableReason = (item.opt("unavailable_reason") as? String)?.takeIf(String::isNotBlank)
                 )
             }
         }.getOrDefault(emptyList())
@@ -81,129 +91,176 @@ object SingBoxConfigImporter {
         if (outbounds.length() == 0 && endpoints.length() == 0) {
             throw VpnShareLinkParseException("В JSON отсутствуют массивы outbounds/endpoints")
         }
+        data class Publication(val token: String, val tag: String?, val entry: Pair<String, VpnProfile>)
+        data class UnavailablePublication(val token: String, val tag: String?, val row: Group)
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val skipped = linkedSetOf<String>()
-        val profileIdentitiesByTag = LinkedHashMap<String, List<String>>()
+        val profileIdentitiesByTag = LinkedHashMap<String, MutableList<String>>()
+        val publications = mutableListOf<Publication>()
+        val unavailable = mutableListOf<UnavailablePublication>()
         val groups = mutableListOf<Group>()
         val order = mutableListOf<String>()
+        val serviceTags = hashSetOf<String>()
+        val unsupportedTags = hashSetOf<String>()
+        val usedRowTags = (0 until outbounds.length()).mapNotNullTo(hashSetOf()) {
+            outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank)
+        }
+        fun newRowTag(base: String): String {
+            var tag = base
+            var suffix = 0
+            while (!usedRowTags.add(tag)) tag = "$base:${++suffix}"
+            return tag
+        }
+        fun sourceTag(o: JSONObject): String? = o.optString("tag").takeIf(String::isNotBlank)
+        fun record(o: JSONObject, link: String): Boolean = runCatching { VpnShareLinkParser.parse(link) }.fold({ profile ->
+            val entry = link to profile
+            entries.putIfAbsent(profile.identity, entry)
+            val token = "@publication:${publications.size}"
+            val tag = sourceTag(o)
+            publications += Publication(token, tag, entry)
+            order += token
+            tag?.let { profileIdentitiesByTag.getOrPut(it) { mutableListOf() }.add(profile.identity) }
+            true
+        }, { false })
+        fun reject(o: JSONObject, type: String, reason: String = "Параметры не поддерживаются") {
+            skipped += type.ifBlank { "unknown" }
+            val tag = sourceTag(o)
+            tag?.let(unsupportedTags::add)
+            val group = unavailableProviderGroup(newRowTag("unavailable:${unavailable.size}"),
+                explicitProviderConfigTitle(o) ?: tag ?: explicitProviderConfigTitle(root), type.removePrefix("unsupported:").substringBefore(':'),
+                "JSON", providerConfigDescription(o) ?: providerConfigDescription(root), reason)
+            val token = providerGroupOrderToken(group.tag)
+            unavailable += UnavailablePublication(token, tag, group)
+            order += token
+        }
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val type = outbound.optString("type").lowercase()
-            // These are routing/control outbounds, not importable proxy servers.
             if (type in setOf("selector", "urltest", "fallback", "clash-load-balance")) {
-                val members = outbound.optJSONArray("outbounds")?.let { array ->
-                    (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
-                }.orEmpty()
-                if (members.isNotEmpty()) {
-                    val tag = outbound.optString("tag").ifBlank { "$type-${i + 1}" }
-                    order += providerGroupOrderToken(tag)
-                    groups += Group(
-                        tag = tag,
-                        name = meaningfulProviderLabel(explicitProviderConfigTitle(outbound), tag,
-                            providerNameHintFromDescription(providerConfigDescription(outbound))) ?: tag,
-                        type = type,
-                        memberTags = members,
-                        defaultTag = outbound.optString("default").takeIf(String::isNotBlank),
-                        description = providerConfigDescription(outbound)
-                    )
-                }
+                val members = outbound.optJSONArray("outbounds")?.strings().orEmpty()
+                val tag = sourceTag(outbound) ?: newRowTag("$type-${i + 1}")
+                order += providerGroupOrderToken(tag)
+                groups += Group(tag, meaningfulProviderLabel(explicitProviderConfigTitle(outbound), tag,
+                    providerNameHintFromDescription(providerConfigDescription(outbound))) ?: tag,
+                    type, members, outbound.optString("default").takeIf(String::isNotBlank),
+                    description = providerConfigDescription(outbound), sourceFormat = "JSON")
                 continue
             }
-            if (type in setOf("direct", "block", "dns")) continue
-            // WireGuard is intentionally not converted to a share link yet.
+            if (type in setOf("direct", "block", "dns")) {
+                sourceTag(outbound)?.let(serviceTags::add); continue
+            }
+            if (outbound.optString("detour").isNotBlank()) {
+                reject(outbound, "$type:chain", "Цепочка прокси не поддерживается"); continue
+            }
             if (type == "wireguard") {
-                skipped += type
+                val configs = runCatching { legacyWireGuardOutboundToConfigs(outbound) }.getOrNull().orEmpty()
+                val accepted = configs.map { record(outbound, it) }.count { it }
+                if (accepted == 0) reject(outbound, type)
                 continue
             }
-            if (type in setOf("socks", "http") &&
-                outbound.optJSONObject("tls")?.optBoolean("enabled", false) == true
-            ) {
-                skipped += "$type-tls"
-                continue
+            if (type in setOf("socks", "http") && outbound.optJSONObject("tls")?.optBoolean("enabled", false) == true) {
+                reject(outbound, "$type-tls"); continue
             }
-            // Report unknown outbound types explicitly instead of silently dropping them.
             if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "socks", "http")) {
-                skipped += type.ifBlank { "unknown" }
-                continue
+                reject(outbound, type); continue
             }
-            val link = runCatching {
-                toShareLink(outbound, type)?.let { attachProviderDescription(it, providerConfigDescription(outbound) ?: providerConfigDescription(root)) }
-            }.getOrElse {
-                skipped += type
-                null
-            }
-            if (link == null) {
-                skipped += type
-                continue
-            }
-            runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
-                entries[profile.identity] = link to profile
-                order += profile.identity
-                outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentitiesByTag[it] = listOf(profile.identity) }
-            }.onFailure { skipped += type }
+            val link = runCatching { toShareLink(outbound, type)?.let {
+                attachProviderDescription(it, providerConfigDescription(outbound) ?: providerConfigDescription(root))
+            } }.getOrNull()
+            if (link == null || !record(outbound, link)) reject(outbound, type)
         }
-        // sing-box 1.12+ represents WireGuard as an endpoint, not an outbound.
-        // Convert supported single-peer endpoints through the validated wg-quick parser.
         for (i in 0 until endpoints.length()) {
             val endpoint = endpoints.optJSONObject(i) ?: continue
             if (!endpoint.optString("type").equals("wireguard", true)) {
-                skipped += "endpoint:" + endpoint.optString("type").ifBlank { "unknown" }
-                continue
+                reject(endpoint, "endpoint:" + endpoint.optString("type").ifBlank { "unknown" }); continue
             }
             val peers = endpoint.optJSONArray("peers")
             if (peers != null && (0 until peers.length()).any { index ->
                     peers.optJSONObject(index)?.optJSONArray("reserved")?.length()?.let { it > 0 } == true
-                }) {
-                skipped += "wireguard:reserved"
-            }
-            val configs = runCatching { wireGuardEndpointToConfigs(endpoint) }.getOrNull()
-            if (configs.isNullOrEmpty()) { skipped += "wireguard"; continue }
-            val importedIdentities = mutableListOf<String>()
-            configs.forEach { config ->
-                runCatching { VpnShareLinkParser.parse(config) }
-                    .onSuccess { profile ->
-                        entries[profile.identity] = config to profile
-                        order += profile.identity
-                        importedIdentities += profile.identity
-                    }
-            }
-            endpoint.optString("tag").takeIf(String::isNotBlank)?.let { tag ->
-                if (importedIdentities.isNotEmpty()) profileIdentitiesByTag[tag] = importedIdentities.distinct()
-            }
-            if (importedIdentities.isEmpty()) skipped += "wireguard"
+                }) skipped += "wireguard:reserved"
+            val configs = runCatching { wireGuardEndpointToConfigs(endpoint) }.getOrNull().orEmpty()
+            val accepted = configs.map { record(endpoint, it) }.count { it }
+            if (accepted == 0) reject(endpoint, "wireguard")
         }
         val byTag = groups.associateBy { it.tag }
-        fun expand(tags: List<String>, preferDefault: Boolean = false): List<String> {
+        data class Expansion(val ids: List<String>, val visited: Set<String>, val incomplete: Boolean)
+        fun expand(tags: List<String>, preferDefault: Boolean = false): Expansion {
             val pending = java.util.ArrayDeque<String>()
             tags.asReversed().forEach { pending.push(it) }
-            val visited = mutableSetOf<String>()
+            val visited = linkedSetOf<String>()
             val ids = linkedSetOf<String>()
+            var incomplete = false
             while (pending.isNotEmpty()) {
                 val tag = pending.pop()
                 if (!visited.add(tag)) continue
+                if (tag in unsupportedTags) incomplete = true
                 val direct = profileIdentitiesByTag[tag]
                 if (direct != null) {
                     ids.addAll(direct)
                     if (preferDefault) break
                     continue
                 }
-                val nested = byTag[tag] ?: continue
+                val nested = byTag[tag]
+                if (nested == null) {
+                    if (tag !in serviceTags) incomplete = true
+                    continue
+                }
+                if (nested.type == "clash-load-balance") incomplete = true
                 nested.memberTags.asReversed().forEach { pending.push(it) }
                 if (preferDefault) nested.defaultTag?.takeIf { it in nested.memberTags }?.let { pending.push(it) }
             }
-            return ids.toList()
+            return Expansion(ids.toList(), visited, incomplete)
         }
-        val resolvedGroups = groups.mapNotNull { group ->
-            val members = expand(group.memberTags)
-            if (members.isEmpty()) null else group.copy(
-                memberTags = members,
-                defaultTag = group.defaultTag?.takeIf { it in group.memberTags }
-                    ?.let { expand(listOf(it), true).firstOrNull() }
-            )
+        val expansions = groups.associate { it.tag to expand(it.memberTags) }
+        val hiddenTags = expansions.values.flatMapTo(hashSetOf()) { it.visited }
+        val independent = publications.filter { it.tag == null || it.tag !in hiddenTags }
+        val independentIds = independent.mapTo(hashSetOf()) { it.entry.second.identity }
+        val resolvedGroups = groups.map { group ->
+            val expanded = expansions.getValue(group.tag)
+            val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance"
+            if (missing) skipped += "proxy-group-unsupported"
+            group.copy(type = if (missing) "provider-unavailable" else group.type,
+                memberTags = expanded.ids, memberOnlyTags = expanded.ids.filterNot { it in independentIds },
+                defaultTag = if (missing) null else group.defaultTag?.takeIf { it in group.memberTags }
+                    ?.let { expand(listOf(it), true).ids.firstOrNull() },
+                unavailableReason = if (missing) "Неполный состав группы" else null)
+        }.toMutableList()
+        // A provider can publish two standalone labels for exactly the same
+        // connection (including aliases beside a referenced group member).
+        // Keep both rows while persisting one physical connection identity.
+        val byIdentity = independent.groupBy { it.entry.second.identity }
+        val tokenMap = hashMapOf<String, String>()
+        byIdentity.forEach { (id, items) ->
+            val unique = items.distinctBy { it.entry.second.name to it.entry.second.description }
+            entries[id] = unique.first().entry
+            if (unique.size == 1) tokenMap[unique.first().token] = id else unique.forEachIndexed { index, publication ->
+                val profile = publication.entry.second
+                val tag = newRowTag("alias:${resolvedGroups.size}:$index")
+                resolvedGroups += Group(tag, profile.name, "uri-alias:single", listOf(id), id, description = profile.description,
+                    sourceFormat = "JSON")
+                tokenMap[publication.token] = providerGroupOrderToken(tag)
+            }
         }
-        val validOrder = entries.keys + resolvedGroups.map { providerGroupOrderToken(it.tag) }
-        return Result(entries.values.toList(), skipped.toList(), resolvedGroups,
-            providerOrder = order.filter { it in validOrder }.distinct())
+        unavailable.filter { it.tag == null || it.tag !in hiddenTags }.forEach { publication ->
+            resolvedGroups += publication.row
+            tokenMap[publication.token] = publication.token
+        }
+        val groupTokens = resolvedGroups.mapTo(hashSetOf()) { providerGroupOrderToken(it.tag) }
+        val visibleOrder = order.mapNotNull { token -> tokenMap[token] ?: token.takeIf { it in groupTokens } }.distinct()
+        return Result(entries.values.toList(), skipped.toList(), resolvedGroups, providerOrder = visibleOrder)
+    }
+
+    /** Standard legacy sing-box WireGuard outbound maps losslessly onto the
+     * existing validated endpoint model. Unsupported extensions stay disabled. */
+    private fun legacyWireGuardOutboundToConfigs(outbound: JSONObject): List<String> {
+        if (outbound.has("peers") || outbound.has("system_interface") || outbound.has("reserved")) return emptyList()
+        val addresses = outbound.optJSONArray("local_address") ?: return emptyList()
+        val peer = JSONObject().put("address", outbound.optString("server"))
+            .put("port", outbound.optInt("server_port")).put("public_key", outbound.optString("peer_public_key"))
+            .put("allowed_ips", outbound.optJSONArray("allowed_ips") ?: JSONArray(listOf("0.0.0.0/0", "::/0")))
+        outbound.optString("pre_shared_key").takeIf(String::isNotBlank)?.let { peer.put("pre_shared_key", it) }
+        val endpoint = JSONObject(outbound.toString()).put("address", addresses).put("peers", JSONArray().put(peer))
+        return wireGuardEndpointToConfigs(endpoint)
     }
 
     /**
@@ -216,6 +273,9 @@ object SingBoxConfigImporter {
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val identityByTag = LinkedHashMap<String, MutableList<String>>()
         val skipped = linkedSetOf<String>()
+        val unsupportedTags = linkedSetOf<String>()
+        val rejectedRows = mutableListOf<Pair<String, Group>>()
+        var containsChain = false
         val routing = root.optJSONObject("routing")
         val balancers = routing?.optJSONArray("balancers") ?: JSONArray()
         val documentTitle = explicitProviderConfigTitle(root) ?: providerNameHintFromDescription(providerConfigDescription(root))
@@ -229,14 +289,25 @@ object SingBoxConfigImporter {
             val protocol = outbound.optString("protocol").lowercase()
             val tag = outbound.optString("tag").ifBlank { "$protocol-${i + 1}" }
             if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
+            fun reject(category: String, reason: String = "Параметры не поддерживаются") {
+                skipped += category
+                unsupportedTags += tag
+                rejectedRows += tag to unavailableProviderGroup("xray-unavailable:$i", explicitProviderConfigTitle(outbound) ?: tag,
+                    protocol, "JSON", providerConfigDescription(outbound) ?: providerConfigDescription(root), reason)
+            }
+            if (outbound.optJSONObject("proxySettings")?.optString("tag").orEmpty().isNotBlank() ||
+                outbound.optJSONObject("streamSettings")?.optJSONObject("sockopt")?.optString("dialerProxy").orEmpty().isNotBlank()) {
+                containsChain = true
+                reject("$protocol:chain", "Цепочка прокси не поддерживается"); continue
+            }
             if (protocol in setOf("socks", "http") &&
                 outbound.optJSONObject("streamSettings")?.optString("security").orEmpty().lowercase() in setOf("tls", "reality")
             ) {
-                skipped += "$protocol-tls"
+                reject("$protocol-tls")
                 continue
             }
             if (protocol !in setOf("vless", "hysteria", "vmess", "trojan", "shadowsocks", "socks", "http")) {
-                skipped += protocol.ifBlank { "unknown" }
+                reject(protocol.ifBlank { "unknown" })
                 continue
             }
             val isGroupMember = selectors.any { prefix -> tag.startsWith(prefix) }
@@ -247,17 +318,20 @@ object SingBoxConfigImporter {
                 xrayOutboundToShareLinks(outbound, protocol, label).map { attachProviderDescription(it, description) }
             }.getOrNull().orEmpty()
             if (links.isEmpty()) {
-                skipped += protocol
+                reject(protocol)
                 continue
             }
+            var accepted = 0
             links.forEachIndexed { linkIndex, link ->
                 runCatching { VpnShareLinkParser.parse(link) }
                     .onSuccess { profile ->
                         entries[profile.identity] = link to profile
                         identityByTag.getOrPut(tag) { mutableListOf() }.add(profile.identity)
+                        accepted++
                     }
                     .onFailure { skipped += protocol }
             }
+            if (accepted != links.size) reject(protocol, "Неполный состав записи")
         }
 
         val profileName = documentTitle
@@ -285,9 +359,9 @@ object SingBoxConfigImporter {
                 // Vento can probe candidates; it cannot yet execute an Xray
                 // load/latency routing policy with multiple internal balancers.
                 // Keep the publication but never silently launch an unrelated node.
-                type = if (members.isEmpty() || strategy.lowercase() !in setOf("", "leastping"))
+                type = if (members.isEmpty() || unsupportedTags.any { t -> selectors.any { prefix -> t.startsWith(prefix) } } || strategy.lowercase() !in setOf("", "leastping"))
                     "xray-config:unsupported" else "xray-balancer:${strategy.ifBlank { "default" }}",
-                memberTags = members.ifEmpty { entries.keys.toList() },
+                memberTags = members,
                 defaultTag = balancer.optString("fallbackTag").takeIf(String::isNotBlank)
                     ?.let { identityByTag[it]?.firstOrNull() },
                 description = providerConfigDescription(balancer)
@@ -308,12 +382,15 @@ object SingBoxConfigImporter {
             ))
             // Distinct balancers in an unnamed document are actual published
             // groups, not one fabricated AUTO. Keep declarations in their order.
-            documentTitle == null && groups.isNotEmpty() -> groups
+            documentTitle == null && groups.isNotEmpty() -> groups + rejectedRows.filter { (tag, _) -> selectors.none { tag.startsWith(it) } }.map { it.second }
+            documentTitle != null && entries.isEmpty() -> listOf(unavailableProviderGroup("config", documentTitle,
+                rejectedRows.firstOrNull()?.second?.protocolHint, "JSON", providerConfigDescription(root)))
             isDocument && (documentTitle != null || entries.size > 1) && entries.isNotEmpty() -> {
                 val all = entries.keys.toList()
                 val explicit = groups.flatMap { it.memberTags }.distinct()
-                val candidates = explicit.ifEmpty { all }
-                val unsupported = groups.size > 1 || groups.any { it.type == "xray-config:unsupported" }
+                val candidates = if (groups.isNotEmpty()) explicit else all
+                val unsupported = containsChain || groups.size > 1 || groups.any { it.type == "xray-config:unsupported" } ||
+                    (groups.isEmpty() && rejectedRows.isNotEmpty())
                 val fallback = groups.firstNotNullOfOrNull { it.defaultTag?.takeIf { id -> id in candidates } }
                     ?: candidates.firstOrNull()
                 val automatic = groups.isNotEmpty() || root.has("observatory") || root.has("burstObservatory") ||
@@ -335,7 +412,7 @@ object SingBoxConfigImporter {
                     description = providerConfigDescription(root) ?: existing?.description
                 ))
             }
-            else -> groups
+            else -> groups + rejectedRows.map { it.second }
         }
         if (visibleGroups.any { it.type == "xray-config:unsupported" }) skipped += "proxy-group-unsupported"
         val policy = XrayRuntimePolicy.parse(root)

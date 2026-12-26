@@ -145,7 +145,7 @@ object SubscriptionRequestIdentity {
     }
 
     private fun automaticGroupCount(groups: List<SingBoxConfigImporter.Group>) =
-        groups.count { (it.isAutomatic() || it.isUnavailable()) && it.memberTags.isNotEmpty() }
+        groups.count { it.isAutomatic() && !it.isUnavailable() && it.memberTags.isNotEmpty() }
 
     private fun publishedLabels(parsed: VpnSubscriptionParser.ParsedSubscription): Map<String, Int> {
         val profiles = parsed.entries.map { it.second }
@@ -245,11 +245,21 @@ object SubscriptionRequestIdentity {
         // At equal node counts, keep the format with usable provider groups.
         fun coverage(parsed: VpnSubscriptionParser.ParsedSubscription): Int {
             val ids = parsed.entries.mapTo(hashSetOf()) { it.second.identity }
-            return parsed.groups.flatMap { it.memberTags }.filter { it in ids }.toSet().size
+            return parsed.groups.filterNot { it.isUnavailable() }.flatMap { it.memberTags }.filter { it in ids }.toSet().size
         }
         val a = coverage(candidate)
         val b = coverage(current)
         if (a != b) return a > b
+        if (candidateIds == currentIds) {
+            val aLabels = publishedLabels(candidate)
+            val bLabels = publishedLabels(current)
+            val aCovers = bLabels.all { (label, count) -> (aLabels[label] ?: 0) >= count }
+            val bCovers = aLabels.all { (label, count) -> (bLabels[label] ?: 0) >= count }
+            if (aCovers != bCovers) return aCovers
+            val aUnavailable = candidate.groups.count { it.isUnavailable() }
+            val bUnavailable = current.groups.count { it.isUnavailable() }
+            if (aUnavailable != bUnavailable && aLabels == bLabels) return aUnavailable < bUnavailable
+        }
         if (candidate.groups.size != current.groups.size) return candidate.groups.size > current.groups.size
         // Prefer useful provider labels over generic proxy tags on otherwise equal lists.
         fun named(parsed: VpnSubscriptionParser.ParsedSubscription) = parsed.entries.count { (_, profile) ->
@@ -308,7 +318,8 @@ object SubscriptionRequestIdentity {
             }
             val count = parsed.entries.size
             val logical = publishedLabels(parsed).values.sum()
-            results += "$label: $count · записей $logical · AUTO ${automaticGroupCount(parsed.groups)}"
+            val disabled = parsed.groups.count { it.isUnavailable() }
+            results += "$label: $count / $logical · недост. $disabled · AUTO ${automaticGroupCount(parsed.groups)}"
             val current = best
             fun suitable(p: VpnSubscriptionParser.ParsedSubscription) =
                 automaticGroupCount(p.groups) >= previousGroups &&
@@ -360,7 +371,7 @@ object SubscriptionRequestIdentity {
         }, reuseFirst = reuse, previousGroups = previousGroups, previousLabels = previousLabels).also { result ->
             val parsed = result.parsed
             val presentation = subscriptionListPresentation(parsed.entries.map { it.second }, parsed.groups, true)
-            DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} identity=Vento format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} formats=${result.counts}")
+            DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} identity=Vento format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} unavailable=${parsed.groups.count { it.isUnavailable() }} formats=${result.counts}")
             val explicitFormat = requestedMode != null && requestedMode != AUTO
             if (!explicitFormat || approvedSize != (previous to result.parsed.entries.size)) {
                 checkReplacement(previous, winner, requestedMode != null && requestedMode != currentMode, result,
