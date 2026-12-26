@@ -78,13 +78,7 @@ instrument() {
   [[ "$code" == "0" ]] && grep -Eq '^OK \([1-9][0-9]* tests?\)' "$out/$name.txt" &&
     ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' "$out/$name.txt"
 }
-# Repeat the identical cold-start assertion three times, no APK rebuild.
-for i in 1 2 3; do
-  adb shell am force-stop com.vento.vpn
-  run_check "urltest-$i" instrument "urltest-$i" 90 -e class 'com.vento.vpn.platform.VpnReleaseSmokeTest#failedStateDoesNotBlockRealNativeUrlTest'
-done
-for method in proxyGetTraversesSelectedOutbound proxyHeadTraversesSelectedOutbound icmpEchoMeasuresLoopback; do
-  run_check "$method" instrument "$method" 90 -e class "com.vento.vpn.platform.VpnReleaseSmokeTest#$method"
-done
+# Repeat original Home/settings instrumentation, no APK rebuild.
+run_check home-settings instrument home-settings 180 -e class 'com.vento.vpn.platform.VpnReleaseSmokeTest#homeSubscriptionButtonsDispatchActions'
 { echo "### Android API $api exact-build cold-start follow-up"; echo; cat "$out/results.tsv"; } >> "$GITHUB_STEP_SUMMARY"
 exit "$overall"
