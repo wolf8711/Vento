@@ -1,0 +1,42 @@
+name: Xray 0.33 exact APK API36 widget host retry
+on:
+  push:
+    branches: [qa/xray-033-widget-api36]
+    paths: ['experiments/xray-android/qa/test-widget-host.py', '.github/workflows/xray-033-widget-qa.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  widgets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify exact runtime bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/xray-lab
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/18005614504/zip" -o /tmp/xray-lab-bundle.zip
+          echo 'db30913b77e4332c55b738ffa886c87f900b8b582d7dfc3f33bb69000958b1a0  /tmp/xray-lab-bundle.zip' | sha256sum -c
+          unzip -q /tmp/xray-lab-bundle.zip -d /tmp/xray-lab/
+          (cd /tmp/xray-lab && sha256sum -c SHA256SUMS)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real AppWidgetHost user consent, widgets and VPN lifecycle
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash experiments/xray-android/qa/run-widgets.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-widget-api36-retry
+          path: /tmp/xray-lab/widgets/
+          if-no-files-found: warn

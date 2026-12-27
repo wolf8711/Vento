@@ -44,7 +44,9 @@ def allow_bind_prompts():
     deadline=time.monotonic()+70
     accepted=0
     while time.monotonic()<deadline:
-        h=hierarchy("bind-observed")
+        try:h=hierarchy("bind-observed")
+        except (subprocess.SubprocessError,ET.ParseError,OSError):
+            time.sleep(.6);continue
         nodes=list(h.iter("node"))
         if any(n.get("content-desc","")=="Vento Xray компактный · Отключено" for n in nodes) and any(n.get("content-desc","")=="Vento Xray панель · Отключено" for n in nodes):
             assert accepted>=1, "Expected real host consent (no shell grant)"
