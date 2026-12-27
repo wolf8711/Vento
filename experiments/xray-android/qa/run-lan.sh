@@ -78,8 +78,8 @@ grep -Fx 'LAN_QA_TLS_PASS socks5=1 http_connect=1 independent_uid=1' "$LAB/lan/r
 grep -Fx 'LAN_QA_STOP_PASS held_closed new_rejected no_credential_log' "$LAB/lan/results.log"
 grep -Fx 'LAN_QA_CORE_LOSS_PASS held_closed java_tun_held no_restart' "$LAB/lan/results.log"
 grep -Fx 'LAN_QA_LOSS_PASS held_closed no_restart rotated_password' "$LAB/lan/results.log"
-grep -F "DNS b'lan-vpn.test' 1 answered True" "$LAB/http.log"
-grep -F "DNS b'lan-private.test' 1 answered True" "$LAB/http.log"
+grep -F "DNS b'lan-vpn.test' 1 answered True transport TCP" "$LAB/http.log"
+grep -F "DNS b'lan-private.test' 1 answered True transport TCP" "$LAB/http.log"
 test "$(grep -c '"GET /lan-share-ok HTTP/.*" 204' "$LAB/http.log")" = 2
 test "$(grep -c '"GET /lan-hold HTTP/.*" 200' "$LAB/http.log")" = 3
 test "$(grep -cF 'accepted tcp:93.184.216.34:18456 [https-fixture]' "$LAB/server.log")" = 5

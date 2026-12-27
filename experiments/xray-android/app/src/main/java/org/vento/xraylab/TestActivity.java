@@ -784,7 +784,7 @@ public final class TestActivity extends Activity {
         if(!TestVpnService.active||manualCheck!=null)return;
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         TestManualProbe.Check check=TestManualProbe.begin(manager);
-        if(check==null)return;
+        if(check==null){probeStatus.setText("Защищённая HTTPS-проверка недоступна для текущего туннеля");return;}
         clearManualProbe();manualCheck=check;
         TestManualProbe.Task task=manualTaskForTest==null?TestManualProbe.defaultTask(method):manualTaskForTest;
         refreshState();if(manualCheck!=check)return;probeStatus.setText("Проверка интернета через VPN…");

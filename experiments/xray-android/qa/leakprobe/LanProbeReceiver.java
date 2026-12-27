@@ -14,6 +14,7 @@ import javax.net.ssl.*;
 public final class LanProbeReceiver extends BroadcastReceiver {
     private static final String PRODUCT="org.vento.xraylab.safety",HOST="lan-vpn.test";
     private static final int TARGET_PORT=18456;
+    private static volatile boolean wifiDenied;
     private static final ThreadLocal<String> STEP=new ThreadLocal<>();
     private static void stage(String step){STEP.set(step);android.util.Log.i("VentoLanQA","step="+step);}
     private static void require(boolean ok)throws IOException{if(!ok)throw new IOException("fixture");}
@@ -32,9 +33,29 @@ public final class LanProbeReceiver extends BroadcastReceiver {
         // never use loopback, adb forward/reverse, or a bypass permission.
         InetAddress local=InetAddresses.parseNumericAddress(host);
         require(local instanceof Inet4Address&&local.isSiteLocalAddress());
+        // QA-only first try available WiFi network directly to private peer;
+        // never use it for the target HTTPS or DNS. If Android forbids it,
+        // ordinary independent source-bound private local hairpin follows.
+        ConnectivityManager manager=c.getSystemService(ConnectivityManager.class);
+        if(manager!=null&&!wifiDenied)for(Network n:manager.getAllNetworks()){
+            NetworkCapabilities caps=manager.getNetworkCapabilities(n);
+            if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
+            Socket wifi=null;
+            try{
+                wifi=n.getSocketFactory().createSocket();
+                wifi.connect(new InetSocketAddress(local,port),2000);
+                require(local.equals(wifi.getLocalAddress())&&local.equals(wifi.getInetAddress()));
+                wifi.setSoTimeout(3500);
+                android.util.Log.i("VentoLanQA","wifi-private-connection uid="+android.os.Process.myUid()+" src="+local.getHostAddress());
+                return wifi;
+            }catch(Exception e){
+                if(wifi!=null)try{wifi.close();}catch(IOException ignored){}
+                android.util.Log.i("VentoLanQA","wifi-private-failed "+e.getClass().getSimpleName());wifiDenied=true;
+            }
+        }
         Socket s=new Socket();
         try{
-            android.util.Log.i("VentoLanQA","step="+STEP.get()+" local-source-bind");
+            android.util.Log.i("VentoLanQA","step="+STEP.get()+" local-source-bind addr="+local.getHostAddress()+" port="+port);
             s.bind(new InetSocketAddress(local,0));
             s.connect(new InetSocketAddress(local,port),2500);
             require(local.equals(s.getLocalAddress())&&local.equals(s.getInetAddress()));

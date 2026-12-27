@@ -21,13 +21,14 @@ final class TestManualProbe {
     static final class Check {
         final long session;
         final Network network;
+        final TestVpnProof route;
         final AtomicBoolean cancelled=new AtomicBoolean();
         final AtomicReference<HttpsURLConnection> connection=new AtomicReference<>();
         volatile Future<?> future;
-        Check(long session,Network network){this.session=session;this.network=network;}
+        Check(long session,Network network){this.session=session;this.network=network;TestVpnProof r;try{r=TestVpnService.requireProof(network);}catch(Exception e){r=null;}this.route=r;}
         boolean current(ConnectivityManager manager){
             return !cancelled.get()&&TestVpnService.active&&session>0&&session==TestVpnService.connectedAtElapsed
-                &&network.equals(TestVpnService.ownVpn(manager));
+                &&network.equals(TestVpnService.ownVpn(manager))&&route!=null&&route.matches(network);
         }
         void cancel(){
             cancelled.set(true);
@@ -38,8 +39,8 @@ final class TestManualProbe {
         }
         int https(URL url,SSLSocketFactory trust)throws Exception{return https(url,trust,"GET");}
         int https(URL url,SSLSocketFactory trust,String method)throws Exception{
-            if(cancelled.get()||!"https".equals(url.getProtocol())||!("GET".equals(method)||"HEAD".equals(method)))throw new IllegalStateException();
-            HttpsURLConnection conn=(HttpsURLConnection)network.openConnection(url,Proxy.NO_PROXY);
+            if(cancelled.get()||route==null||!route.matches(network)||!"https".equals(url.getProtocol())||!("GET".equals(method)||"HEAD".equals(method)))throw new IllegalStateException();
+            HttpsURLConnection conn=route.https(url);
             if(trust!=null)conn.setSSLSocketFactory(trust); // synthetic local instrumented test only
             conn.setConnectTimeout(8000);conn.setReadTimeout(8000);conn.setUseCaches(false);
             conn.setInstanceFollowRedirects(false);conn.setRequestMethod(method);

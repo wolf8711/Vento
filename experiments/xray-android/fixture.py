@@ -26,12 +26,12 @@ def inbound(port, network, security="none"):
 hy={"listen":"127.0.0.1","port":18449,"protocol":"hysteria","settings":{"version":2,"users":[{"auth":"fixture-password"}]},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":tls,"hysteriaSettings":{"version":2}}}
 http_out={"tag":"http-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}
 https_out={"tag":"https-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18456","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18456"},{"action":"block"}]}}
-dns_out={"tag":"dns-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18053","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"udp","port":"18053"},{"action":"block"}]}}
+dns_out={"tag":"dns-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18053","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"udp","port":"18053"},{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18053"},{"action":"block"}]}}
 vmess={"listen":"127.0.0.1","port":18452,"protocol":"vmess","settings":{"clients":[user]},"streamSettings":{"network":"tcp"}}
 trojan={"listen":"127.0.0.1","port":18453,"protocol":"trojan","settings":{"clients":[{"password":"fixture-password"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}}
 ss={"listen":"127.0.0.1","port":18454,"protocol":"shadowsocks","settings":{"method":"aes-256-gcm","password":"fixture:password","network":"tcp,udp"}}
 ss2022={"listen":"127.0.0.1","port":18455,"protocol":"shadowsocks","settings":{"method":"2022-blake3-aes-128-gcm","password":base64.b64encode(b"fixture-key-1234").decode(),"network":"tcp,udp"}}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out,https_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.1/32","93.184.216.34/32"],"network":"tcp","port":"18456","outboundTag":"https-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out,https_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.1/32","93.184.216.34/32"],"network":"tcp","port":"18456","outboundTag":"https-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"tcp,udp","port":"53","outboundTag":"dns-fixture"}]}}
 
 # Chain hop listens separately and can reach only dedicated synthetic final
 # proxy endpoints. It cannot reach the HTTP test marker directly.
@@ -83,34 +83,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path!="/check": self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+def dns_response(packet,transport):
+    if len(packet)<17 or packet[4:6]!=b'\x00\x01': return
+    pos=12
+    labels=[]
+    while pos<len(packet) and packet[pos]:
+        length=packet[pos]
+        if length>63 or pos+1+length>=len(packet): return
+        labels.append(packet[pos+1:pos+1+length])
+        pos+=1+length
+    pos+=1
+    if pos+4>len(packet): return
+    qtype,qclass=struct.unpack("!HH",packet[pos:pos+4])
+    name=b".".join(labels).lower()
+    answer=b""
+    if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") and qclass==1:
+        if qtype==1: data=socket.inet_pton(socket.AF_INET,{b"vento-fixture.test":"198.18.0.1",b"lan-vpn.test":"93.184.216.34",b"lan-private.test":"10.0.2.2"}[name])
+        elif qtype==28 and name==b"vento-fixture.test": data=socket.inet_pton(socket.AF_INET6,"2001:db8:78::1")
+        else: data=b""
+        if data:
+            answer=b"\xc0\x0c"+struct.pack("!HHIH",qtype,1,0,len(data))+data
+    flags=0x8180 if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") else 0x8183
+    response=packet[:2]+struct.pack("!HHHHH",flags,1,int(bool(answer)),0,0)+packet[12:pos+4]+answer
+
+    print("DNS",name,qtype,"answered",bool(answer),"transport",transport,flush=True)
+    return response
 class DnsHandler(socketserver.BaseRequestHandler):
     def handle(self):
-        packet, sock = self.request
-        if len(packet)<17 or packet[4:6]!=b'\x00\x01': return
-        pos=12
-        labels=[]
-        while pos<len(packet) and packet[pos]:
-            length=packet[pos]
-            if length>63 or pos+1+length>=len(packet): return
-            labels.append(packet[pos+1:pos+1+length])
-            pos+=1+length
-        pos+=1
-        if pos+4>len(packet): return
-        qtype,qclass=struct.unpack("!HH",packet[pos:pos+4])
-        name=b".".join(labels).lower()
-        answer=b""
-        if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") and qclass==1:
-            if qtype==1: data=socket.inet_pton(socket.AF_INET,{b"vento-fixture.test":"198.18.0.1",b"lan-vpn.test":"93.184.216.34",b"lan-private.test":"10.0.2.2"}[name])
-            elif qtype==28 and name==b"vento-fixture.test": data=socket.inet_pton(socket.AF_INET6,"2001:db8:78::1")
-            else: data=b""
-            if data:
-                answer=b"\xc0\x0c"+struct.pack("!HHIH",qtype,1,0,len(data))+data
-        flags=0x8180 if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") else 0x8183
-        response=packet[:2]+struct.pack("!HHHHH",flags,1,int(bool(answer)),0,0)+packet[12:pos+4]+answer
-        sock.sendto(response,self.client_address)
-        print("DNS",name,qtype,"answered",bool(answer),flush=True)
+        packet,sock=self.request
+        answer=dns_response(packet,"UDP")
+        if answer:sock.sendto(answer,self.client_address)
+class DnsTcpHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            self.request.settimeout(4)
+            def exact(n):
+                b=b""
+                while len(b)<n:
+                    block=self.request.recv(n-len(b))
+                    if not block:raise EOFError()
+                    b+=block
+                return b
+            packet=exact(struct.unpack("!H",exact(2))[0])
+            answer=dns_response(packet,"TCP")
+            if answer:self.request.sendall(struct.pack("!H",len(answer))+answer)
+        except (OSError,ValueError,EOFError):pass
+class DnsTcpServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True
+    daemon_threads=True
 dns=socketserver.ThreadingUDPServer(("127.0.0.1",18053),DnsHandler)
+dns_tcp=DnsTcpServer(("127.0.0.1",18053),DnsTcpHandler)
 threading.Thread(target=dns.serve_forever,daemon=True).start()
+threading.Thread(target=dns_tcp.serve_forever,daemon=True).start()
 class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     updates=0
     active_direct_updates=0

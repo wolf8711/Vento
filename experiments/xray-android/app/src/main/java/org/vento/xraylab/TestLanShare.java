@@ -36,6 +36,8 @@ final class TestLanShare implements Closeable {
         boolean coreRunning();
         /** Only listener and accepted same-LAN ingress FDs; never upstream. */
         boolean protectIngress(FileDescriptor fd);
+        InetAddress[] resolve(String host)throws IOException;
+        Socket newSocket()throws IOException;
     }
     static final class Endpoint {
         final String iface;
@@ -349,7 +351,7 @@ final class TestLanShare implements Closeable {
             Future<InetAddress[]> task=dns.submit(()->{
                 if(!valid())throw new IOException("route");
                 // Never use InetAddress.getAllByName or default resolver.
-                return lease.network().getAllByName(target.host);
+                return lease.resolve(target.host);
             });
             try{addresses=task.get(HANDSHAKE_MS,TimeUnit.MILLISECONDS);}
             finally{task.cancel(true);}
@@ -365,13 +367,14 @@ final class TestLanShare implements Closeable {
         long deadline=SystemClock.elapsedRealtime()+CONNECT_MS;
         for(InetAddress ip:ips){
             if(!valid()||!publicDestination(ip))throw new IOException("route");
-            Socket upstream=lease.network().getSocketFactory().createSocket();
+            Socket upstream=lease.newSocket();
             if(!track(upstream))throw new IOException("closed");
             boolean success=false;
             try{
                 // Explicit binding before connect. No protect(), no physical
                 // network socket, no default socket fallback, even on route loss.
-                lease.network().bindSocket(upstream);
+                // WitnessSocket binds the exact VPN source and requires native
+                // TUN admission for this tuple before exposing streams.
                 long remaining=deadline-SystemClock.elapsedRealtime();
                 if(remaining<=0||!valid())throw new IOException("route");
                 upstream.connect(new InetSocketAddress(ip,target.port),(int)Math.max(1,remaining));

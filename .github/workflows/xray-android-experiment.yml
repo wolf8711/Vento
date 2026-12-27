@@ -1,7 +1,7 @@
-name: Xray TEST 0.32 protected LAN ingress
+name: Xray TEST 0.33 native flow witnessed app egress
 on:
   push:
-    branches: [experiment/xray-android-032-protected-lan-ingress]
+    branches: [experiment/xray-android-033-source-witness]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
@@ -165,7 +165,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-032-native-api-${{ matrix.api }}
+          name: xray-033-native-api-${{ matrix.api }}
           path: |
             /tmp/xray-lab/*.log
             /tmp/xray-lab/*.png
@@ -205,7 +205,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-032-systemui-api-${{ matrix.api }}
+          name: xray-033-systemui-api-${{ matrix.api }}
           path: /tmp/xray-lab/quicktile/
           if-no-files-found: warn
 
@@ -243,7 +243,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-032-widgets-api-${{ matrix.api }}
+          name: xray-033-widgets-api-${{ matrix.api }}
           path: /tmp/xray-lab/widgets/
           if-no-files-found: warn
 
@@ -274,13 +274,55 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: google_apis
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: chmod +x /tmp/xray-lab/libxray-linux-x64/xray && bash experiments/xray-android/qa/run-lan.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-032-lan-api-${{ matrix.api }}
+          name: xray-033-lan-api-${{ matrix.api }}
           path: /tmp/xray-lab/lan/
+          if-no-files-found: warn
+
+  proof_api30:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [google_apis, default]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package
+        run: |
+          cd /tmp/xray-lab && sha256sum -c SHA256SUMS
+      - name: Exact candidate closed endpoint and witnessed controlled relay
+        run: bash experiments/xray-android/qa/api30-proof.sh 'system-images;android-30;${{ matrix.target }};x86_64'
+      - name: Filtered physical proof packet metadata
+        if: always()
+        run: |
+          python3 - /tmp/xray-lab/api30-proof <<'PY'
+          import json,pathlib,sys,re
+          out=pathlib.Path(sys.argv[1])
+          windows={r["kind"]:r["host_time_ns"]/1e9 for r in map(json.loads,(out/"windows.jsonl").read_text().splitlines())}
+          start,end=windows["closed-0-start"],windows["auto-end"]
+          dns=list(map(json.loads,(out/"physical-dns.jsonl").read_text().splitlines()))
+          proof_ips={a for r in dns if r["name"]=="connectivitycheck.gstatic.com" for a in r["answers"]}
+          lines=(out/"physical-proof-metadata.txt").read_text().splitlines()
+          relevant=[l for l in lines if start<=float(l.split()[0])<=end and ("connectivitycheck.gstatic.com" in l or any(" > "+ip+".443:" in l for ip in proof_ips))]
+          (out/"proof-window-packets.txt").write_text("\n".join(relevant))
+          print("PROOF_WINDOW_PACKETS="+str(len(relevant)))
+          assert not relevant
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-api30-proof-${{ matrix.target }}
+          path: /tmp/xray-lab/api30-proof/
           if-no-files-found: warn

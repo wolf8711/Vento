@@ -34,6 +34,7 @@ public final class TestVpnService extends VpnService {
     private final AtomicBoolean closed=new AtomicBoolean(false);
     private final AtomicBoolean protectionFailed=new AtomicBoolean(false);
     private volatile Network vpnNetwork;
+    private volatile TestVpnProof proofGeneration;
     private volatile boolean lanEgressSafe;
     private final AtomicReference<TestLanShare> lanShare=new AtomicReference<>();
     private volatile boolean waitingForSystem;
@@ -45,7 +46,7 @@ public final class TestVpnService extends VpnService {
     private static final ExecutorService closers=Executors.newFixedThreadPool(2,r->{Thread t=new Thread(r,"vento-health-close");t.setDaemon(true);return t;});
     private String lastError="Не удалось подключиться";
     private volatile ParcelFileDescriptor tun;
-    private boolean startedCore=false;
+    private volatile boolean startedCore=false;
 
     private static final java.util.concurrent.atomic.AtomicLong tileRevision=new java.util.concurrent.atomic.AtomicLong();
     static long tileRevision(){return tileRevision.get();}
@@ -64,9 +65,11 @@ public final class TestVpnService extends VpnService {
     // LAN sharing is a process/session-scoped opt-in, never a persisted preference
     // or an exported Service start action. Do not start it from tile/widget/boot.
     private boolean lanVerified(ConnectivityManager cm,Network network,long session,long revision){
+        TestVpnProof generation=proofGeneration;
         return live.get()==this&&owner.get()==this&&!closed.get()&&wanted.get()&&!protectionFailed.get()
             &&active&&!busy&&session>0&&session==connectedAtElapsed&&revision==tileRevision()
-            &&lanEgressSafe&&status.endsWith("HTTPS доступен")&&network!=null&&network.equals(ownVpn(cm));
+            &&lanEgressSafe&&status.endsWith("HTTPS доступен")&&network!=null&&network.equals(ownVpn(cm))
+            &&generation!=null&&generation.matches(network);
     }
     static boolean lanAvailable(){
         TestVpnService s=live.get();
@@ -90,9 +93,12 @@ public final class TestVpnService extends VpnService {
             for(TestLanShare.Endpoint e:TestLanShare.endpoints(s))
                 if(e.sameIdentity(endpoint)){found=true;break;}
             if(!found)return false;
+            final TestVpnProof route=s.proofGeneration;if(route==null||!route.matches(network))return false;
             TestLanShare.Lease lease=new TestLanShare.Lease(){
                 public Network network(){return network;}
-                public boolean current(){return s.lanVerified(cm,network,session,revision);}
+                public InetAddress[] resolve(String host)throws java.io.IOException{if(!current())throw new java.io.IOException("LAN lease changed");return route.resolve(host);}
+                public Socket newSocket()throws java.io.IOException{if(!current())throw new java.io.IOException("LAN lease changed");return route.socket();}
+                public boolean current(){return route.matches(network)&&s.proofGeneration==route&&s.lanVerified(cm,network,session,revision);}
                 public boolean protectIngress(java.io.FileDescriptor fd){
                     if(!current())return false;
                     try(android.os.ParcelFileDescriptor duplicate=android.os.ParcelFileDescriptor.dup(fd)){
@@ -244,7 +250,7 @@ public final class TestVpnService extends VpnService {
     // physical routing. Only explicit stop/revoke releases this blocked tunnel.
     private boolean holdAfterProtectionFailure(){
         if(!protectionFailed.get()||!wanted.get()||closed.get()||tun==null)return false;
-        stopLanInternal();cancelManualHealth();
+        stopLanInternal();cancelManualHealth();invalidateProof();
         try{if(startedCore)invoke("stopXray",null);}catch(Throwable ignored){}
         startedCore=false;
         synchronized(stateLock){
@@ -280,6 +286,19 @@ public final class TestVpnService extends VpnService {
         if(s==null||!s.wanted.get()||s.protectionFailed.get()||s.tun==null)return null;
         Network n=s.vpnNetwork;
         return matchesVpn(manager,n)?n:null;
+    }
+    static TestVpnProof requireProof(Network vpn)throws java.io.IOException{
+        TestVpnService s=owner.get();
+        TestVpnProof generation=s==null?null:s.proofGeneration;
+        if(generation==null||!generation.matches(vpn))throw new java.io.IOException("Protected TUN proof unavailable");
+        return generation;
+    }
+    static javax.net.ssl.HttpsURLConnection proofConnection(Network vpn,URL url)throws java.io.IOException{
+        return requireProof(vpn).https(url);
+    }
+    private void invalidateProof(){
+        TestVpnProof generation=proofGeneration;proofGeneration=null;
+        if(generation!=null)generation.close();
     }
     private Network physicalNetwork() throws Exception {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
@@ -369,8 +388,36 @@ public final class TestVpnService extends VpnService {
                 &&(sockopt==null||!sockopt.has("dialerProxy")&&!sockopt.has("mark"));
         }catch(Exception e){return false;}
     }
+    // Only the canonical audited single proxy or generated all-member group.
+    // Unknown route/chain or a physical freedom path cannot prove proxy
+    // egress for app payload; ordinary manual TUN remains available.
+    private static boolean proofConfigSafe(JSONObject cfg){
+        if(lanConfigSafe(cfg))return true;
+        try{
+            JSONArray out=cfg.getJSONArray("outbounds");JSONObject routing=cfg.getJSONObject("routing");
+            if(out.length()<2||out.length()>33||!"blackhole".equals(out.getJSONObject(0).optString("protocol"))
+                ||!"vento-group-block".equals(out.getJSONObject(0).optString("tag")))return false;
+            java.util.HashSet<String> tags=new java.util.HashSet<>();
+            for(int i=1;i<out.length();i++){
+                JSONObject member=out.getJSONObject(i);
+                if(!lanConfigSafe(new JSONObject().put("outbounds",new JSONArray().put(member)))||
+                    !member.optString("tag").matches("vg[0-9]{4}")||!tags.add(member.optString("tag")))return false;
+            }
+            JSONArray rules=routing.getJSONArray("rules"),groups=routing.getJSONArray("balancers");
+            if(routing.length()!=2||rules.length()!=1||groups.length()!=1)return false;
+            JSONObject rule=rules.getJSONObject(0),group=groups.getJSONObject(0);
+            if(rule.length()!=3||!"field".equals(rule.optString("type"))||!"tcp,udp".equals(rule.optString("network"))
+                ||!"vento-group".equals(rule.optString("balancerTag"))||!"vento-group".equals(group.optString("tag")))return false;
+            JSONArray selectors=group.getJSONArray("selector");
+            java.util.HashSet<String> selected=new java.util.HashSet<>();
+            for(int i=0;i<selectors.length();i++)if(!selected.add(selectors.getString(i)))return false;
+            String fallback=group.optString("fallbackTag","");
+            return tags.equals(selected)&&(fallback.isEmpty()||tags.contains(fallback)||"vento-group-block".equals(fallback))
+                &&(group.length()==3||group.length()==4&&group.has("fallbackTag"));
+        }catch(Exception e){return false;}
+    }
     private Network attempt(String raw,Network required,long deadline) {
-        lanEgressSafe=false;
+        lanEgressSafe=false;invalidateProof();
         long started=TestDiagnostics.now(),step=started;
         String phase="NETWORK",result="Ошибка: обычная сеть недоступна";
         TestDiagnostics.event("VPN_START");
@@ -419,6 +466,16 @@ public final class TestVpnService extends VpnService {
             LibXray.setAndroidTunFd(fd);
             if(!Integer.toString(fd).equals(LibXray.getAndroidTunFd()))throw new IllegalStateException("TUN fd");
             TestDiagnostics.elapsed("VPN_TUN_OK",step);phase="CORE";step=TestDiagnostics.now();
+            // Register a generation-local exact flow witness before native start.
+            // Unknown proxy policy keeps TUN manual but disables protected app payload.
+            if(proofConfigSafe(cfg)){
+                final TestVpnProof generation=new TestVpnProof(()->owner.get()==this&&wanted.get()&&!closed.get()&&!protectionFailed.get()&&tun!=null&&startedCore&&ownVpn(cm)!=null);
+                proofGeneration=generation;
+                LibXray.setTunFlowAdmission((proto,src,sp,dst,dp)->generation.observe(proto,src,sp,dst,dp));
+                TestDiagnostics.event("VPN_NATIVE_FLOW_WITNESS_ARMED");
+            }else{
+                LibXray.setTunFlowAdmission(null);TestDiagnostics.event("VPN_PROTECTED_PROOF_POLICY_UNAVAILABLE");
+            }
             // Attempted starts must be cleaned even if the native method fails halfway.
             result="Ошибка: запуск Xray";
             startedCore=true;
@@ -431,6 +488,7 @@ public final class TestVpnService extends VpnService {
             Network vpn=awaitVpnReady(deadline);
             if(!wanted.get()||protectionFailed.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             vpnNetwork=vpn;
+            TestVpnProof generation=proofGeneration;if(generation!=null)generation.activate(vpn);
             TestDiagnostics.elapsed("VPN_ROUTE_OK",step);TestDiagnostics.elapsed("VPN_READY",started);
             return vpn;
         } catch(Throwable e) {
@@ -482,6 +540,7 @@ public final class TestVpnService extends VpnService {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         if(!wanted.get()||!vpn.equals(ownVpn(manager)))return;
         final long session=connectedAtElapsed;
+        if(proofGeneration==null){update("TUN запущен · защищённая HTTPS-проверка недоступна для конфигурации",false,true);return;}
         manualHealthFuture=probes.submit(()->{
             if(!wanted.get()||!vpn.equals(ownVpn(manager)))return;
             boolean ok=false;
@@ -575,7 +634,7 @@ public final class TestVpnService extends VpnService {
         synchronized(stateLock){
             if(closed.get())return;
             wanted.set(false);
-            cancelManualHealth();
+            cancelManualHealth();invalidateProof();
             Future<Boolean> future=autoProbeFuture;if(future!=null)future.cancel(true);
             TestDiagnostics.event("VPN_STOP_REQUEST");
             update("Отключение…",true,false);
@@ -584,12 +643,13 @@ public final class TestVpnService extends VpnService {
         catch(RejectedExecutionException ignored){}
     }
     private void releaseResources(){
-        stopLanInternal();lanEgressSafe=false;
+        stopLanInternal();lanEgressSafe=false;invalidateProof();
         long start=TestDiagnostics.now();
         try {if(startedCore)invoke("stopXray",null);}
         catch(Throwable ignored){}
         finally{
             startedCore=false;
+            try{LibXray.setTunFlowAdmission(null);}catch(Throwable ignored){}
             vpnNetwork=null;
             ParcelFileDescriptor fd=tun;tun=null;
             if(fd!=null)try{fd.close();}catch(Exception ignored){}
@@ -605,7 +665,7 @@ public final class TestVpnService extends VpnService {
     }
     @Override public void onRevoke(){cancel();super.onRevoke();}
     @Override public void onDestroy(){
-        stopLanInternal();wanted.set(false);cancelManualHealth();
+        stopLanInternal();wanted.set(false);cancelManualHealth();invalidateProof();
         try {worker.execute(()->{if(tun!=null||startedCore)finishConnection("Отключено");});}catch(RejectedExecutionException ignored){}
         worker.shutdown();
         live.compareAndSet(this,null);tileChanged();

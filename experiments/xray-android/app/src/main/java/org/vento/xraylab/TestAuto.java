@@ -69,7 +69,7 @@ final class TestAuto {
     }
     static boolean https204(Network vpn,URL url,SSLSocketFactory trusted,AtomicReference<HttpsURLConnection> current)throws Exception{
         if(!"https".equals(url.getProtocol()))return false;
-        HttpsURLConnection conn=(HttpsURLConnection)vpn.openConnection(url,java.net.Proxy.NO_PROXY);
+        HttpsURLConnection conn=TestVpnService.proofConnection(vpn,url);
         if(trusted!=null)conn.setSSLSocketFactory(trusted); // pinned local CI context only
         conn.setConnectTimeout(5000);conn.setReadTimeout(5000);conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
         current.set(conn);

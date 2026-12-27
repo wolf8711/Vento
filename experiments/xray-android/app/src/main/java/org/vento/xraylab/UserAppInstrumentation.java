@@ -212,7 +212,7 @@ public final class UserAppInstrumentation extends Instrumentation {
         javax.net.ssl.SSLSocketFactory trust=fixtureTls();
         try {
             runOnMainSync(()->{
-                ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://lan-vpn.test:18456/auto204"),trust,current);
                 ui.findViewById(TestActivity.AUTO_ID).performClick();
             });
             waitFor(()->TestVpnService.active&&!TestVpnService.busy,"AUTO did not find actual HTTPS");
@@ -220,6 +220,7 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(TestVpnService.autoSelected==index,"AUTO picked wrong category");
             String log=TestDiagnostics.snapshot();
             require(log.contains("AUTO_START eligible=1 mobile="+(mobile?1:0)+" fallback=0"),"AUTO eligibility did not match actual network");
+            require(log.contains("VPN_NATIVE_FLOW_OK")&&log.contains("VPN_PROTECTED_DNS_OK"),"Native witnessed TCP DNS and HTTPS missing");
             waitFor(()->TestDiagnostics.snapshot().contains("AUTO_ACCEPT attempts=1 index="+index),"AUTO did not verify selected category");
             http("198.18.0.1","10.78.0.2");
             // Service state and real peer acceptance precede the asynchronous Activity
@@ -748,8 +749,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(refused,"Physical subscription lease survived VPN start");
                     require(TestPing.physical(cm)==null,"Direct ping available while VPN active");
                     long session=TestVpnService.connectedAtElapsed;
-                    SystemClock.sleep(250);
-                    require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Dead manual TUN stopped itself");
+                    waitFor(()->{String history=TestDiagnostics.snapshot();int startAt=history.lastIndexOf("VPN_START");return startAt>=0&&history.substring(startAt).contains("VPN_BACKGROUND_HTTPS_FAILED");},"Dead manual proof did not settle");
+                    require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&!TestVpnService.status.endsWith("HTTPS доступен"),"Dead manual tunnel false verified or stopped itself");
                 }finally{
                     stopped();lease.close();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove dead fixture");}
                     selectGroup(0,2);

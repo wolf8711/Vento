@@ -20,6 +20,7 @@ final class SubscriptionLease implements AutoCloseable {
     private final ConnectivityManager manager;
     private final Network network;
     private final long session;
+    private final TestVpnProof protectedRoute;
     private final AtomicBoolean invalid=new AtomicBoolean();
     private final AtomicReference<HttpsURLConnection> connection=new AtomicReference<>();
     private boolean registered;
@@ -35,6 +36,7 @@ final class SubscriptionLease implements AutoCloseable {
     }
     SubscriptionLease(ConnectivityManager manager,Network network,long session)throws IOException{
         this.manager=manager;this.network=network;this.session=session;
+        protectedRoute=session>0?TestVpnService.requireProof(network):null;
         requireCurrent();
         try{manager.registerDefaultNetworkCallback(monitor);registered=true;requireCurrent();}
         catch(Exception e){close();throw new IOException("Network lease unavailable",e);}
@@ -44,7 +46,7 @@ final class SubscriptionLease implements AutoCloseable {
         if(session==0)return network.equals(TestPing.physical(manager));
         return session>0&&TestVpnService.active&&!TestVpnService.busy
             &&session==TestVpnService.connectedAtElapsed
-            &&network.equals(TestVpnService.ownVpn(manager));
+            &&network.equals(TestVpnService.ownVpn(manager))&&protectedRoute!=null&&protectedRoute.matches(network);
     }
     void requireCurrent()throws IOException{
         if(invalid.get()||Thread.currentThread().isInterrupted()||!current()){
@@ -54,7 +56,7 @@ final class SubscriptionLease implements AutoCloseable {
     HttpsURLConnection open(URL url)throws IOException{
         requireCurrent();
         if(!"https".equals(url.getProtocol()))throw new IOException("HTTPS required");
-        HttpsURLConnection c=(HttpsURLConnection)network.openConnection(url,Proxy.NO_PROXY);
+        HttpsURLConnection c=session==0?(HttpsURLConnection)network.openConnection(url,Proxy.NO_PROXY):protectedRoute.https(url);
         // Keep standard process trust (the instrumentation fixture installs a temporary
         // trust store for its synthetic TLS endpoint), never a trust-all verifier.
         c.setSSLSocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory());
