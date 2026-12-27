@@ -22,14 +22,46 @@ internal object TransitionProtection {
     }
 
     /** Off/failed is not a protected connection. A pending manual start is treated conservatively. */
-    fun activeOrPending(state: String?): Boolean = state in setOf("connecting", "connected", "tun_ready", "stopping")
+    fun activeOrPending(state: String?, desired: Boolean = false): Boolean = desired || state in setOf("connecting", "connected", "tun_ready", "stopping")
+
+    const val HANDOVER_KEY = "protected_route_handover"
+    const val MANUAL = "manual"
+    const val AUTO = "auto"
+    private val lock = Any()
+    private var inProcessOwner: String? = null
+
+    private fun status(context: Context) = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+    fun handoverInProgress(context: Context): Boolean = status(context).contains(HANDOVER_KEY)
+    fun handoverOwnedBy(context: Context, owner: String): Boolean = status(context).getString(HANDOVER_KEY, null) == owner
+    fun beginHandover(context: Context, owner: String) = synchronized(lock) {
+        inProcessOwner = owner
+        status(context).edit().putString(HANDOVER_KEY, owner).apply()
+    }
+    fun beginAutoHandover(context: Context): Boolean = synchronized(lock) {
+        if (handoverInProgress(context)) false else { beginHandover(context, AUTO); true }
+    }
+    fun shouldEnsureHandover(protectedTransition: Boolean, ownerPresent: Boolean): Boolean = protectedTransition && !ownerPresent
+    fun ensureManualHandover(context: Context, protectedTransition: Boolean) = synchronized(lock) {
+        if (shouldEnsureHandover(protectedTransition, handoverInProgress(context))) beginHandover(context, MANUAL)
+    }
+    fun endHandover(context: Context, owner: String? = null) = synchronized(lock) {
+        val prefs = status(context)
+        if (owner == null || prefs.getString(HANDOVER_KEY, null) == owner) {
+            inProcessOwner = null
+            prefs.edit().remove(HANDOVER_KEY).apply()
+        }
+    }
+
+    fun reconcileOrphanedHandover(context: Context) = synchronized(lock) {
+        if (inProcessOwner == null) status(context).edit().remove(HANDOVER_KEY).apply()
+    }
 
     fun shouldBlock(activeOrPending: Boolean, guardEnabled: Boolean, osLockdownConfirmed: Boolean): Boolean =
         activeOrPending && guardEnabled && !osLockdownConfirmed
 
     fun blocksTransition(context: Context): Boolean {
         val prefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
-        return shouldBlock(activeOrPending(prefs.getString(VentoVpnService.KEY_STATE, null)), enabled(context),
+        return shouldBlock(activeOrPending(prefs.getString(VentoVpnService.KEY_STATE, null), prefs.getBoolean(VentoVpnService.KEY_DESIRED, false)), enabled(context),
             VentoVpnService.systemLockdownConfirmed())
     }
 

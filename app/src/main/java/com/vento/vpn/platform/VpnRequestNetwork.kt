@@ -14,12 +14,13 @@ internal class VpnRequestLease(val network: Network, private val valid: () -> Bo
 }
 
 /** Automatic direct TCP/ICMP (unlike an explicit user diagnostic) never
- * starts while Vento is requested/running or another VPN is visible. */
-internal fun directBackgroundAllowed(state: String?, desired: Boolean, vpnVisible: Boolean): Boolean =
-    !desired && !vpnVisible && state in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)
+ * starts while Vento is requested/running, a handover owns the route,
+ * or another VPN is visible. */
+internal fun directBackgroundAllowed(state: String?, desired: Boolean, vpnVisible: Boolean, handover: Boolean = false): Boolean =
+    !handover && !desired && !vpnVisible && state in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)
 
-internal fun subscriptionRequiresVpn(state: String?, desired: Boolean): Boolean =
-    desired || state !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)
+internal fun subscriptionRequiresVpn(state: String?, desired: Boolean, handover: Boolean = false): Boolean =
+    handover || desired || state !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)
 
 internal fun automaticDirectPingAllowed(context: Context): Boolean = runCatching {
     val prefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
@@ -30,11 +31,12 @@ internal fun automaticDirectPingAllowed(context: Context): Boolean = runCatching
     val vpnVisible = currentCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
         cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
     directBackgroundAllowed(prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED),
-        prefs.getBoolean(VentoVpnService.KEY_DESIRED, false), vpnVisible)
+        prefs.getBoolean(VentoVpnService.KEY_DESIRED, false), vpnVisible, TransitionProtection.handoverInProgress(context))
 }.getOrDefault(false)
 
 /** Pin DNS and sockets to the same current Android Network. When Vento is
- * active/starting, only our own exact TUN lease is accepted. When it is off,
+ * active/starting or handing over, only our own exact TUN lease is accepted.
+ * When it is off,
  * use the current system network (which may already be another VPN). */
 internal object SubscriptionNetworkBinding {
     fun capture(context: Context): SubscriptionHttpBinding {
@@ -43,7 +45,7 @@ internal object SubscriptionNetworkBinding {
         val cm = app.getSystemService(ConnectivityManager::class.java)
         fun needsVpn() = subscriptionRequiresVpn(
             prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED),
-            prefs.getBoolean(VentoVpnService.KEY_DESIRED, false))
+            prefs.getBoolean(VentoVpnService.KEY_DESIRED, false), TransitionProtection.handoverInProgress(app))
         val vpnRequired = needsVpn()
         val lease = if (vpnRequired) VentoVpnService.ownVpnRequestLease(app)
             ?: throw IllegalStateException("Обновление отложено: собственный TUN ещё недоступен или Vento исключён из VPN. Прямой обход запрещён.")
@@ -97,7 +99,8 @@ internal object SubscriptionNetworkBinding {
 /** Cheap per-socket gate for the already-watched background scan. */
 internal fun directBackgroundStateAllowed(prefs: SharedPreferences): Boolean =
     directBackgroundAllowed(prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED),
-        prefs.getBoolean(VentoVpnService.KEY_DESIRED, false), vpnVisible = false)
+        prefs.getBoolean(VentoVpnService.KEY_DESIRED, false), vpnVisible = false,
+        handover = prefs.contains(TransitionProtection.HANDOVER_KEY))
 
 internal fun watchAutomaticDirectPing(context: Context, onBlocked: () -> Unit): Closeable {
     val app = context.applicationContext

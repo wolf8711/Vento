@@ -233,6 +233,7 @@ fun VentoApp() {
     }
 
     fun reportCommandFailure(error: Throwable) {
+        TransitionProtection.endHandover(context, TransitionProtection.MANUAL)
         autoConnectPending = false
         autoConnectRunning = false
         vpnState = VentoVpnService.STATUS_FAILED
@@ -333,6 +334,7 @@ fun VentoApp() {
         if (actualState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY, VentoVpnService.STATUS_CONNECTING, VentoVpnService.STATUS_STOPPING)) {
             if (activeIdentity != profile.identity) {
                 // The service serializes STOP -> START; do not restart when this exact profile is already active.
+                TransitionProtection.beginHandover(context, TransitionProtection.MANUAL)
                 runCatching {
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
                         .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, true))
@@ -405,6 +407,7 @@ fun VentoApp() {
                     } else if (TransitionProtection.blocksTransition(context)) {
                         showTransitionRefused()
                     } else {
+                        TransitionProtection.beginHandover(context, TransitionProtection.MANUAL)
                         runCatching {
                             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
                                 .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, true))

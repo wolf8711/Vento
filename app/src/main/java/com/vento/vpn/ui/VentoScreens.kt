@@ -865,6 +865,7 @@ internal fun HomeDashboard(
         Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
         logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} server_click protocol=${profile.protocol}")
         subscriptionSelectionExecutor.execute {
+            val previousSelection = store.selected()
             val saved = runCatching {
                 check(!TransitionProtection.blocksProfileSelection(context, profile.identity)) { TransitionProtection.BLOCKED_MESSAGE }
                 store.select(profile)
@@ -872,6 +873,17 @@ internal fun HomeDashboard(
             Handler(Looper.getMainLooper()).post {
                 if (pendingSelectionId != profile.identity) return@post
                 saved.onSuccess {
+                    if (TransitionProtection.blocksProfileSelection(context, profile.identity)) {
+                        // Policy may have changed after the worker performed its check.
+                        // Keep the live route and restore the old selected identity before UI/source changes.
+                        previousSelection?.let { previous ->
+                            if (store.selected()?.identity == profile.identity) runCatching { store.select(previous) }
+                        }
+                        pendingSelectionId = null
+                        pingStatus = TransitionProtection.BLOCKED_MESSAGE
+                        Toast.makeText(context, pingStatus, Toast.LENGTH_LONG).show()
+                        return@post
+                    }
                     selectedKey = profile.identity
                     setExpandedSubscription(url, cancelAuto = false)
                     val editor = subscriptionPrefs.edit()

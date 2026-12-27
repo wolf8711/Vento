@@ -18,6 +18,19 @@ class TransitionProtectionTest {
         }
     }
 
+    @Test fun desiredFlagProtectsTransientDisconnectedState() {
+        listOf(null, "disconnected", "failed").forEach { state ->
+            assertTrue(TransitionProtection.activeOrPending(state, desired = true))
+            assertTrue(TransitionProtection.shouldBlock(TransitionProtection.activeOrPending(state, desired = true), true, false))
+        }
+    }
+
+    @Test fun acceptedProtectedStopRestoresMissingMarkerWithoutOverwritingAutoOwner() {
+        assertTrue(TransitionProtection.shouldEnsureHandover(protectedTransition = true, ownerPresent = false))
+        assertFalse(TransitionProtection.shouldEnsureHandover(protectedTransition = true, ownerPresent = true))
+        assertFalse(TransitionProtection.shouldEnsureHandover(protectedTransition = false, ownerPresent = false))
+    }
+
     @Test fun firstManualAndAutoFromOffOrFailureAreNotProhibitedByTransitionGuard() {
         listOf(null, "disconnected", "failed").forEach { state ->
             assertFalse(TransitionProtection.activeOrPending(state))

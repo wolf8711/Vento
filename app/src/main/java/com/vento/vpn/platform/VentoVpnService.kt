@@ -70,7 +70,14 @@ class VentoVpnService : VpnService() {
                     publishTransitionRefused()
                     return START_STICKY
                 }
+                // A late verification from the old engine can complete between UI dispatch
+                // and this command. Re-establish the marker before invalidating that generation.
+                TransitionProtection.ensureManualHandover(this, intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true)
                 val stopProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
+                // A real user OFF ends a handover; internal stops keep the marker
+                // across DISCONNECTED, native probe failures and next candidate.
+                if (stopProbeSessionId == null && intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) != true &&
+                    intent?.getBooleanExtra(EXTRA_KEEP_HANDOVER, false) != true) TransitionProtection.endHandover(this)
                 if (stopProbeSessionId != null && stopProbeSessionId != activeProbeSessionId) {
                     DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
                     return START_NOT_STICKY
@@ -129,6 +136,8 @@ class VentoVpnService : VpnService() {
                     publishTransitionRefused()
                     return START_STICKY
                 }
+                if (requestedAction == ACTION_START && (engine == null || stopping))
+                    TransitionProtection.ensureManualHandover(this, intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true)
                 val requestedProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
                 if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
@@ -551,6 +560,13 @@ class VentoVpnService : VpnService() {
         // engine still owns the previous profile and its verified/unverified state.
         val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
         val state = prefs.getString(KEY_STATE, STATUS_DISCONNECTED) ?: STATUS_DISCONNECTED
+        // The rejected command must not leave the selected profile different from the live engine.
+        val activeId = prefs.getString(KEY_ACTIVE_PROFILE_ID, null)
+        if (activeId != null) runCatching {
+            val store = VpnProfileStore(this)
+            if (store.selected()?.identity != activeId) store.profiles().firstOrNull { it.identity == activeId }?.let { store.select(it) }
+        }
+        TransitionProtection.endHandover(this, TransitionProtection.MANUAL)
         prefs.edit().putString(KEY_MESSAGE, TransitionProtection.BLOCKED_MESSAGE)
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis()).apply()
         DiagnosticsStore(this).add("VPN_ACTION transition_guard_blocked state=$state")
@@ -589,6 +605,8 @@ class VentoVpnService : VpnService() {
             }
         }
         editor.apply()
+        if (state in setOf(STATUS_CONNECTED, STATUS_TUN_READY, STATUS_FAILED))
+            TransitionProtection.endHandover(this, TransitionProtection.MANUAL)
         DiagnosticsStore(this).add("VPN_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} state=$state")
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
             .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
@@ -641,6 +659,7 @@ class VentoVpnService : VpnService() {
             starting = false
             restartAfterStop = false
             getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
+            TransitionProtection.endHandover(this)
             cancelReconnect()
             if (!stopping) {
                 stopping = true
@@ -741,6 +760,7 @@ class VentoVpnService : VpnService() {
         const val EXTRA_START_REQUEST_ELAPSED = "start_request_elapsed"
         const val EXTRA_REQUIRE_VERIFIED = "require_verified"
         const val EXTRA_PROTECTED_TRANSITION = "protected_transition"
+        const val EXTRA_KEEP_HANDOVER = "keep_route_handover"
         private const val KEY_REQUIRE_VERIFIED = "require_verified"
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
@@ -794,6 +814,7 @@ class VentoVpnService : VpnService() {
             val state = prefs.getString(KEY_STATE, STATUS_DISCONNECTED) ?: STATUS_DISCONNECTED
             val desired = prefs.getBoolean(KEY_DESIRED, false)
             val recovered = recoverVpnState(state, desired, serviceLive)
+            if (!serviceLive) TransitionProtection.reconcileOrphanedHandover(context)
             if (recovered.state != state || recovered.desired != desired) {
                 val editor = prefs.edit().putBoolean(KEY_DESIRED, recovered.desired)
                 if (recovered.state != state) {

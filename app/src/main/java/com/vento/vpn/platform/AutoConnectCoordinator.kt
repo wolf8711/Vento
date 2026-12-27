@@ -31,6 +31,9 @@ class AutoConnectCoordinator private constructor(
     private val statusPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
     private val pingPrefs = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
     private val diagnostics = DiagnosticsStore(context)
+    @Volatile private var protectedAuto = false
+    private fun isCancelled(): Boolean = cancelled.get() || (protectedAuto &&
+        !TransitionProtection.handoverOwnedBy(context, TransitionProtection.AUTO))
     private fun scopedProfiles(allowed: Set<String>): List<VpnProfile> {
         val storedProfiles = store.profiles()
         val currentIdentities = storedProfiles.mapTo(mutableSetOf()) { it.identity }
@@ -55,6 +58,10 @@ class AutoConnectCoordinator private constructor(
             var switchedFromActive = false
             var ownsAttempt = false
             try {
+                if (TransitionProtection.handoverInProgress(context)) {
+                    finish(false, "Дождитесь завершения текущего переключения VPN.")
+                    return@Thread
+                }
                 if (scope.identities.isEmpty()) {
                     finish(false, "Нет серверов для AUTO в выбранной области.")
                     return@Thread
@@ -86,7 +93,7 @@ class AutoConnectCoordinator private constructor(
 
                 val stateBeforeSearch = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                 if (stateBeforeSearch in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) && switchFromActive) {
-                    if (cancelled.get()) {
+                    if (isCancelled()) {
                         finish(false, "Автоподключение отменено.")
                         return@Thread
                     }
@@ -94,6 +101,12 @@ class AutoConnectCoordinator private constructor(
                         finish(false, TransitionProtection.BLOCKED_MESSAGE)
                         return@Thread
                     }
+                    // Keep the app-owned direct-IO gate closed over every native attempt.
+                    if (!TransitionProtection.beginAutoHandover(context)) {
+                        finish(false, "Дождитесь завершения текущего переключения VPN.")
+                        return@Thread
+                    }
+                    protectedAuto = true
                     onProgress("Auto: переключаю текущий VPN…")
                     if (!stopAndWait(protectedTransition = true)) {
                         finish(false, if (TransitionProtection.blocksTransition(context)) TransitionProtection.BLOCKED_MESSAGE
@@ -147,7 +160,7 @@ class AutoConnectCoordinator private constructor(
                 val tcpLatencies = scanTcpCandidates(all.filterNot { isUdpAutoProtocol(it.protocol) }, scanNetwork)
                 log("CONNECT_TIMING stage=auto_tcp_scan mode=$mode ms=${SystemClock.elapsedRealtime() - scanStarted} completed=${tcpLatencies.size}")
 
-                if (cancelled.get()) {
+                if (isCancelled()) {
                     finish(false, "Автоподключение отменено.")
                     return@Thread
                 }
@@ -182,7 +195,7 @@ class AutoConnectCoordinator private constructor(
                 val shortlist = autoProbeShortlist(evidence, probeLimit)
                 if (sameUpstream()) {
                     for ((index, candidate) in shortlist.withIndex()) {
-                        if (cancelled.get() || !sameUpstream() || SystemClock.elapsedRealtime() >= probeDeadline) break
+                        if (isCancelled() || !sameUpstream() || SystemClock.elapsedRealtime() >= probeDeadline) break
                         val profile = byIdentity[candidate.identity] ?: continue
                         val displayTitle = effectiveCandidates[profile.identity]?.title ?: profile.name
                         onProgress("Auto: $networkLabel · прокси-проверка ${index + 1}/${shortlist.size} — $displayTitle")
@@ -192,7 +205,7 @@ class AutoConnectCoordinator private constructor(
                         val result = try {
                             val id = VentoProbeSession.start(context, profile)
                             runId = id
-                            if (cancelled.get()) null
+                            if (isCancelled()) null
                             else VentoProbeSession.test(id, url = "https://www.gstatic.com/generate_204", timeoutMillis = 2_500)
                         } catch (error: Throwable) {
                             log("URLTest не выполнен: ${error.javaClass.simpleName}")
@@ -200,7 +213,7 @@ class AutoConnectCoordinator private constructor(
                         } finally {
                             runId?.let { VentoProbeSession.stop(it) }
                         }
-                        if (cancelled.get()) break
+                        if (isCancelled()) break
                         if (result != null) {
                             val latency = result.delayMillis.takeIf { result.error.isBlank() && it > 0L }
                             fresh[candidate.identity] = latency
@@ -219,7 +232,7 @@ class AutoConnectCoordinator private constructor(
                         }
                     }
                 }
-                if (cancelled.get()) {
+                if (isCancelled()) {
                     if (switchedFromActive) log("AUTO отменён после остановки прежнего соединения")
                     finish(false, "Автоподключение отменено.")
                     return@Thread
@@ -247,7 +260,7 @@ class AutoConnectCoordinator private constructor(
                     return false
                 }
                 for ((index, profile) in ranked.withIndex()) {
-                    if (cancelled.get()) break
+                    if (isCancelled()) break
                     if (!sameUpstream()) {
                         networkChanged = true
                         break
@@ -269,7 +282,7 @@ class AutoConnectCoordinator private constructor(
                     // Ignore a terminal state left by the previous candidate. The service
                     // publishes a fresh status timestamp when it accepts this start request.
                     val statusUpdatedAtBeforeStart = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
-                    if (cancelled.get()) break
+                    if (isCancelled()) break
                     ownsAttempt = true
                     context.startService(Intent(context, VentoVpnService::class.java)
                             .setAction(VentoVpnService.ACTION_START)
@@ -289,7 +302,7 @@ class AutoConnectCoordinator private constructor(
                     val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart, profile.identity, upstream)
                     if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
-                    if (cancelled.get()) {
+                    if (isCancelled()) {
                         log("Отмена получена во время попытки ${profile.name}; останавливаю туннель")
                         if (!stopAndWait()) lastFailure = "Отмена запрошена, но остановка туннеля не подтверждена"
                         break
@@ -324,7 +337,7 @@ class AutoConnectCoordinator private constructor(
                     }
                 }
 
-                if (cancelled.get() && winner != null) {
+                if (isCancelled() && winner != null) {
                     log("Отмена получена сразу после успешного статуса; закрываю туннель")
                     stopAndWait()
                     winner = null
@@ -338,7 +351,7 @@ class AutoConnectCoordinator private constructor(
                         stopAndWait()
                     }
                     val restored = restoreOriginalSelectionIfUnchanged()
-                    if (switchedFromActive && restored && !cancelled.get() && !networkChanged && sameUpstream() &&
+                    if (switchedFromActive && restored && !isCancelled() && !networkChanged && sameUpstream() &&
                         statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) == VentoVpnService.STATUS_DISCONNECTED) {
                         onProgress("Auto: рабочий сервер не найден, восстанавливаю прежний…")
                         val stamp = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
@@ -349,7 +362,7 @@ class AutoConnectCoordinator private constructor(
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                         val rollback = awaitAttempt(UNVERIFIED_ATTEMPT_TIMEOUT_MS, stamp, original?.identity, upstream,
                             allowUnverified = !originalWasVerified)
-                        if (!cancelled.get() && rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
+                        if (!isCancelled() && rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
                             finish(false, if (rollback == VentoVpnService.STATUS_CONNECTED)
                                 "AUTO не нашёл рабочий сервер. Прежнее соединение восстановлено."
                             else "AUTO не нашёл рабочий сервер. Прежний туннель восстановлен, HTTPS не проверен.")
@@ -357,7 +370,7 @@ class AutoConnectCoordinator private constructor(
                         }
                         stopAndWait()
                     }
-                    finish(false, if (cancelled.get()) "Автоподключение отменено."
+                    finish(false, if (isCancelled()) "Автоподключение отменено."
                         else if (networkChanged) "Сеть изменилась во время AUTO. Нажмите AUTO снова для новой сети."
                         else if (budgetExpired) "Быстрый AUTO завершил поиск за ${AUTO_TOTAL_BUDGET_MS / 60_000} мин. Рабочий сервер не найден. Последняя ошибка: $lastFailure"
                         else "Не удалось подключиться к лучшим серверам по сохранённым результатам Ping. Последняя ошибка: $lastFailure")
@@ -387,7 +400,7 @@ class AutoConnectCoordinator private constructor(
         } else profiles
         val budget = if (fast) FAST_TCP_SCAN_BUDGET_MS else TCP_SCAN_TOTAL_TIMEOUT_MS
         val reachable = collectAutoTcpEvidence(
-            scanOrder, TCP_SCAN_WORKERS, budget, cancelled::get
+            scanOrder, TCP_SCAN_WORKERS, budget, ::isCancelled
         ) { profile, expired ->
             try {
                 val address = network.getAllByName(profile.server).firstOrNull()
@@ -416,7 +429,7 @@ class AutoConnectCoordinator private constructor(
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         var nextNetworkCheck = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (cancelled.get()) return VentoVpnService.STATUS_FAILED
+            if (isCancelled()) return VentoVpnService.STATUS_FAILED
             val now = SystemClock.elapsedRealtime()
             if (expectedUpstream != null && now >= nextNetworkCheck) {
                 val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
@@ -442,7 +455,8 @@ class AutoConnectCoordinator private constructor(
     private fun stopAndWait(protectedTransition: Boolean = false): Boolean {
         if (protectedTransition && TransitionProtection.blocksTransition(context)) return false
         context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
-            .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, protectedTransition))
+            .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, protectedTransition)
+            .putExtra(VentoVpnService.EXTRA_KEEP_HANDOVER, true))
         val deadline = SystemClock.elapsedRealtime() + STOP_TIMEOUT_MS
         while (SystemClock.elapsedRealtime() < deadline) {
             val state = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
@@ -453,6 +467,7 @@ class AutoConnectCoordinator private constructor(
     }
 
     private fun finish(success: Boolean, message: String, winnerChoice: AutoCandidateChoice? = null) {
+        if (protectedAuto) TransitionProtection.endHandover(context, TransitionProtection.AUTO)
         log("Завершение success=$success: $message")
         onFinished(success, message, winnerChoice)
     }
