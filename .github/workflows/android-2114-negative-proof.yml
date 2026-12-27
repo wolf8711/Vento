@@ -1,0 +1,35 @@
+name: Exact 2114 API30 negative route proof reproduction
+on:
+  push:
+    branches: [qa/exact-2114-negative-proof-api30]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-negative-proof-api30-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git diff --exit-code 5cfd580ed7a75dc33bf79c8b5d2c2f5915e4f44e HEAD -- app
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52177410753
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Explicit closed endpoint, six fresh TUN sessions and actual relay control
+        run: bash .github/scripts/test-2114-negative-proof-exact.sh 30 'system-images;android-30;default;x86_64' "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-2114-negative-proof-api30
+          path: ${{ runner.temp }}/vento-negative-proof-api-30/**
+          if-no-files-found: warn
+          retention-days: 14
