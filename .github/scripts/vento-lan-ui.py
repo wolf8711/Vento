@@ -214,7 +214,7 @@ try:
     if tun():stop_vpn("radio-switch")
     shell("svc","wifi","enable");shell("svc","data","disable");time.sleep(7)
     denied_config("direct-lan-exemption","ALL","192.168.0.0/16")
-    denied_config("split-exclude-other-app","EXCLUDE",package_name="com.vento.lanprobe")
+    denied_config("split-exclude-other-app","EXCLUDE",package_name="com.android.settings")
     print("LAN_SHARING_QA_PASS auth=9 https=2 held_closed=1 rotated=1 no_auto_reenable=1 direct_split_denied=2 no_wildcard=1",flush=True)
 finally:
     (out/"lan-summary.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2))
