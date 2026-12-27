@@ -83,8 +83,8 @@ internal object FullRouteConnectivityCheck {
 
     fun run(
         dnsStrategy: String? = null,
-        resolve: (String) -> Array<InetAddress> = { host -> InetAddress.getAllByName(host) },
-        openSocket: () -> Socket = { Socket() },
+        resolve: (String) -> Array<InetAddress>,
+        openSocket: () -> Socket,
         cancelled: () -> Boolean = { false }
     ): Result {
         var latest = Result(false, false, false, null, 0)

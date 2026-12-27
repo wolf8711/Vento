@@ -201,6 +201,10 @@ class VentoVpnService : VpnService() {
                     fun reportActive(candidate: SingBoxEngine, state: String, message: String, profile: VpnProfile) {
                         serviceHandler.post {
                             if (!isCurrentStart(requestGeneration) || engine !== candidate || destroyed || userRequestedStop) return@post
+                            if (candidate.hasUpstreamProtectionFailure()) {
+                                handleUnexpectedEngineStop(requestGeneration, candidate, protectionFailed = true)
+                                return@post
+                            }
                             publishStatus(state, message, profile)
                             runCatching { updateNotification(if (state == STATUS_CONNECTED) "VPN подключён · HTTPS проверен" else message) }
                             if (state == STATUS_CONNECTED) timing("connected")
@@ -208,6 +212,7 @@ class VentoVpnService : VpnService() {
                         }
                     }
                     fun tunnelStarted(candidate: SingBoxEngine, profile: VpnProfile) {
+                        candidate.assertUpstreamSocketsProtected()
                         timing("tun_started")
                         if (!requireVerified) reportActive(candidate, STATUS_TUN_READY,
                             "Туннель активен · проверяю HTTPS…", profile)
@@ -283,7 +288,10 @@ class VentoVpnService : VpnService() {
                                 "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; запускаю полный TUN без промежуточного probe"
                             )
                             lateinit var fullEngine: SingBoxEngine
-                            fullEngine = SingBoxEngine(this) {
+                            fullEngine = SingBoxEngine(this,
+                                onProtectionFailed = { runOnUiThread {
+                                    handleUnexpectedEngineStop(requestGeneration, fullEngine, protectionFailed = true)
+                                } }) {
                                 runOnUiThread { handleUnexpectedEngineStop(requestGeneration, fullEngine) }
                             }
                             synchronized(lifecycleLock) {
@@ -341,7 +349,10 @@ class VentoVpnService : VpnService() {
                                 VlessWsHostMode.PROFILE -> "профильный Host"
                             }
                             lateinit var candidateEngine: SingBoxEngine
-                            candidateEngine = SingBoxEngine(this) {
+                            candidateEngine = SingBoxEngine(this,
+                                onProtectionFailed = { runOnUiThread {
+                                    handleUnexpectedEngineStop(requestGeneration, candidateEngine, protectionFailed = true)
+                                } }) {
                                 runOnUiThread { handleUnexpectedEngineStop(requestGeneration, candidateEngine) }
                             }
                             try {
@@ -378,6 +389,8 @@ class VentoVpnService : VpnService() {
                                     diagnostics.add("VLESS проверка: этап ${fullProbe.failedStage ?: "неизвестен"}; ${fullProbe.error}")
                                 }
                             } catch (error: Exception) {
+                                // A failed protection callback is not a reachability/fallback case.
+                                if (candidateEngine.hasUpstreamProtectionFailure()) throw error
                                 diagnostics.add("VLESS режим $modeLabel не прошёл: ${error.javaClass.simpleName}: ${error.message ?: "без описания"}")
                             }
                             if (acceptedEngine !== candidateEngine) {
@@ -430,29 +443,32 @@ class VentoVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun handleUnexpectedEngineStop(generation: Long, stoppedEngine: SingBoxEngine) {
+    private fun handleUnexpectedEngineStop(generation: Long, stoppedEngine: SingBoxEngine, protectionFailed: Boolean = false) {
         // Stale libbox callbacks from a previous candidate must not stop a newer tunnel.
         if (destroyed || userRequestedStop || stopping || !isCurrentStart(generation) || engine !== stoppedEngine) return
         val wasProbe = activeProbeSessionId != null
+        val unsafe = protectionFailed || stoppedEngine.hasUpstreamProtectionFailure()
+        if (unsafe) getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
         startGeneration.incrementAndGet()
         starting = false
         stopping = true
         restartAfterStop = false
         cancelReconnect()
-        publishStatus(STATUS_STOPPING, "Соединение потеряно · освобождаю туннель…")
+        publishStatus(STATUS_STOPPING, if (unsafe) "Ошибка защиты исходящего сокета · освобождаю туннель…"
+            else "Соединение потеряно · освобождаю туннель…")
         // Native startup/shutdown owns lifecycleLock and may wait on JNI. Never wait here
         // on the service Main thread; the UI and subsequent STOP/START commands must respond.
         Thread({
             DiagnosticsStore(this).add("sing-box: неожиданная остановка ядра; освобождение на рабочем потоке")
             stopEngine()
-            serviceHandler.post { finishUnexpectedCleanup(wasProbe, revoked = false) }
+            serviceHandler.post { finishUnexpectedCleanup(wasProbe, revoked = false, protectionFailed = unsafe) }
         }, "Vento-unexpected-stop").start()
     }
 
-    private fun finishUnexpectedCleanup(wasProbe: Boolean, revoked: Boolean) {
+    private fun finishUnexpectedCleanup(wasProbe: Boolean, revoked: Boolean, protectionFailed: Boolean = false) {
         if (destroyed) return
         stopping = false
-        val next = nativeStopNext(userRequestedStop, restartAfterStop, wasProbe || revoked)
+        val next = nativeStopNext(userRequestedStop, restartAfterStop, wasProbe || revoked, protectionFailed)
         restartAfterStop = false
         when (next) {
             NativeStopNext.STOP -> {
@@ -468,6 +484,13 @@ class VentoVpnService : VpnService() {
                 val intent = restartStartIntent()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
                 else startService(intent)
+            }
+            NativeStopNext.PROTECTION_FAILED -> {
+                activeProbeSessionId = null
+                DiagnosticsStore(this).add("VPN: ошибка protect(); переподключение без команды пользователя запрещено")
+                publishStatus(STATUS_FAILED, "Android не защитил исходящий сокет VPN")
+                removeForegroundNotification()
+                stopSelf()
             }
             NativeStopNext.PROBE_FAILED -> {
                 DiagnosticsStore(this).add("HTTPS probe: временный туннель остановился; переподключение не запускаю")
