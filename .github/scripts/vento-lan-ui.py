@@ -26,8 +26,8 @@ def screen(name):
 def click(n):
     x,y,x2,y2=map(int,re.findall(r"\d+",n.get("bounds","")))
     assert x2>x and y2>y;shell("input","tap",str((x+x2)//2),str((y+y2)//2))
-def find(label,name,seconds=25,scroll=False,enabled=False):
-    end=time.monotonic()+seconds;i=0
+def find(label,name,seconds=25,scroll=False,enabled=False,reverse=False):
+    end=time.monotonic()+seconds;up=not reverse;last=None;same=0;steps=0
     while time.monotonic()<end:
         try:
             nodes=dump(name)
@@ -38,8 +38,12 @@ def find(label,name,seconds=25,scroll=False,enabled=False):
                 click(next(x for x in nodes if x.get("text")=="Close app"));time.sleep(2);shell("am","start","-W","-n",pkg+"/.MainActivity")
             if scroll:
                 width,height=map(int,re.findall(r"(\d+)x(\d+)",shell("wm","size"))[-1])
-                y1,y2=(height*3//4,height//3) if i<8 else (height//3,height*3//4)
-                shell("input","swipe",str(width//2),str(y1),str(width//2),str(y2),"300");i+=1
+                signature=tuple((x.get("text"),x.get("content-desc"),x.get("bounds")) for x in nodes if x.get("text") or x.get("content-desc"))
+                same=same+1 if signature==last else 0
+                last=signature
+                if same>=1 or steps>=16:up=not up;same=0;steps=0
+                y1,y2=(height*3//4,height//3) if up else (height//3,height*3//4)
+                shell("input","swipe",str(width//2),str(y1),str(width//2),str(y2),"420");steps+=1
         except (RuntimeError,ET.ParseError,StopIteration):pass
         time.sleep(.5)
     raise AssertionError("Missing UI control "+label)
@@ -124,7 +128,7 @@ def stop_vpn(label):
     wait("Actual native stop "+label,lambda:not tun() and state().get("state")=="disconnected",25)
 def open_panel(label):
     tap("Настройки",label+"-settings")
-    tap("Раздача VPN по Wi-Fi",label+"-panel",scroll=True)
+    click(find("Раздача VPN по Wi-Fi",label+"-panel",scroll=True,reverse=True,seconds=80))
     time.sleep(2)
 def select_wifi(label):
     # The actual selected private WLAN address, not a fixture alias.
@@ -248,7 +252,7 @@ try:
     time.sleep(6)
     no_listener("initial-default-off")
     import_profile()
-    verify_mtu()
+    if os.environ.get("LAN_BIND_DIAGNOSTIC")!="1":verify_mtu()
     start_vpn("manual")
     open_panel("sharing")
     ip,pw=enable("sharing")
