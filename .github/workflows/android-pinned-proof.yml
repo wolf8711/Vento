@@ -1,0 +1,51 @@
+name: Exact 2117 API30 product proof isolated from OS portal validation
+on:
+  push:
+    branches: [qa/source-pinned-proof-2117-api30-isolated-portal]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-source-pinned-proof-2117-api30-portal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proof:
+    name: Actual closed and positive native route API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git diff --exit-code bdcefb7c104198487c73e00eac04b2db5f1e3839 HEAD -- app
+      - name: Wait for exact candidate artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 80);do
+            n=$(gh api repos/wolf8711/Vento/actions/runs/52186910892/artifacts --jq '[.artifacts[] | select(.name=="compatibility-emulator-apks" and .expired==false)] | length')
+            if [[ "$n" == 1 ]];then exit 0;fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52186910892
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Exact closed endpoints and actual strict AUTO, positive controlled relay and physical DNS observer
+        run: bash .github/scripts/test-pinned-proof-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pinned-proof-2117-isolated-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-pinned-proof-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
