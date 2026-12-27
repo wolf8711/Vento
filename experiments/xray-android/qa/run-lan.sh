@@ -8,6 +8,7 @@ sha256sum "$LAB/app-debug.apk" "$LAB/probe.apk" > "$LAB/lan/apk.log"
 python3 experiments/xray-android/fixture.py "$LAB" > "$LAB/http.log" 2>&1 &
 HTTP_PID=$!
 cleanup(){
+  if [[ -n "${ROUTE_PID:-}" ]];then kill "$ROUTE_PID" 2>/dev/null || true;fi
   if [[ -n "${OBS_PID:-}" ]];then kill "$OBS_PID" 2>/dev/null || true;fi
   if [[ "${PEER_USER:-0}" != 0 ]];then
     adb shell am stop-user -w -f "$PEER_USER" >/dev/null 2>&1 || true
@@ -66,6 +67,10 @@ adb logcat -c
 # packets/credential payloads, to locate a same-device route or accept failure.
 (while true;do date -u '+%H:%M:%S.%N';adb shell ss -ltn | grep -E '10\.0\.2\.' || true;adb shell ss -tn | grep -E '10\.0\.2\.' || true;sleep 0.4;done) > "$LAB/lan/local-sockets.log" 2>&1 &
 OBS_PID=$!
+# Metadata only; route/rules before and during exact TUN plus filtered
+# TCP SYN counters. No proxy credentials or application payloads captured.
+(while true;do date -u '+%H:%M:%S.%N';adb shell ip -4 addr show;adb shell ip -4 rule show;adb shell ip -4 route show table all;adb shell ip -4 route get 10.0.2.16;adb shell ss -tn state syn-sent | grep -E '10\.0\.2\.' || true;sleep 1;done) > "$LAB/lan/network-route.log" 2>&1 &
+ROUTE_PID=$!
 set +e
 timeout 240 adb shell am instrument -w -r -e lanOnly true -e lanPeerUser "$PEER_USER" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/lan/results.log"
 rc=${PIPESTATUS[0]}
