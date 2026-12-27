@@ -1,0 +1,113 @@
+name: Android #2101 exact optimized runtime corrective QA
+
+on:
+  pull_request:
+    branches:
+      - fix/guarded-active-vpn-transition-20261227
+    paths:
+      - '.github/workflows/android-2101-targeted.yml'
+      - '.github/scripts/test-android-2101-targeted.sh'
+      - '.github/scripts/verify-android-2101-targeted.py'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qa-2101-exact-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact:
+    name: Byte-identical #2101 API33 native UI and repeat install
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Require only QA additions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only feaf7342108e31b72d4c74287341c56980f632e8 HEAD | sort | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          printf '%s\n' .github/workflows/android-2101-targeted.yml .github/scripts/test-android-2101-targeted.sh .github/scripts/verify-android-2101-targeted.py | sort > "$RUNNER_TEMP/expected.txt"
+          diff -u "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/qa-only-diff.txt"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52114286645
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+
+      - name: Retest original byte-identical #2101 emulator APKs
+        run: bash .github/scripts/test-android-2101-targeted.sh 33 "system-images;android-33;default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-2101-api33
+          path: ${{ runner.temp }}/vento-targeted-api-33/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  same-source-previous:
+    name: Same feaf source, separate disposable signer #2053 to current upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+      ANDROID_BUILD_TOOLS: 36.0.0
+      LIBBOX_AAR_URL: https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar
+      LIBBOX_AAR_SHA256: ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: feaf7342108e31b72d4c74287341c56980f632e8
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.13"
+
+      - uses: actions/cache@v4
+        with:
+          path: app/libs/libbox-1.14.7-lx.48.aar
+          key: libbox-${{ env.LIBBOX_AAR_SHA256 }}
+
+      - name: Compile matching disposable old and current test signer pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = feaf7342108e31b72d4c74287341c56980f632e8
+          mkdir -p app/libs
+          if [[ ! -f app/libs/libbox-1.14.7-lx.48.aar ]]; then curl --fail --location --retry 5 "$LIBBOX_AAR_URL" -o app/libs/libbox-1.14.7-lx.48.aar; fi
+          echo "$LIBBOX_AAR_SHA256  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" --install "platform-tools" "emulator" "platforms;android-36" "build-tools;36.0.0"
+          sudo chmod 666 /dev/kvm
+          export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
+          GITHUB_RUN_NUMBER=2101 gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
+          mkdir -p "$RUNNER_TEMP/vento-upgrade-results"
+          sha256sum app/build/outputs/apk/release/*.apk app/build/outputs/apk/androidTest/release/*.apk | tee "$RUNNER_TEMP/vento-upgrade-results/disposable-same-source-apks.txt"
+          # The production signing secret is never used; baseline and new are
+          # compiled under this runner's disposable debug signer by existing script.
+          bash .github/scripts/test-apk-upgrade.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: same-source-2101-previous-upgrade
+          path: ${{ runner.temp }}/vento-upgrade-results/**
+          if-no-files-found: warn
+          retention-days: 14
