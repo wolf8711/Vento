@@ -88,7 +88,7 @@ public final class TestVpnService extends VpnService {
             if(!s.lanVerified(cm,network,session,revision))return false;
             boolean found=false;
             for(TestLanShare.Endpoint e:TestLanShare.endpoints(s))
-                if(e.address.equals(endpoint.address)&&e.iface.equals(endpoint.iface)&&e.prefix==endpoint.prefix){found=true;break;}
+                if(e.sameIdentity(endpoint)){found=true;break;}
             if(!found)return false;
             TestLanShare.Lease lease=new TestLanShare.Lease(){
                 public Network network(){return network;}

@@ -6,6 +6,8 @@ import android.net.InetAddresses;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.LinkAddress;
 import android.os.SystemClock;
 import android.util.Base64;
 import java.io.*;
@@ -30,13 +32,31 @@ final class TestLanShare implements Closeable {
     static final class Endpoint {
         final String iface;
         final Inet4Address address;
-        final int prefix;
-        Endpoint(String iface,Inet4Address address,int prefix){this.iface=iface;this.address=address;this.prefix=prefix;}
+        final int prefix,index;
+        final ConnectivityManager manager;
+        final Network wifi;
+        Endpoint(String iface,Inet4Address address,int prefix,int index,ConnectivityManager manager,Network wifi){
+            this.iface=iface;this.address=address;this.prefix=prefix;this.index=index;this.manager=manager;this.wifi=wifi;
+        }
         String label(){return iface+" · "+address.getHostAddress()+"/"+prefix;}
+        boolean sameIdentity(Endpoint other){
+            return other!=null&&iface.equals(other.iface)&&address.equals(other.address)&&prefix==other.prefix
+                &&index==other.index&&Objects.equals(wifi,other.wifi);
+        }
         boolean present(){
             try{
                 NetworkInterface n=NetworkInterface.getByName(iface);
-                if(n==null||!n.isUp()||n.isLoopback())return false;
+                if(n==null||!n.isUp()||n.isLoopback()||n.getIndex()!=index)return false;
+                if(wifi!=null){
+                    NetworkCapabilities caps=manager.getNetworkCapabilities(wifi);
+                    LinkProperties links=manager.getLinkProperties(wifi);
+                    if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            ||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||links==null
+                            ||!iface.equals(links.getInterfaceName()))return false;
+                    boolean match=false;
+                    for(LinkAddress a:links.getLinkAddresses())if(address.equals(a.getAddress())&&prefix==a.getPrefixLength()){match=true;break;}
+                    if(!match)return false;
+                }
                 for(InterfaceAddress a:n.getInterfaceAddresses())
                     if(address.equals(a.getAddress())&&a.getNetworkPrefixLength()==prefix)return true;
             }catch(Exception ignored){}
@@ -54,7 +74,7 @@ final class TestLanShare implements Closeable {
     }
     static List<Endpoint> endpoints(Context c){
         ArrayList<Endpoint> found=new ArrayList<>();
-        HashSet<String> wifi=new HashSet<>();
+        HashMap<String,Network> wifi=new HashMap<>();
         try{
             ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
             if(cm!=null)for(Network n:cm.getAllNetworks()){
@@ -62,7 +82,7 @@ final class TestLanShare implements Closeable {
                 LinkProperties links=cm.getLinkProperties(n);
                 if(caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                         &&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)&&links!=null&&links.getInterfaceName()!=null)
-                    wifi.add(links.getInterfaceName());
+                    wifi.put(links.getInterfaceName(),n);
             }
             Enumeration<NetworkInterface> all=NetworkInterface.getNetworkInterfaces();
             if(all==null)return found;
@@ -71,13 +91,13 @@ final class TestLanShare implements Closeable {
                 String name=n.getName();
                 // Hotspot SoftAP names can be absent from ConnectivityManager's
                 // default network list. Never select modem, VPN or arbitrary interfaces.
-                if(!wifi.contains(name)&&!name.matches("(?i)(wlan|swlan|ap|softap|wifi)[0-9]+"))continue;
+                if(!wifi.containsKey(name)&&!name.matches("(?i)(wlan|swlan|ap|softap|wifi)[0-9]+"))continue;
                 if(!n.isUp()||n.isLoopback())continue;
                 for(InterfaceAddress a:n.getInterfaceAddresses()){
                     InetAddress ip=a.getAddress();int p=a.getNetworkPrefixLength();
                     if(ip instanceof Inet4Address&&private4(ip)&&p>=8&&p<=30
                             &&!ip.getHostAddress().equals("10.78.0.2"))
-                        found.add(new Endpoint(name,(Inet4Address)ip,p));
+                        found.add(new Endpoint(name,(Inet4Address)ip,p,n.getIndex(),cm,wifi.get(name)));
                 }
             }
         }catch(Exception ignored){}
@@ -137,6 +157,8 @@ final class TestLanShare implements Closeable {
     private final Consumer<TestLanShare> onClosed;
     private final ThreadPoolExecutor handlers=pool(CLIENTS,"lan-client",0), relays=pool(CLIENTS,"lan-relay",0), dns=pool(2,"lan-dns",2);
     private Thread acceptThread, watchThread;
+    private ConnectivityManager.NetworkCallback wifiCallback,defaultCallback;
+    private final AtomicBoolean wifiRegistered=new AtomicBoolean(),defaultRegistered=new AtomicBoolean();
     private static ThreadPoolExecutor pool(int n,String name,int queued){
         BlockingQueue<Runnable> q=queued==0?new SynchronousQueue<>():new ArrayBlockingQueue<>(queued);
         return new ThreadPoolExecutor(n,n,30,TimeUnit.SECONDS,q,r->{Thread t=new Thread(r,name);t.setDaemon(true);return t;});
@@ -165,7 +187,31 @@ final class TestLanShare implements Closeable {
     boolean current(){return !closed.get()&&lease.current();}
     private boolean valid(){return current()&&endpoint.present();}
     void start(){
-        if(!valid()){close();return;}
+        if(!valid()||endpoint.manager==null){close();return;}
+        // Passive observers complement the interface-index/address poll. A
+        // new Wi-Fi Network handle with the same address is not the same LAN.
+        wifiCallback=new ConnectivityManager.NetworkCallback(){
+            @Override public void onLost(Network n){
+                if(endpoint.wifi==null||endpoint.wifi.equals(n))close();
+            }
+            @Override public void onLinkPropertiesChanged(Network n,LinkProperties links){
+                if((endpoint.wifi==null||endpoint.wifi.equals(n))&&!valid())close();
+            }
+        };
+        defaultCallback=new ConnectivityManager.NetworkCallback(){
+            @Override public void onLost(Network n){if(lease.network().equals(n))close();}
+            @Override public void onAvailable(Network n){if(!current())close();}
+            @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){if(!current())close();}
+            @Override public void onLinkPropertiesChanged(Network n,LinkProperties links){if(!current())close();}
+        };
+        try{
+            endpoint.manager.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),wifiCallback);
+            wifiRegistered.set(true);
+            if(closed.get()){unregister(wifiCallback,wifiRegistered);return;}
+            endpoint.manager.registerDefaultNetworkCallback(defaultCallback);
+            defaultRegistered.set(true);
+            if(closed.get()){unregister(defaultCallback,defaultRegistered);return;}
+        }catch(RuntimeException e){close();return;}
         acceptThread=new Thread(this::acceptLoop,"lan-accept");
         watchThread=new Thread(()->{
             try{while(!closed.get()){if(!valid()){close();return;}SystemClock.sleep(300);}}
@@ -391,12 +437,16 @@ final class TestLanShare implements Closeable {
             }
         }catch(IOException ignored){}finally{remove(from);remove(to);}
     }
+    private void unregister(ConnectivityManager.NetworkCallback callback,AtomicBoolean registered){
+        if(callback!=null&&registered.compareAndSet(true,false))try{endpoint.manager.unregisterNetworkCallback(callback);}catch(RuntimeException ignored){}
+    }
     @Override public void close(){
         if(!closed.compareAndSet(false,true))return;
         try{server.close();}catch(IOException ignored){}
         for(Socket s:sockets)quiet(s);
         sockets.clear();
         handlers.shutdownNow();relays.shutdownNow();dns.shutdownNow();
+        unregister(wifiCallback,wifiRegistered);unregister(defaultCallback,defaultRegistered);
         Arrays.fill(password,(byte)0);Arrays.fill(basic,(byte)0);
         onClosed.accept(this);
     }
