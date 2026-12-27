@@ -48,16 +48,38 @@ def add_tile():
     time.sleep(2)
 def tile_click(name, expected):
     shell("input","keyevent","KEYCODE_HOME")
+    # HOME and the launcher animation are asynchronous on some AOSP images.
+    # Do not open the shade until the home window has had time to settle.
+    time.sleep(1.5)
     shell("cmd","statusbar","expand-settings")
+    attempts = 0
     def find():
+        nonlocal attempts
         h=hierarchy(name)
-        for n in h.iter("node"):
+        nodes=list(h.iter("node"))
+        for n in nodes:
             desc=n.get("content-desc","")
             label=n.get("text","")
             if n.get("package")=="com.android.systemui" and "Vento" in desc and expected in desc and n.get("clickable")=="true":
                 return n
+        # Recover only a missing shade, never a visible tile with the wrong state.
+        if not any(n.get("package")=="com.android.systemui" for n in nodes):
+            if attempts == 0:
+                attempts += 1
+                shell("cmd","statusbar","expand-settings")
+                time.sleep(1)
+            elif attempts == 1:
+                attempts += 1
+                size=shell("wm","size")
+                dims=re.findall(r"(\d+)x(\d+)",size)
+                assert dims, size
+                width,height=map(int,dims[-1])
+                x=width//2
+                for _ in range(2):
+                    shell("input","swipe",str(x),"0",str(x),str(height*3//4),"450")
+                    time.sleep(.6)
         return None
-    n=wait("SystemUI tile with exact state "+expected,find,25)
+    n=wait("SystemUI tile with exact state "+expected,find,35)
     screenshot(name)
     click(n)
 def app_visible():
@@ -75,6 +97,21 @@ def consent():
                 click(n); time.sleep(.5); break
         time.sleep(.5)
     raise AssertionError("Tile did not request or grant Android VPN permission")
+def forged(name,expected_active):
+    before=state().copy();gen=before.get("manual_command_generation","0")
+    assert tun()==expected_active
+    shell("input","keyevent","KEYCODE_HOME");time.sleep(1)
+    outstr=shell("am","start","-W","-n",pkg+"/.MainActivity","--es","com.vento.vpn.extra.QS_TICKET","untrusted-external-intent")
+    (out/(name+"-am.txt")).write_text(outstr)
+    wait("Forged intent may only open Vento",app_visible,25)
+    for i in range(5):
+        now=state()
+        assert now.get("manual_command_generation","0")==gen,"Forged command changed generation"
+        assert tun()==expected_active and (now.get("desired_connection","false")=="true")==expected_active,"Forged command changed connection"
+        time.sleep(.5)
+    (out/(name+"-state.txt")).write_text(str(before)+"\n"+str(state()))
+    screenshot(name)
+    print("FORGED_EXTERNAL_REJECT "+name+" generation="+gen,flush=True)
 try:
     # Blank catalog: tile opens Vento, must not start a connection.
     add_tile()
@@ -87,6 +124,7 @@ try:
     assert re.search(r"OK \(1 test\)",res),res
     shell("am","start","-n",pkg+"/.MainActivity")
     wait("Seeded activity",app_visible)
+    forged("forged-off",False)
     for i in range(2):
         generation=int(state().get("manual_command_generation","0"))
         tile_click(f"tile-start-{i}", "Отключено")
@@ -95,10 +133,12 @@ try:
         assert state().get("desired_connection")=="true"
         assert int(state().get("manual_command_generation","0"))>generation
         (out/f"state-active-{i}.txt").write_text(str(state())+"\n"+shell("ip","link","show"))
+        forged("forged-active-"+str(i),True)
         tile_click(f"tile-stop-{i}", "Туннель, без проверки")
         wait("Actual TUN stopped by tile",lambda: not tun() and state().get("state")=="disconnected" and state().get("desired_connection")=="false",35)
         (out/f"state-stopped-{i}.txt").write_text(str(state())+"\n"+shell("ip","link","show"))
-    print("SYSTEMUI_TILE_PASS empty_opens=1 real_on_off=2 false_https=0")
+    forged("forged-after-stop",False)
+    print("SYSTEMUI_TILE_PASS empty_opens=1 real_on_off=2 false_https=0 forged_rejected=4")
 finally:
     try: screenshot("final")
     except Exception: pass
