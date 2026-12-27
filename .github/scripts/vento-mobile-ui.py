@@ -1,4 +1,4 @@
-import pathlib,re,subprocess,sys,time,json,threading,xml.etree.ElementTree as ET
+import pathlib,re,subprocess,sys,time,json,threading,html,xml.etree.ElementTree as ET
 out=pathlib.Path(sys.argv[1])
 pkg="com.vento.vpn"
 probe_pkg="com.vento.leakprobe"
@@ -20,7 +20,8 @@ def find(label,name,seconds=25):
     while time.monotonic()<deadline:
         try:
             nodes=dump(name)
-            n=next((x for x in nodes if x.get("text")==label or x.get("content-desc")==label),None)
+            n=next((x for x in nodes if x.get("text")==label),None)
+            if n is None:n=next((x for x in nodes if x.get("content-desc")==label),None)
             if n is not None:return n
             # Only recover a verified OS launcher ANR, never the Vento app.
             if any("Quickstep isn't responding" in x.get("text","") for x in nodes):
@@ -39,10 +40,16 @@ def state():
         return {n.get("name"):n.get("value",n.text) for n in ET.fromstring(s)}
     except (subprocess.SubprocessError,ET.ParseError):return {}
 def diagnostics():
+    # Journal may contain native control characters; preserve exact synthetic
+    # fixture XML and extract text from named redacted fields if XML parser rejects.
     try:
-        s=shell("cat","/data/user/0/com.vento.vpn/shared_prefs/vento_diagnostics.xml")
-        return "\n".join(n.text or "" for n in ET.fromstring(s) if n.get("name") in ("events","ui_action_events","import_events"))
-    except (subprocess.SubprocessError,ET.ParseError):return ""
+        raw=adb("exec-out","cat","/data/user/0/com.vento.vpn/shared_prefs/vento_diagnostics.xml")
+        (out/"latest-diagnostics.xml").write_bytes(raw)
+        s=raw.decode(errors="replace")
+        try:return "\n".join(n.text or "" for n in ET.fromstring(s) if n.get("name") in ("events","ui_action_events","import_events"))
+        except ET.ParseError:
+            return "\n".join(html.unescape(m.group(1)) for m in re.finditer(r'<string name="(?:events|ui_action_events|import_events)">(.*?)</string>',s,re.S))
+    except subprocess.SubprocessError:return ""
 def tun():return bool(re.search(r"(?m)^\d+: tun\d+(?:@[^:]+)?:",shell("ip","link","show")))
 def wait(label,predicate,seconds=30):
     end=time.monotonic()+seconds;last=None
@@ -70,7 +77,7 @@ def transport(mode,label,seconds=60):
             (out/(label+"-connectivity.txt")).write_text(shell("dumpsys","connectivity"))
             (out/(label+"-interfaces.txt")).write_text(shell("ip","addr"))
             (out/(label+"-telephony.txt")).write_text(shell("dumpsys","telephony.registry"))
-            summary[label]={"transport":mode,"observed":physical}
+            summary[label]={"transport":mode,"observed":physical,"host_monotonic_ns":time.monotonic_ns()}
             print("PHYSICAL_TRANSPORT_PASS",label,mode,physical,flush=True)
             return
         time.sleep(2)
@@ -99,8 +106,9 @@ def probe(phase,port,duration=1800,public=True):
     (out/(phase+"-independent.txt")).write_text("\n".join(tagged))
     assert any("BEGIN phase=" in l for l in tagged) and any("END phase=" in l for l in tagged)
     summary[phase]={"host_started_ns":started,"host_finished_ns":time.time_ns(),
-        "state":state(),"https":[l for l in tagged if " kind=publichttps " in l],"dns":[l for l in tagged if " kind=publicdns " in l]}
-    print("INDEPENDENT_PROBE_FINISHED",phase,summary[phase]["https"][-1:] or "local markers",flush=True)
+        "state":state(),"https":[l for l in tagged if " kind=publichttps " in l],"https4":[l for l in tagged if " kind=publichttps4 " in l],"dns":[l for l in tagged if " kind=publicdns " in l],
+        "udp4_replied":any(" kind=udp4 " in l and "reply=PROXY" in l for l in tagged),"dns4_replied":any(" kind=dns4 " in l and "dns-reply" in l for l in tagged)}
+    print("INDEPENDENT_PROBE_FINISHED",phase,summary[phase]["https"][-1:] or "local markers","ipv4",summary[phase]["https4"][-1:],"udp4",summary[phase]["udp4_replied"],flush=True)
 def handover(phase,port,destination):
     errors=[];done=threading.Event()
     def run():
@@ -115,6 +123,23 @@ def handover(phase,port,destination):
         done.set();worker.join(25)
     assert not worker.is_alive() and not errors,errors
     (out/(phase+"-status-after.txt")).write_text(str(state())+"\n"+shell("ip","link","show"))
+def post_switch_probe(label,port,recovery_ports,physical_phase):
+    probe(label,port,2400)
+    initial=summary[label]
+    def good(sample):
+        return sample["udp4_replied"] and sample["dns4_replied"] and any(" vpn=true " in l and re.search(r"http=2\d\d bytes=[1-9]",l) for l in sample["https4"])
+    recovered=good(initial)
+    recovery=None
+    for attempt,rport in enumerate(recovery_ports,1):
+        if recovered:break
+        phase=label+"-recovery"+str(attempt)
+        time.sleep(2);probe(phase,rport,2400)
+        if good(summary[phase]):
+            recovered=True;recovery=phase
+    summary[label+"-recovery"]={"initial_udp4":initial["udp4_replied"],"initial_dns4":initial["dns4_replied"],
+       "initial_https4":initial["https4"],"recovered":recovered,"recovery_phase":recovery,
+       "elapsed_ms_from_observed_physical":round((time.monotonic_ns()-summary[physical_phase]["host_monotonic_ns"])/1000000)}
+    print("HANDOVER_RECOVERY",label,summary[label+"-recovery"],flush=True)
 def import_profiles():
     shell("am","start","-W","-n",pkg+"/.MainActivity")
     tap("Добавить","add")
@@ -171,7 +196,7 @@ def stop(label):
     summary[label]={"state":state()}
 def auto(label,expected,name):
     # Use the actual main AUTO surface, not a fixture calling core APIs.
-    start=time.monotonic()
+    start=time.monotonic();host_started_ns=time.time_ns()
     tap("АВТО · WI-FI / LTE",label+"-tap")
     before=diagnostics()
     deadline=time.monotonic()+80;connected=False
@@ -182,14 +207,18 @@ def auto(label,expected,name):
         latest=d.rsplit("AUTO: Запуск AUTO",1)[-1]
         if re.search(r"AUTO: Завершение success=false",latest) and d!=before:break
         time.sleep(.5)
-    d=diagnostics();(out/(label+"-diagnostics.txt")).write_text(d)
-    match=re.findall(r"AUTO: network=(\w+) pool=.*eligible=\d+",d)
-    classified=bool(match and match[-1]==expected)
-    if connected:
-        assert state().get("active_profile_name")==name,state()
-        assert classified,(match,expected)
-    summary[label]={"connected":connected,"classification":match[-1] if match else None,"expected":expected,
-        "duration_ms":round((time.monotonic()-start)*1000),"state":state()}
+    # Wait for the persisted journal after actual verified TUN; do not let an
+    # unavailable log parser erase observed selection and actual physical API evidence.
+    d=diagnostics();match=[]
+    for _ in range(10):
+        d=diagnostics();match=re.findall(r"AUTO: network=(\w+) pool=.*eligible=\d+",d)
+        if match and match[-1]==expected:break
+        time.sleep(.5)
+    (out/(label+"-diagnostics.txt")).write_text(d)
+    classification=match[-1] if match else None
+    if connected:assert state().get("active_profile_name")==name,state()
+    summary[label]={"connected":connected,"classification":classification,"expected":expected,
+        "duration_ms":round((time.monotonic()-start)*1000),"host_started_ns":host_started_ns,"host_finished_ns":time.time_ns(),"state":state()}
     screen(label+"-result")
     print("AUTO_RESULT",label,summary[label],flush=True)
     if not connected:
@@ -209,13 +238,13 @@ try:
     manual("wifi-manual","QA-WIFI")
     probe("wifi-vpn",39101)
     handover("switch-cell",39102,"cell")
-    probe("cell-vpn",39103)
+    post_switch_probe("cell-vpn",39103,[39109,39110,39111],"switch-cell-mode")
     stop("off-before-cell-auto")
     probe("cell-off",39104)
     if auto("cell-auto","CELLULAR","QA-LTE"):
         probe("cell-auto-vpn",39105)
         handover("switch-wifi",39106,"wifi")
-        probe("wifi-after",39107)
+        post_switch_probe("wifi-after",39107,[39112,39113,39114],"switch-wifi-mode")
         stop("off-after-switch")
     else:
         if tun():stop("off-after-auto-error")

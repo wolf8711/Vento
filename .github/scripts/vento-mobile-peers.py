@@ -153,7 +153,7 @@ def forward_https(s,dst,port,server_port):
         candidates=[r[4][0] for r in socket.getaddrinfo(host,443,0,socket.SOCK_STREAM) if ipaddress.ip_address(r[4][0]).is_global]
         if not candidates:return
         target=candidates[0]
-    up=down=0;limit=512*1024;started=time.monotonic()
+    up=down=0;limit=512*1024;started=time.monotonic();start_ns=time.time_ns()
     try:
         with socket.create_connection((target,443),5) as remote:
             remote.settimeout(4);s.settimeout(4)
@@ -173,8 +173,8 @@ def forward_https(s,dst,port,server_port):
                     other.sendall(data)
                     if source is s:up+=len(data)
                     else:down+=len(data)
-        record(path="internet",kind="tls-relay",sni=host,dst=target,port=443,peer=server_port,up=up,down=down)
-    except OSError as e:record(path="internet-error",kind="tls-relay",sni=host,dst=target,peer=server_port,up=up,down=down,error=type(e).__name__)
+        record(path="internet",kind="tls-relay",sni=host,dst=target,port=443,peer=server_port,up=up,down=down,start_ns=start_ns)
+    except OSError as e:record(path="internet-error",kind="tls-relay",sni=host,dst=target,peer=server_port,up=up,down=down,start_ns=start_ns,error=type(e).__name__,detail=str(e)[:120])
 class Observer(socketserver.BaseRequestHandler):
     def handle(self):
         s=self.request
@@ -194,6 +194,7 @@ class Observer(socketserver.BaseRequestHandler):
             if cmd!=3:return
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:
                 u.bind(("127.0.0.1",0));relay=u.getsockname()[1]
+                record(path="fixture",kind="udp-associate",peer=self.server.server_address[1],relay=relay)
                 relay_address = socket.inet_aton("10.0.2.2" if self.server.server_address[1] in (39080,39084) else "127.0.0.1")
                 s.sendall(b"\x05\x00\x00\x01"+relay_address+struct.pack("!H",relay))
                 while True:
@@ -206,7 +207,9 @@ class Observer(socketserver.BaseRequestHandler):
                         try:host,port,header,payload=addr_udp(packet)
                         except (OSError,ValueError):continue
                         ans=reply(payload,"proxy",port,"udp",dst=host)
-                        if ans:u.sendto(header+ans,client)
+                        if ans:
+                            try:u.sendto(header+ans,client)
+                            except OSError as e:record(path="fixture-error",kind="udp-reply",relay=relay,error=str(e)[:120])
         except (OSError,ValueError,EOFError,IndexError):return
 
 def run(server):

@@ -9,6 +9,11 @@ import android.net.NetworkCapabilities;
 import android.net.LinkProperties;
 import java.net.URL;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import java.net.Inet4Address;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import android.os.SystemClock;
 import android.util.Log;
 import java.io.ByteArrayOutputStream;
@@ -82,6 +87,41 @@ public final class ProbeReceiver extends BroadcastReceiver {
         } catch(Exception e) { event(c,phase,"publichttps",0,"blocked="+e.getClass().getSimpleName()+" total_ms="+(SystemClock.elapsedRealtime()-start)); }
         finally { if(conn!=null)conn.disconnect(); }
     }
+    // Separate explicit IPv4 test; keep the default-stack result independently.
+    // Android stock trust manager, real SNI and HTTPS endpoint identification;
+    // no certificate bypass or proxy injection.
+    static void publicHttps4(Context c,String phase) {
+        long start=SystemClock.elapsedRealtime();
+        event(c,phase,"publichttps4",0,"send host=example.com");
+        try {
+            InetAddress address=null;
+            for(InetAddress candidate:InetAddress.getAllByName("example.com"))
+                if(candidate instanceof Inet4Address){ address=candidate;break; }
+            if(address==null)throw new java.io.IOException("No IPv4 answer");
+            try(Socket plain=new Socket()) {
+                plain.connect(new InetSocketAddress(address,443),2500);
+                plain.setSoTimeout(2500);
+                SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
+                try(SSLSocket tls=(SSLSocket)factory.createSocket(plain,"example.com",443,true)) {
+                    tls.setSoTimeout(2500);
+                    javax.net.ssl.SSLParameters params=tls.getSSLParameters();
+                    params.setEndpointIdentificationAlgorithm("HTTPS");tls.setSSLParameters(params);
+                    tls.startHandshake();
+                    tls.getOutputStream().write(("GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Vento-QA-IPv4/1.0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    tls.getOutputStream().flush();
+                    java.io.InputStream in=tls.getInputStream();
+                    ByteArrayOutputStream hdr=new ByteArrayOutputStream();int matched=0;byte[] terminator={13,10,13,10};
+                    while(hdr.size()<16384 && matched<4) {
+                        int b=in.read();if(b<0)throw new java.io.IOException("Headers EOF");
+                        hdr.write(b);matched=(b==terminator[matched])?matched+1:(b==13?1:0);
+                    }
+                    String line=new String(hdr.toByteArray(),StandardCharsets.ISO_8859_1).split("\r\n",2)[0];
+                    int status=Integer.parseInt(line.split(" ")[1]);byte[] body=new byte[512];int count=in.read(body);
+                    event(c,phase,"publichttps4",0,"http="+status+" bytes="+count+" total_ms="+(SystemClock.elapsedRealtime()-start));
+                }
+            }
+        } catch(Exception e) { event(c,phase,"publichttps4",0,"blocked="+e.getClass().getSimpleName()+" total_ms="+(SystemClock.elapsedRealtime()-start)); }
+    }
     static void event(Context c, String phase, String kind, int sequence, String outcome) {
         Log.i(TAG, "phase="+phase+" kind="+kind+" seq="+sequence+" vpn="+vpn(c)+" ms="+SystemClock.elapsedRealtime()+" "+outcome);
     }
@@ -135,7 +175,7 @@ public final class ProbeReceiver extends BroadcastReceiver {
         new Thread(()->{
             Log.i(TAG,"BEGIN phase="+phase+" uid="+android.os.Process.myUid()+" ms="+SystemClock.elapsedRealtime()+" vpn="+vpn(app));
             transport(app,phase);
-            ExecutorService threads=Executors.newFixedThreadPool(12);
+            ExecutorService threads=Executors.newFixedThreadPool(13);
             long deadline=SystemClock.elapsedRealtime()+duration;
             String[] kinds={"tcp4","udp4","dns4","tcp6","udp6","dns6","wantcp4","wanudp4","wantcp6","wanudp6"};
             for(String kind:kinds) threads.submit(()->{
@@ -144,11 +184,11 @@ public final class ProbeReceiver extends BroadcastReceiver {
                     seq++;
                     if(kind.contains("tcp"))tcp(app,phase,host,port,seq,kind);
                     else udp(app,phase,host,port,seq,kind,kind.startsWith("dns"));
-                    SystemClock.sleep(50);
+                    SystemClock.sleep(160);
                 }
             });
             threads.submit(()->systemDns(app,phase));
-            if(realHttps)threads.submit(()->publicHttps(app,phase));
+            if(realHttps){threads.submit(()->publicHttps(app,phase));threads.submit(()->publicHttps4(app,phase));}
             threads.shutdown();
             try { threads.awaitTermination(duration+(realHttps?5500L:1100L),TimeUnit.MILLISECONDS); } catch(InterruptedException ignored) {}
             threads.shutdownNow();

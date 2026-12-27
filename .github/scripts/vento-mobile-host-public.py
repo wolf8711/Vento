@@ -4,6 +4,10 @@ targets={"doh":("cloudflare-dns.com","1.1.1.1","/dns-query?name=example.com&type
 "gstatic":("www.gstatic.com","www.gstatic.com","/generate_204","*/*"),"example":("example.com","example.com","/","*/*"),
 "cloudflare":("www.cloudflare.com","www.cloudflare.com","/cdn-cgi/trace","*/*"),"google":("www.google.com","www.google.com","/robots.txt","*/*")}
 rows={}
+try:
+    v6=socket.getaddrinfo("example.com",443,socket.AF_INET6,socket.SOCK_STREAM)[0][4][0]
+    targets["ipv6_example"]=("example.com",v6,"/","*/*")
+except OSError as e:rows["ipv6_example"]={"error":type(e).__name__,"detail":str(e)[:160]}
 for key,(host,address,path,accept) in targets.items():
     start=time.monotonic()
     try:
