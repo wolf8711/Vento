@@ -158,7 +158,8 @@ def second_user():
     # can take tens of seconds even though the start-user command completed.
     deadline=time.monotonic()+65
     while time.monotonic()<deadline:
-        observed=shell("am","get-started-user-state",str(user))
+        try:observed=shell("am","get-started-user-state",str(user))
+        except RuntimeError:observed="state command unavailable";time.sleep(10);break
         if "RUNNING_UNLOCKED" in observed:break
         if "Unknown command" in observed:time.sleep(10);break
         time.sleep(2)
