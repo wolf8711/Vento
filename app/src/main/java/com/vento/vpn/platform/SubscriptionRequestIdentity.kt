@@ -317,7 +317,8 @@ object SubscriptionRequestIdentity {
                 continue
             }
             val count = parsed.entries.size
-            val logical = publishedLabels(parsed).values.sum()
+            val labels = publishedLabels(parsed)
+            val logical = labels.values.sum()
             val disabled = parsed.groups.count { it.isUnavailable() }
             results += "$label: $count / $logical · недост. $disabled · AUTO ${automaticGroupCount(parsed.groups)}"
             val current = best
@@ -330,9 +331,14 @@ object SubscriptionRequestIdentity {
             }
             if (prefer) best = Download(response, parsed, format.value, "")
             if (reuseFirst && format == formats.first() && firstFailure == null) {
-                // No extra paid-provider requests on background group loss.
-                // The caller rejects the replacement and keeps the previous catalog.
-                if (automaticGroupCount(parsed.groups) < previousGroups || count >= previousSize) break
+                // No extra paid-provider requests on group loss. The caller
+                // rejects the replacement and retains the previous catalog.
+                if (automaticGroupCount(parsed.groups) < previousGroups) break
+                // A same-size cached response may have lost provider labels.
+                // Compare native alternatives before choosing it; legitimate
+                // provider renames are still accepted by ordinary ranking.
+                val preservesLabels = previousLabels.all { (name, copies) -> (labels[name] ?: 0) >= copies }
+                if (count >= previousSize && preservesLabels) break
             }
         }
         val selected = best ?: throw (firstFailure ?: IllegalArgumentException("Подписка пуста"))

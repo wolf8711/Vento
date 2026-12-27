@@ -226,4 +226,31 @@ class SubscriptionRequestIdentityTest {
         assertEquals("@singbox", result.winner)
         assertEquals("AUTO Fast", result.parsed.groups.single().name)
     }
+    @Test fun cachedSameCountResponseLosingProviderLabelsRechecksAlternatives() {
+        var requests = 0
+        val plain = links(2).replace("Node 1", "Germany").replace("Node 2", "France")
+        val titled = plain.replace("#Germany", "#LTE Germany")
+        val result = SubscriptionRequestIdentity.choose(auto, 2, { option ->
+            requests++
+            response(if (option == auto.first()) plain else titled)
+        }, { fetched, _ -> SubscriptionImportPipeline.parseDetailed(fetched.payload) },
+            reuseFirst = true, previousLabels = mapOf("LTE Germany" to 1, "France" to 1))
+        assertEquals(4, requests)
+        assertEquals("@json", result.winner)
+        assertEquals(listOf("LTE Germany", "France"), result.parsed.entries.map { it.second.name })
+    }
+
+    @Test fun legitimateProviderRenameIsAcceptedWhenAllNativeFormatsChanged() {
+        var requests = 0
+        val renamed = links(2).replace("Node 1", "Region A").replace("Node 2", "Region B")
+        val previousLabels = mapOf("Node 1" to 1, "Node 2" to 1)
+        val result = SubscriptionRequestIdentity.choose(auto, 2, { _ ->
+            requests++
+            response(renamed)
+        }, { fetched, _ -> SubscriptionImportPipeline.parseDetailed(fetched.payload) },
+            reuseFirst = true, previousLabels = previousLabels)
+        assertEquals(4, requests)
+        assertEquals(listOf("Region A", "Region B"), result.parsed.entries.map { it.second.name })
+        SubscriptionRequestIdentity.checkReplacement(2, result.winner, false, result, previousLabels = previousLabels)
+    }
 }
