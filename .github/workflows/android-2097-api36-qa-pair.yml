@@ -1,0 +1,63 @@
+name: Android 2097 API36 exact QA-pair cold emulator retry
+
+on:
+  pull_request:
+    branches:
+      - fix/manual-connect-ping-subscriptions-20261227
+    paths:
+      - '.github/workflows/android-2097-api36-qa-pair.yml'
+      - '.github/scripts/test-android-2097-api36-qa-pair.sh'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qa-2097-api36-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact-artifact-qa:
+    name: Exact same-source QA pair API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: [36]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Confirm production source and signer configuration unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 9bd52bc1033a05d7604831f6eeb5a0ea26225ddf HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 2
+          grep -Fx '.github/workflows/android-2097-api36-qa-pair.yml' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/scripts/test-android-2097-api36-qa-pair.sh' "$RUNNER_TEMP/qa-only-diff.txt"
+
+      - name: Download previous same-source QA-only pair (not a rebuild)
+        uses: actions/download-artifact@v4
+        with:
+          name: qa-2097-rebuilt-optimized-pair
+          run-id: 52104208645
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-ui-qa-apks
+
+      - name: Run local UI/native checks on byte-identical previous QA pair
+        shell: bash
+        run: bash .github/scripts/test-android-2097-api36-qa-pair.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-ui-qa-apks"
+
+      - name: Preserve exact-artifact QA evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qa-2097-api36-fresh-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-ui-qa-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
