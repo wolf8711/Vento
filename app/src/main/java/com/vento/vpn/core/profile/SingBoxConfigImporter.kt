@@ -16,25 +16,38 @@ object SingBoxConfigImporter {
         val name: String,
         val type: String,
         val memberTags: List<String>,
-        val defaultTag: String?
+        val defaultTag: String?,
+        /** Null means all members are internal; explicit empty means all are also standalone. */
+        val memberOnlyTags: List<String>? = null,
+        val description: String? = null,
+        val protocolHint: String? = null,
+        val sourceFormat: String? = null,
+        val unavailableReason: String? = null
     )
 
     data class Result(
         val entries: List<Pair<String, VpnProfile>>,
         val skippedTypes: List<String>,
         val groups: List<Group> = emptyList(),
-        val runtimePolicy: String? = null
+        val runtimePolicy: String? = null,
+        val providerOrder: List<String> = entries.map { it.second.identity }
     )
 
     fun encodeGroups(groups: List<Group>): String {
         val array = JSONArray()
         groups.forEach { group ->
-            array.put(JSONObject()
+            val encoded = JSONObject()
                 .put("tag", group.tag)
                 .put("name", group.name)
                 .put("type", group.type)
                 .put("members", JSONArray(group.memberTags))
-                .put("default", group.defaultTag ?: JSONObject.NULL))
+                .put("default", group.defaultTag ?: JSONObject.NULL)
+            group.memberOnlyTags?.let { encoded.put("member_only", JSONArray(it)) }
+            group.description?.let { encoded.put("description", it) }
+            group.protocolHint?.let { encoded.put("protocol_hint", it) }
+            group.sourceFormat?.let { encoded.put("source_format", it) }
+            group.unavailableReason?.let { encoded.put("unavailable_reason", it) }
+            array.put(encoded)
         }
         return array.toString()
     }
@@ -47,12 +60,20 @@ object SingBoxConfigImporter {
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val members = item.optJSONArray("members") ?: JSONArray()
                 val tags = (0 until members.length()).mapNotNull { members.optString(it).takeIf(String::isNotBlank) }
-                if (tags.isEmpty()) null else Group(
+                val type = item.optString("type")
+                if (tags.isEmpty() && type !in setOf("xray-config:header", "xray-config:unsupported", "provider-unavailable", "clash-load-balance")) null else Group(
                     tag = item.optString("tag"),
                     name = item.optString("name"),
                     type = item.optString("type"),
                     memberTags = tags,
-                    defaultTag = item.optString("default").takeIf { it.isNotBlank() && it != "null" }
+                    defaultTag = item.optString("default").takeIf { it.isNotBlank() && it != "null" },
+                    memberOnlyTags = item.optJSONArray("member_only")?.let { array ->
+                        (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+                    },
+                    description = (item.opt("description") as? String)?.takeIf(String::isNotBlank),
+                    protocolHint = (item.opt("protocol_hint") as? String)?.takeIf(String::isNotBlank),
+                    sourceFormat = (item.opt("source_format") as? String)?.takeIf(String::isNotBlank),
+                    unavailableReason = (item.opt("unavailable_reason") as? String)?.takeIf(String::isNotBlank)
                 )
             }
         }.getOrDefault(emptyList())
@@ -64,97 +85,182 @@ object SingBoxConfigImporter {
         }
         val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
         val endpoints = root.optJSONArray("endpoints") ?: JSONArray()
-        if (outbounds.length() > 0 && outbounds.optJSONObject(0)?.has("protocol") == true) {
+        if ((0 until outbounds.length()).any { outbounds.optJSONObject(it)?.has("protocol") == true }) {
             return parseXray(root)
         }
         if (outbounds.length() == 0 && endpoints.length() == 0) {
             throw VpnShareLinkParseException("В JSON отсутствуют массивы outbounds/endpoints")
         }
+        data class Publication(val token: String, val tag: String?, val entry: Pair<String, VpnProfile>)
+        data class UnavailablePublication(val token: String, val tag: String?, val row: Group)
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val skipped = linkedSetOf<String>()
-        val profileIdentitiesByTag = LinkedHashMap<String, List<String>>()
+        val profileIdentitiesByTag = LinkedHashMap<String, MutableList<String>>()
+        val publications = mutableListOf<Publication>()
+        val unavailable = mutableListOf<UnavailablePublication>()
         val groups = mutableListOf<Group>()
+        val order = mutableListOf<String>()
+        val serviceTags = hashSetOf<String>()
+        val unsupportedTags = hashSetOf<String>()
+        val usedRowTags = (0 until outbounds.length()).mapNotNullTo(hashSetOf()) {
+            outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank)
+        }
+        fun newRowTag(base: String): String {
+            var tag = base
+            var suffix = 0
+            while (!usedRowTags.add(tag)) tag = "$base:${++suffix}"
+            return tag
+        }
+        fun sourceTag(o: JSONObject): String? = o.optString("tag").takeIf(String::isNotBlank)
+        fun record(o: JSONObject, link: String): Boolean = runCatching { VpnShareLinkParser.parse(link) }.fold({ profile ->
+            val entry = link to profile
+            entries.putIfAbsent(profile.identity, entry)
+            val token = "@publication:${publications.size}"
+            val tag = sourceTag(o)
+            publications += Publication(token, tag, entry)
+            order += token
+            tag?.let { profileIdentitiesByTag.getOrPut(it) { mutableListOf() }.add(profile.identity) }
+            true
+        }, { false })
+        fun reject(o: JSONObject, type: String, reason: String = "Параметры не поддерживаются") {
+            skipped += type.ifBlank { "unknown" }
+            val tag = sourceTag(o)
+            tag?.let(unsupportedTags::add)
+            val group = unavailableProviderGroup(newRowTag("unavailable:${unavailable.size}"),
+                explicitProviderConfigTitle(o) ?: tag ?: explicitProviderConfigTitle(root), type.removePrefix("unsupported:").substringBefore(':'),
+                "JSON", providerConfigDescription(o) ?: providerConfigDescription(root), reason)
+            val token = providerGroupOrderToken(group.tag)
+            unavailable += UnavailablePublication(token, tag, group)
+            order += token
+        }
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val type = outbound.optString("type").lowercase()
-            // These are routing/control outbounds, not importable proxy servers.
-            if (type in setOf("selector", "urltest", "fallback")) {
-                val members = outbound.optJSONArray("outbounds")?.let { array ->
-                    (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
-                }.orEmpty()
-                if (members.isNotEmpty()) {
-                    val tag = outbound.optString("tag").ifBlank { "$type-${i + 1}" }
-                    groups += Group(
-                        tag = tag,
-                        name = tag,
-                        type = type,
-                        memberTags = members,
-                        defaultTag = outbound.optString("default").takeIf(String::isNotBlank)
-                    )
-                }
+            if (type in setOf("selector", "urltest", "fallback", "clash-load-balance")) {
+                val members = outbound.optJSONArray("outbounds")?.strings().orEmpty()
+                val tag = sourceTag(outbound) ?: newRowTag("$type-${i + 1}")
+                order += providerGroupOrderToken(tag)
+                groups += Group(tag, meaningfulProviderLabel(explicitProviderConfigTitle(outbound), tag,
+                    providerNameHintFromDescription(providerConfigDescription(outbound))) ?: tag,
+                    type, members, outbound.optString("default").takeIf(String::isNotBlank),
+                    description = providerConfigDescription(outbound), sourceFormat = "JSON")
                 continue
             }
-            if (type in setOf("direct", "block", "dns")) continue
-            // WireGuard is intentionally not converted to a share link yet.
+            if (type in setOf("direct", "block", "dns")) {
+                sourceTag(outbound)?.let(serviceTags::add); continue
+            }
+            if (outbound.optString("detour").isNotBlank()) {
+                reject(outbound, "$type:chain", "Цепочка прокси не поддерживается"); continue
+            }
             if (type == "wireguard") {
-                skipped += type
+                val configs = runCatching { legacyWireGuardOutboundToConfigs(outbound) }.getOrNull().orEmpty()
+                val accepted = configs.map { record(outbound, it) }.count { it }
+                if (accepted == 0) reject(outbound, type)
                 continue
             }
-            // Report unknown outbound types explicitly instead of silently dropping them.
-            if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic")) {
-                skipped += type.ifBlank { "unknown" }
-                continue
+            if (type in setOf("socks", "http") && outbound.optJSONObject("tls")?.optBoolean("enabled", false) == true) {
+                reject(outbound, "$type-tls"); continue
             }
-            val link = runCatching { toShareLink(outbound, type) }.getOrElse {
-                skipped += type
-                null
+            if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "socks", "http")) {
+                reject(outbound, type); continue
             }
-            if (link == null) {
-                skipped += type
-                continue
-            }
-            runCatching { VpnShareLinkParser.parse(link) }.onSuccess { profile ->
-                entries[profile.identity] = link to profile
-                outbound.optString("tag").takeIf(String::isNotBlank)?.let { profileIdentitiesByTag[it] = listOf(profile.identity) }
-            }.onFailure { skipped += type }
+            val link = runCatching { toShareLink(outbound, type)?.let {
+                attachProviderDescription(it, providerConfigDescription(outbound) ?: providerConfigDescription(root))
+            } }.getOrNull()
+            if (link == null || !record(outbound, link)) reject(outbound, type)
         }
-        // sing-box 1.12+ represents WireGuard as an endpoint, not an outbound.
-        // Convert supported single-peer endpoints through the validated wg-quick parser.
         for (i in 0 until endpoints.length()) {
             val endpoint = endpoints.optJSONObject(i) ?: continue
             if (!endpoint.optString("type").equals("wireguard", true)) {
-                skipped += "endpoint:" + endpoint.optString("type").ifBlank { "unknown" }
-                continue
+                reject(endpoint, "endpoint:" + endpoint.optString("type").ifBlank { "unknown" }); continue
             }
             val peers = endpoint.optJSONArray("peers")
             if (peers != null && (0 until peers.length()).any { index ->
                     peers.optJSONObject(index)?.optJSONArray("reserved")?.length()?.let { it > 0 } == true
-                }) {
-                skipped += "wireguard:reserved"
-            }
-            val configs = runCatching { wireGuardEndpointToConfigs(endpoint) }.getOrNull()
-            if (configs.isNullOrEmpty()) { skipped += "wireguard"; continue }
-            val importedIdentities = mutableListOf<String>()
-            configs.forEach { config ->
-                runCatching { VpnShareLinkParser.parse(config) }
-                    .onSuccess { profile ->
-                        entries[profile.identity] = config to profile
-                        importedIdentities += profile.identity
-                    }
-            }
-            endpoint.optString("tag").takeIf(String::isNotBlank)?.let { tag ->
-                if (importedIdentities.isNotEmpty()) profileIdentitiesByTag[tag] = importedIdentities.distinct()
-            }
-            if (importedIdentities.isEmpty()) skipped += "wireguard"
+                }) skipped += "wireguard:reserved"
+            val configs = runCatching { wireGuardEndpointToConfigs(endpoint) }.getOrNull().orEmpty()
+            val accepted = configs.map { record(endpoint, it) }.count { it }
+            if (accepted == 0) reject(endpoint, "wireguard")
         }
-        val resolvedGroups = groups.mapNotNull { group ->
-            val members = group.memberTags.flatMap { profileIdentitiesByTag[it].orEmpty() }.distinct()
-            if (members.isEmpty()) null else group.copy(
-                memberTags = members,
-                defaultTag = group.defaultTag?.let { profileIdentitiesByTag[it]?.firstOrNull() }
-            )
+        val byTag = groups.associateBy { it.tag }
+        data class Expansion(val ids: List<String>, val visited: Set<String>, val incomplete: Boolean)
+        fun expand(tags: List<String>, preferDefault: Boolean = false): Expansion {
+            val pending = java.util.ArrayDeque<String>()
+            tags.asReversed().forEach { pending.push(it) }
+            val visited = linkedSetOf<String>()
+            val ids = linkedSetOf<String>()
+            var incomplete = false
+            while (pending.isNotEmpty()) {
+                val tag = pending.pop()
+                if (!visited.add(tag)) continue
+                if (tag in unsupportedTags) incomplete = true
+                val direct = profileIdentitiesByTag[tag]
+                if (direct != null) {
+                    ids.addAll(direct)
+                    if (preferDefault) break
+                    continue
+                }
+                val nested = byTag[tag]
+                if (nested == null) {
+                    if (tag !in serviceTags) incomplete = true
+                    continue
+                }
+                if (nested.type == "clash-load-balance") incomplete = true
+                nested.memberTags.asReversed().forEach { pending.push(it) }
+                if (preferDefault) nested.defaultTag?.takeIf { it in nested.memberTags }?.let { pending.push(it) }
+            }
+            return Expansion(ids.toList(), visited, incomplete)
         }
-        return Result(entries.values.toList(), skipped.toList(), resolvedGroups)
+        val expansions = groups.associate { it.tag to expand(it.memberTags) }
+        val hiddenTags = expansions.values.flatMapTo(hashSetOf()) { it.visited }
+        val independent = publications.filter { it.tag == null || it.tag !in hiddenTags }
+        val independentIds = independent.mapTo(hashSetOf()) { it.entry.second.identity }
+        val resolvedGroups = groups.map { group ->
+            val expanded = expansions.getValue(group.tag)
+            val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance"
+            if (missing) skipped += "proxy-group-unsupported"
+            group.copy(type = if (missing) "provider-unavailable" else group.type,
+                memberTags = expanded.ids, memberOnlyTags = expanded.ids.filterNot { it in independentIds },
+                defaultTag = if (missing) null else group.defaultTag?.takeIf { it in group.memberTags }
+                    ?.let { expand(listOf(it), true).ids.firstOrNull() },
+                unavailableReason = if (missing) "Неполный состав группы" else null)
+        }.toMutableList()
+        // A provider can publish two standalone labels for exactly the same
+        // connection (including aliases beside a referenced group member).
+        // Keep both rows while persisting one physical connection identity.
+        val byIdentity = independent.groupBy { it.entry.second.identity }
+        val tokenMap = hashMapOf<String, String>()
+        byIdentity.forEach { (id, items) ->
+            val unique = items.distinctBy { it.entry.second.name to it.entry.second.description }
+            entries[id] = unique.first().entry
+            if (unique.size == 1) tokenMap[unique.first().token] = id else unique.forEachIndexed { index, publication ->
+                val profile = publication.entry.second
+                val tag = newRowTag("alias:${resolvedGroups.size}:$index")
+                resolvedGroups += Group(tag, profile.name, "uri-alias:single", listOf(id), id, description = profile.description,
+                    sourceFormat = "JSON")
+                tokenMap[publication.token] = providerGroupOrderToken(tag)
+            }
+        }
+        unavailable.filter { it.tag == null || it.tag !in hiddenTags }.forEach { publication ->
+            resolvedGroups += publication.row
+            tokenMap[publication.token] = publication.token
+        }
+        val groupTokens = resolvedGroups.mapTo(hashSetOf()) { providerGroupOrderToken(it.tag) }
+        val visibleOrder = order.mapNotNull { token -> tokenMap[token] ?: token.takeIf { it in groupTokens } }.distinct()
+        return Result(entries.values.toList(), skipped.toList(), resolvedGroups, providerOrder = visibleOrder)
+    }
+
+    /** Standard legacy sing-box WireGuard outbound maps losslessly onto the
+     * existing validated endpoint model. Unsupported extensions stay disabled. */
+    private fun legacyWireGuardOutboundToConfigs(outbound: JSONObject): List<String> {
+        if (outbound.has("peers") || outbound.has("system_interface") || outbound.has("reserved")) return emptyList()
+        val addresses = outbound.optJSONArray("local_address") ?: return emptyList()
+        val peer = JSONObject().put("address", outbound.optString("server"))
+            .put("port", outbound.optInt("server_port")).put("public_key", outbound.optString("peer_public_key"))
+            .put("allowed_ips", outbound.optJSONArray("allowed_ips") ?: JSONArray(listOf("0.0.0.0/0", "::/0")))
+        outbound.optString("pre_shared_key").takeIf(String::isNotBlank)?.let { peer.put("pre_shared_key", it) }
+        val endpoint = JSONObject(outbound.toString()).put("address", addresses).put("peers", JSONArray().put(peer))
+        return wireGuardEndpointToConfigs(endpoint)
     }
 
     /**
@@ -165,58 +271,150 @@ object SingBoxConfigImporter {
         val outbounds = root.optJSONArray("outbounds")
             ?: throw VpnShareLinkParseException("В Xray JSON отсутствует массив outbounds")
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
-        val identityByTag = LinkedHashMap<String, String>()
+        val identityByTag = LinkedHashMap<String, MutableList<String>>()
         val skipped = linkedSetOf<String>()
+        val unsupportedTags = linkedSetOf<String>()
+        val rejectedRows = mutableListOf<Pair<String, Group>>()
+        var containsChain = false
+        val routing = root.optJSONObject("routing")
+        val balancers = routing?.optJSONArray("balancers") ?: JSONArray()
+        val documentTitle = explicitProviderConfigTitle(root) ?: providerNameHintFromDescription(providerConfigDescription(root))
+        val isDocument = documentTitle != null || root.has("inbounds") || root.has("routing") || root.has("dns")
+        val selectors = (0 until balancers.length()).flatMap { index ->
+            balancers.optJSONObject(index)?.optJSONArray("selector")?.strings().orEmpty()
+        }
 
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val protocol = outbound.optString("protocol").lowercase()
             val tag = outbound.optString("tag").ifBlank { "$protocol-${i + 1}" }
             if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
-            if (protocol !in setOf("vless", "hysteria", "vmess", "trojan", "shadowsocks")) {
-                skipped += protocol.ifBlank { "unknown" }
+            fun reject(category: String, reason: String = "Параметры не поддерживаются") {
+                skipped += category
+                unsupportedTags += tag
+                rejectedRows += tag to unavailableProviderGroup("xray-unavailable:$i", explicitProviderConfigTitle(outbound) ?: tag,
+                    protocol, "JSON", providerConfigDescription(outbound) ?: providerConfigDescription(root), reason)
+            }
+            if (outbound.optJSONObject("proxySettings")?.optString("tag").orEmpty().isNotBlank() ||
+                outbound.optJSONObject("streamSettings")?.optJSONObject("sockopt")?.optString("dialerProxy").orEmpty().isNotBlank()) {
+                containsChain = true
+                reject("$protocol:chain", "Цепочка прокси не поддерживается"); continue
+            }
+            if (protocol in setOf("socks", "http") &&
+                outbound.optJSONObject("streamSettings")?.optString("security").orEmpty().lowercase() in setOf("tls", "reality")
+            ) {
+                reject("$protocol-tls")
                 continue
             }
-            val link = runCatching { xrayOutboundToShareLink(outbound, protocol, tag) }.getOrNull()
-            if (link == null) {
-                skipped += protocol
+            if (protocol !in setOf("vless", "hysteria", "vmess", "trojan", "shadowsocks", "socks", "http")) {
+                reject(protocol.ifBlank { "unknown" })
                 continue
             }
-            runCatching { VpnShareLinkParser.parse(link) }
-                .onSuccess { profile ->
-                    entries[profile.identity] = link to profile
-                    identityByTag[tag] = profile.identity
-                }
-                .onFailure { skipped += protocol }
+            val isGroupMember = selectors.any { prefix -> tag.startsWith(prefix) }
+            val label = explicitProviderConfigTitle(outbound)
+                ?: if (isGenericProxyLabel(tag) && !isGroupMember && documentTitle != null) documentTitle else tag
+            val description = providerConfigDescription(outbound) ?: providerConfigDescription(root)
+            val links = runCatching {
+                xrayOutboundToShareLinks(outbound, protocol, label).map { attachProviderDescription(it, description) }
+            }.getOrNull().orEmpty()
+            if (links.isEmpty()) {
+                reject(protocol)
+                continue
+            }
+            var accepted = 0
+            links.forEachIndexed { linkIndex, link ->
+                runCatching { VpnShareLinkParser.parse(link) }
+                    .onSuccess { profile ->
+                        entries[profile.identity] = link to profile
+                        identityByTag.getOrPut(tag) { mutableListOf() }.add(profile.identity)
+                        accepted++
+                    }
+                    .onFailure { skipped += protocol }
+            }
+            if (accepted != links.size) reject(protocol, "Неполный состав записи")
         }
 
-        val routing = root.optJSONObject("routing")
-        val balancers = routing?.optJSONArray("balancers") ?: JSONArray()
-        val profileName = root.optString("remarks").ifBlank { "Xray профиль" }
+        val profileName = documentTitle
         val groups = mutableListOf<Group>()
         for (i in 0 until balancers.length()) {
             val balancer = balancers.optJSONObject(i) ?: continue
             val selectors = balancer.optJSONArray("selector")?.strings().orEmpty()
-            if (selectors.isEmpty()) continue
             // Xray selectors are tag prefixes; a selector "proxy" includes
             // proxy, proxy-2 and proxy-hy-1, but not unrelated/direct outbounds.
             val selectedTags = identityByTag.keys.filter { tag ->
                 selectors.any { selector -> tag.startsWith(selector) }
             }
-            val members = selectedTags.mapNotNull(identityByTag::get).distinct()
-            if (members.isEmpty()) continue
+            val members = selectedTags.flatMap { tag -> identityByTag[tag].orEmpty() }.distinct()
             val strategy = balancer.optJSONObject("strategy")?.optString("type").orEmpty()
             val balancerTag = balancer.optString("tag").ifBlank { "balancer-${i + 1}" }
-            val displayName = if (balancers.length() == 1) profileName else "$profileName · $balancerTag"
+            val explicitGroupName = explicitProviderConfigTitle(balancer)
+            val displayName = explicitGroupName ?: when {
+                profileName != null && balancers.length() == 1 -> profileName
+                profileName != null -> "$profileName · $balancerTag"
+                else -> balancerTag
+            }
             groups += Group(
                 tag = balancerTag,
                 name = displayName,
-                type = "xray-balancer:${strategy.ifBlank { "default" }}",
+                // Vento can probe candidates; it cannot yet execute an Xray
+                // load/latency routing policy with multiple internal balancers.
+                // Keep the publication but never silently launch an unrelated node.
+                type = if (members.isEmpty() || unsupportedTags.any { t -> selectors.any { prefix -> t.startsWith(prefix) } } || strategy.lowercase() !in setOf("", "leastping"))
+                    "xray-config:unsupported" else "xray-balancer:${strategy.ifBlank { "default" }}",
                 memberTags = members,
                 defaultTag = balancer.optString("fallbackTag").takeIf(String::isNotBlank)
-                    ?.let(identityByTag::get)
+                    ?.let { identityByTag[it]?.firstOrNull() },
+                description = providerConfigDescription(balancer)
             )
         }
+        // A named provider document is one virtual server, regardless of how
+        // many low-level outbounds it contains. The full Xray routing graph is
+        // not equivalent to a flat list of independently selectable proxies.
+        if (isDocument && documentTitle != null && entries.size == 1 && groups.isEmpty()) {
+            val entry = entries.values.single()
+            entries[entry.second.identity] = renameImportedEntry(entry, documentTitle)
+        }
+        val visibleGroups = when {
+            isSectionHeaderTitle(documentTitle) -> listOf(Group(
+                tag = "config-header", name = documentTitle!!, type = "xray-config:header",
+                memberTags = emptyList(), defaultTag = null, memberOnlyTags = entries.keys.toList(),
+                description = providerConfigDescription(root)
+            ))
+            // Distinct balancers in an unnamed document are actual published
+            // groups, not one fabricated AUTO. Keep declarations in their order.
+            documentTitle == null && groups.isNotEmpty() -> groups + rejectedRows.filter { (tag, _) -> selectors.none { tag.startsWith(it) } }.map { it.second }
+            documentTitle != null && entries.isEmpty() -> listOf(unavailableProviderGroup("config", documentTitle,
+                rejectedRows.firstOrNull()?.second?.protocolHint, "JSON", providerConfigDescription(root)))
+            isDocument && (documentTitle != null || entries.size > 1) && entries.isNotEmpty() -> {
+                val all = entries.keys.toList()
+                val explicit = groups.flatMap { it.memberTags }.distinct()
+                val candidates = if (groups.isNotEmpty()) explicit else all
+                val unsupported = containsChain || groups.size > 1 || groups.any { it.type == "xray-config:unsupported" } ||
+                    (groups.isEmpty() && rejectedRows.isNotEmpty())
+                val fallback = groups.firstNotNullOfOrNull { it.defaultTag?.takeIf { id -> id in candidates } }
+                    ?: candidates.firstOrNull()
+                val automatic = groups.isNotEmpty() || root.has("observatory") || root.has("burstObservatory") ||
+                    (candidates.size > 1 && isAutomaticDocumentTitle(documentTitle))
+                val title = documentTitle ?: groups.firstOrNull()?.name
+                    ?: if (automatic) "AUTO" else entries.values.first().second.name
+                val existing = groups.singleOrNull()
+                listOf(Group(
+                    tag = existing?.tag ?: "config",
+                    name = title,
+                    type = if (unsupported) "xray-config:unsupported" else existing?.type ?: when {
+                        automatic -> "xray-config:auto"
+                        candidates.size == 1 -> "xray-config:single"
+                        else -> "xray-config:multi"
+                    },
+                    memberTags = candidates,
+                    defaultTag = if (unsupported) null else fallback,
+                    memberOnlyTags = all.takeIf { it != candidates },
+                    description = providerConfigDescription(root) ?: existing?.description
+                ))
+            }
+            else -> groups + rejectedRows.map { it.second }
+        }
+        if (visibleGroups.any { it.type == "xray-config:unsupported" }) skipped += "proxy-group-unsupported"
         val policy = XrayRuntimePolicy.parse(root)
         skipped += policy.skipped
         val runtimePolicy = JSONObject()
@@ -226,8 +424,59 @@ object SingBoxConfigImporter {
             .put("warnings", JSONArray(policy.skipped))
             .toString()
             .takeIf { policy.dns.length() > 0 || policy.routeRules.length() > 0 }
-        return Result(entries.values.toList(), skipped.toList(), groups, runtimePolicy)
+        return Result(entries.values.toList(), skipped.toList(), visibleGroups, runtimePolicy,
+            visibleGroups.map { providerGroupOrderToken(it.tag) } + entries.keys)
     }
+
+    /**
+     * Xray permits several destinations and users inside one outbound. Expand them
+     * into individual profiles so one outbound cannot silently hide its extra nodes.
+     */
+    private fun xrayOutboundToShareLinks(o: JSONObject, protocol: String, tag: String): List<String> {
+        val settings = o.optJSONObject("settings") ?: JSONObject()
+        val variants = mutableListOf<JSONObject>()
+        when (protocol) {
+            "vless", "vmess" -> {
+                val servers = settings.optJSONArray("vnext") ?: if (settings.has("address") && settings.has("id")) {
+                    JSONArray().put(JSONObject().put("address", settings.optString("address"))
+                        .put("port", settings.optInt("port"))
+                        .put("users", JSONArray().put(settings)))
+                } else return emptyList()
+                for (serverIndex in 0 until servers.length()) {
+                    val server = servers.optJSONObject(serverIndex) ?: continue
+                    val users = server.optJSONArray("users") ?: continue
+                    for (userIndex in 0 until users.length()) {
+                        val user = users.optJSONObject(userIndex) ?: continue
+                        val cloned = JSONObject(o.toString())
+                        val clonedSettings = cloned.optJSONObject("settings") ?: continue
+                        val clonedServer = JSONObject(server.toString())
+                            .put("users", JSONArray().put(JSONObject(user.toString())))
+                        clonedSettings.put("vnext", JSONArray().put(clonedServer))
+                        val suffix = if (servers.length() == 1 && users.length() == 1) "" else "-${serverIndex + 1}-${userIndex + 1}"
+                        cloned.put("tag", tag + suffix)
+                        variants += cloned
+                    }
+                }
+            }
+            "trojan", "shadowsocks", "socks", "http" -> {
+                val servers = settings.optJSONArray("servers")
+                    ?: if (settings.has("address")) JSONArray().put(settings) else return emptyList()
+                for (index in 0 until servers.length()) {
+                    val server = servers.optJSONObject(index) ?: continue
+                    val cloned = JSONObject(o.toString())
+                    (cloned.optJSONObject("settings") ?: continue)
+                        .put("servers", JSONArray().put(JSONObject(server.toString())))
+                    cloned.put("tag", if (servers.length() == 1) tag else "$tag-${index + 1}")
+                    variants += cloned
+                }
+            }
+            else -> variants += JSONObject(o.toString())
+        }
+        return variants.mapNotNull { variant ->
+            xrayOutboundToShareLink(variant, protocol, variant.optString("tag").ifBlank { tag })
+        }
+    }
+
 
     private fun xrayOutboundToShareLink(o: JSONObject, protocol: String, tag: String): String? {
         val settings = o.optJSONObject("settings") ?: JSONObject()
@@ -247,11 +496,12 @@ object SingBoxConfigImporter {
                 val user = vnext.optJSONArray("users")?.optJSONObject(0) ?: return null
                 val id = user.optString("id").takeIf(String::isNotBlank) ?: return null
                 if (protocol == "vless") {
+                    if (user.optString("encryption").ifBlank { "none" } != "none") return null
                     params["encryption"] = "none"
                     user.optString("flow").takeIf(String::isNotBlank)?.let { params["flow"] = it }
                     if (security == "reality") {
                         params["security"] = "reality"
-                        reality.optString("publicKey").takeIf(String::isNotBlank)?.let { params["pbk"] = it }
+                        reality.optString("publicKey").ifBlank { reality.optString("password") }.takeIf(String::isNotBlank)?.let { params["pbk"] = it }
                         reality.optString("shortId").takeIf(String::isNotBlank)?.let { params["sid"] = it }
                         reality.optString("spiderX").takeIf(String::isNotBlank)?.let { params["spx"] = it }
                         reality.optString("serverName").takeIf(String::isNotBlank)?.let { params["sni"] = it }
@@ -268,20 +518,30 @@ object SingBoxConfigImporter {
                     when (network) {
                         "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
                             ws.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
-                            ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                            ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }.takeIf(String::isNotBlank)?.let { params["host"] = it }
                         }
                         "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")?.takeIf(String::isNotBlank)?.let { params["serviceName"] = it }
-                        "xhttp" -> stream.optJSONObject("xhttpSettings")?.let { xhttp ->
+                        "http", "h2" -> stream.optJSONObject("httpSettings")?.let { http ->
+                            http.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                            http.optJSONArray("host")?.optString(0)?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                        }
+                        "httpupgrade" -> stream.optJSONObject("httpupgradeSettings")?.let { upgrade ->
+                            upgrade.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
+                            upgrade.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
+                        }
+                        "xhttp", "splithttp" -> (stream.optJSONObject("xhttpSettings")
+                            ?: stream.optJSONObject("splithttpSettings"))?.let { xhttp ->
+                            xhttp.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
                             xhttp.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
                             xhttp.optString("mode").takeIf(String::isNotBlank)?.let { params["mode"] = it }
                             xhttp.opt("extra")?.takeIf { it != JSONObject.NULL }?.let { params["extra"] = if (it is JSONObject || it is JSONArray) it.toString() else it.toString() }
                         }
                     }
-                    return "vless://${enc(id)}@${server}:${port}?${query(params)}#${enc(tag)}"
+                    return "vless://${enc(id)}@${uriHost(server)}:${port}?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
                 }
                 val network = stream.optString("network").ifBlank { "tcp" }.lowercase()
                     .let { if (it == "raw") "tcp" else if (it == "http" || it == "h2") "h2" else it }
-                val vmess = JSONObject().put("v", "2").put("ps", tag).put("add", server)
+                val vmess = JSONObject().put("v", "2").put("ps", if (isGenericProxyLabel(tag)) server else tag).put("add", server)
                     .put("port", port).put("id", id).put("aid", user.optInt("alterId", 0))
                     .put("scy", user.optString("security", "auto"))
                     .put("net", network)
@@ -305,6 +565,19 @@ object SingBoxConfigImporter {
                 }
                 return "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(vmess.toString().toByteArray(StandardCharsets.UTF_8))
             }
+            "socks", "http" -> {
+                val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
+                server = serverEntry.optString("address").takeIf(String::isNotBlank) ?: return null
+                port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
+                val user = serverEntry.optJSONArray("users")?.optJSONObject(0)
+                val username = user?.optString("user").orEmpty()
+                val password = user?.optString("pass").orEmpty()
+                val auth = if (username.isNotBlank() || password.isNotBlank()) {
+                    "${enc(username)}:${enc(password)}@"
+                } else ""
+                val scheme = if (protocol == "socks") "socks5" else "http"
+                return "${scheme}://${auth}${uriHost(server)}:${port}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
+            }
             "hysteria" -> {
                 server = settings.optString("address").takeIf(String::isNotBlank) ?: return null
                 port = settings.optInt("port").takeIf { it in 1..65535 } ?: return null
@@ -324,7 +597,7 @@ object SingBoxConfigImporter {
                         tlsSettings.optJSONArray("alpn")?.strings()?.takeIf { it.isNotEmpty() }?.let { params["alpn"] = it.joinToString(",") }
                         if (tlsSettings.optBoolean("allowInsecure", false)) params["insecure"] = "1"
                     }
-                    return "hysteria2://${enc(auth)}@${server}:${port}?${query(params)}#${enc(tag)}"
+                    return "hysteria2://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
                 }
                 // Xray forks may encode Hysteria+ as a v1 finalmask UDP xplus layer.
                 val udpObfs = stream.optJSONObject("finalmask")?.optJSONArray("udp")?.optJSONObject(0)
@@ -337,7 +610,7 @@ object SingBoxConfigImporter {
                     }
                 }
                 stream.optJSONObject("tlsSettings")?.optString("serverName")?.takeIf(String::isNotBlank)?.let { params["sni"] = it }
-                return "hysteria://${enc(auth)}@${server}:${port}?${query(params)}#${enc(tag)}"
+                return "hysteria://${enc(auth)}@${uriHost(server)}:${port}?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
             }
             "trojan" -> {
                 val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
@@ -357,7 +630,7 @@ object SingBoxConfigImporter {
                 when (network) {
                     "ws" -> stream.optJSONObject("wsSettings")?.let { ws ->
                         ws.optString("path").takeIf(String::isNotBlank)?.let { params["path"] = it }
-                        ws.optJSONObject("headers")?.optString("Host")?.takeIf(String::isNotBlank)?.let { params["host"] = it }
+                        ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }.takeIf(String::isNotBlank)?.let { params["host"] = it }
                     }
                     "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")
                         ?.takeIf(String::isNotBlank)?.let { params["serviceName"] = it }
@@ -370,7 +643,7 @@ object SingBoxConfigImporter {
                         upgrade.optString("host").takeIf(String::isNotBlank)?.let { params["host"] = it }
                     }
                 }
-                return "trojan://${enc(password)}@$server:$port?${query(params)}#${enc(tag)}"
+                return "trojan://${enc(password)}@${uriHost(server)}:$port?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
             }
             "shadowsocks" -> {
                 val serverEntry = settings.optJSONArray("servers")?.optJSONObject(0) ?: return null
@@ -378,13 +651,13 @@ object SingBoxConfigImporter {
                 port = serverEntry.optInt("port").takeIf { it in 1..65535 } ?: return null
                 val method = serverEntry.optString("method").takeIf(String::isNotBlank) ?: return null
                 val password = serverEntry.optString("password").takeIf(String::isNotBlank) ?: return null
-                val user = Base64.getEncoder().withoutPadding()
+                val user = Base64.getUrlEncoder().withoutPadding()
                     .encodeToString("$method:$password".toByteArray(StandardCharsets.UTF_8))
                 serverEntry.optString("plugin").takeIf(String::isNotBlank)?.let { plugin ->
                     params["plugin"] = listOf(plugin, serverEntry.optString("plugin_opts"))
                         .filter(String::isNotBlank).joinToString(";")
                 }
-                return "ss://$user@$server:$port?${query(params)}#${enc(tag)}"
+                return "ss://$user@${uriHost(server)}:$port?${query(params)}#${enc(if (isGenericProxyLabel(tag)) server else tag)}"
             }
             else -> return null
         }
@@ -396,7 +669,7 @@ object SingBoxConfigImporter {
         val addresses = endpoint.optJSONArray("address")?.strings().orEmpty()
         if (addresses.isEmpty()) return emptyList()
         val peers = endpoint.optJSONArray("peers") ?: return emptyList()
-        val baseName = endpoint.optString("tag").ifBlank { "WireGuard" }
+        val baseName = meaningfulProviderLabel(providerConfigTitle(endpoint), endpoint.optString("tag"))
         val awgKeys = listOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
             "i1", "i2", "i3", "i4", "i5", "header_protection_key",
             "content_padding_addition", "rekey_after_time", "rekey_timeout",
@@ -410,7 +683,8 @@ object SingBoxConfigImporter {
             val publicKey = peer.optString("public_key").takeIf(String::isNotBlank) ?: return@mapNotNull null
             val allowedIps = peer.optJSONArray("allowed_ips")?.strings().orEmpty()
             if (allowedIps.isEmpty()) return@mapNotNull null
-            val name = if (peers.length() == 1) baseName else baseName + " · " + (peerIndex + 1)
+            val peerLabel = bestProviderLabel(host, providerConfigTitle(peer), baseName)
+            val name = if (peers.length() == 1) peerLabel else "$peerLabel · ${peerIndex + 1}"
             buildList {
                 add("# " + name)
                 add("[Interface]")
@@ -439,7 +713,7 @@ object SingBoxConfigImporter {
         val port = o.optInt("server_port").takeIf { it in 1..65535 }
             ?: firstHoppingPort?.takeIf { it in 1..65535 }
             ?: return null
-        val name = o.optString("tag").ifBlank { "$type-$host" }
+        val name = bestProviderLabel(host, providerConfigTitle(o), o.optString("tag"))
         val tls = o.optJSONObject("tls")
         val reality = tls?.optJSONObject("reality")
         val realityEnabled = reality?.optBoolean("enabled", false) == true
@@ -450,7 +724,9 @@ object SingBoxConfigImporter {
         val network = transport?.optString("type").orEmpty()
         val path = transport?.optString("path").orEmpty()
         val headers = transport?.optJSONObject("headers")
-        val hostHeader = headers?.optString("Host").orEmpty()
+        val hostHeader = headers?.optString("Host").orEmpty().ifBlank {
+            transport?.optJSONArray("host")?.optString(0).orEmpty()
+        }
         val service = transport?.optString("service_name").orEmpty()
         val mode = transport?.optString("mode").orEmpty()
         val extra = transport?.opt("extra")?.takeIf { it != JSONObject.NULL }?.let {
@@ -484,7 +760,7 @@ object SingBoxConfigImporter {
                 params["security"] = security
                 val flow = o.optString("flow")
                 if (flow.isNotBlank()) params["flow"] = flow
-                "vless://$id@$host:$port?${query(params)}#${enc(name)}"
+                "vless://$id@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             "vmess" -> {
                 val id = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
@@ -503,7 +779,7 @@ object SingBoxConfigImporter {
             }
             "trojan" -> {
                 val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
-                "trojan://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+                "trojan://${enc(password)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             "shadowsocks" -> {
                 val method = o.optString("method").takeIf(String::isNotBlank) ?: return null
@@ -514,7 +790,7 @@ object SingBoxConfigImporter {
                     params["plugin"] = listOf(plugin, o.optString("plugin_opts"))
                         .filter(String::isNotBlank).joinToString(";")
                 }
-                "ss://$user@$host:$port${if (params.isEmpty()) "" else "?${query(params)}"}#${enc(name)}"
+                "ss://$user@${uriHost(host)}:$port${if (params.isEmpty()) "" else "?${query(params)}"}#${enc(name)}"
             }
             "hysteria" -> {
                 val auth = o.optString("auth_str").ifBlank { o.optString("auth") }
@@ -526,7 +802,7 @@ object SingBoxConfigImporter {
                     params["obfs"] = obfs.optString("type")
                     params["obfsParam"] = obfs.optString("password")
                 }
-                "hysteria://${enc(auth)}@$host:$port?${query(params)}#${enc(name)}"
+                "hysteria://${enc(auth)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             "hysteria2" -> {
                 val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
@@ -548,14 +824,30 @@ object SingBoxConfigImporter {
                     params["mport"] = linkPorts.joinToString(",")
                 }
                 o.optString("hop_interval").takeIf(String::isNotBlank)?.let { params["hop_interval"] = it }
-                "hysteria2://${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+                "hysteria2://${enc(password)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
+            }
+            "socks" -> {
+                val username = o.optString("username")
+                val password = o.optString("password")
+                val auth = if (username.isNotBlank() || password.isNotBlank()) {
+                    "${enc(username)}:${enc(password)}@"
+                } else ""
+                "socks5://${auth}${uriHost(host)}:${port}#${enc(name)}"
+            }
+            "http" -> {
+                val username = o.optString("username")
+                val password = o.optString("password")
+                val auth = if (username.isNotBlank() || password.isNotBlank()) {
+                    "${enc(username)}:${enc(password)}@"
+                } else ""
+                "http://${auth}${uriHost(host)}:${port}#${enc(name)}"
             }
             "tuic" -> {
                 val uuid = o.optString("uuid").takeIf(String::isNotBlank) ?: return null
                 val password = o.optString("password").takeIf(String::isNotBlank) ?: return null
                 params["congestion_control"] = o.optString("congestion_control", "bbr")
                 params["udp_relay_mode"] = o.optString("udp_relay_mode", "native")
-                "tuic://${enc(uuid)}:${enc(password)}@$host:$port?${query(params)}#${enc(name)}"
+                "tuic://${enc(uuid)}:${enc(password)}@${uriHost(host)}:$port?${query(params)}#${enc(name)}"
             }
             else -> null
         }
@@ -563,6 +855,8 @@ object SingBoxConfigImporter {
 
     private fun JSONArray.strings(): List<String> =
         (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }
+
+    private fun uriHost(host: String) = if (':' in host && !host.startsWith("[")) "[$host]" else host
 
     private fun enc(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
         .replace("+", "%20")
