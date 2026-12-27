@@ -37,7 +37,7 @@ private fun closeFd(fd:FileDescriptor){
     runCatching{Os.close(fd)}
 }
 private fun errnoToIo(error:ErrnoException):IOException =
-    if(error.errno==OsConstants.EAGAIN || error.errno==OsConstants.EWOULDBLOCK || error.errno==OsConstants.ETIMEDOUT)
+    if(error.errno==OsConstants.EAGAIN || error.errno==OsConstants.ETIMEDOUT)
         SocketTimeoutException() else IOException("LAN socket closed",error)
 
 /**
