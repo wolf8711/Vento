@@ -19,8 +19,8 @@ app_apk="$apk_dir/target.apk"
 test_apk="$apk_dir/test.apk"
 test -f "$app_apk" && test -f "$test_apk"
 sha256sum "$app_apk" "$test_apk" | tee "$out/apk-sha256.txt"
-echo "1059106e4a2fe8e319519aab010f632e080f0ca95b14219c87fa6ffc20c4364f  $app_apk" | sha256sum --check
-echo "cfcbe52031edd5bd69c6e8654e37df8ffcc15a82e00034fa65fb43f522644d69  $test_apk" | sha256sum --check
+echo "f0cefb7e392dbc1d59b2565dfa85e63d96fc591680c55b3a43199e6af3a221bb  $app_apk" | sha256sum --check
+echo "d6959503cd1890e689e806ed0ece679393f04805c8a0677b3e14ec8f24a0dd69  $test_apk" | sha256sum --check
 printf '%s\n' "$image" > "$out/image.txt"
 yes | "$sdkmanager" --licenses >/dev/null || true
 "$sdkmanager" --install "platform-tools" "emulator" "$image"
@@ -78,8 +78,13 @@ instrument() {
 }
 
 # Exercise the exact signed emulator target; no production-source edits.
-adb root
+for attempt in 1 2 3; do
+  if adb root; then break; fi
+  sleep 3
+  timeout 60 adb wait-for-device
+done
 timeout 60 adb wait-for-device
+[[ "$(adb shell id -u | tr -d '\r')" == "0" ]]
 adb shell am start -n com.vento.vpn/.MainActivity
 run_check forged-intent instrument forged-intent 90 -e class 'com.vento.vpn.platform.VpnReleaseSmokeTest#quickTileDeclarationAndForgedLauncherIntent'
 run_check tile-real-ui python3 .github/scripts/test-quicktile-systemui.py "$out"

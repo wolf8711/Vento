@@ -1,0 +1,45 @@
+name: Exact #2116 actual Android Quick Settings tile regression
+on:
+  push:
+    branches: [qa/exact-2116-quicktile]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-quicktile-2116-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  systemui-tile:
+    name: Exact #2116 SystemUI tile API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Confirm exact product source unchanged
+        run: |
+          set -euo pipefail
+          git diff --exit-code 3852fc8c39f557501460bc410c059f4c5cdf06ce HEAD -- app
+          git diff --name-only 3852fc8c39f557501460bc410c059f4c5cdf06ce HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          if grep -Ev '^\.github/(scripts/test-quicktile-(exact\.sh|systemui\.py)|workflows/android-2116-quicktile\.yml)$' "$RUNNER_TEMP/qa-only-diff.txt"; then exit 1; fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52184060207
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Actual SystemUI tile empty, consent, two native ON/OFF cycles, forged intent
+        run: bash .github/scripts/test-quicktile-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-2116-quicktile-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-quicktile-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
