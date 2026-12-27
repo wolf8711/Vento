@@ -71,6 +71,8 @@ public final class TestActivity extends Activity {
     private final Runnable sessionTick=()->{showSession();showProtectionState();};
     private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
     private boolean initializing=true,storageError,visible;
+    private boolean tileResumed;
+    private XrayQuickTile.Command tileCommand;
     private String pending,pendingLabel;
     private TestAuto.Request pendingAuto;
     private TestProfiles.Result autoScope;
@@ -171,7 +173,7 @@ public final class TestActivity extends Activity {
         profiles.setOnItemClickListener((parent,view,position,id)->{
             if(!TestVpnService.active&&!TestVpnService.busy&&!importing&&!initializing&&pingCheck==null)selectProfile(serverAdapter.originalPosition(position),false);
         });
-        refreshState();restoreGroups();
+        refreshState();receiveTile(getIntent());restoreGroups();
     }
     private void makeImportPanel(){
         importPanel=new LinearLayout(this);importPanel.setOrientation(LinearLayout.VERTICAL);importPanel.setPadding(dp(16),dp(8),dp(16),dp(8));
@@ -247,7 +249,7 @@ public final class TestActivity extends Activity {
     private void rememberSelection(){
         if(currentGroup<0||currentGroup>=groups.size()||imported!=groups.get(currentGroup).result)return;
         getSharedPreferences("ui-selection",MODE_PRIVATE).edit().putInt("group",currentGroup).putInt("row",selectedProfile)
-            .putString("key",groupKey(groups.get(currentGroup))).apply();
+            .putString("key",groupKey(groups.get(currentGroup))).putString("snapshot",groups.get(currentGroup).snapshotId).apply();
     }
     private void rememberRows(){
         if(serverAdapter!=null&&currentGroup>=0){
@@ -273,6 +275,36 @@ public final class TestActivity extends Activity {
         d.setColor(color);d.setCornerRadius(dp(9));return new android.graphics.drawable.InsetDrawable(d,dp(2),dp(3),dp(2),dp(3));
     }
     private void space(LinearLayout layout,int height){View v=new View(this);layout.addView(v,new LinearLayout.LayoutParams(-1,dp(height)));}
+    private void receiveTile(Intent intent){
+        tileCommand=XrayQuickTile.consume(intent);
+        if(intent!=null&&XrayQuickTile.ACTION.equals(intent.getAction()))setIntent(new Intent(this,TestActivity.class));
+        applyTile();
+    }
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);receiveTile(intent);}
+    @Override protected void onResume(){super.onResume();tileResumed=true;applyTile();}
+    @Override protected void onPause(){tileResumed=false;tileCommand=null;super.onPause();}
+    private void applyTile(){
+        XrayQuickTile.Command command=tileCommand;
+        if(command==null||!tileResumed||!visible||isFinishing()||isDestroyed())return;
+        if(command.start&&initializing)return;
+        tileCommand=null;
+        if(!command.current())return;
+        refreshState();
+        if(!command.start){
+            if(TestVpnService.active&&!TestVpnService.busy&&command.current())toggle();
+            return;
+        }
+        // Never start a fallback row when restored data differs from the tap's exact snapshot.
+        if(storageError||importing||pingCheck!=null||pending!=null||pendingAuto!=null||!connect.isEnabled()
+                ||currentGroup!=command.group||selectedProfile!=command.row||currentGroup<0||currentGroup>=groups.size()
+                ||!command.snapshot.equals(currentSnapshot())||!command.key.equals(groupKey(groups.get(currentGroup))))return;
+        // First-time permission remains a visible, explicit action inside the app.
+        if(VpnService.prepare(this)!=null){
+            status.setText("Разрешите VPN кнопкой «Подключить»");
+            return;
+        }
+        if(command.current())toggle();
+    }
     @Override protected void onStart(){
         super.onStart();visible=true;registerReceiver(receiver,new IntentFilter(TestVpnService.STATUS));
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
@@ -452,11 +484,11 @@ public final class TestActivity extends Activity {
                     bindGroups(valid?saved:groups.size()-1);
                     if(valid&&savedRow>=0&&savedRow<imported.rows.size())selectProfile(savedRow,true);
                     else if(valid&&savedRow==-1){selectedProfile=-1;if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();rememberSelection();}
-                    info.setText(groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();
+                    info.setText(groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();applyTile();
                 });
             }catch(Exception e){
                 TestDiagnostics.elapsed("STORE_LOAD_FAILED",start);
-                runOnUiThread(()->{if(isDestroyed())return;initializing=false;storageError=true;info.setText("Ошибка сохранённых подписок. Данные не перезаписаны.");refreshState();});
+                runOnUiThread(()->{if(isDestroyed())return;initializing=false;storageError=true;info.setText("Ошибка сохранённых подписок. Данные не перезаписаны.");refreshState();applyTile();});
             }
         });
     }
@@ -1036,10 +1068,10 @@ public final class TestActivity extends Activity {
     }
     private void showLicenses(){
         String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
-            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-025-active-lease\n"
+            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-026-quicktile\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"
-            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-025-active-lease/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
+            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-026-quicktile/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }

@@ -1,0 +1,131 @@
+import pathlib, re, subprocess, sys, time, xml.etree.ElementTree as ET
+out = pathlib.Path(sys.argv[1])
+pkg = "org.vento.xraylab.safety"
+activity = pkg+"/org.vento.xraylab.TestActivity"
+tile = pkg+"/org.vento.xraylab.XrayQuickTile"
+out.mkdir(parents=True,exist_ok=True)
+def adb(*args, timeout=25):
+    return subprocess.check_output(["adb", *args], timeout=timeout)
+def shell(*args, timeout=25):
+    return adb("shell", *args, timeout=timeout).decode(errors="replace").strip()
+def screenshot(name):
+    (out / (name+".png")).write_bytes(adb("exec-out","screencap","-p"))
+def hierarchy(name):
+    shell("uiautomator", "dump", "/sdcard/quicktile.xml", timeout=35)
+    xml = adb("exec-out","cat","/sdcard/quicktile.xml")
+    (out / (name+".xml")).write_bytes(xml)
+    return ET.fromstring(xml)
+def bounds(node):
+    x,y,x2,y2 = map(int,re.findall(r"\d+",node.get("bounds","")))
+    assert x2>x and y2>y
+    return (x+x2)//2,(y+y2)//2
+def click(node):
+    x,y=bounds(node)
+    shell("input","tap",str(x),str(y))
+def state():
+    try:
+        data = shell("run-as",pkg,"cat","shared_prefs/ui-selection.xml")
+        if not data.startswith("<?xml"): return {}
+        root=ET.fromstring(data)
+        return {n.get("name"):n.get("value",n.text) for n in root}
+    except (subprocess.CalledProcessError, ET.ParseError):
+        return {}
+def tun():
+    return bool(re.search(r"(?m)^\d+: tun\d+(?:@[^:]+)?:",shell("ip","link","show")))
+def wait(label, pred, seconds=25):
+    deadline=time.monotonic()+seconds
+    last=None
+    while time.monotonic()<deadline:
+        try:
+            last=pred()
+            if isinstance(last, ET.Element) or last: return last
+        except (subprocess.SubprocessError, ET.ParseError, OSError): pass
+        time.sleep(.5)
+    raise AssertionError(f"{label}; last={last}; state={state()}")
+def add_tile():
+    shell("cmd","statusbar","add-tile",tile)
+    # Position the actual registered tile first, on this disposable AOSP device
+    # only. Commands do not click or invoke the TileService.
+    shell(f"settings put secure sysui_qs_tiles 'custom({tile}),wifi,bt'")
+    time.sleep(2)
+def tile_click(name, expected):
+    shell("input","keyevent","KEYCODE_HOME")
+    # HOME and the launcher animation are asynchronous on some AOSP images.
+    # Do not open the shade until the home window has had time to settle.
+    time.sleep(1.5)
+    shell("cmd","statusbar","expand-settings")
+    attempts = 0
+    def find():
+        nonlocal attempts
+        h=hierarchy(name)
+        nodes=list(h.iter("node"))
+        for n in nodes:
+            desc=n.get("content-desc","")
+            label=n.get("text","")
+            if n.get("package")=="com.android.systemui" and "Vento" in desc and expected in desc and n.get("clickable")=="true":
+                return n
+        # Recover only a missing shade, never a visible tile with the wrong state.
+        if not any(n.get("package")=="com.android.systemui" for n in nodes):
+            if attempts == 0:
+                attempts += 1
+                shell("cmd","statusbar","expand-settings")
+                time.sleep(1)
+            elif attempts == 1:
+                attempts += 1
+                size=shell("wm","size")
+                dims=re.findall(r"(\d+)x(\d+)",size)
+                assert dims, size
+                width,height=map(int,dims[-1])
+                x=width//2
+                for _ in range(2):
+                    shell("input","swipe",str(x),"0",str(x),str(height*3//4),"450")
+                    time.sleep(.6)
+        return None
+    n=wait("SystemUI tile with exact state "+expected,find,35)
+    screenshot(name)
+    click(n)
+def app_visible():
+    h=hierarchy("opened")
+    return any(n.get("package")==pkg for n in h.iter("node"))
+def text_visible(expected):
+    h=hierarchy("opened")
+    return any(n.get("package")==pkg and expected in n.get("text","") for n in h.iter("node"))
+def forged():
+    shell("am","start","-n",activity,"-a","org.vento.xraylab.QUICK_TILE","--es","tileTicket","fake-ticket")
+    time.sleep(2)
+def selection():
+    s=state()
+    return s.get("group")=="1" and s.get("row")=="1" and bool(s.get("snapshot"))
+try:
+    add_tile()
+    tile_click("tile-empty", "Отключено")
+    wait("No-profile tile did not open activity",app_visible)
+    assert not tun()
+    # Synthetic test package only. No live or paid provider requests.
+    res=shell("am","instrument","-w","-r","-e","mode","seed",pkg+"/org.vento.xraylab.UpgradeInstrumentation",timeout=90)
+    (out/"seed.log").write_text(res)
+    assert "PASS UPGRADE_SEED" in res,res
+    shell("cmd","appops","set",pkg,"ACTIVATE_VPN","allow")
+    shell("am","start","-n",activity)
+    wait("Exact saved group/row and snapshot restored",selection)
+    wait("Seeded activity",app_visible)
+    forged()
+    assert not tun(), "Forged launch started a VPN"
+    for i in range(2):
+        tile_click(f"tile-start-{i}", "Отключено")
+        wait("Actual manual TUN for previously selected row",lambda: tun() and text_visible("UpgradeB2"),45)
+        wait("TUN readiness without verified internet",lambda: text_visible("интернет недоступен / не проверен"),35)
+        assert not text_visible("HTTPS доступен"),"Dead fixture reported verified internet"
+        (out/f"state-active-{i}.log").write_text(str(state())+"\n"+shell("ip","link","show"))
+        screenshot(f"app-active-{i}")
+        forged()
+        assert tun(),"Forged launch stopped a VPN"
+        tile_click(f"tile-stop-{i}", "Туннель, без проверки")
+        wait("Actual TUN stopped by tile",lambda: not tun() and text_visible("Отключено"),35)
+        (out/f"state-stopped-{i}.log").write_text(str(state())+"\n"+shell("ip","link","show"))
+        screenshot(f"app-stopped-{i}")
+        assert selection()
+    print("XRAY_SYSTEMUI_TILE_PASS empty_opens=1 real_on_off=2 forged_start_stop_blocked=1 false_https=0")
+finally:
+    try: screenshot("final")
+    except Exception: pass

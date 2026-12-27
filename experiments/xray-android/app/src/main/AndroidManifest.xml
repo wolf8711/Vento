@@ -10,6 +10,10 @@
         <service android:name="org.vento.xraylab.TestVpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
         </service>
+        <service android:name="org.vento.xraylab.XrayQuickTile" android:label="Vento Xray" android:icon="@android:drawable/ic_lock_idle_lock"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
         <!-- Native test harness is explicit-bind only. Android's system startup resolves only TestVpnService. -->
         <service android:name="org.vento.xraylab.LabVpn" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false"/>
     </application>

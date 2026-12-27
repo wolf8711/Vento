@@ -44,7 +44,11 @@ public final class TestVpnService extends VpnService {
     private volatile ParcelFileDescriptor tun;
     private boolean startedCore=false;
 
-    @Override public void onCreate(){super.onCreate();live.set(this);}
+    private static final java.util.concurrent.atomic.AtomicLong tileRevision=new java.util.concurrent.atomic.AtomicLong();
+    static long tileRevision(){return tileRevision.get();}
+    static boolean tileServiceLive(){return live.get()!=null;}
+    private void tileChanged(){tileRevision.incrementAndGet();XrayQuickTile.signal(this);}
+    @Override public void onCreate(){super.onCreate();live.set(this);tileChanged();}
     static boolean lockdownConfirmed(){
         TestVpnService s=live.get();
         if(s==null)return false;
@@ -95,7 +99,9 @@ public final class TestVpnService extends VpnService {
         return START_NOT_STICKY;
     }
     private void update(String value,boolean working,boolean running) {
+        boolean transition=busy!=working||active!=running;
         status=value;busy=working;active=running;
+        if(transition)tileChanged();else XrayQuickTile.signal(this);
         sendBroadcast(new Intent(STATUS).setPackage(getPackageName()));
         if(working||running) ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(9,notification(value));
     }
@@ -484,7 +490,7 @@ public final class TestVpnService extends VpnService {
         wanted.set(false);cancelManualHealth();
         try {worker.execute(()->{if(tun!=null||startedCore)finishConnection("Отключено");});}catch(RejectedExecutionException ignored){}
         worker.shutdown();
-        live.compareAndSet(this,null);
+        live.compareAndSet(this,null);tileChanged();
         super.onDestroy();
     }
 }
