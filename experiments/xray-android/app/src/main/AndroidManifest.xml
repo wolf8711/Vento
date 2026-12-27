@@ -10,9 +10,8 @@
         <service android:name="org.vento.xraylab.TestVpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
         </service>
-        <service android:name="org.vento.xraylab.LabVpn" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
-            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
-        </service>
+        <!-- Native test harness is explicit-bind only. Android's system startup resolves only TestVpnService. -->
+        <service android:name="org.vento.xraylab.LabVpn" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false"/>
     </application>
     <instrumentation android:name="org.vento.xraylab.LabInstrumentation" android:targetPackage="org.vento.xraylab.safety" android:label="Xray laboratory"/>
     <instrumentation android:name="org.vento.xraylab.UserAppInstrumentation" android:targetPackage="org.vento.xraylab.safety" android:label="Vento Xray test application"/>
