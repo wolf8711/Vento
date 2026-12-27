@@ -35,3 +35,23 @@ jobs:
           new="$(grep -E '^(Signer #1|V2 Signer):? certificate SHA-256 digest:' app-debug.apk.signer.txt)"
           test -n "$old" && test -n "$new"
           if [[ "$old" == "$new" ]]; then echo "ORIGINAL_SIGNER_MATCH=true"; else echo "ORIGINAL_SIGNER_MATCH=false"; fi
+
+  fixture-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and inspect synthetic peer evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir /tmp/xray-fixture-audit
+          cd /tmp/xray-fixture-audit
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17977362804/zip" -o evidence.zip
+          echo 'e8039d75a6474721c8b6cf6e0746f6534c54c4ec0843d58f4e18db8e75abb74d  evidence.zip' | sha256sum -c
+          unzip -q evidence.zip
+          ls -lah
+          for log in server.log http.log leak-core.log leak-peer.log runtime-result.log; do
+            echo "=== $log ==="
+            test ! -f "$log" || tail -n 120 "$log"
+          done
