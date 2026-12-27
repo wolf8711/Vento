@@ -182,8 +182,9 @@ class VentoLeakIsolationFixtureTest {
             app.startService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
             finishProbe(strict)
             await("Strict cancellation incomplete",12_000){!hasTun() && state() in setOf(VentoVpnService.STATUS_DISCONNECTED,VentoVpnService.STATUS_FAILED)}
-            // Actual AUTO UI (no external peer has real HTTPS, so it must not claim success).
-            launch()
+            // Actual AUTO UI starting from existing manual VPN, not only from OFF.
+            // No synthetic peer provides real Internet HTTPS, so AUTO cannot claim success.
+            startManual(socks,store)
             val autoButton=device.wait(Until.findObject(By.desc("АВТО · WI-FI / LTE")),10_000)
             assertNotNull("AUTO control absent",autoButton)
             val actualAuto=beginProbe("auto",39108,4800)
@@ -195,9 +196,11 @@ class VentoLeakIsolationFixtureTest {
             if(cancelAuto!=null)cancelAuto.click() else if(cancelPower!=null)cancelPower.click()
             finishProbe(actualAuto)
             await("AUTO did not cancel/finish without proof",18_000) {
-                !hasTun() && state() in setOf(VentoVpnService.STATUS_DISCONNECTED,VentoVpnService.STATUS_FAILED)
+                (!hasTun() && state() in setOf(VentoVpnService.STATUS_DISCONNECTED,VentoVpnService.STATUS_FAILED)) ||
+                    (hasTun() && ready(socks))
             }
             assertFalse("Synthetic non-Internet AUTO cannot claim verified connection",state()==VentoVpnService.STATUS_CONNECTED)
+            if(ready(socks))stopManual()
             android.util.Log.i(tag,"FIXTURE_DONE ms=${SystemClock.elapsedRealtime()}")
         }finally{
             runCatching{app.startService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))}
