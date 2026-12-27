@@ -77,7 +77,21 @@ jobs:
         run: |
           set -euo pipefail
           export VENTO_BUILD_EPOCH_SECONDS="$(git show -s --format=%ct "$BASE_SHA")"
+          # Product debug builds target ARM64; this disposable debug fixture
+          # must exercise x86_64 on the AOSP emulator. No app source is modified.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("app/build.gradle.kts")
+          s=p.read_text()
+          old='include(if (runtimeSmoke) "x86_64" else "arm64-v8a")'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'include("x86_64")'))
+          PY
+          git diff -- app/build.gradle.kts | tee "$RUNNER_TEMP/qa-only-abi-diff.txt"
+          trap 'git restore app/build.gradle.kts' EXIT
           gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          git restore app/build.gradle.kts
+          git diff --exit-code -- app/build.gradle.kts app/src/main
           out="$RUNNER_TEMP/vento-diagnostic-leak-qa-apks"
           mkdir -p "$out"
           cp app/build/outputs/apk/debug/*.apk "$out/target.apk"
@@ -91,7 +105,7 @@ jobs:
           [[ -n "$a" && "$a" == "$b" ]]
           printf 'Matching disposable QA certificate SHA-256: %s\n' "$a" | tee "$out/signer-sha256.txt"
           (cd "$out" && sha256sum target.apk test.apk | tee SHA256SUMS)
-          cp "$RUNNER_TEMP/qa-only-diff.txt" "$out/"
+          cp "$RUNNER_TEMP/qa-only-diff.txt" "$RUNNER_TEMP/qa-only-abi-diff.txt" "$out/"
 
       - uses: actions/upload-artifact@v7
         if: always()
