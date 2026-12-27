@@ -283,6 +283,10 @@ class ProtocolSingBoxConfigTest {
         assertFalse(profile.toString().contains("AAAAAAAA"))
 
         val config = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+        SingBoxConfigValidator.requireValid(config.toString())
+        val export = JSONObject(exportProfileJson(listOf(profile)))
+        assertEquals(1, export.getJSONArray("endpoints").length())
+        assertEquals("wireguard", export.getJSONArray("endpoints").getJSONObject(0).getString("type"))
         val endpoint = config.getJSONArray("endpoints").getJSONObject(0)
         assertEquals("wireguard", endpoint.getString("type"))
         assertEquals("proxy", endpoint.getString("tag"))
@@ -295,6 +299,16 @@ class ProtocolSingBoxConfigTest {
         assertEquals(25, peer.getInt("persistent_keepalive_interval"))
         assertEquals("proxy", config.getJSONObject("route").getString("final"))
         assertFalse(config.has("outbounds") && config.getJSONArray("outbounds").toString().contains("\"type\":\"wireguard\""))
+    }
+
+    @Test fun incompleteOrUnroutedEndpointCannotStandInForAProxy() {
+        val profile = VpnShareLinkParser.parse(wireGuardConfig)
+        val config = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
+        config.getJSONObject("route").put("final", "direct")
+        assertFalse(SingBoxConfigValidator.validate(config.toString()).ok)
+        config.getJSONObject("route").put("final", "proxy")
+        config.getJSONArray("endpoints").getJSONObject(0).remove("peers")
+        assertFalse(SingBoxConfigValidator.validate(config.toString()).ok)
     }
 
     @Test fun wireGuardWithoutProfileDnsUsesReachableRemoteDnsFallback() {
@@ -366,6 +380,7 @@ class ProtocolSingBoxConfigTest {
         val profile = VpnShareLinkParser.parse(awg) as WireGuardProfile
         assertEquals("4", profile.amneziaOptions["jc"])
         assertEquals("<b 0x000100002112a442><r 12>", profile.amneziaOptions["i1"])
+        SingBoxConfigValidator.requireValid(ProtocolSingBoxConfig.create(profile, fullRoute = true))
         val endpoint = JSONObject(ProtocolSingBoxConfig.create(profile, fullRoute = true))
             .getJSONArray("endpoints").getJSONObject(0)
         assertEquals(4, endpoint.getInt("jc"))
