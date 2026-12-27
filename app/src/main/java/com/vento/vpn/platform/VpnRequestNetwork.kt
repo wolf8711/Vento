@@ -9,6 +9,14 @@ import com.vento.vpn.core.profile.SubscriptionHttpBinding
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Trace is GET-only (HEAD returns 404); a real HEAD-capable HTTPS
+ * endpoint is required to avoid reporting a working VPN as unavailable. */
+internal fun activeVpnPingUrl(method:String):String=when(method){
+    "GET"->"https://www.cloudflare.com/cdn-cgi/trace"
+    "HEAD"->"https://www.gstatic.com/generate_204"
+    else->throw IllegalArgumentException("Only GET/HEAD are supported")
+}
+
 internal class VpnRequestLease(val network: Network, private val transport:VpnSourceTransport, private val valid: () -> Boolean) {
     val socketFactory get() = transport.socketFactory
     fun resolve(host:String):List<java.net.InetAddress>{

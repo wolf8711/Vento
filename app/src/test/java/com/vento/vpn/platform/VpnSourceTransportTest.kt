@@ -7,6 +7,11 @@ import org.junit.Test
 import org.json.JSONObject
 
 class VpnSourceTransportTest {
+    @Test fun activePingMethodUsesEndpointThatSupportsActualHttpMethod(){
+        assertEquals("https://www.cloudflare.com/cdn-cgi/trace",activeVpnPingUrl("GET"))
+        assertEquals("https://www.gstatic.com/generate_204",activeVpnPingUrl("HEAD"))
+        assertThrows(IllegalArgumentException::class.java){activeVpnPingUrl("POST")}
+    }
     @Test fun numericAddressesNeverResolveHostname(){
         assertNull(numericVpnAddress("www.example.com"))
         assertNull(numericVpnAddress("127.1"))

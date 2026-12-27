@@ -46,6 +46,7 @@ import com.vento.vpn.platform.SequentialHttpsProbe
 import com.vento.vpn.platform.VentoProbeSession
 import com.vento.vpn.platform.VentoVpnService
 import com.vento.vpn.platform.withPinnedVpnResponse
+import com.vento.vpn.platform.activeVpnPingUrl
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.net.InetSocketAddress
@@ -801,7 +802,7 @@ private fun testActiveVpn(context: android.content.Context, profileId: String, m
     val lease = VentoVpnService.ownVpnRequestLease(context, profileId)
         ?: error("Сеть собственного VPN недоступна; прямой обход запрещён")
     val started = System.nanoTime()
-    return withPinnedVpnResponse(lease,"https://www.cloudflare.com/cdn-cgi/trace",method,
+    return withPinnedVpnResponse(lease,activeVpnPingUrl(method),method,
         headers=mapOf("Cache-Control" to "no-cache","User-Agent" to "VentoVPN")){response->
         val code=response.code
         check(code in 200..399){"$method через VPN вернул HTTP $code"}
