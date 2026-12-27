@@ -1,4 +1,4 @@
-name: Android 2097 exact artifact API33 catalog QA
+name: Android 2097 exact artifact API31/33 catalog and settings QA
 
 on:
   pull_request:
@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        api: [33]
+        api: [31, 33]
     steps:
       - uses: actions/checkout@v7
         with:
