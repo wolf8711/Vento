@@ -9,6 +9,7 @@ import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.UUID
 
 /** Runs one temporary VPN profile at a time. Never interrupts an already active VPN. */
 object SequentialHttpsProbe {
@@ -33,11 +34,20 @@ object SequentialHttpsProbe {
             val statusPrefs = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
             val pingPrefs = app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
             val original = runCatching { store.selected() }.getOrNull()
+            val probeSessionId = UUID.randomUUID().toString()
+            val initialManualCommandGeneration = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
+            var probeCommandGeneration = initialManualCommandGeneration
+            var lastProbeSelection: String? = null
             val outcomes = mutableListOf<Outcome>()
+            // Cleanup may stop only a tunnel started by this probe. A rejected
+            // run must never send ACTION_STOP to the user's active VPN.
+            var ownsTunnel = false
             fun state(): String = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) ?: VentoVpnService.STATUS_DISCONNECTED
             fun publish(value: String) { onProgress(value) }
             fun send(action: String) {
                 val intent = Intent(app, VentoVpnService::class.java).setAction(action)
+                    .putExtra(VentoVpnService.EXTRA_PROBE_SESSION_ID, probeSessionId)
+                    .putExtra(VentoVpnService.EXTRA_PROBE_COMMAND_GENERATION, probeCommandGeneration)
                 if (Build.VERSION.SDK_INT >= 26 && action == VentoVpnService.ACTION_START) app.startForegroundService(intent)
                 else app.startService(intent)
             }
@@ -59,14 +69,54 @@ object SequentialHttpsProbe {
                 }
                 for ((index, profile) in candidates.withIndex()) {
                     if (cancel.get()) break
+                    if (statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration) {
+                        cancel.set(true)
+                        break
+                    }
+                    require(state() == VentoVpnService.STATUS_DISCONNECTED || state() == VentoVpnService.STATUS_FAILED) {
+                        "VPN был включён во время проверки; активное соединение не трогаю"
+                    }
                     publish("Сервер ${index + 1}/${candidates.size}: ${profile.name} — запуск VPN")
-                    log("Кандидат ${index + 1}/${candidates.size}: ${profile.name}, ${profile.server}:${profile.port}")
+                    log("Кандидат ${index + 1}/${candidates.size}: protocol=${profile.protocol}")
                     store.select(profile)
+                    lastProbeSelection = profile.identity
+                    check(store.selected()?.identity == profile.identity) { "Не удалось закрепить выбранный сервер для проверки" }
                     val attemptStartedAt = System.currentTimeMillis()
-                    send(VentoVpnService.ACTION_START)
-                    val started = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
+                    ownsTunnel = true
+                    val startIntent = Intent(app, VentoVpnService::class.java)
+                        .setAction(VentoVpnService.ACTION_START)
+                        .putExtra(VentoVpnService.EXTRA_PROBE_SESSION_ID, probeSessionId)
+                        .putExtra(VentoVpnService.EXTRA_PROBE_COMMAND_GENERATION, probeCommandGeneration)
+                    if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(startIntent) else app.startService(startIntent)
+                    val observedState = await(setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_FAILED), connectTimeoutMs)
+                    if (statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration) {
+                        ownsTunnel = false
+                        lastProbeSelection = null
+                        cancel.set(true)
+                        break
+                    }
+                    if (statusPrefs.getString(VentoVpnService.KEY_PROBE_CANCELLED_SESSION_ID, null) == probeSessionId) {
+                        ownsTunnel = false
+                        lastProbeSelection = null
+                        cancel.set(true)
+                        break
+                    }
+                    val activeProfileId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+                    val activeProbeOwner = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null)
+                    if (observedState == VentoVpnService.STATUS_CONNECTED &&
+                        (activeProfileId != profile.identity || activeProbeOwner != probeSessionId)) {
+                        // A manual connection may take over even to the same profile.
+                        // A session token, not profile identity, decides who may stop this TUN.
+                        // If our session token still owns the service, this is a probe-started
+                        // tunnel for a profile that changed underneath us; finally may stop only
+                        // that exact session. A manual takeover has a different/null owner.
+                        ownsTunnel = activeProbeOwner == probeSessionId
+                        lastProbeSelection = null
+                        throw IllegalStateException("Проверка потеряла владение VPN; активное подключение оставлено без изменений")
+                    }
+                    val started = observedState
                     val checkedAt = System.currentTimeMillis()
-                    log("Результат старта ${profile.name}: state=${started ?: "timeout"}, elapsed=${checkedAt - attemptStartedAt}ms")
+                    log("Результат старта ${index + 1}/${candidates.size}: protocol=${profile.protocol}, state=${started ?: "timeout"}, elapsed=${checkedAt - attemptStartedAt}ms")
                     val label = if (started == VentoVpnService.STATUS_CONNECTED) {
                         // CONNECTED means real DNS/TCP/TLS/HTTPS traffic has passed through full TUN.
                         "HTTPS OK · полный TUN подтверждён сервисом"
@@ -80,9 +130,17 @@ object SequentialHttpsProbe {
                     if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get() && measureSpeed) {
                         publish("Сервер ${index + 1}/${candidates.size}: HTTPS OK · измеряю скорость загрузки…")
                         val measurement = measureDownloadMbps()
+                        val manualChange = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration
+                        val owner = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null)
+                        if (manualChange || owner != probeSessionId) {
+                            ownsTunnel = !manualChange && owner == null && state() == VentoVpnService.STATUS_FAILED
+                            if (!ownsTunnel) lastProbeSelection = null
+                            cancel.set(true)
+                            break
+                        }
                         val speed = measurement.mbps
                         val speedAt = System.currentTimeMillis()
-                        log("Замер ${profile.name}: HTTP=${measurement.httpStatus ?: "нет"}, bytes=${measurement.bytes}, elapsed=${measurement.elapsedMs}ms, speed=${speed?.let { "%.2f".format(java.util.Locale.US, it) } ?: "не измерена"} Mbps, error=${measurement.error ?: "нет"}")
+                        log("Замер ${index + 1}/${candidates.size}: protocol=${profile.protocol}, HTTP=${measurement.httpStatus ?: "нет"}, bytes=${measurement.bytes}, elapsed=${measurement.elapsedMs}ms, speed=${speed?.let { "%.2f".format(java.util.Locale.US, it) } ?: "не измерена"} Mbps, error_present=${measurement.error != null}")
                         pingPrefs.edit()
                             .putFloat("${profile.identity}:speed_mbps", speed ?: 0f)
                             .putLong("${profile.identity}:speed_checked_at", speedAt)
@@ -102,15 +160,21 @@ object SequentialHttpsProbe {
                             .putString("${profile.identity}:speed_result", "SPEED SKIP · HTTPS не пройден")
                             .apply()
                     }
-                    log("HTTPS ${profile.name}: $label")
+                    log("HTTPS ${index + 1}/${candidates.size}: protocol=${profile.protocol}, result=$label")
                     outcomes += Outcome(profile.identity, label, checkedAt)
                     publish("Сервер ${index + 1}/${candidates.size}: $label; останавливаю тестовый туннель")
                     send(VentoVpnService.ACTION_STOP)
                     val stopped = await(setOf(VentoVpnService.STATUS_DISCONNECTED), 3_500L, ignoreCancel = true)
-                    log("Остановка тестового туннеля ${profile.name}: ${stopped ?: "timeout"}")
+                    if (statusPrefs.getString(VentoVpnService.KEY_PROBE_CANCELLED_SESSION_ID, null) == probeSessionId) {
+                        ownsTunnel = false
+                        cancel.set(true)
+                        break
+                    }
+                    log("Остановка тестового туннеля ${index + 1}/${candidates.size}: ${stopped ?: "timeout"}")
                     check(stopped == VentoVpnService.STATUS_DISCONNECTED || cancel.get()) {
                         "VPN не подтвердил остановку; следующие серверы не запускаются"
                     }
+                    if (stopped == VentoVpnService.STATUS_DISCONNECTED) ownsTunnel = false
                     // Full-route CONNECTED is the acceptance criterion. Do not start
                     // another profile after finding a working one; the coordinator will
                     // reconnect only this winner after the temporary tunnel is closed.
@@ -122,11 +186,14 @@ object SequentialHttpsProbe {
             } catch (error: Exception) {
                 publish("Сканирование остановлено: ${error.message ?: error.javaClass.simpleName}")
             } finally {
-                if (state() != VentoVpnService.STATUS_DISCONNECTED) {
+                if (ownsTunnel && state() != VentoVpnService.STATUS_DISCONNECTED) {
                     runCatching { send(VentoVpnService.ACTION_STOP) }
                     runCatching { await(setOf(VentoVpnService.STATUS_DISCONNECTED), 5_000L, ignoreCancel = true) }
                 }
-                runCatching { if (original != null) store.select(original) }
+                // Do not overwrite a newer user selection made while this probe ran.
+                if (lastProbeSelection != null && store.selected()?.identity == lastProbeSelection) {
+                    runCatching { if (original != null) store.select(original) }
+                }
                 log("Завершение: outcomes=${outcomes.size}, cancelled=${cancel.get()}")
                 onFinished(outcomes, cancel.get())
             }

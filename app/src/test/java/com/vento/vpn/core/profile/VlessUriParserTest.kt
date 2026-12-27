@@ -88,6 +88,16 @@ class VlessUriParserTest {
     }
 
     @Test
+    fun parsesHttpTransportUsedByClashH2Nodes() {
+        val profile = VlessUriParser.parse(
+            "vless://$uuid@example.com:443?type=http&security=tls&path=%2Fh2&host=cdn.example.com"
+        )
+        assertEquals("http", profile.network)
+        assertEquals("/h2", profile.path)
+        assertEquals("cdn.example.com", profile.hostHeader)
+    }
+
+    @Test
     fun rejectsMalformedRealityKeyAndShortId() {
         assertThrows(VlessParseException::class.java) {
             VlessUriParser.parse("vless://$uuid@example.com:443?security=reality&pbk=not-a-key")
