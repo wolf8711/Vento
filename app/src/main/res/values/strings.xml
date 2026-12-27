@@ -8,4 +8,6 @@
     <string name="vpn_notification_connected">Подключено</string>
     <string name="vpn_notification_disconnected">Отключено</string>
     <string name="about_libbox_notice">Сетевое ядро: sing-box/libbox (GPL-3.0). См. NOTICE в исходниках.</string>
+    <string name="widget_compact_name">Vento · VPN 1×1</string>
+    <string name="widget_status_name">Vento · Статус VPN</string>
 </resources>

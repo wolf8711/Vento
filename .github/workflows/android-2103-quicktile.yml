@@ -1,0 +1,54 @@
+name: Android 2103 real Quick Settings tile
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-2103-quicktile.yml'
+      - '.github/scripts/test-quicktile-systemui.py'
+      - '.github/scripts/test-quicktile-exact.sh'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-2103-tile-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  systemui-tile:
+    if: github.event.pull_request.head.ref == 'fix/native-quick-settings-tile-20261227'
+    name: SystemUI tile API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Confirm exact target source unchanged
+        run: |
+          set -euo pipefail
+          git diff --name-only dd1091d571d18c32b31eae99c371944f97ad5034 HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 3
+          grep -Fx '.github/workflows/android-2103-quicktile.yml' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/scripts/test-quicktile-systemui.py' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/scripts/test-quicktile-exact.sh' "$RUNNER_TEMP/qa-only-diff.txt"
+      - name: Download exact optimized #2103 test pair
+        uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52133994386
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Real SystemUI tile on/off
+        run: bash .github/scripts/test-quicktile-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - name: Preserve emulator evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quicktile-2103-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-quicktile-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
