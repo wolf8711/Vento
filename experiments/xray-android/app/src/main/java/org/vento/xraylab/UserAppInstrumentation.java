@@ -219,7 +219,7 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(TestVpnService.autoSelected==index,"AUTO picked wrong category");
             String log=TestDiagnostics.snapshot();
             require(log.contains("AUTO_START eligible=1 mobile="+(mobile?1:0)+" fallback=0"),"AUTO eligibility did not match actual network");
-            require(log.contains("AUTO_ACCEPT attempts=1 index="+index),"AUTO did not verify selected category");
+            waitFor(()->TestDiagnostics.snapshot().contains("AUTO_ACCEPT attempts=1 index="+index),"AUTO did not verify selected category");
             http("198.18.0.1","10.78.0.2");
             runOnMainSync(()->{
                 require(ui.selectedProfileIndex()==index,"Incorrect selected row");
@@ -390,8 +390,9 @@ public final class UserAppInstrumentation extends Instrumentation {
         require(groups()==1&&count()==3&&importReady(),"Lockdown fixture catalog unavailable");
         // Start a real independent foreground QA service while VPN and lockdown
         // are OFF, and establish sticky TCP/UDP sockets before system settings.
-        String result=shell("am start -W -n 'com.vento.leakprobe/.ProbeReceiver$ProbeHome' --es longPhase locktransition --ei port 39120 --ei duration 35000");
-        require(!result.contains("Error"),"Independent long sender start failed");
+        Intent launch=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.ProbeReceiver$ProbeHome"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("longPhase","locktransition").putExtra("port",39120).putExtra("duration",35000);
+        getTargetContext().startActivity(launch);
         waitFor(()->{
             try{
                 String logs=shell("logcat -d -s VentoLeakClient:I");
