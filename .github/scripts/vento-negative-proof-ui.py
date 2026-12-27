@@ -164,7 +164,11 @@ def subimport():
     start=time.time_ns()
     tap("Добавить","start-sub",enabled=True)
     return start
-def verify_manual_ready(name):
+def verify_manual_ready(name,already_selected=False):
+    # Row selection can begin in a different Activity coroutine after the click.
+    if already_selected:
+        end=time.monotonic()+8
+        while time.monotonic()<end and state().get("desired_connection")!="true" and not tun():time.sleep(.2)
     if state().get("desired_connection")!="true" and not tun():tap("Подключить VPN",name+"-start")
     vpn_consent();wait("manual TUN",lambda:tun() and state().get("desired_connection")=="true",30)
 try:
@@ -190,7 +194,7 @@ try:
     summary["active_subscription_cancel"]={"start_ns":start,"stop_ns":stop,"finish_ns":time.time_ns(),"verified":True}
     import_links(["socks5://127.0.0.1:30999#QA-Closed"])
     click(find("QA-Closed","closed-select",scroll=True,reverse=True))
-    verify_manual_ready("closed")
+    verify_manual_ready("closed",already_selected=True)
     wait("closed proof settled",lambda:"stage=https_failed" in diagnostics().rsplit("stage=service_accepted",1)[-1],45)
     assert state().get("state")=="tun_ready"
     start=subimport()
