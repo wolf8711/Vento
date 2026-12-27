@@ -306,7 +306,7 @@ public final class TestActivity extends Activity {
     }
     private void refreshState(){
         status.setText(TestVpnService.status);showSession();
-        protectionInfo.setText(TestVpnService.lockdownConfirmed()?"Android: блокировка без VPN подтверждена":"Android: блокировка без VPN не подтверждена · ⚙");
+        protectionInfo.setText(TestVpnService.lockdownConfirmed()?"Android: блокировка без VPN подтверждена":"Android: блокировка не подтверждена · старый UDP может идти напрямую ⚙");
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError&&pingCheck==null;
@@ -1009,7 +1009,7 @@ public final class TestActivity extends Activity {
         throw new IOException();
     }
     private void showAndroidProtection(){
-        String state=TestVpnService.lockdownConfirmed()?"Системная блокировка подтверждена для Vento.":"Системная блокировка не подтверждена.";
+        String state=TestVpnService.lockdownConfirmed()?"Системная блокировка подтверждена для Vento.":"Системная блокировка не подтверждена. Без неё ранее открытые UDP-соединения могут идти мимо VPN даже после запуска TUN.";
         new AlertDialog.Builder(this).setTitle("Защита Android при обрыве")
             .setMessage(state+"\nДля блокировки до запуска и при остановке VPN в системных настройках выберите Vento Xray TEST: «Всегда включённый VPN» и «Блокировать соединения без VPN». При перезагрузке до ручного выбора сервера интернет может быть заблокирован. Для обычной сети отключите блокировку в Android.")
             .setPositiveButton("Настройки Android",(d,w)->{

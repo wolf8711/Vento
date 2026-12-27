@@ -23,7 +23,15 @@ sleep 3
 # A missing physical positive control invalidates native traffic results; do not
 # treat it as a product routing failure. Retry only the disposable emulator network.
 check_peer(){ printf 'GET /check HTTP/1.0\r\nHost: fixture.test\r\n\r\n' | timeout 6 adb shell 'toybox nc -w 3 10.0.2.2 18080' | grep -F VENTO_XRAY_FIXTURE_OK; }
-for attempt in {1..10};do if check_peer;then echo PHYSICAL_PEER_READY;break;fi;sleep 1;done
+for attempt in {1..10};do if check_peer;then echo PHYSICAL_PEER_READY_WIFI;break;fi;sleep 1;done
+if ! check_peer;then
+  # The AOSP/Google emulator has occasionally booted with Wi-Fi not routed to
+  # its host alias. Keep a single confirmed local transport for the general
+  # suite, and test Wi-Fi/cellular independently below.
+  adb shell svc data enable
+  adb shell svc wifi disable
+  for attempt in {1..10};do if check_peer;then echo PHYSICAL_PEER_READY_CELLULAR;break;fi;sleep 1;done
+fi
 if ! check_peer;then echo PHYSICAL_PEER_UNAVAILABLE;exit 1;fi
 
 # Test actual version upgrade of synthetic data BEFORE ordinary runtime tests.
@@ -117,7 +125,12 @@ for transport in wifi cellular; do
   if [[ "$transport" == cellular ]]; then
     adb shell svc data enable
     adb shell svc wifi disable
+  else
+    adb shell svc wifi enable
+    adb shell svc data disable
   fi
+  for attempt in {1..10};do if check_peer;then break;fi;sleep 1;done
+  if ! check_peer;then echo "PHYSICAL_PEER_UNAVAILABLE transport=$transport";exit 1;fi
   set +e
   timeout 90 adb shell am instrument -w -r -e transportOnly "$transport" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/auto-$transport.log"
   rc=${PIPESTATUS[0]}

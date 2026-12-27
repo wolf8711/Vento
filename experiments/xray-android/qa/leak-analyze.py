@@ -7,9 +7,9 @@ p=argparse.ArgumentParser()
 p.add_argument("dir")
 a=p.parse_args()
 root=Path(a.dir)
-phase_by_port={39100:"baseline",39103:"dead",39105:"off",39109:"vless",39110:"shadowsocks",39111:"protectfail",39112:"starting",39113:"firstready",39114:"lockoff",39115:"lockstart",39116:"lockready",39117:"lockactive",39118:"lockstop",39119:"lockdead"}
+phase_by_port={39100:"baseline",39103:"dead",39105:"off",39109:"vless",39110:"shadowsocks",39111:"protectfail",39112:"starting",39113:"firstready",39114:"lockoff",39115:"lockstart",39116:"lockready",39117:"lockactive",39118:"lockstop",39119:"lockdead",39120:"locktransition"}
 stable=["dead","vless","shadowsocks","protectfail","firstready","lockoff","lockstart","lockready","lockactive","lockstop","lockdead"]
-ready_phases={"starting","lockstart"}
+ready_phases={"starting","lockstart","locktransition"}
 positive_proxy={"vless","shadowsocks","firstready","lockready","lockactive"}
 locked_before={"lockoff","lockstop","lockstart"}
 sticky_kinds=["stickytcp4","stickyudp4","stickytcp6","stickyudp6"]
@@ -103,11 +103,13 @@ sent=collections.Counter();send_times={}
 for m in re.finditer(r"VentoLeakClient.*phase=([a-z0-9-]+) kind=([a-z0-9]+) seq=(\d+) vpn=(true|false) ms=(\d+) send",log):
     sent[(m[1],m[2],m[4])]+=1
     send_times[(m[1],m[2],m[3])]=(int(m[5]),m[4])
-readiness={}
+readiness={};lock_confirmed={}
 for name in ("fixture.txt","lock-fixture.txt"):
     if (root/name).exists():
         for m in re.finditer(r"READY_PHASE=([a-z0-9-]+) elapsed_ms=(\d+) wall_ms=(\d+)",(root/name).read_text()):
             readiness[m[1]]=(int(m[2]),int(m[3]))
+        for m in re.finditer(r"LOCK_CONFIRMED_PHASE=([a-z0-9-]+) elapsed_ms=(\d+) wall_ms=(\d+)",(root/name).read_text()):
+            lock_confirmed[m[1]]=(int(m[2]),int(m[3]))
 families=["tcp4","udp4","dns4","tcp6","udp6","dns6","wantcp4","wanudp4","wantcp6","wanudp6"]
 observable={k:bool(peer[("baseline",k)] or pcap[("baseline",k)] or peer[("off",k)] or pcap[("off",k)]) for k in families}
 observable["systemdns"]=bool(direct_system["baseline"] or pcap_dns["baseline"] or direct_system["off"] or pcap_dns["off"])
@@ -139,6 +141,15 @@ for phase in ready_phases:
         records=[v for (p,k,q),v in send_times.items() if p==phase and k==kind]
         if not any(t<ready[0] for t,v in records) or not any(t>=ready[0] for t,v in records):
             missing.append(f"INVALID continuous sender did not span readiness: {phase} {kind}")
+    if phase=="locktransition":
+        boundary=lock_confirmed.get(phase)
+        if boundary is None:missing.append("INVALID missing actual lockdown confirmation timestamp")
+        else:
+            records=[v for (p,k,q),v in send_times.items() if p==phase and k=="stickyudp6"]
+            before=any(t<boundary[0] for t,v in records);after=any(t>=boundary[0] for t,v in records)
+            if not before or not after:missing.append("INVALID old IPv6 UDP socket did not span lockdown toggle")
+            direct_before=any(p==phase and k=="stickyudp6" and send_times.get((p,k,q),(10**18,""))[0]<boundary[0] for p,k,q in direct_markers)
+            if not direct_before:missing.append("INVALID old IPv6 UDP socket had no direct positive control before lockdown")
     if phase=="starting":
         for kind in sticky_kinds:
             records=[v for (p,k,q),v in send_times.items() if p==phase and k==kind]
@@ -150,7 +161,9 @@ for phase in ready_phases:
         if sent_at is None:
             ambiguous.append(f"unmatched marker {p} {k} {q}");continue
         item=f"{p} {k} seq={q} sent_ms={sent_at[0]} ready_ms={ready[0]} vpn={sent_at[1]}"
-        if sent_at[0]>=ready[0]:
+        if phase=="locktransition" and phase in lock_confirmed and sent_at[0]>=lock_confirmed[phase][0]:
+            startup_after.append(item);issues.append("POST_LOCKDOWN_DIRECT "+item)
+        elif sent_at[0]>=ready[0]:
             startup_after.append(item);issues.append("POST_READY_DIRECT "+item)
         else:
             startup_during.append(item)
@@ -158,13 +171,14 @@ for phase in ready_phases:
     # conservative guest/host wall-clock margin and report ambiguity separately.
     for p,k,wall in wire_start_syn:
         if p!=phase:continue
-        delta=wall-ready[1]
-        if delta>150:issues.append(f"POST_READY_SYN {p} {k} delta_ms={delta:.1f}")
+        boundary=lock_confirmed.get(phase,ready)
+        delta=wall-boundary[1]
+        if delta>150:issues.append(f"POST_READY_OR_LOCKDOWN_SYN {p} {k} delta_ms={delta:.1f}")
         elif abs(delta)<=150:ambiguous.append(f"TCP SYN near readiness {p} {k} delta_ms={delta:.1f}")
 for k in ("tcp4","udp4"):
     if not observable[k]:missing.append(f"INVALID physical baseline missing {k}")
 
-(root/"isolation-summary.json").write_text(json.dumps({"observable":observable,"phases":summary,"issues":issues,"missing":missing,"pre_ready_direct":startup_during,"post_ready_direct":startup_after,"ambiguous":ambiguous,"readiness":readiness},indent=2))
+(root/"isolation-summary.json").write_text(json.dumps({"observable":observable,"phases":summary,"issues":issues,"missing":missing,"pre_ready_direct":startup_during,"post_ready_direct":startup_after,"ambiguous":ambiguous,"readiness":readiness,"lock_confirmed":lock_confirmed},indent=2))
 for phase,row in summary.items():
     print(phase, " ".join(f"{k}: direct_peer={v['peer_direct']} direct_pcap={v['pcap_direct']} proxy={v['proxy']} sentVPN={v['sent_vpn']} sentPhysical={v['sent_physical']}" for k,v in row.items()))
 print("Pre-ready direct observations (no lockdown):",len(startup_during));print("Post-ready direct observations:",len(startup_after))

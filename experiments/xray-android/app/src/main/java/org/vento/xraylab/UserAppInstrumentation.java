@@ -16,6 +16,7 @@ public final class UserAppInstrumentation extends Instrumentation {
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
     private String key,pin,certDer,transportOnly;
     private boolean leakOnly,leakLockdownOnly;
+    private UiAutomation qaAutomation;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
@@ -232,11 +233,21 @@ public final class UserAppInstrumentation extends Instrumentation {
         }
     }
     private static final class RunningProbe {
-        final String phase;final Thread worker;final AtomicReference<Throwable> error;
-        RunningProbe(String phase,Thread worker,AtomicReference<Throwable> error){this.phase=phase;this.worker=worker;this.error=error;}
+        final String phase,token;
+        final java.util.concurrent.CountDownLatch begin=new java.util.concurrent.CountDownLatch(1),end=new java.util.concurrent.CountDownLatch(1);
+        RunningProbe(String phase,String token){this.phase=phase;this.token=token;}
     }
+    private final java.util.concurrent.ConcurrentHashMap<String,RunningProbe> probeAcks=new java.util.concurrent.ConcurrentHashMap<>();
+    private final BroadcastReceiver probeReceiver=new BroadcastReceiver(){
+        @Override public void onReceive(Context c,Intent intent){
+            String token=intent.getStringExtra("token");if(token==null)return;RunningProbe p=probeAcks.get(token);
+            if(p==null||!p.phase.equals(intent.getStringExtra("phase")))return;
+            if("begin".equals(intent.getStringExtra("stage")))p.begin.countDown();
+            else if("end".equals(intent.getStringExtra("stage")))p.end.countDown();
+        }
+    };
     private String shell(String command)throws IOException{
-        ParcelFileDescriptor fd=getUiAutomation().executeShellCommand(command);
+        ParcelFileDescriptor fd=qaAutomation.executeShellCommand(command);
         try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd)){
             ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[4096];int n;
             while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
@@ -244,26 +255,21 @@ public final class UserAppInstrumentation extends Instrumentation {
         }
     }
     private RunningProbe beginIndependent(String phase,int port,int duration,boolean sticky)throws Exception{
-        AtomicReference<Throwable> error=new AtomicReference<>();
-        Thread thread=new Thread(()->{
-            try{
-                String result=shell("am broadcast -f 0x20 --receiver-foreground -n com.vento.leakprobe/.ProbeReceiver --es phase "+phase+" --ei port "+port+" --ei duration "+duration+" --ez sticky "+sticky);
-                if(!result.contains("Broadcast completed"))throw new IOException("Independent broadcast incomplete");
-            }catch(Throwable failure){error.set(failure);}
-        },"xray-independent-probe");thread.setDaemon(true);thread.start();
-        // Wait for the independent sender to actually begin; no fixed sleep can
-        // stand in for receiver delivery on a slow emulator.
-        waitFor(()->{
-            if(error.get()!=null)return true;
-            try{return shell("logcat -d -s VentoLeakClient:I").contains("BEGIN phase="+phase+" ");}catch(IOException e){return false;}
-        },"Independent sender did not begin");
-        require(error.get()==null,"Independent sender failed before traffic");
-        return new RunningProbe(phase,thread,error);
+        String token=java.util.UUID.randomUUID().toString();
+        RunningProbe running=new RunningProbe(phase,token);probeAcks.put(token,running);
+        Intent intent=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.ProbeReceiver"))
+            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("phase",phase).putExtra("port",port)
+            .putExtra("duration",duration).putExtra("sticky",sticky).putExtra("token",token)
+            .putExtra("ackPackage",getTargetContext().getPackageName());
+        getTargetContext().sendBroadcast(intent);
+        require(running.begin.await(10,java.util.concurrent.TimeUnit.SECONDS),"Independent sender BEGIN missing");
+        return running;
     }
     private void finishIndependent(RunningProbe running)throws Exception{
-        running.worker.join(14_000);
-        require(!running.worker.isAlive()&&running.error.get()==null,"Independent sender did not finish");
-        require(shell("logcat -d -s VentoLeakClient:I").contains("END phase="+running.phase+" "),"Independent receiver END missing");
+        try{
+            require(running.end.await(14,java.util.concurrent.TimeUnit.SECONDS),"Independent sender END missing");
+            require(shell("logcat -d -s VentoLeakClient:I").contains("END phase="+running.phase+" "),"Independent receiver END log missing");
+        }finally{probeAcks.remove(running.token);}
     }
     private void independentProbe(String phase,int port)throws Exception{
         finishIndependent(beginIndependent(phase,port,2500,false));
@@ -317,18 +323,122 @@ public final class UserAppInstrumentation extends Instrumentation {
         }
         independentProbe("off",39105);
     }
+    private java.util.ArrayList<android.view.accessibility.AccessibilityNodeInfo> visibleNodes(){
+        java.util.ArrayList<android.view.accessibility.AccessibilityNodeInfo> nodes=new java.util.ArrayList<>();
+        android.view.accessibility.AccessibilityNodeInfo root=qaAutomation.getRootInActiveWindow();
+        if(root!=null){nodes.add(root);for(int i=0;i<nodes.size()&&nodes.size()<3000;i++){
+            android.view.accessibility.AccessibilityNodeInfo item=nodes.get(i);
+            for(int j=0;j<item.getChildCount();j++){android.view.accessibility.AccessibilityNodeInfo child=item.getChild(j);if(child!=null)nodes.add(child);}
+        }}
+        return nodes;
+    }
+    private android.view.accessibility.AccessibilityNodeInfo waitNode(java.util.function.Predicate<android.view.accessibility.AccessibilityNodeInfo> match,String label)throws Exception{
+        AtomicReference<android.view.accessibility.AccessibilityNodeInfo> found=new AtomicReference<>();
+        waitFor(()->{
+            for(android.view.accessibility.AccessibilityNodeInfo node:visibleNodes())if(match.test(node)){found.set(node);return true;}
+            return false;
+        },"System Settings node absent: "+label);
+        return found.get();
+    }
+    private static String textOf(CharSequence value){return value==null?"":value.toString();}
+    private void tapNode(android.view.accessibility.AccessibilityNodeInfo node)throws Exception{
+        require(node!=null,"Missing Settings action");
+        if(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return;
+        android.graphics.Rect bounds=new android.graphics.Rect();node.getBoundsInScreen(bounds);
+        require(!bounds.isEmpty(),"Settings action bounds missing");
+        long now=SystemClock.uptimeMillis();
+        android.view.MotionEvent down=android.view.MotionEvent.obtain(now,now,android.view.MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
+        android.view.MotionEvent up=android.view.MotionEvent.obtain(now,now+30,android.view.MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
+        down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try{require(qaAutomation.injectInputEvent(down,true)&&qaAutomation.injectInputEvent(up,true),"Settings tap failed");}finally{down.recycle();up.recycle();}
+    }
+    private android.view.accessibility.AccessibilityNodeInfo findSwitch(android.view.accessibility.AccessibilityNodeInfo node){
+        if(node==null)return null;
+        if("android.widget.Switch".equals(textOf(node.getClassName())))return node;
+        for(int i=0;i<node.getChildCount();i++){android.view.accessibility.AccessibilityNodeInfo child=findSwitch(node.getChild(i));if(child!=null)return child;}
+        return null;
+    }
+    private void toggleAndroidVpnOption(String label)throws Exception{
+        android.view.accessibility.AccessibilityNodeInfo row=waitNode(n->label.equals(textOf(n.getText())),label);
+        android.view.accessibility.AccessibilityNodeInfo sw=null;
+        for(int i=0;i<5&&row!=null&&sw==null;i++){sw=findSwitch(row);row=row.getParent();}
+        require(sw!=null,"System switch absent: "+label);
+        if(!sw.isChecked()){
+            tapNode(sw);SystemClock.sleep(350);
+            for(android.view.accessibility.AccessibilityNodeInfo node:visibleNodes())if("android:id/button1".equals(node.getViewIdResourceName())){
+                String t=textOf(node.getText()).toLowerCase(java.util.Locale.ROOT);
+                if(java.util.Arrays.asList("ok","allow","confirm","turn on").contains(t)){tapNode(node);break;}
+            }
+        }
+    }
+    private void enableAndroidLockdown()throws Exception{
+        shell("am start -W -a android.settings.VPN_SETTINGS");
+        android.view.accessibility.AccessibilityNodeInfo name=waitNode(n->"Vento Xray TEST Safety".equals(textOf(n.getText())),"Vento Xray TEST Safety");
+        android.graphics.Rect center=new android.graphics.Rect();name.getBoundsInScreen(center);
+        android.view.accessibility.AccessibilityNodeInfo gear=null;int distance=Integer.MAX_VALUE;
+        for(android.view.accessibility.AccessibilityNodeInfo n:visibleNodes()){
+            String desc=textOf(n.getContentDescription());
+            if(!"com.android.settings:id/settings_button".equals(n.getViewIdResourceName())&&!"Settings".equals(desc)&&!desc.contains("Settings for Vento Xray TEST Safety"))continue;
+            android.graphics.Rect rect=new android.graphics.Rect();n.getBoundsInScreen(rect);
+            int d=Math.abs(rect.centerY()-center.centerY());
+            if(d<distance){distance=d;gear=n;}
+        }
+        tapNode(gear);toggleAndroidVpnOption("Always-on VPN");toggleAndroidVpnOption("Block connections without VPN");
+    }
     private void lockdownFixture()throws Exception{
         require(emulatorFixture(),"Fixture only on emulator");
+        require(groups()==1&&count()==3&&importReady(),"Lockdown fixture catalog unavailable");
+        // Start a real independent foreground QA service while VPN and lockdown
+        // are OFF, and establish sticky TCP/UDP sockets before system settings.
+        String result=shell("am start -W -n 'com.vento.leakprobe/.ProbeReceiver$ProbeHome' --es longPhase locktransition --ei port 39120 --ei duration 35000");
+        require(!result.contains("Error"),"Independent long sender start failed");
+        waitFor(()->{
+            try{
+                String logs=shell("logcat -d -s VentoLeakClient:I");
+                return logs.contains("BEGIN phase=locktransition ")&&logs.contains("phase=locktransition kind=stickyudp6 seq=1");
+            }catch(IOException e){return false;}
+        },"Old IPv6 UDP socket did not begin before Android setting change");
+        // The same Instrumentation UI automation operates the actual Android
+        // Settings, never hidden writes and never a second force-stopping run.
+        enableAndroidLockdown();
+        long until=SystemClock.elapsedRealtime()+15000;
+        boolean configured=false;
+        while(SystemClock.elapsedRealtime()<until){
+            if(getTargetContext().getPackageName().equals(shell("settings get secure always_on_vpn_app").trim())&&"1".equals(shell("settings get secure always_on_vpn_lockdown").trim())){configured=true;break;}
+            SystemClock.sleep(150);
+        }
+        require(configured,"Actual Android lockdown settings were not enabled");
+        long lockAt=SystemClock.elapsedRealtime();
+        report.append("OS_LOCKDOWN_SETTINGS_CONFIRMED\n");
+        report.append("LOCK_CONFIRMED_PHASE=locktransition elapsed_ms=").append(lockAt)
+            .append(" wall_ms=").append(System.currentTimeMillis()).append('\n');
+        runOnMainSync(()->ui.finish());
         ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        waitFor(()->importReady()&&groups()==1&&count()==3,"Lockdown fixture catalog unavailable");
+        waitFor(()->importReady()&&groups()==1&&count()==3,"Lockdown fixture catalog unavailable after Settings");
+        if(!TestVpnService.lockdownConfirmed()){
+            // Android may defer starting the waiting service. Restore its normal
+            // public service entry point; no system preference or hidden API.
+            getTargetContext().startForegroundService(new Intent(getTargetContext(),TestVpnService.class).setAction(VpnService.SERVICE_INTERFACE));
+        }
         waitFor(TestVpnService::lockdownConfirmed,"Android system lockdown not confirmed by live VpnService");
         require(!TestVpnService.active,"System must block until manual selection");
         independentProbe("lockoff",39114);
         try{
             readyPhase(0,"lockstart",39115,"lockready",39116);
+            long ready=TestVpnService.connectedAtElapsed;
+            report.append("READY_PHASE=locktransition elapsed_ms=").append(ready)
+                .append(" wall_ms=").append(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-ready)).append('\n');
             require(TestVpnService.lockdownConfirmed(),"Android lockdown lost during connection");
+            long end=SystemClock.elapsedRealtime()+40000;
+            boolean finished=false;
+            while(SystemClock.elapsedRealtime()<end){
+                if(shell("logcat -d -s VentoLeakClient:I").contains("END phase=locktransition ")){finished=true;break;}
+                SystemClock.sleep(200);
+            }
+            require(finished,"Independent old socket probe did not finish");
             independentProbe("lockactive",39117);
         }finally{stopped();}
+        if(!TestVpnService.lockdownConfirmed())getTargetContext().startForegroundService(new Intent(getTargetContext(),TestVpnService.class).setAction(VpnService.SERVICE_INTERFACE));
         waitFor(TestVpnService::lockdownConfirmed,"Android lockdown lost after explicit stop");
         independentProbe("lockstop",39118);
         try{
@@ -336,12 +446,12 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(TestVpnService.lockdownConfirmed(),"Android lockdown lost with dead server");
             independentProbe("lockdead",39119);
         }finally{stopped();}
-        require(TestVpnService.lockdownConfirmed(),"Android lockdown not retained");
+        if(!TestVpnService.lockdownConfirmed())getTargetContext().startForegroundService(new Intent(getTargetContext(),TestVpnService.class).setAction(VpnService.SERVICE_INTERFACE));
+        waitFor(TestVpnService::lockdownConfirmed,"Android lockdown not retained");
     }
     @Override public void onStart(){
         try{
-            if(leakOnly){check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);return;}
-            if(leakLockdownOnly){check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);return;}
+            if(leakOnly){qaAutomation=getUiAutomation();android.accessibilityservice.AccessibilityServiceInfo ai=qaAutomation.getServiceInfo();ai.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;qaAutomation.setServiceInfo(ai);IntentFilter ackFilter=new IntentFilter("org.vento.leakprobe.PROBE_ACK");if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(probeReceiver,ackFilter,Context.RECEIVER_EXPORTED);else getTargetContext().registerReceiver(probeReceiver,ackFilter);try{check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);if(failures==0)check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);}finally{getTargetContext().unregisterReceiver(probeReceiver);}return;}
             if(!transportOnly.isEmpty()){
                 check("Actual "+transportOnly+" AUTO category and HTTPS through TUN",this::transportFixture);
                 return;

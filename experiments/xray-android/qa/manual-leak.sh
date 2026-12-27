@@ -117,26 +117,17 @@ for attempt in range(10):
     time.sleep(1)
 else:raise RuntimeError("Vento foreground preflight failed")
 PY
+# The same Instrumentation session operates actual system Settings and observes
+# independent old sockets throughout the setting change; never force-stop it.
+adb logcat -c
 set +e
-timeout 180 adb shell am instrument -w -r -e leakOnly true org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation 2>&1 | tee "$out/fixture.txt"
+timeout 300 adb shell am instrument -w -r -e leakOnly true org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation 2>&1 | tee "$out/fixture.txt"
 fixture_code=${PIPESTATUS[0]}
 set -e
 if ! grep -Fxq 'APP_FAILURES=0' "$out/fixture.txt" || ! grep -Fxq 'PASS Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN' "$out/fixture.txt";then fixture_code=1;fi
+lock_code=0
+if ! grep -Fxq 'OS_LOCKDOWN_SETTINGS_CONFIRMED' "$out/fixture.txt" || ! grep -Fxq 'PASS Independent UID system lockdown startup and dead TUN' "$out/fixture.txt";then lock_code=1;fi
 adb logcat -d -s VentoLeakClient:I > "$out/leak-client-first.txt" || true
-# Real Android system settings UI, no secure-setting writes.
-lock_code=1
-if (( fixture_code==0 ));then
-  set +e
-  python3 experiments/xray-android/qa/enable-lockdown.py 2>&1 | tee "$out/lockdown-settings.txt"
-  settings_code=${PIPESTATUS[0]}
-  if (( settings_code==0 ));then
-    timeout 240 adb shell am instrument -w -r -e leakLockdownOnly true org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation 2>&1 | tee "$out/lock-fixture.txt"
-    lock_code=${PIPESTATUS[0]}
-    if ! grep -Fxq 'APP_FAILURES=0' "$out/lock-fixture.txt" || ! grep -Fxq 'PASS Independent UID system lockdown startup and dead TUN' "$out/lock-fixture.txt";then lock_code=1;fi
-  fi
-  set -e
-fi
-adb logcat -d -s VentoLeakClient:I > "$out/leak-client-lock.txt" || true
 trap - EXIT
 cleanup
 set +e

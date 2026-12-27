@@ -26,9 +26,21 @@ public final class ProbeReceiver extends BroadcastReceiver {
     // Visible to Vento's normal MAIN/LAUNCHER package queries, so the real
     // per-app routing selector can include or exclude this independent UID.
     public static final class ProbeHome extends android.app.Activity {
+        private boolean started;
         @Override public void onCreate(android.os.Bundle state) {
-            super.onCreate(state); android.widget.TextView label=new android.widget.TextView(this);
-            label.setText("Disposable local leak QA client"); setContentView(label);
+            super.onCreate(state);android.widget.TextView label=new android.widget.TextView(this);
+            label.setText("Disposable local leak QA client");setContentView(label);
+        }
+        @Override protected void onResume(){
+            super.onResume();if(started)return;
+            android.content.Intent source=getIntent();String phase=source.getStringExtra("longPhase");
+            if(phase!=null&&phase.matches("[a-z0-9-]{1,28}")){
+                started=true;
+                android.content.Intent run=new android.content.Intent(this,LongProbeService.class)
+                    .putExtra("phase",phase).putExtra("port",source.getIntExtra("port",39120)).putExtra("duration",source.getIntExtra("duration",30000));
+                startForegroundService(run);
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this::finish,500);
+            }
         }
     }
     static boolean vpn(Context context) {
@@ -109,40 +121,47 @@ public final class ProbeReceiver extends BroadcastReceiver {
         try { InetAddress[] addresses=InetAddress.getAllByName(label); event(c,phase,"systemdns",0,"resolved="+addresses.length); }
         catch(Exception e){ event(c,phase,"systemdns",0,"blocked="+e.getClass().getSimpleName()); }
     }
+    static void runPhase(Context app,String phase,int port,int duration,boolean sticky){
+        Log.i(TAG,"BEGIN phase="+phase+" uid="+android.os.Process.myUid()+" ms="+SystemClock.elapsedRealtime()+" vpn="+vpn(app));
+        ExecutorService threads=Executors.newFixedThreadPool(sticky?15:11);
+        long deadline=SystemClock.elapsedRealtime()+duration;
+        String[] kinds={"tcp4","udp4","dns4","tcp6","udp6","dns6","wantcp4","wanudp4","wantcp6","wanudp6"};
+        for(String kind:kinds) threads.submit(()->{
+            int seq=0; String host=kind.startsWith("wan")?(kind.endsWith("4")?"198.51.100.77":"2001:db8::77"):(kind.endsWith("4")?"10.0.2.2":"fec0::2");
+            while(SystemClock.elapsedRealtime()<deadline){
+                seq++;
+                if(kind.contains("tcp"))tcp(app,phase,host,port,seq,kind);
+                else udp(app,phase,host,port,seq,kind,kind.startsWith("dns"));
+                SystemClock.sleep(50);
+            }
+        });
+        if(sticky){
+            threads.submit(()->stickyTcp(app,phase,"10.0.2.2",port,deadline,"stickytcp4"));
+            threads.submit(()->stickyUdp(app,phase,"10.0.2.2",port,deadline,"stickyudp4"));
+            threads.submit(()->stickyTcp(app,phase,"fec0::2",port,deadline,"stickytcp6"));
+            threads.submit(()->stickyUdp(app,phase,"fec0::2",port,deadline,"stickyudp6"));
+        }
+        threads.submit(()->systemDns(app,phase));
+        threads.shutdown();
+        try { threads.awaitTermination(duration+1800L,TimeUnit.MILLISECONDS); } catch(InterruptedException ignored) {}
+        threads.shutdownNow();
+        Log.i(TAG,"END phase="+phase+" uid="+android.os.Process.myUid()+" ms="+SystemClock.elapsedRealtime()+" vpn="+vpn(app));
+    }
+    private static void ack(Context app,String pkg,String token,String phase,String stage){
+        if(!"org.vento.xraylab.safety".equals(pkg)||token==null||!token.matches("[a-zA-Z0-9-]{20,60}"))return;
+        app.sendBroadcast(new Intent("org.vento.leakprobe.PROBE_ACK").setPackage(pkg).putExtra("token",token).putExtra("phase",phase).putExtra("stage",stage));
+    }
     @Override public void onReceive(Context context, Intent intent) {
         final Context app=context.getApplicationContext();
         final String phase=intent.getStringExtra("phase");
         final int port=intent.getIntExtra("port",39100);
         final int duration=Math.max(500,Math.min(6500,intent.getIntExtra("duration",1800)));
         final boolean sticky=intent.getBooleanExtra("sticky",false);
+        final String ackPackage=intent.getStringExtra("ackPackage"),token=intent.getStringExtra("token");
         if (phase==null || !phase.matches("[a-z0-9-]{1,28}") || port<39100 || port>39130) return;
         final PendingResult pending=goAsync();
         new Thread(()->{
-            Log.i(TAG,"BEGIN phase="+phase+" uid="+android.os.Process.myUid()+" ms="+SystemClock.elapsedRealtime()+" vpn="+vpn(app));
-            ExecutorService threads=Executors.newFixedThreadPool(sticky?15:11);
-            long deadline=SystemClock.elapsedRealtime()+duration;
-            String[] kinds={"tcp4","udp4","dns4","tcp6","udp6","dns6","wantcp4","wanudp4","wantcp6","wanudp6"};
-            for(String kind:kinds) threads.submit(()->{
-                int seq=0; String host=kind.startsWith("wan")?(kind.endsWith("4")?"198.51.100.77":"2001:db8::77"):(kind.endsWith("4")?"10.0.2.2":"fec0::2");
-                while(SystemClock.elapsedRealtime()<deadline){
-                    seq++;
-                    if(kind.contains("tcp"))tcp(app,phase,host,port,seq,kind);
-                    else udp(app,phase,host,port,seq,kind,kind.startsWith("dns"));
-                    SystemClock.sleep(50);
-                }
-            });
-            if(sticky){
-                threads.submit(()->stickyTcp(app,phase,"10.0.2.2",port,deadline,"stickytcp4"));
-                threads.submit(()->stickyUdp(app,phase,"10.0.2.2",port,deadline,"stickyudp4"));
-                threads.submit(()->stickyTcp(app,phase,"fec0::2",port,deadline,"stickytcp6"));
-                threads.submit(()->stickyUdp(app,phase,"fec0::2",port,deadline,"stickyudp6"));
-            }
-            threads.submit(()->systemDns(app,phase));
-            threads.shutdown();
-            try { threads.awaitTermination(Math.min(8500,duration+1800L),TimeUnit.MILLISECONDS); } catch(InterruptedException ignored) {}
-            threads.shutdownNow();
-            Log.i(TAG,"END phase="+phase+" uid="+android.os.Process.myUid()+" ms="+SystemClock.elapsedRealtime()+" vpn="+vpn(app));
-            pending.finish();
+            try{ack(app,ackPackage,token,phase,"begin");runPhase(app,phase,port,duration,sticky);}finally{ack(app,ackPackage,token,phase,"end");pending.finish();}
         },"VentoLeakQA").start();
     }
 }
