@@ -99,10 +99,11 @@ internal object AndroidDefaultNetworkMonitor {
      * physical INTERNET network with LinkProperties and a live kernel index
      * qualifies; the app VPN/TUN is explicitly excluded.
      */
-    fun awaitPhysicalInterface(service: VpnService, timeoutMillis: Long = 12_000L): PhysicalInterface? {
+    fun awaitPhysicalInterface(service: VpnService, timeoutMillis: Long = 12_000L, cancelled: () -> Boolean = { false }): PhysicalInterface? {
         val cm = service.getSystemService(ConnectivityManager::class.java)
         val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
         do {
+            if (cancelled()) return null
             val all = runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
             val active = runCatching { cm.activeNetwork }.getOrNull()
             val candidates = buildList {
@@ -130,18 +131,18 @@ internal object AndroidDefaultNetworkMonitor {
         return null
     }
 
-    fun awaitPublishedInterface(timeoutMillis: Long = 8_000L): Boolean {
+    fun awaitPublishedInterface(timeoutMillis: Long = 8_000L, cancelled: () -> Boolean = { false }): Boolean {
         val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
         synchronized(networkChanged) {
             while (publishedInterfaceName.isNullOrBlank() || publishedInterfaceIndex <= 0) {
                 val remaining = deadline - android.os.SystemClock.elapsedRealtime()
-                if (remaining <= 0L) return false
-                try { networkChanged.wait(remaining) } catch (_: InterruptedException) {
+                if (remaining <= 0L || cancelled()) return false
+                try { networkChanged.wait(minOf(remaining, 100L)) } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     return false
                 }
             }
-            return true
+            return !cancelled()
         }
     }
 

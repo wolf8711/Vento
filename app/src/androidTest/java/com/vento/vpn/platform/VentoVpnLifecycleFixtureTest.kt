@@ -29,6 +29,7 @@ class VentoVpnLifecycleFixtureTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
+    private fun String.countOccurrences(fragment: String) = Regex(Regex.escape(fragment)).findAll(this).count()
     @Test fun cancelAndRestartRealTunWithoutExternalPeer() {
         // This fixture grants the emulator VPN permission; keep it separate
         // from the normal UI test which deliberately cancels that permission.
@@ -70,6 +71,7 @@ class VentoVpnLifecycleFixtureTest {
                 repeat(2) { attempt ->
                     val button = device.wait(Until.findObject(By.desc("Подключить VPN")), 15_000)
                     assertNotNull(button)
+                    val boundBefore = journal.read().countOccurrences("stage=probe_network_bound")
                     val before = SystemClock.elapsedRealtime()
                     button!!.click()
                     // Android 13+ asks for notification permission before it
@@ -96,8 +98,21 @@ class VentoVpnLifecycleFixtureTest {
                     }
                     await("Actual Android VPN transport not established", 15_000) { hasTun() }
                     android.util.Log.i("VentoFixture", "attempt=${attempt + 1} TUN_established_ms=${SystemClock.elapsedRealtime() - before}")
-                    val cancel = device.wait(Until.findObject(By.desc("Отменить подключение")), 6_000)
-                    assertNotNull("Cancel must remain responsive during validation", cancel)
+                    await("Manual tunnel active independently of unreachable endpoint", 4_000) {
+                        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY
+                    }
+                    android.util.Log.i("VentoFixture", "attempt=${attempt + 1} TUN_READY_ms=${SystemClock.elapsedRealtime() - before}")
+                    assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                    assertNotNull(status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                    // An unreachable local fixture cannot acquire a green internet proof.
+                    SystemClock.sleep(500)
+                    assertEquals(VentoVpnService.STATUS_TUN_READY, status.getString(VentoVpnService.KEY_STATE, null))
+                    assertTrue(hasTun())
+                    await("Verification must use the current Android VPN Network", 5_000) {
+                        journal.read().countOccurrences("stage=probe_network_bound") > boundBefore
+                    }
+                    val cancel = device.wait(Until.findObject(By.desc("Отключить VPN")), 6_000)
+                    assertNotNull("Stop must remain responsive while HTTPS is pending", cancel)
                     cancel!!.click()
                     await("Cancel must clear desired state", 5_000) { !status.getBoolean(VentoVpnService.KEY_DESIRED, true) }
                     await("TUN not released after cancel", 12_000) {
@@ -107,6 +122,43 @@ class VentoVpnLifecycleFixtureTest {
                         val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
                         fail("TUN stopped but Connect control did not return; state=${status.getString(VentoVpnService.KEY_STATE, null)}; ${hierarchy.toString("UTF-8").take(15000)}")
                     }
+                }
+                // A manual split-routing tunnel must also stay active if verification is explicitly
+                // unavailable. Do not send a diagnostic on the excluded physical route.
+                val routingStore = com.vento.vpn.core.routing.AppRoutingStore(app)
+                val previousRouting = routingStore.load()
+                try {
+                    routingStore.save(com.vento.vpn.core.routing.AppRoutingSettings(
+                        mode = com.vento.vpn.core.routing.AppRoutingMode.EXCLUDE,
+                        packages = setOf(app.packageName)))
+                    val bindings = journal.read().countOccurrences("stage=probe_network_bound")
+                    fun start(requireVerified: Boolean) {
+                        val intent = Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
+                            .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, requireVerified)
+                        if (android.os.Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent)
+                        else app.startService(intent)
+                    }
+                    start(false)
+                    await("Manual exclusion must report unverified active TUN, not physical HTTPS", 8_000) {
+                        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                            status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("Vento исключён")
+                    }
+                    assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                    assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
+                    app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                    await("Manual excluded TUN must stop", 12_000) {
+                        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED
+                    }
+
+                    start(true)
+                    await("Strict AUTO-style attempt cannot accept an unverified route", 12_000) {
+                        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED
+                    }
+                    assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                    assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
+                    android.util.Log.i("VentoFixture", "manual_unverified_retained=true strict_unverified_rejected=true")
+                } finally {
+                    routingStore.save(previousRouting)
                 }
                 assertTrue(journal.read().contains("START_TUN"))
                 assertTrue(journal.read().contains("STOP_TUN"))

@@ -8,7 +8,7 @@ internal fun recoverVpnState(
     desired: Boolean,
     serviceLive: Boolean
 ): RecoveredVpnState {
-    val active = state in setOf("connecting", "connected", "stopping")
+    val active = state in setOf("connecting", "connected", "tun_ready", "stopping")
     return when {
         !serviceLive && active -> RecoveredVpnState("disconnected", false)
         state == "failed" || !serviceLive -> RecoveredVpnState(state, false)
@@ -19,7 +19,7 @@ internal fun recoverVpnState(
 /** A terminal failed attempt must never reserve the native core for a dead tunnel. */
 internal fun vpnBlocksHeadlessProbe(state: String, desired: Boolean, serviceLive: Boolean): Boolean {
     val recovered = recoverVpnState(state, desired, serviceLive)
-    return recovered.state in setOf("connecting", "connected", "stopping") || recovered.desired
+    return recovered.state in setOf("connecting", "connected", "tun_ready", "stopping") || recovered.desired
 }
 
 /** A UI status event is a hint, not an ordered command. The service persists

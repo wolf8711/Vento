@@ -1,6 +1,10 @@
 package com.vento.vpn.platform
 
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.net.wifi.WifiManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -54,6 +58,7 @@ internal class SingBoxEngine(
     private var commandServer: CommandServer? = null
     @Volatile private var activeConfig: String? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
+    @Volatile private var tunProbeAddresses: Set<InetAddress> = emptySet()
     private var started = false
     @Volatile private var stopping = false
     private val upstreamProtectFailed = AtomicBoolean(false)
@@ -144,6 +149,37 @@ internal class SingBoxEngine(
             closeTun()
             throw unwrap(error)
         }
+    }
+
+    /** Effective provider + user DNS policy, used for the full-route address race. */
+    fun fullRouteDnsStrategy(): String? = activeConfig?.let { config ->
+        JSONObject(config).optJSONObject("dns")?.optString("strategy")?.takeIf(String::isNotBlank)
+    }
+
+    /**
+     * Bind diagnostic DNS/TCP to this established VPN, not a physical default
+     * during Android's asynchronous route publication or a stop/restart.
+     * Only the app's active VPN containing our actual TUN link address qualifies.
+     */
+    fun awaitVpnProbeNetwork(cancelled: () -> Boolean): Network? {
+        val expected = tunProbeAddresses
+        if (expected.isEmpty()) return null
+        val cm = vpnService.getSystemService(ConnectivityManager::class.java)
+        val deadline = SystemClock.elapsedRealtime() + 2_500L
+        while (!cancelled() && !Thread.currentThread().isInterrupted) {
+            val network = runCatching { cm.activeNetwork }.getOrNull()
+            if (network != null && runCatching {
+                val caps = cm.getNetworkCapabilities(network)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
+                    cm.getLinkProperties(network)?.linkAddresses?.any { it.address in expected } == true
+            }.getOrDefault(false)) return network
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            try { Thread.sleep(50L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+        }
+        return null
     }
 
     /**
@@ -371,15 +407,18 @@ internal class SingBoxEngine(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
 
+        val probeAddresses = mutableSetOf<InetAddress>()
         val inet4 = options.inet4Address
         while (inet4.hasNext()) {
             val address = inet4.next()
             builder.addAddress(address.address(), address.prefix())
+            probeAddresses += InetAddress.getByName(address.address())
         }
         val inet6 = options.inet6Address
         while (inet6.hasNext()) {
             val address = inet6.next()
             builder.addAddress(address.address(), address.prefix())
+            probeAddresses += InetAddress.getByName(address.address())
         }
 
         if (options.autoRoute) {
@@ -459,6 +498,7 @@ internal class SingBoxEngine(
             ?: throw IllegalStateException("Android не создал TUN для sing-box")
         val previous = tunDescriptor
         tunDescriptor = descriptor
+        tunProbeAddresses = probeAddresses.toSet()
         if (previous !== descriptor) {
             runCatching { previous?.close() }
                 .onFailure { Log.w(TAG, "Previous TUN descriptor close failed", it) }
@@ -470,6 +510,7 @@ internal class SingBoxEngine(
     private fun closeTun() {
         val descriptor = tunDescriptor
         tunDescriptor = null
+        tunProbeAddresses = emptySet()
         runCatching { descriptor?.close() }
             .onFailure { Log.w(TAG, "TUN descriptor close failed", it) }
     }

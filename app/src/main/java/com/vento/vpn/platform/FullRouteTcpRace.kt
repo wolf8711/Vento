@@ -9,6 +9,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** Keep Android DNS results, preferring the other address family for the second attempt. */
 internal fun interleaveFullRouteAddresses(addresses: List<InetAddress>): List<InetAddress> {
@@ -25,22 +26,26 @@ internal fun interleaveFullRouteAddresses(addresses: List<InetAddress>): List<In
 }
 
 /**
- * Stagger up to two TCP connections to addresses already resolved for ONE host.
- * No DNS or routing changes. Only the winning resource is transferred to the
- * caller, which must still perform hostname-verified TLS and HTTPS. Failed,
- * cancelled and losing resources are closed, including an active connect.
+ * Stagger up to two operations to addresses already resolved for ONE host.
+ * The connect callback must return only after the operation is acceptable.
+ * For full-route verification that means TCP, verified TLS and HTTPS body;
+ * for direct TCP measurements it means TCP alone. Failed, cancelled and
+ * losing resources are closed, including an active connect/read.
  */
 internal fun <A, R : Closeable> connectFullRouteAddresses(
     addresses: List<A>,
     timeoutMillis: Int,
     staggerMillis: Long = 250L,
     cancelled: () -> Boolean = { false },
+    extraBudgetMillis: Long = 0L,
+    abortOnFailure: (Throwable) -> Boolean = { false },
     open: () -> R,
     connect: (R, A, Int) -> Unit
 ): R {
     require(addresses.isNotEmpty())
     require(timeoutMillis > 0)
     require(staggerMillis >= 0L)
+    require(extraBudgetMillis >= 0L)
     val workers = Executors.newFixedThreadPool(minOf(2, addresses.size)) { task ->
         Thread(task, "Vento-full-route-connect").apply { isDaemon = true }
     }
@@ -52,9 +57,11 @@ internal fun <A, R : Closeable> connectFullRouteAddresses(
     var next = 0
     var running = 0
     var lastFailure: Throwable? = null
+    val terminalFailure = AtomicReference<Throwable?>(null)
     var nextLaunchAt = System.nanoTime()
-    // Never exceed the original serial per-address timeout budget (plus stagger).
-    val budgetMillis = addresses.size.toLong() * timeoutMillis + staggerMillis
+    // TCP-only behavior remains unchanged by default. A caller may reserve
+    // the original extra stage budget (e.g. TLS + HTTPS) without multiplying it by address count.
+    val budgetMillis = addresses.size.toLong() * timeoutMillis + staggerMillis + extraBudgetMillis
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis)
 
     fun closeResource(resource: R) {
@@ -79,6 +86,7 @@ internal fun <A, R : Closeable> connectFullRouteAddresses(
                 connect(resource, address, timeoutMillis)
                 resource
             } catch (error: Throwable) {
+                if (abortOnFailure(error)) terminalFailure.compareAndSet(null, error)
                 // Whoever removes the resource from the registry owns its close.
                 val owned = synchronized(lock) { resources.removeAll { it === resource } }
                 if (owned) closeResource(resource)
@@ -93,6 +101,7 @@ internal fun <A, R : Closeable> connectFullRouteAddresses(
             if (cancelled() || Thread.currentThread().isInterrupted) {
                 throw InterruptedIOException("VPN connection cancelled")
             }
+            terminalFailure.get()?.let { throw it }
             val now = System.nanoTime()
             if (now >= deadline) break
             if (next < addresses.size && running < 2 && (running == 0 || now >= nextLaunchAt)) {
@@ -111,15 +120,18 @@ internal fun <A, R : Closeable> connectFullRouteAddresses(
                 if (cancelled() || Thread.currentThread().isInterrupted) {
                     throw InterruptedIOException("VPN connection cancelled")
                 }
+                terminalFailure.get()?.let { throw it }
                 winner = connected
                 return connected
             } catch (error: java.util.concurrent.ExecutionException) {
                 lastFailure = error.cause ?: error
+                terminalFailure.get()?.let { throw it }
                 // Fast failure should immediately permit the next address.
                 nextLaunchAt = System.nanoTime()
             }
         }
-        throw IOException("TCP connect failed for all resolved addresses", lastFailure)
+        terminalFailure.get()?.let { throw it }
+        throw IOException("All resolved address attempts failed or timed out", lastFailure)
     } catch (error: InterruptedException) {
         Thread.currentThread().interrupt()
         throw InterruptedIOException("VPN connection cancelled").apply { initCause(error) }

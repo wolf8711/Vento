@@ -132,4 +132,71 @@ class FullRouteTcpRaceTest {
             } finally { accepted.join(2000) }
         }
     }
+
+    @Test fun fastestTcpWithStalledTlsCannotBlockVerifiedAlternate() {
+        val opened = CopyOnWriteArrayList<FakeConnection>()
+        val firstEnteredTls = CountDownLatch(1)
+        val v6 = InetAddress.getByName("::1")
+        val v4 = InetAddress.getByName("127.0.0.1")
+        val start = System.nanoTime()
+        val proof = FullRouteConnectivityCheck.verifyResolvedAddresses(listOf(v6, v4), 4000, 40,
+            open = { FakeConnection().also(opened::add) },
+            verify = { resource, address, _ ->
+                if (address == v6) {
+                    firstEnteredTls.countDown()
+                    resource.awaitClose() // TCP reached, but TLS waiting until cancellation
+                }
+                assertTrue(firstEnteredTls.await(1, TimeUnit.SECONDS))
+                FullRouteConnectivityCheck.Result(true, true, true, 200, 1)
+            })
+        val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+        println("verified_address_race_ms=$elapsed old_stalled_tls_budget_ms=4000")
+        assertTrue(proof.passed)
+        assertTrue("verified alternate waited $elapsed ms", elapsed < 1000)
+        assertEquals(2, opened.size)
+        assertTrue(opened.all { it.closes.get() == 1 })
+    }
+
+    @Test fun partialTcpOnlyAttemptCannotWinFullRouteRace() {
+        val v6 = InetAddress.getByName("::1")
+        val v4 = InetAddress.getByName("127.0.0.1")
+        val proof = FullRouteConnectivityCheck.verifyResolvedAddresses(listOf(v6, v4), 1000,
+            open = { FakeConnection() },
+            verify = { _, address, _ ->
+                if (address == v6) FullRouteConnectivityCheck.Result(true, true, false, null, 0)
+                else FullRouteConnectivityCheck.Result(true, true, true, 200, 13)
+            })
+        assertTrue(proof.passed)
+        assertEquals(13, proof.responseBytes)
+    }
+
+    @Test fun terminalCertificateTrustErrorDoesNotGetReplacedByAnotherAddress() {
+        val opened = CopyOnWriteArrayList<FakeConnection>()
+        val v6 = InetAddress.getByName("::1")
+        val v4 = InetAddress.getByName("127.0.0.1")
+        try {
+            FullRouteConnectivityCheck.verifyResolvedAddresses(listOf(v6, v4), 1000, 250,
+                open = { FakeConnection().also(opened::add) },
+                verify = { _, address, _ ->
+                    if (address == v6) throw java.security.cert.CertPathValidatorException("trust anchor rejected")
+                    FullRouteConnectivityCheck.Result(true, true, true, 200, 1)
+                })
+            fail("Certificate trust failure was ignored")
+        } catch (error: Exception) {
+            assertTrue(TlsTrustFailure.isTrustChainFailure(error))
+        }
+        assertEquals(1, opened.size)
+        assertEquals(1, opened.single().closes.get())
+    }
+
+    @Test fun explicitIpOnlyFiltersOtherFamilyBeforeOpeningAnySocket() {
+        val v6 = InetAddress.getByName("::1")
+        val v4 = InetAddress.getByName("127.0.0.1")
+        val addresses = listOf(v6, v4)
+        assertEquals(listOf(v4), orderFullRouteAddresses(addresses, "ipv4_only"))
+        assertEquals(listOf(v6), orderFullRouteAddresses(addresses, "ipv6_only"))
+        assertEquals(listOf(v4, v6), orderFullRouteAddresses(addresses, "prefer_ipv4"))
+        assertEquals(listOf(v6, v4), orderFullRouteAddresses(addresses, "prefer_ipv6"))
+        assertTrue(orderFullRouteAddresses(listOf(v6), "ipv4_only").isEmpty())
+    }
 }

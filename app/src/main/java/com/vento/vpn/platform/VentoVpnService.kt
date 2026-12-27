@@ -18,6 +18,8 @@ import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VlessVpnProfile
 import com.vento.vpn.core.routing.AppRoutingStore
+import com.vento.vpn.core.routing.AppRoutingSettings
+import com.vento.vpn.core.routing.AppRoutingMode
 import com.vento.vpn.core.protocol.vless.VlessWsHostMode
 import com.vento.vpn.platform.VlessConnectivityCheck
 
@@ -25,8 +27,9 @@ import com.vento.vpn.platform.VlessConnectivityCheck
  * Android VPN lifecycle. sing-box/libbox owns the packet engine and the TUN
  * descriptor. The old hand-written TCP/DNS packet bridge is no longer started.
  *
- * Production startup installs the full-route TUN, then accepts the connection
- * only after DNS/TCP/TLS/HTTPS traffic succeeds through that active VPN route.
+ * Manual startup installs the full-route TUN immediately; INTERNET verification
+ * is a separate state. AUTO and temporary HTTPS probes require successful real
+ * DNS/TCP/TLS/HTTPS through the active VPN before accepting a candidate.
  */
 class VentoVpnService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
@@ -96,7 +99,7 @@ class VentoVpnService : VpnService() {
                             stopSelf(startId)
                             if (restart) {
                                 DiagnosticsStore(this).add("VPN: получена команда включения во время остановки; запускаю после освобождения TUN")
-                                val restartIntent = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+                                val restartIntent = restartStartIntent()
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(restartIntent)
                                 else startService(restartIntent)
                             }
@@ -110,7 +113,8 @@ class VentoVpnService : VpnService() {
                 if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
                     prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
-                        prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L).apply()
+                        prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L)
+                        .putBoolean(KEY_REQUIRE_VERIFIED, intent?.getBooleanExtra(EXTRA_REQUIRE_VERIFIED, false) == true).apply()
                 }
                 if (requestedAction == ACTION_START && requestedProbeSessionId != null) {
                     val requestedGeneration = intent?.getLongExtra(EXTRA_PROBE_COMMAND_GENERATION, -1L) ?: -1L
@@ -144,7 +148,7 @@ class VentoVpnService : VpnService() {
                                 val restart = restartAfterStop && !userRequestedStop
                                 restartAfterStop = false
                                 if (restart) {
-                                    val restartIntent = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+                                    val restartIntent = restartStartIntent()
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(restartIntent)
                                     else startService(restartIntent)
                                 }
@@ -179,28 +183,70 @@ class VentoVpnService : VpnService() {
                 if (userRequestedStop || starting || engine != null) return START_STICKY
                 cancelReconnect()
                 starting = true
+                val requireVerified = requestedProbeSessionId != null ||
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).getBoolean(KEY_REQUIRE_VERIFIED, false)
                 val requestGeneration = startGeneration.incrementAndGet()
                 val acceptedAt = android.os.SystemClock.elapsedRealtime()
                 val requestAt = intent?.getLongExtra(EXTRA_START_REQUEST_ELAPSED, -1L) ?: -1L
                 val dispatchMillis = if (requestAt in 0L..acceptedAt) acceptedAt - requestAt else -1L
                 publishStatus(STATUS_CONNECTING, "Запуск VPN…")
-                startForeground(NOTIFICATION_ID, buildNotification("Проверка VLESS/Reality"))
+                startForeground(NOTIFICATION_ID, buildNotification("Запуск VPN…"))
                 Thread({
                     val diagnostics = DiagnosticsStore(this)
                     fun timing(stage: String) {
                         diagnostics.add("CONNECT_TIMING stage=$stage ms=${android.os.SystemClock.elapsedRealtime() - acceptedAt}")
+                    }
+                    // Publish startup state on the same thread that processes STOP/START.
+                    // A late background proof cannot overwrite a user's OFF command.
+                    fun reportActive(candidate: SingBoxEngine, state: String, message: String, profile: VpnProfile) {
+                        serviceHandler.post {
+                            if (!isCurrentStart(requestGeneration) || engine !== candidate || destroyed || userRequestedStop) return@post
+                            publishStatus(state, message, profile)
+                            runCatching { updateNotification(if (state == STATUS_CONNECTED) "VPN подключён · HTTPS проверен" else message) }
+                            if (state == STATUS_CONNECTED) timing("connected")
+                            if (state == STATUS_TUN_READY) starting = false
+                        }
+                    }
+                    fun tunnelStarted(candidate: SingBoxEngine, profile: VpnProfile) {
+                        timing("tun_started")
+                        if (!requireVerified) reportActive(candidate, STATUS_TUN_READY,
+                            "Туннель активен · проверяю HTTPS…", profile)
+                    }
+                    fun checkRoute(candidate: SingBoxEngine, routing: AppRoutingSettings): FullRouteConnectivityCheck.Result {
+                        val cancelled = { !isCurrentStart(requestGeneration) }
+                        fun unavailable(stage: String, reason: String) = FullRouteConnectivityCheck.Result(
+                            false, false, false, null, 0, stage, reason)
+                        if (probeAppExcluded(routing.mode, routing.packages, packageName)) {
+                            return unavailable("APP_EXCLUDED", "Vento исключён правилами маршрутизации")
+                        }
+                        if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L, cancelled)) {
+                            return unavailable("PHYSICAL_INTERFACE", "Физический интерфейс не подтверждён")
+                        }
+                        timing("interface_published")
+                        val vpn = candidate.awaitVpnProbeNetwork(cancelled)
+                            ?: return unavailable("VPN_NETWORK", "Android не подтвердил сеть текущего TUN для проверки")
+                        timing("probe_network_bound")
+                        return FullRouteConnectivityCheck.run(
+                            dnsStrategy = candidate.fullRouteDnsStrategy(),
+                            resolve = vpn::getAllByName,
+                            openSocket = { vpn.socketFactory.createSocket() },
+                            cancelled = cancelled
+                        )
+                    }
+                    fun reportVerification(candidate: SingBoxEngine, profile: VpnProfile, proof: FullRouteConnectivityCheck.Result) {
+                        if (proof.passed) reportActive(candidate, STATUS_CONNECTED, "VPN подключён · HTTPS проверен", profile)
+                        else reportActive(candidate, STATUS_TUN_READY,
+                            if (proof.failedStage == "APP_EXCLUDED") "Туннель активен · Vento исключён, HTTPS не проверен"
+                            else "Туннель активен · доступ в интернет не подтверждён", profile)
                     }
                     diagnostics.add("CONNECT_TIMING stage=service_accepted dispatch_ms=$dispatchMillis")
                     try {
                         if (!isCurrentStart(requestGeneration)) return@Thread
                         // Release the headless probe's process-global command.sock before production VPN startup.
                         VentoProbeSession.stop()
+                        timing("probe_released")
                         val profileStore = VpnProfileStore(this)
-                        // Service startup can precede Home composition. Migrate subscription
-                        // ownership before looking up the selected profile's routing/DNS policy.
-                        profileStore.migrateSubscriptionReferences(
-                            getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
-                        )
+                        // selected() already performs the required schema migration under the store lock.
                         val selectedProfile = profileStore.selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
                         timing("profile_loaded")
@@ -217,7 +263,7 @@ class VentoVpnService : VpnService() {
 
                         // Do not create the libbox command server or start a VLESS
                         // probe until Android exposes a real physical upstream.
-                        val upstream = AndroidDefaultNetworkMonitor.awaitPhysicalInterface(this)
+                        val upstream = AndroidDefaultNetworkMonitor.awaitPhysicalInterface(this, cancelled = { !isCurrentStart(requestGeneration) })
                             ?: throw IllegalStateException(
                                 "Нет готовой физической сети Wi-Fi/мобильной связи: интерфейс, индекс или LinkProperties недоступны"
                             )
@@ -245,28 +291,23 @@ class VentoVpnService : VpnService() {
                                 engine = fullEngine
                                 fullEngine.startProfile(selectedProfile, fullRoute = true, appRouting = appRouting, runtimePolicy = runtimePolicy)
                             }
-                            timing("tun_started")
-                            if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
-                                throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
-                            }
-                            timing("interface_published")
-                            val fullProbe = FullRouteConnectivityCheck.run { !isCurrentStart(requestGeneration) }
+                            if (!isCurrentStart(requestGeneration)) return@Thread
+                            tunnelStarted(fullEngine, selectedProfile)
+                            val fullProbe = checkRoute(fullEngine, appRouting)
                             timing(if (fullProbe.passed) "https_verified" else "https_failed")
                             fullEngine.assertUpstreamSocketsProtected()
                             if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
                             diagnostics.add(
                                 "${selectedProfile.protocol} полный TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}"
                             )
-                            if (!fullProbe.passed) {
+                            if (!acceptStartedTun(requireVerified, fullProbe.passed)) {
                                 stopEngine()
                                 publishStatus(STATUS_FAILED, "Ошибка: ${selectedProfile.protocol} не передаёт трафик через TUN")
                                 removeForegroundNotification()
                                 stopSelf(startId)
                             } else {
-                                diagnostics.add("${selectedProfile.protocol}: реальный HTTPS-трафик через полный TUN подтверждён")
-                                publishStatus(STATUS_CONNECTED, "${selectedProfile.protocol} подключён · HTTPS проверен", selectedProfile)
-                                timing("connected")
-                                updateNotification("VPN подключён")
+                                diagnostics.add("${selectedProfile.protocol}: проверка TUN passed=${fullProbe.passed} stage=${fullProbe.failedStage}")
+                                reportVerification(fullEngine, selectedProfile, fullProbe)
                             }
                             if (isCurrentStart(requestGeneration)) starting = false
                             return@Thread
@@ -282,8 +323,8 @@ class VentoVpnService : VpnService() {
                                 "alpn=${profile.alpn.joinToString(",").ifBlank { "default" }}, fp=${profile.fingerprint ?: "default"}"
                         )
                         // One full-route libbox lifecycle replaces the old DNS-only probe
-                        // lifecycle followed by a second full-route start. The full-route
-                        // HTTPS acceptance check remains mandatory before CONNECTED is shown.
+                        // lifecycle followed by a second full-route start. Manual TUN_READY
+                        // is distinct from verified CONNECTED; only strict attempts reject a failed proof.
                         val wsHostModes = if (profile.network == "ws" && profile.hostHeader.isNullOrBlank()) {
                             listOf(VlessWsHostMode.OMIT, VlessWsHostMode.SNI_FALLBACK)
                         } else {
@@ -317,12 +358,8 @@ class VentoVpnService : VpnService() {
                                     )
                                 }
                                 if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
-                                timing("tun_started")
-                                if (!AndroidDefaultNetworkMonitor.awaitPublishedInterface(10_000L)) {
-                                    throw IllegalStateException("Полный TUN не подтвердил физический интерфейс")
-                                }
-                                timing("interface_published")
-                                val fullProbe = FullRouteConnectivityCheck.run { !isCurrentStart(requestGeneration) }
+                                tunnelStarted(candidateEngine, selectedProfile)
+                                val fullProbe = checkRoute(candidateEngine, appRouting)
                                 timing(if (fullProbe.passed) "https_verified" else "https_failed")
                                 candidateEngine.assertUpstreamSocketsProtected()
                                 if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
@@ -330,11 +367,11 @@ class VentoVpnService : VpnService() {
                                     "VLESS полный TUN ($modeLabel): DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, " +
                                         "TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}, bytes=${fullProbe.responseBytes}"
                                 )
-                                if (fullProbe.passed) {
+                                if (acceptStartedTun(requireVerified, fullProbe.passed)) {
                                     selectedWsHostMode = mode
                                     acceptedEngine = candidateEngine
                                     acceptedProbe = fullProbe
-                                    diagnostics.add("VLESS: полный маршрут и реальный HTTPS подтверждены; повторный запуск ядра не нужен")
+                                    diagnostics.add("VLESS: TUN остаётся активным; HTTPS=${fullProbe.passed}; повторный запуск ядра не нужен")
                                     break
                                 }
                                 if (fullProbe.error != null) {
@@ -360,24 +397,16 @@ class VentoVpnService : VpnService() {
                         val verifiedProbe = acceptedProbe
                             ?: throw IllegalStateException("Нет результата проверки полного TUN")
                         if (!isCurrentStart(requestGeneration)) return@Thread // stop worker owns cleanup
-                        diagnostics.add("VLESS: выбран режим $selectedWsHostMode; полный маршрут подтверждён")
-                        val tunCounters = TunTrafficStats.read()
+                        diagnostics.add("VLESS: выбран режим $selectedWsHostMode; HTTPS=${verifiedProbe.passed} stage=${verifiedProbe.failedStage}")
+                        // Report the accepted TUN before optional traffic-counter diagnostics.
+                        reportVerification(activeEngine, selectedProfile, verifiedProbe)
+                        val tunCounters = runCatching { TunTrafficStats.read() }.getOrNull()
                         if (tunCounters != null) {
                             diagnostics.add(
                                 "Счётчики доступны (${tunCounters.sourceDescription}): ${tunCounters.interfaceName}, " +
                                     "RX=${tunCounters.receivedBytes}, TX=${tunCounters.transmittedBytes}"
                             )
-                        } else {
-                            diagnostics.add("HTTPS через полный TUN подтверждён; счётчики Android для UID приложения недоступны")
                         }
-                        publishStatus(
-                            STATUS_CONNECTED,
-                            if (tunCounters != null) "VPN подключён · HTTPS проверен"
-                            else "VPN подключён · HTTPS проверен; счётчики TUN недоступны",
-                            selectedProfile
-                        )
-                        timing("connected")
-                        updateNotification("VPN подключён")
                         if (isCurrentStart(requestGeneration)) starting = false
                     } catch (error: Exception) {
                         if (!isCurrentStart(requestGeneration)) {
@@ -436,7 +465,7 @@ class VentoVpnService : VpnService() {
                 activeProbeSessionId = null
                 publishStatus(STATUS_DISCONNECTED, "Подготовка ручного подключения…")
                 removeForegroundNotification()
-                val intent = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+                val intent = restartStartIntent()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
                 else startService(intent)
             }
@@ -465,6 +494,10 @@ class VentoVpnService : VpnService() {
         }
     }
 
+    private fun restartStartIntent() = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
+        .putExtra(EXTRA_REQUIRE_VERIFIED, getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+            .getBoolean(KEY_REQUIRE_VERIFIED, false))
+
     private fun cancelReconnect() {
         reconnectRunnable?.let(serviceHandler::removeCallbacks)
         reconnectRunnable = null
@@ -477,15 +510,15 @@ class VentoVpnService : VpnService() {
             .putString(KEY_MESSAGE, message)
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
         when (state) {
-            STATUS_CONNECTED -> {
+            STATUS_CONNECTED, STATUS_TUN_READY -> {
                 if (activeProbeSessionId != null) editor.putString(KEY_ACTIVE_PROBE_SESSION_ID, activeProbeSessionId)
                 else editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
-                // Persist the exact profile that passed the final tunnel/HTTPS check.
+                // Persist the exact active profile; only STATUS_CONNECTED implies HTTPS proof.
                 (activeProfile ?: VpnProfileStore(this).selected())?.let { profile ->
                     editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
                     editor.putString(KEY_ACTIVE_PROFILE_NAME, profile.name)
                 }
-                // Keep the original successful-connect timestamp across UI navigation and service status refreshes.
+                // Keep the TUN activation timestamp across verification and UI navigation.
                 if (statusPrefs.getLong(KEY_CONNECTED_AT, 0L) <= 0L) {
                     editor.putLong(KEY_CONNECTED_AT, System.currentTimeMillis())
                 }
@@ -636,6 +669,7 @@ class VentoVpnService : VpnService() {
         const val STATUS_CONNECTING = "connecting"
         const val STATUS_STOPPING = "stopping"
         const val STATUS_CONNECTED = "connected"
+        const val STATUS_TUN_READY = "tun_ready"
         const val STATUS_FAILED = "failed"
         const val STATUS_DISCONNECTED = "disconnected"
         const val STATUS_PREFS = "vento_vpn_status"
@@ -648,6 +682,8 @@ class VentoVpnService : VpnService() {
         const val EXTRA_PROBE_COMMAND_GENERATION = "probe_command_generation"
         const val EXTRA_PROBE_SESSION_ID = "probe_session_id"
         const val EXTRA_START_REQUEST_ELAPSED = "start_request_elapsed"
+        const val EXTRA_REQUIRE_VERIFIED = "require_verified"
+        private const val KEY_REQUIRE_VERIFIED = "require_verified"
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
         const val KEY_CONNECTED_AT = "connected_at"

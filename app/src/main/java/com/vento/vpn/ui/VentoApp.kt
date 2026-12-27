@@ -114,6 +114,7 @@ fun VentoApp() {
         )
     }
     val connected = vpnState == VentoVpnService.STATUS_CONNECTED ||
+        vpnState == VentoVpnService.STATUS_TUN_READY ||
         vpnState == VentoVpnService.STATUS_CONNECTING ||
         vpnState == VentoVpnService.STATUS_STOPPING
 
@@ -296,7 +297,7 @@ fun VentoApp() {
         val currentStatus = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
         val activeIdentity = currentStatus.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
         val actualState = currentStatus.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-        if (actualState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_CONNECTING, VentoVpnService.STATUS_STOPPING)) {
+        if (actualState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY, VentoVpnService.STATUS_CONNECTING, VentoVpnService.STATUS_STOPPING)) {
             if (activeIdentity != profile.identity) {
                 // The service serializes STOP -> START; do not restart when this exact profile is already active.
                 runCatching {
@@ -340,7 +341,7 @@ fun VentoApp() {
 
     var validatingChanges by remember { mutableStateOf(false) }
     // Validate the effective profile before asking the service to tear down a working TUN.
-    val applyVpnChanges: (() -> Unit)? = if (vpnState != VentoVpnService.STATUS_CONNECTED ||
+    val applyVpnChanges: (() -> Unit)? = if (vpnState !in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) ||
         autoConnectRunning || validatingChanges || library.pending != null) null else ({
         if (!validatingChanges) {
             validatingChanges = true
@@ -362,7 +363,7 @@ fun VentoApp() {
                     if (!ready || autoConnectRunning || library.pending != null ||
                         status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != generation ||
                         status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != active ||
-                        status.getString(VentoVpnService.KEY_STATE, null) != VentoVpnService.STATUS_CONNECTED ||
+                        status.getString(VentoVpnService.KEY_STATE, null) !in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) ||
                         VpnService.prepare(context) != null) {
                         android.widget.Toast.makeText(context, "Перезапуск отменён. Проверьте текущий сервер, маршруты и разрешение VPN.", android.widget.Toast.LENGTH_LONG).show()
                     } else {
