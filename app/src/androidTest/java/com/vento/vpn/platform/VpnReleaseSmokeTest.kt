@@ -26,6 +26,24 @@ class VpnReleaseSmokeTest {
     private val app = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
 
+    @Test fun quickTileDeclarationAndForgedLauncherIntent() {
+        val component = android.content.ComponentName(app, VentoQuickSettingsTile::class.java)
+        @Suppress("DEPRECATION")
+        val info = app.packageManager.getServiceInfo(component, 0)
+        assertTrue(info.exported)
+        assertEquals("android.permission.BIND_QUICK_SETTINGS_TILE", info.permission)
+        val prefs = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+        val before = prefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
+        app.startActivity(Intent(app, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(QuickTileCommands.EXTRA_TICKET, "untrusted-external-intent"))
+        assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName)), 8_000))
+        instrumentation.waitForIdleSync()
+        SystemClock.sleep(300)
+        assertEquals("An external launcher intent must not send a VPN command",
+            before, prefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L))
+    }
+
     /** Exercise the exact minified JNI + URLTest code used by AUTO, with no live subscription. */
     @Test fun failedStateDoesNotBlockRealNativeUrlTest() = exerciseProbe(null)
     @Test fun proxyGetTraversesSelectedOutbound() = exerciseProbe("GET")

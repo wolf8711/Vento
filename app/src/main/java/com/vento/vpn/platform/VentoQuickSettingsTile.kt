@@ -17,12 +17,17 @@ internal object QuickTileCommands {
 
     fun current(context: Context): QuickTileState {
         val values = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE).all
-        return quickTileState(
+        val state = quickTileState(
             values[VentoVpnService.KEY_STATE] as? String,
             VentoVpnService.serviceLive,
             values[VentoVpnService.KEY_DESIRED] as? Boolean ?: false,
             values[VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID] != null
         )
+        // A tile must not choose a fallback server when there is no explicit selection.
+        val selected = context.getSharedPreferences("vento_profiles", Context.MODE_PRIVATE)
+            .getString("selected", null)
+        return if (state.action == QuickTileAction.START && selected.isNullOrBlank())
+            state.copy(action = QuickTileAction.OPEN) else state
     }
 }
 
