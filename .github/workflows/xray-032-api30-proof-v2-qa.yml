@@ -1,0 +1,36 @@
+name: Xray 0.32 exact API30 isolated validation proof audit
+on:
+  push:
+    branches: [qa/xray-032-api30-proof-v2]
+    paths: ['experiments/xray-android/qa/**', '.github/workflows/xray-032-api30-proof-v2-qa.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [google_apis, default]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify exact runtime bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/xray-lab
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/18004510054/zip" -o /tmp/xray-lab-bundle.zip
+          echo '6282cd62f93e48f2adab520ba24dadc6ea3ba86cc3f740c75469cf2c34e70b67  /tmp/xray-lab-bundle.zip' | sha256sum -c
+          unzip -q /tmp/xray-lab-bundle.zip -d /tmp/xray-lab/
+          (cd /tmp/xray-lab && sha256sum -c SHA256SUMS)
+      - name: Closed endpoint and controlled relay API30
+        run: bash experiments/xray-android/qa/api30-proof.sh 'system-images;android-30;${{ matrix.target }};x86_64'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-032-api30-proof-v2-${{ matrix.target }}
+          path: /tmp/xray-lab/api30-proof/
+          if-no-files-found: warn
