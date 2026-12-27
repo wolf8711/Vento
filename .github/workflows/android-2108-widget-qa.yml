@@ -1,0 +1,47 @@
+name: Exact #2108 launcher widget QA retry
+on:
+  push:
+    branches: [qa/launcher-widgets-exact-2108]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-widget-2108-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  launcher:
+    name: Exact #2108 Launcher API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Confirm production sources unchanged
+        run: |
+          set -euo pipefail
+          git diff --name-only 375e39b9edff129f9c03a07d2930ab07d81add9b HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 3
+          grep -Fx '.github/scripts/test-widget-launcher.py' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/scripts/test-widget-exact.sh' "$RUNNER_TEMP/qa-only-diff.txt"
+          grep -Fx '.github/workflows/android-2108-widget-qa.yml' "$RUNNER_TEMP/qa-only-diff.txt"
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52163623439
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Real launcher pin/on/off with exact APKs
+        run: bash .github/scripts/test-widget-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-2108-widget-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-widget-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14

@@ -19,6 +19,8 @@ app_apk="$apk_dir/target.apk"
 test_apk="$apk_dir/test.apk"
 test -f "$app_apk" && test -f "$test_apk"
 sha256sum "$app_apk" "$test_apk" | tee "$out/apk-sha256.txt"
+echo "97fca18e161a2fc23cd435e2c1bc40402bbe2a417998f2a75c5d5ba840434a1f  $app_apk" | sha256sum --check
+echo "660ac3144170fb166ce8cf57cf15439ffa965d963bba5722793c8c2f852ff89e  $test_apk" | sha256sum --check
 printf '%s\n' "$image" > "$out/image.txt"
 yes | "$sdkmanager" --licenses >/dev/null || true
 "$sdkmanager" --install "platform-tools" "emulator" "$image"
@@ -33,6 +35,7 @@ cleanup() {
     timeout 15 adb logcat -d -t 3500 > "$out/logcat.txt" 2>&1 || true
     timeout 15 adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
     timeout 15 adb shell dumpsys connectivity > "$out/connectivity-final.txt" 2>&1 || true
+    timeout 15 adb shell dumpsys appwidget > "$out/appwidget-final.txt" 2>&1 || true
     timeout 10 adb emu kill >/dev/null 2>&1 || true
     kill "$emu_pid" 2>/dev/null || true
 }
@@ -76,8 +79,13 @@ instrument() {
 }
 
 # Exercise the exact signed emulator target; no production-source edits.
-adb root
+for attempt in 1 2 3; do
+  if adb root; then break; fi
+  sleep 3
+  timeout 60 adb wait-for-device
+done
 timeout 60 adb wait-for-device
+[[ "$(adb shell id -u | tr -d '\r')" == "0" ]]
 adb shell am start -n com.vento.vpn/.MainActivity
 run_check launcher-real-ui python3 .github/scripts/test-widget-launcher.py "$out"
 { echo "### Android API $api exact-build Launcher widgets"; echo; cat "$out/results.tsv"; } >> "$GITHUB_STEP_SUMMARY"
