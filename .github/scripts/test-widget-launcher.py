@@ -98,11 +98,32 @@ def home_widget(name,expected,kind,tap=True):
     screenshot(name)
     if tap: click(n)
 
-def forge(label):
+def tickets():
+    # Synthetic widget capability metadata only. Never read or log profiles.
+    data=shell("cat","/data/user/0/com.vento.vpn/shared_prefs/vento_widget_tickets.xml")
+    return {n.get("name"):n.text for n in ET.fromstring(data) if n.get("name","").startswith("ticket_")}
+
+def steady(label,expected):
+    home_widget("steady-before-"+label,expected,"status",tap=False)
+    before=wait("two widget tickets persisted",lambda:tickets() if len(tickets())==2 else None)
+    for i in range(2):
+        result=shell("am","start","-W","-n",pkg+"/.MainActivity")
+        (out/("steady-launch-"+label+"-"+str(i)+".txt")).write_text(result)
+        wait("Activity still responds after passive refresh",app_visible)
+        home_widget("steady-refresh-"+label+"-"+str(i),expected,"status",tap=False)
+    after=tickets()
+    assert before==after, "A steady refresh rotated widget capabilities"
+    print("STEADY_WIDGET_REFRESH_PASS "+label)
+
+def forge(label, replay=None):
     before=state()
+    saved=wait("widget capability persisted",tickets)
+    widget_id=next(iter(saved)).removeprefix("ticket_")
+    token="forged-external-widget"
+    if replay is not None: widget_id,token=replay
     shell("am","start","-n",pkg+"/.MainActivity","-a","com.vento.vpn.action.WIDGET_CLICK",
-        "--es","com.vento.vpn.extra.WIDGET_TOKEN","forged-external-widget",
-        "--ei","com.vento.vpn.extra.WIDGET_ID","1")
+        "--es","com.vento.vpn.extra.WIDGET_TOKEN",token,
+        "--ei","com.vento.vpn.extra.WIDGET_ID",widget_id)
     time.sleep(2)
     after=state()
     assert before.get("manual_command_generation","0")==after.get("manual_command_generation","0")
@@ -123,9 +144,10 @@ try:
     shell("am","start","-n",pkg+"/.MainActivity")
     wait("Seeded activity",app_visible)
     pin("Status")
-    home_widget("widgets-disconnected","Отключено","status",tap=False)
+    steady("disconnected","Отключено")
     for i,kind in enumerate(("compact","status")):
         generation=int(state().get("manual_command_generation","0"))
+        previous=tickets()
         home_widget(f"widget-start-{i}","Отключено",kind)
         consent()
         wait("Actual manual TUN",lambda:tun() and state().get("state")=="tun_ready",35)
@@ -133,11 +155,14 @@ try:
         assert int(state().get("manual_command_generation","0"))>generation
         (out/f"state-active-{i}.txt").write_text(str(state())+"\n"+shell("ip","link","show"))
         forge("active-"+str(i))
+        for key,token in previous.items():
+            forge("replay-"+str(i)+"-"+key, (key.removeprefix("ticket_"),token))
         assert tun()
+        steady("active-"+str(i),"Туннель, без проверки")
         home_widget(f"widget-stop-{i}","Туннель, без проверки",kind)
         wait("Actual TUN stopped by widget",lambda:not tun() and state().get("state")=="disconnected" and state().get("desired_connection")=="false",35)
         (out/f"state-stopped-{i}.txt").write_text(str(state())+"\n"+shell("ip","link","show"))
-    print("LAUNCHER_WIDGET_PASS compact=1 status=1 empty_opens=1 real_on_off=2 forged=3 false_https=0")
+    print("LAUNCHER_WIDGET_PASS compact=1 status=1 empty_opens=1 real_on_off=2 forged=3 old_tokens_replayed=4 steady_refresh=3 false_https=0")
 finally:
     try:screenshot("final")
     except Exception:pass

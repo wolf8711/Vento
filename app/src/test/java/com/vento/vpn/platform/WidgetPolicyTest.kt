@@ -16,6 +16,15 @@ class WidgetPolicyTest {
         assertFalse(widgetClickAllowed("capability", "capability", "old-stamp", "new-stamp", true))
         assertFalse(widgetClickAllowed("capability", "capability", "stamp", "stamp", false))
     }
+    @Test fun exactSelectedPayloadAndLiveIncarnationBindTheClick() {
+        val fields = listOf("tun_ready", 5L, "same-profile-identity")
+        val first = widgetFingerprint(true, "epoch-A", "raw-config-A", QuickTileAction.STOP, fields)
+        assertEquals(first, widgetFingerprint(true, "epoch-A", "raw-config-A", QuickTileAction.STOP, fields))
+        assertNotEquals(first, widgetFingerprint(true, "epoch-A", "raw-config-B", QuickTileAction.STOP, fields))
+        assertNotEquals(first, widgetFingerprint(true, "epoch-B", "raw-config-A", QuickTileAction.STOP, fields))
+        assertNotEquals(first, widgetFingerprint(true, "epoch-A", "raw-config-A", QuickTileAction.START, fields))
+        assertNotEquals(first, widgetFingerprint(true, "epoch-A", "raw-config-A", QuickTileAction.STOP, listOf("tun_ready", 6L, "same-profile-identity")))
+    }
     @Test fun unverifiedIsNotVerifiedAndTransitionCannotToggle() {
         val ready = quickTileState("tun_ready", true, true, false)
         assertEquals("Туннель, без проверки", ready.label)

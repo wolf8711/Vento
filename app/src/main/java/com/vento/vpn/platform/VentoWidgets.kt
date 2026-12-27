@@ -33,6 +33,21 @@ internal fun widgetClickAllowed(
 ): Boolean = unlocked && !issued.isNullOrEmpty() && issued == received &&
     renderedFingerprint == currentFingerprint
 
+internal fun widgetFingerprint(
+    live: Boolean, epoch: String?, selectedRaw: String?, action: QuickTileAction, fields: List<Any?>
+): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    fun add(value: Any?) {
+        val bytes = (value?.toString() ?: "").toByteArray(Charsets.UTF_8)
+        digest.update(bytes.size.toString().toByteArray(Charsets.UTF_8))
+        digest.update(':'.code.toByte())
+        digest.update(bytes)
+    }
+    add(live); add(if (live) epoch else null); add(selectedRaw); add(action)
+    fields.forEach(::add)
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
 internal object WidgetCommands {
     const val EXTRA_TOKEN = "com.vento.vpn.extra.WIDGET_TOKEN"
     const val EXTRA_ID = "com.vento.vpn.extra.WIDGET_ID"
@@ -41,10 +56,11 @@ internal object WidgetCommands {
     private val pending = AtomicBoolean()
     private val handler = Handler(Looper.getMainLooper())
     private var observed = false
+    @Volatile private var serviceEpoch = UUID.randomUUID().toString()
     private val statusKeys = setOf(
         VentoVpnService.KEY_STATE, VentoVpnService.KEY_DESIRED,
         VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, VentoVpnService.KEY_MANUAL_COMMAND_GENERATION,
-        VentoVpnService.KEY_ACTIVE_PROFILE_ID, VentoVpnService.KEY_UPDATED_AT
+        VentoVpnService.KEY_ACTIVE_PROFILE_ID, VentoVpnService.KEY_CONNECTED_AT
     )
     private var statusListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var selectionListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -66,16 +82,8 @@ internal object WidgetCommands {
         }
         // Keep the exact selection/session stamp private. Never put a share
         // link, profile name, endpoint, or subscription URL into RemoteViews.
-        val digest = MessageDigest.getInstance("SHA-256")
-        fun add(value: Any?) {
-            val bytes = (value?.toString() ?: "").toByteArray(Charsets.UTF_8)
-            digest.update(bytes.size.toString().toByteArray(Charsets.UTF_8))
-            digest.update(':'.code.toByte())
-            digest.update(bytes)
-        }
-        add(live); add(selected); add(state.action)
-        statusKeys.sorted().forEach { add(values[it]) }
-        return WidgetSnapshot(state, digest.digest().joinToString("") { "%02x".format(it) })
+        return WidgetSnapshot(state, widgetFingerprint(live, serviceEpoch, selected, state.action,
+            statusKeys.sorted().map { values[it] }))
     }
 
     private fun ticketPrefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -131,6 +139,11 @@ internal object WidgetCommands {
         observed = true
     }
 
+    fun serviceCreated(context: Context) {
+        serviceEpoch = UUID.randomUUID().toString()
+        refresh(context)
+    }
+
     /** Passive refresh; never starts the VPN, resolves a host, or reads provider data. */
     fun refresh(context: Context) {
         val app = context.applicationContext
@@ -160,11 +173,22 @@ internal object WidgetCommands {
 
     private fun render(context: Context, manager: AppWidgetManager, id: Int, compact: Boolean, snapshot: WidgetSnapshot) {
         val state = snapshot.state
-        val token = UUID.randomUUID().toString()
-        ticketPrefs(context).edit().putString(tokenKey(id), token).putString(stampKey(id), snapshot.fingerprint).apply()
-        val click = PendingIntent.getActivity(context, id,
-            clickIntent(context, id).putExtra(EXTRA_TOKEN, token),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT)
+        val prefs = ticketPrefs(context)
+        // Keep a steady widget tappable across ordinary app opens and Android
+        // periodic refreshes. Only an actual stamp change or consumption
+        // invalidates its immutable one-shot PendingIntent.
+        val existing = if (prefs.getString(stampKey(id), null) == snapshot.fingerprint &&
+            !prefs.getString(tokenKey(id), null).isNullOrEmpty())
+            PendingIntent.getActivity(context, id, clickIntent(context, id),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_NO_CREATE)
+        else null
+        val click = existing ?: run {
+            val token = UUID.randomUUID().toString()
+            prefs.edit().putString(tokenKey(id), token).putString(stampKey(id), snapshot.fingerprint).apply()
+            PendingIntent.getActivity(context, id,
+                clickIntent(context, id).putExtra(EXTRA_TOKEN, token),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT)
+        }
         val views = RemoteViews(context.packageName,
             if (compact) R.layout.vento_widget_compact else R.layout.vento_widget_status)
         val color = when (state.label) {
