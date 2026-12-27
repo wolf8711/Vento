@@ -135,26 +135,33 @@ class VentoLeakIsolationFixtureTest {
         val gear=gears.minByOrNull{kotlin.math.abs(it.visibleBounds.centerY()-center)}
         assertNotNull("Android Vento VPN gear absent",gear)
         gear!!.click()
-        fun toggle(label:String){
-            var row=device.wait(Until.findObject(By.text(label)),10000)
-            assertNotNull("Android system option absent: $label",row)
-            var sw:androidx.test.uiautomator.UiObject2?=null
-            repeat(4){
-                val candidate=row
-                if(sw==null && candidate!=null) {
-                    sw=candidate.findObject(By.clazz("android.widget.Switch"))
-                    row=candidate.parent
+        fun toggle(label:String, enabled:()->Boolean) {
+            repeat(5) {
+                if(enabled())return
+                val node=device.wait(Until.findObject(By.text(label)),10000)
+                assertNotNull("Android system option absent: $label",node)
+                var row=node
+                var sw:androidx.test.uiautomator.UiObject2?=null
+                repeat(4){
+                    val candidate=row
+                    if(sw==null && candidate!=null) {
+                        sw=candidate.findObject(By.clazz("android.widget.Switch"))
+                        row=candidate.parent
+                    }
                 }
-            }
-            if(sw?.isChecked!=true) {
-                clickFresh(By.text(label),label)
-                // A confirmation dialog belongs to this just-requested system VPN option.
-                val confirm=device.findObject(By.res("android","button1"))
+                try { (sw?:node!!).click() } catch(_:StaleObjectException) { return@repeat }
+                // Wait for the real Android confirmation; an immediate lookup
+                // misses the dialog on slower images. Choose only the positive
+                // button in the settings flow just initiated by this tap.
+                val confirm=device.wait(Until.findObject(By.res("android","button1")),1200)
                 if(confirm!=null)confirm.click()
+                repeat(8){ if(enabled())return; SystemClock.sleep(250L) }
             }
+            android.util.Log.e(tag,"LOCKDOWN_SETTING_NOT_ENABLED label=$label alwaysOn=${shell("settings get secure always_on_vpn_app")} lockdown=${shell("settings get secure always_on_vpn_lockdown")}")
+            fail("Android Settings option failed to persist: $label")
         }
-        toggle("Always-on VPN")
-        toggle("Block connections without VPN")
+        toggle("Always-on VPN"){shell("settings get secure always_on_vpn_app")=="com.vento.vpn"}
+        toggle("Block connections without VPN"){shell("settings get secure always_on_vpn_lockdown")=="1"}
         await("Android Settings did not enable actual always-on lockdown",8000){
             shell("settings get secure always_on_vpn_app")=="com.vento.vpn" &&
                 shell("settings get secure always_on_vpn_lockdown")=="1"

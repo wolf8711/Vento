@@ -50,6 +50,11 @@ cleanup() {
   timeout 20 adb logcat -d -t 50000 > "$out/logcat.txt" 2>&1 || true
   timeout 15 adb shell dumpsys connectivity > "$out/connectivity.txt" 2>&1 || true
   timeout 10 adb shell ip addr > "$out/interfaces.txt" 2>&1 || true
+  timeout 10 adb shell settings get secure always_on_vpn_app > "$out/android-always-on-after.txt" 2>&1 || true
+  timeout 10 adb shell settings get secure always_on_vpn_lockdown > "$out/android-lockdown-after.txt" 2>&1 || true
+  timeout 10 adb exec-out screencap -p > "$out/final-screen.png" 2>/dev/null || true
+  timeout 10 adb shell uiautomator dump /data/local/tmp/vento-final.xml >/dev/null 2>&1 || true
+  timeout 10 adb exec-out cat /data/local/tmp/vento-final.xml > "$out/final-ui.xml" 2>/dev/null || true
   timeout 10 adb emu kill >/dev/null 2>&1 || true
   if [[ -n "$emu_pid" ]]; then kill "$emu_pid" 2>/dev/null || true; wait "$emu_pid" 2>/dev/null || true; fi
   kill "$core_pid" 2>/dev/null || true
