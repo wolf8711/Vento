@@ -68,7 +68,7 @@ public final class TestActivity extends Activity {
     private ServerAdapter serverAdapter;
     private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler=new Handler(Looper.getMainLooper());
-    private final Runnable sessionTick=()->showSession();
+    private final Runnable sessionTick=()->{showSession();showProtectionState();};
     private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
     private boolean initializing=true,storageError,visible;
     private String pending,pendingLabel;
@@ -304,9 +304,16 @@ public final class TestActivity extends Activity {
         sessionInfo.setVisibility(View.VISIBLE);
         if(visible)mainHandler.postDelayed(sessionTick,Math.max(1,1000-(SystemClock.elapsedRealtime()-started)%1000));
     }
+    private void showProtectionState(){
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        boolean confirmed=TestVpnService.protectedReady(manager);
+        protectionInfo.setText(confirmed?"Android: блокировка + TUN подтверждены ⚙"
+            :TestVpnService.lockdownConfirmed()?"Android: блокировка включена · TUN не подтверждён ⚙"
+            :"Android: блокировка не подтверждена · риск прямого трафика ⚙");
+        protectionInfo.setTextColor(confirmed?ACCENT:0xfff0b968);
+    }
     private void refreshState(){
-        status.setText(TestVpnService.status);showSession();
-        protectionInfo.setText(TestVpnService.lockdownConfirmed()?"Android: блокировка без VPN подтверждена":"Android: блокировка не подтверждена · старый UDP может идти напрямую ⚙");
+        status.setText(TestVpnService.status);showSession();showProtectionState();
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError&&pingCheck==null;
@@ -332,7 +339,9 @@ public final class TestActivity extends Activity {
         groupPicker.setEnabled(editable);
         int index=groupPicker.getSelectedItemPosition();
         boolean chosen=index>=0&&index<groups.size();
-        updateGroup.setEnabled(editable&&chosen&&!groups.get(index).url.isEmpty());
+        updateGroup.setEnabled((editable||!busy&&!importing&&!initializing&&!storageError&&verifiedRouteAvailable)
+            &&chosen&&!groups.get(index).url.isEmpty());
+        updateGroup.setContentDescription(running?"Обновить подписку через VPN":"Обновить подписку");
         deleteGroup.setEnabled(editable&&chosen);
         ping.setText(pingCheck==null?"Пинг TCP":"Остановить пинг");
         ping.setEnabled(pingCheck!=null&&!pingCancelled||editable&&chosen&&current!=null&&!imported.rows.isEmpty());
@@ -606,7 +615,12 @@ public final class TestActivity extends Activity {
         });
     }
     private void loadProfiles(boolean refresh){
-        if(TestVpnService.hasTunnelingPolicy()||importing||initializing||storageError||pingCheck!=null)return;
+        if(importing||initializing||storageError||pingCheck!=null)return;
+        // Only explicit refresh is available during an established own VPN.
+        // Capture intent before worker dispatch; a lost tunnel must never
+        // change this refresh into a direct network request.
+        final boolean vpnRefresh=refresh&&TestVpnService.active&&!TestVpnService.busy;
+        if(!vpnRefresh&&TestVpnService.hasTunnelingPolicy())return;
         int selected=groupPicker.getSelectedItemPosition();
         TestSubscriptions.Group old=refresh&&selected>=0&&selected<groups.size()?groups.get(selected):null;
         if(refresh&&(old==null||old.url.isEmpty()))return;
@@ -617,8 +631,9 @@ public final class TestActivity extends Activity {
         if(body.startsWith("https://")&&body.contains("\n")){info.setText("Добавляйте каждую HTTPS-подписку отдельно.");return;}
         boolean isUrl=localFile==null&&body.startsWith("https://")&&!body.contains("\n");
         final ConnectivityManager networkManager=getSystemService(ConnectivityManager.class);
-        final Network initialNetwork=isUrl?TestPing.physical(networkManager):null;
-        if(isUrl&&initialNetwork==null){info.setText("Загрузка доступна только без активного VPN; прежний список сохранён.");return;}
+        final long vpnSession=vpnRefresh?TestVpnService.connectedAtElapsed:0;
+        final Network initialNetwork=isUrl?(vpnRefresh?TestVpnService.ownVpn(networkManager):TestPing.physical(networkManager)):null;
+        if(isUrl&&(initialNetwork==null||vpnRefresh&&vpnSession<=0)){info.setText(vpnRefresh?"Маршрут VPN не подтверждён. Предыдущий список сохранён.":"Прямая загрузка недоступна на текущей сети. Предыдущий список сохранён.");return;}
         ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
         int target=refresh?selected:-1;
         if(isUrl&&!refresh)for(int i=0;i<next.size();i++)if(body.equals(next.get(i).url)){target=i;break;}
@@ -631,21 +646,20 @@ public final class TestActivity extends Activity {
         final boolean compare=isUrl&&!refresh&&compareFormats.isChecked();
         final String priorFormat=replace>=0?next.get(replace).format:"BASE";
         if(!refresh)compareFormats.setChecked(false);
-        importing=true;info.setText(refresh?"Обновление…":"Импорт…");refreshState();
+        importing=true;info.setText(vpnRefresh?"Обновление через VPN…":refresh?"Обновление…":"Импорт…");refreshState();
         worker.execute(()->{
             long start=TestDiagnostics.now();
             TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":localFile!=null?"FILE":"PASTE"));
             String phase="FETCH";
-            try {
+            try(SubscriptionLease lease=isUrl?new SubscriptionLease(networkManager,initialNetwork,vpnSession):null) {
                 String providerTitle="",providerFormat="PASTE";
                 TestSubscriptions.ProviderInfo provider=TestSubscriptions.ProviderInfo.empty();
                 TestProfiles.Result parsed;
                 if(isUrl){
-                    try(SubscriptionLease lease=new SubscriptionLease(networkManager,initialNetwork)){
-                        Selected response=compare?fetchBest(body,lease):fetchSelected(body,priorFormat,lease);
-                        lease.requireCurrent();
-                        providerTitle=response.title;providerFormat=response.format;parsed=response.parsed;provider=response.provider;
-                    }
+                    TestDiagnostics.event("SUBSCRIPTION_ROUTE mode="+(vpnRefresh?"VPN":"DIRECT"));
+                    Selected response=compare?fetchBest(body,lease):fetchSelected(body,priorFormat,lease);
+                    lease.requireCurrent();
+                    providerTitle=response.title;providerFormat=response.format;parsed=response.parsed;provider=response.provider;
                 }else{
                     String localBody=body;
                     if(localFile!=null){
@@ -673,6 +687,7 @@ public final class TestActivity extends Activity {
                 if(replace<0)next.add(group);else next.set(replace,group);
                 int matched=previousChoice==null?-1:TestSelection.find(previous,previousChoice.selected,parsed);
                 boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;
+                if(lease!=null)lease.requireCurrent();
                 phase="SAVE";
                 TestSubscriptions.save(this,next);
                 TestPing.forget(previousSnapshot);
@@ -1009,9 +1024,11 @@ public final class TestActivity extends Activity {
         throw new IOException();
     }
     private void showAndroidProtection(){
-        String state=TestVpnService.lockdownConfirmed()?"Системная блокировка подтверждена для Vento.":"Системная блокировка не подтверждена. Без неё ранее открытые UDP-соединения могут идти мимо VPN даже после запуска TUN.";
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        boolean ready=TestVpnService.protectedReady(manager);
+        String state=ready?"Системная блокировка и текущий TUN подтверждены. Это не проверка доступности Интернета.":TestVpnService.lockdownConfirmed()?"Системная блокировка включена, но текущий TUN не подтверждён.":"Системная блокировка не подтверждена. Без неё ранее открытые соединения могут идти мимо VPN даже после запуска TUN.";
         new AlertDialog.Builder(this).setTitle("Защита Android при обрыве")
-            .setMessage(state+"\nДля блокировки до запуска и при остановке VPN в системных настройках выберите Vento Xray TEST: «Всегда включённый VPN» и «Блокировать соединения без VPN». При перезагрузке до ручного выбора сервера интернет может быть заблокирован. Для обычной сети отключите блокировку в Android.")
+            .setMessage(state+"\nПервую настройку рекомендуется выполнять при уже запущенном TUN, без чувствительных сетевых операций. Откройте настройки Vento Xray TEST и включите «Всегда включённый VPN» и «Блокировать соединения без VPN». Android может перезапустить VPN. До подтверждения обоих условий старые IPv6-сокеты могут передавать данные напрямую. Вернитесь в Vento и проверьте статус; при необходимости подключитесь снова. После перезагрузки до ручного выбора сервера интернет может быть заблокирован. Для обычной сети отключите блокировку в Android.")
             .setPositiveButton("Настройки Android",(d,w)->{
                 try{startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS));}
                 catch(ActivityNotFoundException e){Toast.makeText(this,"Откройте настройки VPN вручную",Toast.LENGTH_SHORT).show();}
@@ -1019,10 +1036,10 @@ public final class TestActivity extends Activity {
     }
     private void showLicenses(){
         String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
-            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-024-safety\n"
+            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-025-active-lease\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"
-            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-024-safety/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
+            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-025-active-lease/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }

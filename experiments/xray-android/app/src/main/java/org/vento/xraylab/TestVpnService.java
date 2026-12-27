@@ -33,6 +33,7 @@ public final class TestVpnService extends VpnService {
     private final AtomicBoolean closed=new AtomicBoolean(false);
     private final AtomicBoolean protectionFailed=new AtomicBoolean(false);
     private volatile Network vpnNetwork;
+    private volatile boolean waitingForSystem;
     private final Object stateLock=new Object();
     private volatile Future<Boolean> autoProbeFuture;
     private volatile Future<?> manualHealthFuture;
@@ -49,6 +50,16 @@ public final class TestVpnService extends VpnService {
         if(s==null)return false;
         try{return s.isAlwaysOn()&&s.isLockdownEnabled();}catch(RuntimeException e){return false;}
     }
+    // While the system starts an Always-on provider the public status flags can
+    // lag. An idle service invoked by Android must not authorize direct UI
+    // diagnostics/subscription requests until the state is known.
+    static boolean systemWaiting(){
+        TestVpnService s=live.get();
+        return s!=null&&s.waitingForSystem;
+    }
+    static boolean protectedReady(ConnectivityManager manager){
+        return lockdownConfirmed()&&active&&!busy&&connectedAtElapsed>0&&ownVpn(manager)!=null;
+    }
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         if(intent==null||intent.getAction()==null||VpnService.SERVICE_INTERFACE.equals(intent.getAction())){
             // Android Always-on may start us without a selected profile. Keep the
@@ -60,6 +71,7 @@ public final class TestVpnService extends VpnService {
             }else if(wanted.get()){
                 startForeground(9,notification(status));
             }else{
+                waitingForSystem=true;
                 String value=lockdownConfirmed()?"Блокировка Android · выберите сервер":"VPN ожидает выбора сервера · блокировка не подтверждена";
                 startForeground(9,notification(value));update(value,false,false);
             }
@@ -74,6 +86,7 @@ public final class TestVpnService extends VpnService {
             if(!wanted.get()&&!closed.get()){startForeground(9,notification("Подключение"));finishConnection("Нет запроса AUTO");}
             return START_NOT_STICKY;
         }
+        waitingForSystem=false;
         autoSelected=-1;autoReport=null;connectedAtElapsed=0;connectedName="";
         startForeground(9,notification("Подключение"));
         update(automatic?"AUTO: поиск…":"Подключение…",true,false);

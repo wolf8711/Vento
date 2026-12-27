@@ -42,6 +42,10 @@ for port in (18448,18453):
     server["outbounds"].append({"tag":tag,"protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(port),"firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":str(port)},{"action":"block"}]}})
     server["routing"]["rules"].insert(0,{"type":"field","inboundTag":["chain-in"],"ip":["198.18.0.2/32"],"network":"tcp","port":str(port),"outboundTag":tag})
 server["routing"]["rules"].insert(2,{"type":"field","inboundTag":["chain-in"],"outboundTag":"blocked"})
+# Independent direct and tunnel responses for subscription-refresh proof.
+# The same requested origin/URL resolves to a different local fixture only via Xray.
+server["outbounds"].append({"tag":"active-sub-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18460","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18460"},{"action":"block"}]}})
+server["routing"]["rules"].append({"type":"field","ip":["10.0.2.2/32"],"network":"tcp","port":"18456","outboundTag":"active-sub-fixture"})
 # Exact provider-supplied empty gRPC service name and custom VLESS credential.
 empty_grpc=inbound(18459,"grpc","tls")
 empty_grpc["streamSettings"]["grpcSettings"]["serviceName"]=""
@@ -109,6 +113,8 @@ dns=socketserver.ThreadingUDPServer(("127.0.0.1",18053),DnsHandler)
 threading.Thread(target=dns.serve_forever,daemon=True).start()
 class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     updates=0
+    active_direct_updates=0
+    active_proxy_updates=0
     fallback_version=0
     registered_hwid=None
     lock=threading.Lock()
@@ -120,6 +126,33 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path)
         if path.path=="/auto204":
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
+        if path.path=="/active":
+            proxied=self.server.server_port==18460
+            with self.lock:
+                if proxied:
+                    SubscriptionHandler.active_proxy_updates+=1
+                    version=SubscriptionHandler.active_proxy_updates
+                else:
+                    SubscriptionHandler.active_direct_updates+=1
+                    version=SubscriptionHandler.active_direct_updates
+            print("ACTIVE_SUBSCRIPTION route="+("VPN" if proxied else "DIRECT")+" request="+str(version),flush=True)
+            # Direct returns only one row; tunnel returns a distinct two-row
+            # response. Further direct requests are forbidden by fixture policy.
+            if not proxied and version!=1:
+                self.send_error(403);return
+            def uri(name):
+                return "vless://"+user["id"]+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#"+name
+            names=["Active-original"]
+            if proxied:names.insert(0,"Active-refresh")
+            if proxied and version>=2:names.insert(0,"Active-must-not-save")
+            body="\n".join(uri(name) for name in names).encode()
+            self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.flush()
+            if proxied and version>=2:
+                import time
+                time.sleep(6)
+            try:self.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
+            return
         if path.path.startswith(("/hwid","/denied","/fallback")):
             import re
             def uri(name):
@@ -201,4 +234,7 @@ context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(str(cert),str(cert_key))
 subscription.socket=context.wrap_socket(subscription.socket,server_side=True)
 threading.Thread(target=subscription.serve_forever,daemon=True).start()
+active_proxy_subscription=http.server.ThreadingHTTPServer(("127.0.0.1",18460),SubscriptionHandler)
+active_proxy_subscription.socket=context.wrap_socket(active_proxy_subscription.socket,server_side=True)
+threading.Thread(target=active_proxy_subscription.serve_forever,daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1",18080),Handler).serve_forever()

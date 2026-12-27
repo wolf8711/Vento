@@ -1086,6 +1086,62 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.deleteAt(5));
                     waitFor(()->groups()==5&&importReady(),"Delete fallback fixture");
                     selectGroup(4,1);selectGroup(0,2);selectGroup(1,11);
+                    // The proxy fixture responds differently from the physical
+                    // peer at the same HTTPS URL. The two-row update proves the
+                    // actual UI action used the VPN, not merely a status label.
+                    paste("https://10.0.2.2:18456/active");
+                    waitFor(()->groups()==6&&count()==1&&importReady(),"Active-refresh initial direct import");
+                    try{
+                        clickConnect(0);
+                        waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Active-refresh TUN unavailable");
+                        ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
+                        long session=TestVpnService.connectedAtElapsed;
+                        Network vpn=TestVpnService.ownVpn(cm);
+                        require(vpn!=null,"Missing exact own VPN network");
+                        waitFor(()->{
+                            AtomicBoolean enabled=new AtomicBoolean();
+                            runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));
+                            return enabled.get();
+                        },"Active subscription refresh not enabled");
+                        runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                        waitFor(()->count()==2,"Active VPN refresh did not receive distinct proxy response");
+                        require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Refresh restarted active TUN");
+                        TestSubscriptions.Group updated=TestSubscriptions.load(getTargetContext()).get(5);
+                        require(updated.result.rows.size()==2&&updated.result.rows.get(0).name.equals("Active-refresh"),"Active proxy response not persisted");
+                        require(TestDiagnostics.snapshot().contains("SUBSCRIPTION_ROUTE mode=VPN"),"Active VPN refresh mode not reported");
+                        // The next proxy response deliberately stalls after the
+                        // response headers. Stop before its body can be saved.
+                        waitFor(()->{
+                            AtomicBoolean enabled=new AtomicBoolean();
+                            runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));
+                            return enabled.get();
+                        },"Second active refresh not enabled");
+                        String previousLog=TestDiagnostics.snapshot();
+                        int previousStart=previousLog.lastIndexOf("REFRESH_START");
+                        require(previousStart>=0,"First refresh marker missing");
+                        // Wait for a new timestamped stage as well as a new HTTP response.
+                        String previousLine=previousLog.substring(previousLog.lastIndexOf('\n',previousStart-1)+1,previousLog.indexOf('\n',previousStart));
+                        SubscriptionLease oldLease=new SubscriptionLease(cm,vpn,session);
+                        try{
+                            runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                            waitFor(()->{
+                                String log=TestDiagnostics.snapshot();
+                                int start=log.lastIndexOf("REFRESH_START");
+                                return start>=0&&!previousLine.equals(log.substring(log.lastIndexOf('\n',start-1)+1,log.indexOf('\n',start)))
+                                    &&log.substring(start).contains("FETCH_HTTP code=200");
+                            },"Stalled active proxy response headers missing");
+                            runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
+                            stopped();waitFor(()->importReady(),"Active refresh did not cancel after stop");
+                            boolean refused=false;try{oldLease.requireCurrent();}catch(IOException expected){refused=true;}
+                            require(refused,"Stopped VPN subscription lease remained current");
+                            TestSubscriptions.Group after=TestSubscriptions.load(getTargetContext()).get(5);
+                            require(after.snapshotId.equals(updated.snapshotId)&&after.result.rows.size()==2&&count()==2,"Interrupted VPN refresh changed saved list");
+                            report.append("ACTIVE_SUBSCRIPTION_VPN_ROUTE_PASS session-stable; disconnect cancelled; snapshot preserved\n");
+                        }finally{oldLease.close();}
+                    }finally{stopped();}
+                    runOnMainSync(()->ui.deleteAt(5));
+                    waitFor(()->groups()==5&&importReady(),"Remove active refresh fixture");
+                    selectGroup(1,11);
                 } finally {javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);}
             });
             check("Encrypted groups restore after Activity recreation",()->{

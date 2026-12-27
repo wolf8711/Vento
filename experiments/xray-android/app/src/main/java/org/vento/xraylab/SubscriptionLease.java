@@ -9,14 +9,17 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import javax.net.ssl.HttpsURLConnection;
 
-/** One disconnected-only import or refresh keeps one original network, never
- * falls back to default routing or crosses into a newly active VPN session. */
+/** One explicitly chosen route per import/refresh. Physical requests never
+ * cross into a VPN session, and active refreshes never leave the exact own TUN.
+ * A different network, session or protection failure permanently invalidates
+ * the lease; callers must not retry on physical/default routing. */
 final class SubscriptionLease implements AutoCloseable {
     private static final ExecutorService closers=Executors.newFixedThreadPool(2,r->{
         Thread t=new Thread(r,"vento-subscription-close");t.setDaemon(true);return t;
     });
     private final ConnectivityManager manager;
     private final Network network;
+    private final long session;
     private final AtomicBoolean invalid=new AtomicBoolean();
     private final AtomicReference<HttpsURLConnection> connection=new AtomicReference<>();
     private boolean registered;
@@ -24,18 +27,27 @@ final class SubscriptionLease implements AutoCloseable {
         @Override public void onAvailable(Network n){if(!network.equals(n))invalidate();}
         @Override public void onLost(Network n){if(network.equals(n))invalidate();}
         @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){
-            if(!network.equals(n)||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                ||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))invalidate();
+            if(!network.equals(n)||!current())invalidate();
         }
     };
     SubscriptionLease(ConnectivityManager manager,Network network)throws IOException{
-        this.manager=manager;this.network=network;
+        this(manager,network,0);
+    }
+    SubscriptionLease(ConnectivityManager manager,Network network,long session)throws IOException{
+        this.manager=manager;this.network=network;this.session=session;
         requireCurrent();
         try{manager.registerDefaultNetworkCallback(monitor);registered=true;requireCurrent();}
         catch(Exception e){close();throw new IOException("Network lease unavailable",e);}
     }
+    private boolean current(){
+        if(network==null)return false;
+        if(session==0)return network.equals(TestPing.physical(manager));
+        return session>0&&TestVpnService.active&&!TestVpnService.busy
+            &&session==TestVpnService.connectedAtElapsed
+            &&network.equals(TestVpnService.ownVpn(manager));
+    }
     void requireCurrent()throws IOException{
-        if(invalid.get()||Thread.currentThread().isInterrupted()||network==null||!network.equals(TestPing.physical(manager))){
+        if(invalid.get()||Thread.currentThread().isInterrupted()||!current()){
             invalidate();throw new IOException("Network changed");
         }
     }
@@ -46,6 +58,7 @@ final class SubscriptionLease implements AutoCloseable {
         // Keep standard process trust (the instrumentation fixture installs a temporary
         // trust store for its synthetic TLS endpoint), never a trust-all verifier.
         c.setSSLSocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory());
+        c.setUseCaches(false);
         if(!connection.compareAndSet(null,c)){c.disconnect();throw new IOException("Lease already in use");}
         try{requireCurrent();return c;}catch(IOException e){release(c);throw e;}
     }

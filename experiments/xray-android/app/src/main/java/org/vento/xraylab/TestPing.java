@@ -21,7 +21,7 @@ final class TestPing {
         Thread t=new Thread(r,"vento-tcp-resolver");t.setDaemon(true);return t;
     });
     static Network physical(ConnectivityManager cm){
-        return TestVpnService.lockdownConfirmed()?null:connectionPhysical(cm);
+        return TestVpnService.systemWaiting()||TestVpnService.lockdownConfirmed()?null:connectionPhysical(cm);
     }
     // The VPN owner may resolve/dial the selected upstream while Android locks
     // down all other traffic. This is NOT a direct diagnostic/fetch permission.

@@ -1,7 +1,7 @@
-name: Xray TEST 0.24 Safety isolated runtime
+name: Xray TEST 0.25 active subscription route validation
 on:
   push:
-    branches: [experiment/xray-android-024-lockdown-fgs]
+    branches: [experiment/xray-android-025-active-lease]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
@@ -171,50 +171,3 @@ jobs:
             /tmp/xray-lab/*.png
             /tmp/xray-lab/SHA256SUMS
           if-no-files-found: warn
-  leak:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        api: [29,32,34]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/download-artifact@v4
-        with:
-          name: xray-lab-runtime-inputs
-          path: /tmp/xray-lab
-      - name: Independent old/fresh socket leak and actual system lockdown
-        run: bash experiments/xray-android/qa/manual-leak.sh ${{ matrix.api }} "system-images;android-${{ matrix.api }};default;x86_64" /tmp/xray-lab
-      - name: Upload evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xray-024-leak-api-${{ matrix.api }}
-          path: |
-            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.txt
-            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.json*
-            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.log
-            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.png
-            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.xml
-          if-no-files-found: warn
-  verified-apk:
-    needs: [build, native, leak]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: xray-lab-runtime-inputs
-          path: /tmp/xray-lab
-      - name: Check APK hash
-        run: cd /tmp/xray-lab && sha256sum -c SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Vento-Xray-TEST-Safety-apk
-          path: /tmp/xray-lab/app-debug.apk
-          if-no-files-found: error

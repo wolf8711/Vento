@@ -89,6 +89,9 @@ grep -Fx 'PASS Repeat TCP REALITY after all protocol switches' "$LAB/user-app.lo
 grep -Fx 'PASS Repeat XHTTP REALITY after all protocol switches' "$LAB/user-app.log"
 
 grep -Fx 'PASS Real HTTPS subscriptions, stable HWID, denial and format fallback' "$LAB/user-app.log"
+grep -Fx "ACTIVE_SUBSCRIPTION_VPN_ROUTE_PASS session-stable; disconnect cancelled; snapshot preserved" "$LAB/user-app.log"
+test "$(grep -c '^ACTIVE_SUBSCRIPTION route=DIRECT ' "$LAB/http.log")" = 1
+test "$(grep -c '^ACTIVE_SUBSCRIPTION route=VPN ' "$LAB/http.log")" = 2
 grep -Fx 'PASS Encrypted groups restore after Activity recreation' "$LAB/user-app.log"
 grep -Fx 'PASS Bounded diagnostic log has stage timings and no secret values' "$LAB/user-app.log"
 grep -Fx 'PASS Remove one group without modifying the others' "$LAB/user-app.log"
