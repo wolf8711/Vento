@@ -93,6 +93,19 @@ internal class VpnProxyProofPolicy(private val direct:List<VpnSourcePrefix>){
 internal fun vpnProxyProofPolicy(config:String):VpnProxyProofPolicy?=runCatching {
     val root=JSONObject(config);val route=root.getJSONObject("route")
     if(route.optString("final")!="proxy")return@runCatching null
+    // "proxy" must name exactly one supported concrete outbound/endpoint.
+    // A selector/urltest/direct tag or detour to an arbitrary other tag is
+    // never enough to prove the selected provider. Unknown chains fail closed.
+    val outbounds=root.optJSONArray("outbounds")?:JSONArray()
+    val endpoints=root.optJSONArray("endpoints")?:JSONArray()
+    val outboundProxy=(0 until outbounds.length()).map{outbounds.getJSONObject(it)}.filter{it.optString("tag")=="proxy"}
+    val endpointProxy=(0 until endpoints.length()).map{endpoints.getJSONObject(it)}.filter{it.optString("tag")=="proxy"}
+    if(outboundProxy.size+endpointProxy.size!=1)return@runCatching null
+    val proxy=(outboundProxy+endpointProxy).single()
+    if(proxy.optString("detour").isNotBlank() || proxy.has("outbounds"))return@runCatching null
+    if(outboundProxy.isNotEmpty()){
+        if(proxy.optString("type") !in setOf("vless","vmess","trojan","shadowsocks","hysteria","hysteria2","tuic","socks","http"))return@runCatching null
+    }else if(proxy.optString("type")!="wireguard")return@runCatching null
     val direct=mutableListOf<VpnSourcePrefix>()
     val rules=route.optJSONArray("rules")?:JSONArray()
     for(i in 0 until rules.length()){
@@ -114,7 +127,9 @@ internal fun vpnProxyProofPolicy(config:String):VpnProxyProofPolicy?=runCatching
         }
     }
     val dns=root.getJSONObject("dns");val servers=dns.getJSONArray("servers")
-    val safe=(0 until servers.length()).map{servers.getJSONObject(it)}.filter{
+    val configured=(0 until servers.length()).map{servers.getJSONObject(it)}
+    if(configured.map{it.optString("tag")}.distinct().size!=configured.size)return@runCatching null
+    val safe=configured.filter{
         it.optString("detour")=="proxy" && it.optString("type") in setOf("https","tls","tcp","udp","quic","h3")
     }.map{it.optString("tag")}.toSet()
     if(dns.optString("final") !in safe)return@runCatching null

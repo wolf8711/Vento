@@ -48,7 +48,7 @@ class VpnSourceTransportTest {
         assertTrue(runCatching{VpnDnsWire.answers(response,"www.example.com",28,2345)}.isFailure)
     }
     @Test fun directAndDnsFallbackCannotProveProxy(){
-        val safe="""{"route":{"final":"proxy"},"dns":{"servers":[{"type":"local","tag":"bootstrap"},{"type":"https","tag":"remote","detour":"proxy"}],"final":"remote"}}"""
+        val safe="""{"route":{"final":"proxy"},"outbounds":[{"type":"socks","tag":"proxy"}],"dns":{"servers":[{"type":"local","tag":"bootstrap"},{"type":"https","tag":"remote","detour":"proxy"}],"final":"remote"}}"""
         val value=vpnProxyProofPolicy(safe)!!
         assertTrue(value.allows(numericVpnAddress("1.1.1.1")!!))
         val r=JSONObject(safe);r.getJSONObject("route").put("rules",org.json.JSONArray().put(JSONObject()
@@ -60,5 +60,15 @@ class VpnSourceTransportTest {
         assertNull(vpnProxyProofPolicy(r.toString()))
         val dns=JSONObject(safe);dns.getJSONObject("dns").put("final","bootstrap")
         assertNull(vpnProxyProofPolicy(dns.toString()))
+        fun changeProxy(type:String,detour:String?=null):String{
+            val root=JSONObject(safe);val proxy=root.getJSONArray("outbounds").getJSONObject(0)
+            proxy.put("type",type);detour?.let{proxy.put("detour",it)}
+            return root.toString()
+        }
+        assertNull(vpnProxyProofPolicy(changeProxy("direct")))
+        assertNull(vpnProxyProofPolicy(changeProxy("selector")))
+        assertNull(vpnProxyProofPolicy(changeProxy("socks","direct")))
+        val wg=JSONObject(safe);wg.remove("outbounds");wg.put("endpoints",org.json.JSONArray().put(JSONObject().put("type","wireguard").put("tag","proxy")))
+        assertNotNull(vpnProxyProofPolicy(wg.toString()))
     }
 }
