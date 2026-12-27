@@ -16,12 +16,13 @@ public final class UserAppInstrumentation extends Instrumentation {
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
     private String key,pin,certDer,transportOnly;
     private boolean leakOnly,leakLockdownOnly,lanOnly;
+    private int lanPeerUser;
     private UiAutomation qaAutomation;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));lanPeerUser=Integer.parseInt(args.getString("lanPeerUser","0"));start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -253,14 +254,35 @@ public final class UserAppInstrumentation extends Instrumentation {
     private void beginLanProbe(String mode,TestLanShare.Info info){
         lanToken=java.util.UUID.randomUUID().toString();lanAck.set("");
         // Explicit independent disposable QA package, never a product credential export path.
-        Intent probe=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.LanProbeReceiver"))
-            .putExtra("mode",mode).putExtra("token",lanToken).putExtra("address",info.endpoint.address.getHostAddress())
-            .putExtra("port",info.port).putExtra("user",info.user).putExtra("password",info.password).putExtra("certDer",certDer);
-        getTargetContext().sendBroadcast(probe);
+        if(lanPeerUser>0){
+            // A full secondary emulator user is outside the owner user's VPN UID
+            // range. This is still a guest-local peer, not a physical second phone.
+            // Synthetic transient fixture credentials only; never print command.
+            String command="am broadcast --user "+lanPeerUser+" -f 0x20 -n com.vento.leakprobe/.LanProbeReceiver"
+                +" --es mode "+mode+" --es token "+lanToken+" --es address "+info.endpoint.address.getHostAddress()
+                +" --ei port "+info.port+" --es user "+info.user+" --es password "+info.password+" --es certDer "+certDer;
+            Thread dispatch=new Thread(()->{try{shell(command);}catch(Exception ignored){}},"lan-secondary-fixture");
+            dispatch.setDaemon(true);dispatch.start();
+        }else{
+            Intent probe=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.LanProbeReceiver"))
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                .putExtra("mode",mode).putExtra("token",lanToken).putExtra("address",info.endpoint.address.getHostAddress())
+                .putExtra("port",info.port).putExtra("user",info.user).putExtra("password",info.password).putExtra("certDer",certDer);
+            getTargetContext().sendBroadcast(probe);
+        }
+    }
+    private String lanStage(){
+        if(lanPeerUser<=0)return lanAck.get();
+        try{
+            String log=shell("logcat -d -s VentoLanQA:I");
+            java.util.regex.Matcher m=java.util.regex.Pattern.compile("ack token="+java.util.regex.Pattern.quote(lanToken)+" stage=(ready|pass|fail) uid=([0-9]+)").matcher(log);
+            while(m.find())if(Integer.parseInt(m.group(2))/100000==lanPeerUser)lanAck.set(m.group(1));
+        }catch(Exception ignored){}
+        return lanAck.get();
     }
     private void lanProbeResult(String mode)throws Exception{
-        waitFor(()->"pass".equals(lanAck.get())||"fail".equals(lanAck.get()),"Independent LAN "+mode+" timed out");
-        require("pass".equals(lanAck.get()),"Independent LAN "+mode+" failed");
+        waitFor(()->"pass".equals(lanStage())||"fail".equals(lanStage()),"Independent LAN "+mode+" timed out");
+        require("pass".equals(lanStage()),"Independent LAN "+mode+" failed");
     }
     private void lanStartVerified()throws Exception{
         javax.net.ssl.SSLSocketFactory trust=fixtureTls();
@@ -291,6 +313,8 @@ public final class UserAppInstrumentation extends Instrumentation {
     private void lanFixture()throws Exception{
         require(emulatorFixture(),"Fixture only on emulator");
         qaAutomation=getUiAutomation();
+        require(lanPeerUser>=0&&lanPeerUser<100,"Unexpected fixture user");
+        report.append("LAN_QA_PEER_USER=").append(lanPeerUser).append('\n');
         IntentFilter filter=new IntentFilter("org.vento.leakprobe.LAN_ACK");
         if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(lanReceiver,filter,Context.RECEIVER_EXPORTED);
         else getTargetContext().registerReceiver(lanReceiver,filter);
@@ -309,19 +333,31 @@ public final class UserAppInstrumentation extends Instrumentation {
             report.append("LAN_QA_TLS_PASS socks5=1 http_connect=1 independent_uid=1\n");
             require(!TestDiagnostics.snapshot().contains(info.password),"LAN credential in diagnostics");
             beginLanProbe("hold",info);
-            waitFor(()->"ready".equals(lanAck.get())||"fail".equals(lanAck.get()),"Independent held TCP unavailable");
-            require("ready".equals(lanAck.get()),"Independent held TCP failed");
+            waitFor(()->"ready".equals(lanStage())||"fail".equals(lanStage()),"Independent held TCP unavailable");
+            require("ready".equals(lanStage()),"Independent held TCP failed");
             runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
             waitFor(()->TestVpnService.lanInfo()==null,"LAN still active after VPN stop");
             lanProbeResult("hold closed and new connection rejected after VPN stop");
             stopped();
             report.append("LAN_QA_STOP_PASS held_closed new_rejected no_credential_log\n");
             lanStartVerified();
+            TestLanShare.Info core=lanEnableUi();
+            require(!core.password.equals(info.password),"LAN reused password");
+            beginLanProbe("hold-core",core);
+            waitFor(()->"ready".equals(lanStage())||"fail".equals(lanStage()),"Core-loss held TCP unavailable");
+            require("ready".equals(lanStage())&&TestVpnService.stopCoreForLanFixture(),"Core-loss fixture start failed");
+            waitFor(()->TestVpnService.lanInfo()==null,"LAN listener survived native core death");
+            lanProbeResult("native core death held TCP closed");
+            beginLanProbe("closed",core);lanProbeResult("new connection rejected after native core death");
+            require(TestVpnService.active,"Core-loss fixture did not hold Java TUN state");
+            stopped();
+            report.append("LAN_QA_CORE_LOSS_PASS held_closed java_tun_held no_restart\n");
+            lanStartVerified();
             TestLanShare.Info second=lanEnableUi();
-            require(!second.password.equals(info.password),"LAN reused password");
+            require(!second.password.equals(core.password),"LAN reused password");
             beginLanProbe("hold",second);
-            waitFor(()->"ready".equals(lanAck.get())||"fail".equals(lanAck.get()),"Interface-loss held TCP unavailable");
-            require("ready".equals(lanAck.get()),"Interface-loss held TCP failed");
+            waitFor(()->"ready".equals(lanStage())||"fail".equals(lanStage()),"Interface-loss held TCP unavailable");
+            require("ready".equals(lanStage()),"Interface-loss held TCP failed");
             shell("svc wifi disable");
             waitFor(()->TestVpnService.lanInfo()==null,"LAN listener survived interface loss");
             lanProbeResult("interface-loss held TCP closed");

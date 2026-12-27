@@ -128,6 +128,14 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
         if path.path=="/lan-share-ok" and self.server.server_port==18456:
             self.send_response(204);self.send_header("X-Vento-Lan-Fixture","yes");self.send_header("Content-Length","0");self.end_headers();return
+        if path.path=="/lan-hold" and self.server.server_port==18456:
+            import time
+            self.send_response(200);self.send_header("X-Vento-Lan-Fixture","yes");self.send_header("Content-Length","2");self.end_headers()
+            self.wfile.write(b"A");self.wfile.flush()
+            time.sleep(12)
+            try:self.wfile.write(b"B");self.wfile.flush()
+            except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
+            return
         if path.path=="/active":
             proxied=self.server.server_port==18460
             with self.lock:

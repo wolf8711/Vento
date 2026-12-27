@@ -28,6 +28,7 @@ final class TestLanShare implements Closeable {
     interface Lease {
         Network network();
         boolean current();
+        boolean coreRunning();
     }
     static final class Endpoint {
         final String iface;
@@ -165,7 +166,7 @@ final class TestLanShare implements Closeable {
     }
     private TestLanShare(Lease lease,Endpoint endpoint,Consumer<TestLanShare> onClosed)throws IOException{
         this.lease=lease;this.endpoint=endpoint;this.onClosed=onClosed;
-        if(!lease.current()||!endpoint.present())throw new IOException("route");
+        if(!lease.current()||!endpoint.present()||!lease.coreRunning())throw new IOException("route");
         byte[] entropy=new byte[18];new SecureRandom().nextBytes(entropy);
         String secret=Base64.encodeToString(entropy,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);
         Arrays.fill(entropy,(byte)0);
@@ -214,7 +215,16 @@ final class TestLanShare implements Closeable {
         }catch(RuntimeException e){close();return;}
         acceptThread=new Thread(this::acceptLoop,"lan-accept");
         watchThread=new Thread(()->{
-            try{while(!closed.get()){if(!valid()){close();return;}SystemClock.sleep(300);}}
+            long nextCore=SystemClock.elapsedRealtime()+2000;
+            try{while(!closed.get()){
+                if(!valid()){close();return;}
+                long now=SystemClock.elapsedRealtime();
+                if(now>=nextCore){
+                    if(!lease.coreRunning()){close();return;}
+                    nextCore=SystemClock.elapsedRealtime()+2000;
+                }
+                SystemClock.sleep(300);
+            }}
             finally{if(!closed.get())close();}
         },"lan-watch");
         acceptThread.setDaemon(true);watchThread.setDaemon(true);
@@ -342,13 +352,15 @@ final class TestLanShare implements Closeable {
         send(out,1,0);
         int version=u8(in),cmd=u8(in),reserved=u8(in),type=u8(in);
         if(version!=5||reserved!=0){socksReply(out,1);return null;}
-        if(cmd!=1){socksReply(out,7);return null;} // no BIND or UDP ASSOCIATE
+        // Consume the bounded request before replying/closing; leaving unread
+        // bytes causes a TCP reset and can hide the explicit unsupported reply.
         String host;
         if(type==1)host=InetAddress.getByAddress(read(in,4)).getHostAddress();
         else if(type==4)host=InetAddress.getByAddress(read(in,16)).getHostAddress();
         else if(type==3){int len=u8(in);if(len<1){socksReply(out,8);return null;}host=new String(read(in,len),StandardCharsets.US_ASCII);}
         else{socksReply(out,8);return null;}
         int port=(u8(in)<<8)|u8(in);
+        if(cmd!=1){socksReply(out,7);return null;} // no BIND or UDP ASSOCIATE, never resolve/connect
         Socket s;
         try{s=connect(new Target(host,port));}
         catch(Exception e){socksReply(out,2);return null;}

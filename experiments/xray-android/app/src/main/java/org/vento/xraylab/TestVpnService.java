@@ -93,6 +93,17 @@ public final class TestVpnService extends VpnService {
             TestLanShare.Lease lease=new TestLanShare.Lease(){
                 public Network network(){return network;}
                 public boolean current(){return s.lanVerified(cm,network,session,revision);}
+                public boolean coreRunning(){
+                    if(!current())return false;
+                    Future<Boolean> query;
+                    try{query=s.worker.submit(()->{
+                        if(!current())return false;
+                        try{return invoke("getXrayState",null).optBoolean("running");}catch(Exception e){return false;}
+                    });}catch(RejectedExecutionException e){return false;}
+                    // Local native state query only, not a DNS/HTTPS/network health probe.
+                    try{return query.get(1500,TimeUnit.MILLISECONDS)&&current();}
+                    catch(Exception e){return false;}finally{query.cancel(true);}
+                }
             };
             try{
                 TestLanShare share=TestLanShare.create(lease,endpoint,closedShare->{
@@ -108,6 +119,19 @@ public final class TestVpnService extends VpnService {
         }
     }
     static void stopLan(){TestVpnService s=live.get();if(s!=null)s.stopLanInternal();}
+    // Debug emulator instrumentation simulates a silent native stop while the
+    // Java TUN/lifecycle flags remain, proving the independent local state monitor.
+    static boolean stopCoreForLanFixture(){
+        TestVpnService s=live.get();
+        if(s==null||!BuildConfig.DEBUG||!("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE))
+                ||s.lanShare.get()==null)return false;
+        try{
+            s.worker.execute(()->{
+                try{invoke("stopXray",null);}catch(Exception ignored){}
+            });
+            return true;
+        }catch(RejectedExecutionException e){return false;}
+    }
     private void signalLan(){
         sendBroadcast(new Intent(LAN_STATUS).setPackage(getPackageName()));
         if(active)try{getSystemService(NotificationManager.class).notify(9,notification(status));}catch(RuntimeException ignored){}
