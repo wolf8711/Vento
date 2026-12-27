@@ -8,7 +8,7 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
   <queries><package android:name="org.vento.xraylab.safety"/></queries>
   <application android:label="Vento local leak QA" android:debuggable="false" android:allowBackup="false">
-    <activity android:name=".WidgetHostActivity" android:label="QA widget host" android:exported="true" android:launchMode="singleTop"/>
+    <activity android:name=".WidgetHostActivity" android:label="QA widget host" android:theme="@android:style/Theme.Material.NoActionBar" android:exported="true" android:launchMode="singleTop"/>
     <receiver android:name=".ProbeReceiver" android:exported="true"/>
     <service android:name=".LongProbeService" android:exported="false" android:foregroundServiceType="dataSync"/>
     <activity android:name=".ProbeReceiver$ProbeHome" android:exported="true">

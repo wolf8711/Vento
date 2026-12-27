@@ -96,7 +96,25 @@ def tile_click(name, expected):
     screenshot(name)
     if name.startswith("tile-stop-"): assert tun(), "TUN vanished before stop click"
     if name.startswith("tile-start-"): assert not tun(), "TUN already active before start click"
+    # Detect a physical input miss, not a rejected VPN command. If the shade
+    # remains and no product Activity launch was logged, allow one more actual
+    # tap on the same freshly identified state. Never retry a delivered start.
+    def launches():
+        return sum("START u0" in l and activity in l for l in shell("logcat","-d","-s","ActivityTaskManager:I").splitlines())
+    before=launches()
     click(n)
+    if name.startswith("tile-start-") or name=="tile-empty":
+        time.sleep(2.5)
+        if not tun() and launches()==before:
+            try:
+                h=hierarchy(name+"-input-check")
+                same=next((x for x in h.iter("node") if x.get("package")=="com.android.systemui"
+                    and x.get("content-desc","")==n.get("content-desc","") and x.get("clickable")=="true"),None)
+                if same is not None and launches()==before and not tun():
+                    screenshot(name+"-input-retry")
+                    print("SYSTEMUI_PHYSICAL_INPUT_RETRY "+name,flush=True)
+                    click(same)
+            except (subprocess.SubprocessError,ET.ParseError,OSError):pass
 def app_visible():
     h=hierarchy("opened")
     return any(n.get("package")==pkg for n in h.iter("node"))

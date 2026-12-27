@@ -26,7 +26,22 @@ public final class WidgetHostActivity extends Activity {
         super.onCreate(state);
         host=new AppWidgetHost(this,280);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(12),dp(12),dp(12),dp(12));
-        setContentView(root);render(getIntent());
+        setContentView(root);
+        // API35+ enforces edge-to-edge for this QA host's target SDK; keep actual
+        // hit regions clear of the status/navigation bars (no action bar overlay).
+        root.setOnApplyWindowInsetsListener((view,insets)->{
+            int top,bottom,left,right;
+            if(android.os.Build.VERSION.SDK_INT>=30){
+                android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());
+                top=bars.top;bottom=bars.bottom;left=bars.left;right=bars.right;
+            }else{
+                top=insets.getSystemWindowInsetTop();bottom=insets.getSystemWindowInsetBottom();
+                left=insets.getSystemWindowInsetLeft();right=insets.getSystemWindowInsetRight();
+            }
+            root.setPadding(dp(12)+left,dp(12)+top,dp(12)+right,dp(12)+bottom);
+            return insets;
+        });
+        root.requestApplyInsets();render(getIntent());
     }
     @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);render(i);}
     @Override protected void onStart(){super.onStart();host.startListening();}

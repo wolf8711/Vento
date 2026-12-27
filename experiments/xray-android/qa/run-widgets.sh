@@ -31,3 +31,6 @@ adb shell dumpsys appwidget > "$LAB/widgets/final-widgets.log" || true
 set -e
 test "$rc" = 0
 grep -Fx "XRAY_WIDGET_PASS small_large=2 real_on_off=2 no_profile_opens=1 forged_private_blocked=1 false_https=0" "$LAB/widgets/results.log"
+test "$(grep -c 'VentoWidget: WIDGET_START_ROUTED' "$LAB/widgets/android.log")" = 2
+test "$(grep -c 'VentoWidget: WIDGET_STOP_ACCEPTED' "$LAB/widgets/android.log")" = 2
+! grep -Eq 'VentoWidget: WIDGET_(TICKET_REJECTED|STOP_STALE|LOCKED)' "$LAB/widgets/android.log"

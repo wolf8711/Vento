@@ -1,7 +1,7 @@
-name: Xray TEST 0.28 home widgets
+name: Xray TEST 0.29 stable widget capabilities
 on:
   push:
-    branches: [experiment/xray-android-028-home-widgets]
+    branches: [experiment/xray-android-029-widget-stable]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
@@ -205,7 +205,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-028-systemui-api-${{ matrix.api }}
+          name: xray-029-systemui-api-${{ matrix.api }}
           path: /tmp/xray-lab/quicktile/
           if-no-files-found: warn
 
@@ -243,6 +243,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-028-widgets-api-${{ matrix.api }}
+          name: xray-029-widgets-api-${{ matrix.api }}
           path: /tmp/xray-lab/widgets/
           if-no-files-found: warn
