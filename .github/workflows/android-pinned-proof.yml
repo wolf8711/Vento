@@ -1,0 +1,51 @@
+name: Exact 2116 protected active subscription and ping
+on:
+  push:
+    branches: [qa/source-pinned-active-2116]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-source-pinned-active-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proof:
+    name: Actual active GET HEAD subscription lease API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git diff --exit-code 3852fc8c39f557501460bc410c059f4c5cdf06ce HEAD -- app
+      - name: Wait for exact candidate artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 80);do
+            n=$(gh api repos/wolf8711/Vento/actions/runs/52184060207/artifacts --jq '[.artifacts[] | select(.name=="compatibility-emulator-apks" and .expired==false)] | length')
+            if [[ "$n" == 1 ]];then exit 0;fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52184060207
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Exact active protected GET HEAD and subscription cancellation
+        run: bash .github/scripts/test-pinned-proof-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pinned-active-candidate-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-pinned-proof-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
