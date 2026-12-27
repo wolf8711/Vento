@@ -962,6 +962,17 @@ internal fun HomeDashboard(
     val isConnecting = vpnState == "connecting"
     val isStopping = vpnState == "stopping"
     val vpnRunning = isConnected || isConnecting || isStopping
+    // TUN creation and HTTPS proof do not establish device-wide fail-closed routing.
+    // Query only the live public Android policy, never infer from the TUN state.
+    var homeLockdownConfirmed by remember { mutableStateOf(false) }
+    LaunchedEffect(vpnState, homeVisible) {
+        if (homeVisible) {
+            while (true) {
+                homeLockdownConfirmed = withContext(Dispatchers.IO) { VentoVpnService.systemLockdownConfirmed() }
+                delay(2000L)
+            }
+        } else homeLockdownConfirmed = false
+    }
     val vpnStatusPrefs = remember(context) {
         context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
     }
@@ -1718,6 +1729,17 @@ internal fun HomeDashboard(
                         color = if (isUnverifiedTunnel || vpnMessage == TransitionProtection.BLOCKED_MESSAGE) Color(0xFFFFC247) else if (isVerified && vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
                 }
+                Text(
+                    if (homeLockdownConfirmed) "Android: системная блокировка VPN подтверждена"
+                    else "Android: блокировка без VPN не подтверждена · защита при запуске и разрыве не гарантирована",
+                    color = if (homeLockdownConfirmed) Color(0xFF62E0CF) else Color(0xFFFFC247),
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.clickable {
+                        runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
+                            .onFailure { Toast.makeText(context, "Откройте настройки VPN в Android", Toast.LENGTH_LONG).show() }
+                    }.padding(vertical = 2.dp)
+                )
                 selectedProfile?.let { profile ->
                     val lastSource = subscriptionPrefs.getString("home_last_selected_subscription", null)
                     val source = lastSource?.let { sourcePresentations[it] }
@@ -3887,7 +3909,7 @@ fun SettingsHub(
                             .onFailure { Toast.makeText(context, "Откройте настройки VPN в Android", Toast.LENGTH_LONG).show() }
                     }
                 )
-                Text("Первый ручной запуск и AUTO из выключенного состояния доступны, но до запуска туннеля трафик не защищён без системной блокировки. Явное отключение VPN разрешено.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text("Первый ручной запуск и AUTO из выключенного состояния доступны. Без системной блокировки защита при запуске, разрывах и выходе из VPN не гарантирована. Явное отключение VPN разрешено.", color = Muted, style = MaterialTheme.typography.bodySmall)
                 if (confirmUnprotectedTransitions) AlertDialog(
                     onDismissRequest = { confirmUnprotectedTransitions = false },
                     title = { Text("Разрешить разрыв VPN?") },
