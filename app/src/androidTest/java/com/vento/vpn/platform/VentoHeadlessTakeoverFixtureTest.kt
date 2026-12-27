@@ -131,15 +131,6 @@ class VentoHeadlessTakeoverFixtureTest {
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
-        // Consent is obtained before the stopwatch, not while the probe is waiting.
-        VpnService.prepare(app)?.let { permission ->
-            app.startActivity(permission.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            val allow = device.wait(Until.findObject(By.res("android", "button1").pkg("com.android.vpndialogs")), 10_000)
-            assertNotNull("VPN permission dialog absent", allow)
-            allow!!.click()
-            await("VPN permission not granted", 6_000) { VpnService.prepare(app) == null }
-        }
-
         // A separate local non-forwarding endpoint is used for the manual tunnel.
         ServerSocket(0, 20, InetAddress.getByName("127.0.0.1")).use { manual ->
             SocksPeer(holdResponse = true).use { waiting ->
@@ -147,6 +138,30 @@ class VentoHeadlessTakeoverFixtureTest {
                 app.startActivity(Intent(app, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
                 assertTrue(device.wait(Until.hasObject(By.desc("Подключить VPN")), 12_000))
+                // Consent must be launched by the real foreground Activity, not an
+                // instrumentation-context background start. Warm up one local unverified
+                // manual TUN, then stop it before initiating the in-flight native URLTest.
+                if (VpnService.prepare(app) != null) {
+                    device.findObject(By.desc("Подключить VPN")).click()
+                    val allow = device.wait(Until.findObject(By.res("android", "button1").pkg("com.android.vpndialogs")), 12_000)
+                    if (allow == null) {
+                        val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+                        fail("VPN consent absent after real foreground click: ${hierarchy.toString("UTF-8").take(6000)}")
+                    }
+                    allow!!.click()
+                    await("Warm-up TUN not ready", 12_000) {
+                        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY && hasTun()
+                    }
+                    val warmStop = device.wait(Until.findObject(By.desc("Отключить VPN")), 6_000)
+                    assertNotNull(warmStop)
+                    warmStop!!.click()
+                    await("Warm-up native TUN not released", 12_000) {
+                        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED && !hasTun()
+                    }
+                    assertTrue(device.wait(Until.hasObject(By.desc("Подключить VPN")), 8_000))
+                    assertNull("VPN permission must already be granted", VpnService.prepare(app))
+                    journal.clear()
+                }
                 val probe = SimpleProxyProfile("socks", "127.0.0.1", waiting.port, "QA blocked URLTest")
                 val runId = VentoProbeSession.start(app, probe)
                 val result = AtomicReference<VentoProbeSession.Result?>(null)

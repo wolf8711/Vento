@@ -3,6 +3,9 @@ package com.vento.vpn.platform
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
+import android.Manifest
+import com.vento.vpn.MainActivity
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,9 +40,17 @@ class VentoBulkPingFixtureTest {
     private val loop = InetAddress.getByName("127.0.0.1")
 
     private fun startHome() {
-        val intent = checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName))
-        app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        assertTrue(device.wait(Until.hasObject(By.desc("Добавить")), 15_000))
+        device.wakeUp()
+        if (Build.VERSION.SDK_INT >= 33) device.executeShellCommand("wm dismiss-keyguard")
+        app.startActivity(Intent(app, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        if (!device.wait(Until.hasObject(By.desc("Добавить")), 25_000)) {
+            val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/vento-bulk-ping-start-failure.png")
+            ).use { it.readBytes() }
+            fail("Actual Home Add unavailable; hierarchy=" + hierarchy.toString("UTF-8").take(15000))
+        }
     }
 
     private fun tap(selector: BySelector, idle: Boolean = true) {
@@ -91,6 +102,8 @@ class VentoBulkPingFixtureTest {
         assertTrue(pings.edit().clear().putBoolean("auto_ping_enabled", false)
             .putBoolean("ping_on_import", false).putInt("list_timeout_ms", 3000)
             .putString("ping_method", "tcp").commit())
+        if (Build.VERSION.SDK_INT >= 33)
+            instrumentation.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
         val goodConnections = AtomicInteger(0)
         val stalledConnections = AtomicInteger(0)
         val good = ServerSocket(0, 64, loop)

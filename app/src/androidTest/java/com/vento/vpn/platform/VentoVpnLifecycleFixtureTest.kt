@@ -125,12 +125,15 @@ class VentoVpnLifecycleFixtureTest {
                 }
                 // A manual split-routing tunnel must also stay active if verification is explicitly
                 // unavailable. Do not send a diagnostic on the excluded physical route.
-                val routingStore = com.vento.vpn.core.routing.AppRoutingStore(app)
-                val previousRouting = routingStore.load()
+                // The optimized app may inline/remove AppRoutingStore.save(), which is
+                // otherwise only invoked from its Compose settings UI. Set the exact persisted
+                // routing policy keys as the fixture input, without relying on test-only linkage.
+                val routingPrefs = app.getSharedPreferences("vento_app_routing", Context.MODE_PRIVATE)
+                val previousMode = routingPrefs.getString("mode", null)
+                val previousPackages = routingPrefs.getStringSet("packages", null)?.toSet()
                 try {
-                    routingStore.save(com.vento.vpn.core.routing.AppRoutingSettings(
-                        mode = com.vento.vpn.core.routing.AppRoutingMode.EXCLUDE,
-                        packages = setOf(app.packageName)))
+                    assertTrue(routingPrefs.edit().putString("mode", "EXCLUDE")
+                        .putStringSet("packages", setOf(app.packageName)).commit())
                     val bindings = journal.read().countOccurrences("stage=probe_network_bound")
                     fun start(requireVerified: Boolean) {
                         val intent = Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
@@ -158,7 +161,10 @@ class VentoVpnLifecycleFixtureTest {
                     assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
                     android.util.Log.i("VentoFixture", "manual_unverified_retained=true strict_unverified_rejected=true")
                 } finally {
-                    routingStore.save(previousRouting)
+                    val editor = routingPrefs.edit()
+                    if (previousMode == null) editor.remove("mode") else editor.putString("mode", previousMode)
+                    if (previousPackages == null) editor.remove("packages") else editor.putStringSet("packages", previousPackages)
+                    editor.commit()
                 }
                 assertTrue(journal.read().contains("START_TUN"))
                 assertTrue(journal.read().contains("STOP_TUN"))
