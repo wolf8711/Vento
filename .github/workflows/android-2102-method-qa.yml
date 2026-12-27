@@ -1,0 +1,57 @@
+name: Android #2102 exact method batch compatibility
+on:
+  pull_request:
+    branches:
+      - fix/isolated-method-probe-batch-20261227
+    paths:
+      - '.github/workflows/android-2102-method-qa.yml'
+      - '.github/scripts/test-android-2102-method.sh'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qa-2102-method-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact:
+    name: Byte-identical #2102 method batch API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Require only QA additions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 3b46f627132dc8db3ea35cc23222ea5c34ac173c HEAD | sort | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          printf '%s\n' .github/workflows/android-2102-method-qa.yml .github/scripts/test-android-2102-method.sh | sort > "$RUNNER_TEMP/qa-expected.txt"
+          diff -u "$RUNNER_TEMP/qa-expected.txt" "$RUNNER_TEMP/qa-only-diff.txt"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52129139918
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-method-apks
+
+      - name: Test exact #2102 optimized target and test APKs
+        run: bash .github/scripts/test-android-2102-method.sh ${{ matrix.api }} "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-method-apks"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-2102-method-api${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-method-batch-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
