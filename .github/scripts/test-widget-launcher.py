@@ -55,11 +55,46 @@ def consent():
         time.sleep(.5)
     raise AssertionError("Tile did not request or grant Android VPN permission")
 
+def dismiss_launcher_anr(name):
+    h=hierarchy("anr-check-"+name)
+    if any("Quickstep isn't responding" in n.get("text","") or "Launcher isn't responding" in n.get("text","") for n in h.iter("node")):
+        screenshot("launcher-anr-"+name)
+        for n in h.iter("node"):
+            if n.get("text","").strip().lower()=="close app" and n.get("clickable")=="true":
+                click(n); time.sleep(2)
+                shell("input","keyevent","KEYCODE_HOME");time.sleep(3)
+                return True
+        raise AssertionError("Launcher ANR present without dismiss button")
+    return False
+
+def stable_app(name):
+    for attempt in range(3):
+        dismiss_launcher_anr(name+str(attempt))
+        shell("am","start","-W","-n",pkg+"/.MainActivity",timeout=45)
+        try:
+            wait("App foreground before pin "+name,app_visible,20)
+            return
+        except AssertionError:
+            dismiss_launcher_anr(name+"-retry"+str(attempt))
+    raise AssertionError("App foreground not visible after launcher recovery")
+
 def pin(which):
-    res=shell("am","instrument","-w","-r","-e","widgetPin","true","-e","class",
-        "com.vento.vpn.platform.WidgetLauncherTest#request"+which,
-        "com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner",timeout=90)
-    (out/("pin-"+which+".txt")).write_text(res)
+    stable_app(which)
+    seen_before=tickets_or_empty()
+
+    for attempt in range(2):
+        res=shell("am","instrument","-w","-r","-e","widgetPin","true","-e","class",
+            "com.vento.vpn.platform.WidgetLauncherTest#request"+which,
+            "com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner",timeout=90)
+        (out/("pin-"+which+"-"+str(attempt)+".txt")).write_text(res)
+        if re.search(r"OK \(1 test\)",res): break
+        # The API36 first pass stopped at the visibility assertion (line32)
+        # with actual Quickstep ANR, before requestPinAppWidget was called.
+        if attempt==0 and "WidgetLauncherTest.kt:32" in res:
+            dismiss_launcher_anr(which+"-pin")
+            stable_app(which+"-pin")
+            continue
+        raise AssertionError(res)
     assert re.search(r"OK \(1 test\)",res),res
     def add_button():
         for n in hierarchy("pin-dialog-"+which).iter("node"):
@@ -68,40 +103,64 @@ def pin(which):
             p=n.get("package","")
             if ("launcher" in p or p=="android") and n.get("clickable")=="true" and (
                 rid.endswith(":id/add_automatically") or rid.endswith(":id/accept") or
-                label in ("add automatically","add widget","add","place automatically")):
+                label in ("add automatically","add widget","add","place automatically","add to home screen")):
                 return n
         return None
     n=wait("Launcher pin-confirmation for "+which,add_button,35)
     screenshot("pin-dialog-"+which)
     click(n)
+    # Wait for the provider callback and actual new per-widget capability before
+    # leaving the pin-confirmation page; do not make Vento render it manually.
+    try:
+        wait("Launcher bound "+which,lambda:len(tickets_or_empty())>len(seen_before),30)
+    finally:
+        (out/("appwidget-after-pin-"+which+".txt")).write_text(shell("dumpsys","appwidget"))
     time.sleep(2)
 
 def home_widget(name,expected,kind,tap=True):
     shell("input","keyevent","KEYCODE_HOME")
     time.sleep(2)
-    def find():
-        h=hierarchy(name)
-        matches=[]
+    dismiss_launcher_anr(name)
+    size=shell("wm","size")
+    dims=re.findall(r"(\d+)x(\d+)",size)
+    assert dims,size
+    width,height=map(int,dims[-1])
+    y=height//2
+    def find(page):
+        h=hierarchy(name+"-page"+str(page))
         for n in h.iter("node"):
             desc=n.get("content-desc","")
             if desc.startswith("Vento · ") and expected in desc and n.get("clickable")=="true":
                 xy=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
-                if len(xy)==4:
-                    matches.append((xy[2]-xy[0],n))
-        if not matches: return None
-        matches.sort(key=lambda item:item[0])
-        if kind=="compact": return matches[0][1]
-        if len(matches)<2: return None
-        if matches[-1][0]<=matches[0][0]: return None
-        return matches[-1][1]
-    n=wait("Visible launcher widget "+kind+": "+expected,find,40)
+                if len(xy)!=4: continue
+                wide=any(ch.get("resource-id","").endswith(":id/widget_action") for ch in n.iter("node")) or ((xy[2]-xy[0])>1.45*(xy[3]-xy[1]))
+                if (kind=="status")==wide:return n
+        return None
+    # Launcher auto-placement may use the next page. HOME resets to the first
+    # page, so scan real pages in both directions. Never tap a missing or wrong state.
+    n=None
+    for page in range(7):
+        n=find(page)
+        if n is not None:break
+        if page==6:break
+        left=page<3
+        shell("input","swipe",str(width*4//5 if left else width//5),str(y),
+            str(width//5 if left else width*4//5),str(y),"350")
+        time.sleep(1.3)
+    if n is None:
+        (out/(name+"-appwidget.txt")).write_text(shell("dumpsys","appwidget"))
+        raise AssertionError("Visible launcher widget "+kind+": "+expected+" not found")
     screenshot(name)
-    if tap: click(n)
+    if tap:click(n)
 
 def tickets():
     # Synthetic widget capability metadata only. Never read or log profiles.
     data=shell("cat","/data/user/0/com.vento.vpn/shared_prefs/vento_widget_tickets.xml")
     return {n.get("name"):n.text for n in ET.fromstring(data) if n.get("name","").startswith("ticket_")}
+
+def tickets_or_empty():
+    try:return tickets()
+    except (subprocess.SubprocessError,ET.ParseError,OSError):return {}
 
 def steady(label,expected):
     home_widget("steady-before-"+label,expected,"status",tap=False)
@@ -131,6 +190,8 @@ def forge(label, replay=None):
     (out/("forged-"+label+".txt")).write_text(str(after)+"\n"+shell("ip","link","show"))
 
 try:
+    # Give freshly unlocked AOSP/Quickstep time to finish package initialization.
+    time.sleep(5)
     pin("Compact")
     home_widget("widget-empty","Отключено","compact")
     wait("No-profile widget opens Vento",app_visible)

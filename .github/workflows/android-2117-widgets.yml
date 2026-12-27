@@ -1,0 +1,45 @@
+name: Exact #2117 Android launcher widget regression
+on:
+  push:
+    branches: [qa/exact-2117-widgets]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-widget-2117-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  launcher:
+    name: Exact #2117 real Launcher API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Confirm exact product source
+        run: |
+          set -euo pipefail
+          git diff --exit-code bdcefb7c104198487c73e00eac04b2db5f1e3839 HEAD -- app
+          git diff --name-only bdcefb7c104198487c73e00eac04b2db5f1e3839 HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 3
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52186910892
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Actual launcher pin/start/stop compact and wide via exact APKs
+        run: bash .github/scripts/test-widget-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-2117-widget-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-widget-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
