@@ -1,0 +1,148 @@
+name: Android guarded transition independent-client leak and diagnostics QA
+
+on:
+  pull_request:
+    branches:
+      - fix/guarded-active-vpn-transition-20261227
+    paths:
+      - '.github/workflows/android-guarded-leak-qa.yml'
+      - '.github/scripts/vento-leak-*.py'
+      - '.github/scripts/test-vento-leak-qa.sh'
+      - '.github/scripts/build-vento-leakprobe.sh'
+      - '.github/qa/vento-leakprobe/**'
+      - 'app/src/androidTest/java/com/vento/vpn/platform/VentoLeakIsolationFixtureTest.kt'
+      - 'app/src/androidTest/java/com/vento/vpn/platform/VentoDiagnosticLeakFixtureTest.kt'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qa-guard-leak-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: feaf7342108e31b72d4c74287341c56980f632e8
+  VENTO_RUNTIME_SMOKE: "true"
+  LIBBOX_AAR_URL: https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar
+  LIBBOX_AAR_SHA256: ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e
+
+jobs:
+  build:
+    name: Build same-source QA plus independent UID client
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Require only QA additions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only "$BASE_SHA" HEAD | sort | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          printf '%s\n' \
+            .github/workflows/android-guarded-leak-qa.yml \
+            .github/scripts/vento-leak-peers.py \
+            .github/scripts/vento-leak-analyze.py \
+            .github/scripts/test-vento-leak-qa.sh \
+            .github/scripts/build-vento-leakprobe.sh \
+            .github/qa/vento-leakprobe/AndroidManifest.xml \
+            .github/qa/vento-leakprobe/ProbeReceiver.java \
+            app/src/androidTest/java/com/vento/vpn/platform/VentoLeakIsolationFixtureTest.kt \
+            app/src/androidTest/java/com/vento/vpn/platform/VentoDiagnosticLeakFixtureTest.kt | sort > "$RUNNER_TEMP/expected-diff.txt"
+          diff -u "$RUNNER_TEMP/expected-diff.txt" "$RUNNER_TEMP/qa-only-diff.txt"
+          git diff --exit-code "$BASE_SHA" HEAD -- app/src/main app/build.gradle.kts app/proguard-rules.pro app/proguard-runtime-smoke.pro
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.13"
+
+      - uses: actions/cache@v4
+        with:
+          path: app/libs/libbox-1.14.7-lx.48.aar
+          key: libbox-${{ env.LIBBOX_AAR_SHA256 }}
+
+      - name: Restore pinned native core, SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          if [[ ! -f app/libs/libbox-1.14.7-lx.48.aar ]]; then
+            curl --fail --location --retry 5 --retry-delay 5 "$LIBBOX_AAR_URL" -o app/libs/libbox-1.14.7-lx.48.aar
+          fi
+          echo "$LIBBOX_AAR_SHA256  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build unshrunk same-source QA pair and separate client
+        shell: bash
+        run: |
+          set -euo pipefail
+          export VENTO_BUILD_EPOCH_SECONDS="$(git show -s --format=%ct "$BASE_SHA")"
+          # QA-only build flag: keep same product sources but external fixture may
+          # need internal methods which optimized release R8 can remove.
+          sed -i 's/testBuildType = if (runtimeSmoke) "release" else "debug"/testBuildType = "debug"/' app/build.gradle.kts
+          GITHUB_RUN_NUMBER=2101 gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          out="$RUNNER_TEMP/vento-leak-qa-apks"
+          mkdir -p "$out"
+          cp app/build/outputs/apk/debug/*.apk "$out/target.apk"
+          cp app/build/outputs/apk/androidTest/debug/*.apk "$out/test.apk"
+          bash .github/scripts/build-vento-leakprobe.sh "$out"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          signer="$sdk/build-tools/36.0.0/apksigner"
+          "$signer" verify --print-certs "$out/target.apk" > "$out/target-signer.txt"
+          "$signer" verify --print-certs "$out/test.apk" > "$out/test-signer.txt"
+          a="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$out/target-signer.txt")"
+          b="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$out/test-signer.txt")"
+          c="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$out/probe-signer.txt")"
+          [[ -n "$a" && "$a" == "$b" && -n "$c" && "$a" != "$c" ]]
+          printf 'Matching disposable QA pair SHA-256: %s\nIndependent client certificate SHA-256: %s\n' "$a" "$c" | tee "$out/signer-sha256.txt"
+          (cd "$out" && sha256sum target.apk test.apk probe.apk | tee SHA256SUMS)
+          cp "$RUNNER_TEMP/qa-only-diff.txt" "$out/"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qa-guard-local-leak-pair
+          path: ${{ runner.temp }}/vento-leak-qa-apks/
+          if-no-files-found: error
+          retention-days: 7
+
+  leak-matrix:
+    name: Local independent client isolation API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: [30, 32, 33, 36]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: qa-guard-local-leak-pair
+          path: ${{ runner.temp }}/vento-leak-qa-apks
+
+      - name: Exercise local physical and proxied TCP UDP DNS observation
+        shell: bash
+        run: bash .github/scripts/test-vento-leak-qa.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-leak-qa-apks"
+
+      - name: Preserve synthetic fixture evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qa-guard-leak-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-guard-leak-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
