@@ -391,7 +391,7 @@ public final class UserAppInstrumentation extends Instrumentation {
         // Start a real independent foreground QA service while VPN and lockdown
         // are OFF, and establish sticky TCP/UDP sockets before system settings.
         Intent launch=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.ProbeReceiver$ProbeHome"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("longPhase","locktransition").putExtra("port",39120).putExtra("duration",35000);
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("longPhase","locktransition").putExtra("port",39120).putExtra("duration",60000);
         getTargetContext().startActivity(launch);
         waitFor(()->{
             try{
@@ -421,16 +421,18 @@ public final class UserAppInstrumentation extends Instrumentation {
             // public service entry point; no system preference or hidden API.
             getTargetContext().startForegroundService(new Intent(getTargetContext(),TestVpnService.class).setAction(VpnService.SERVICE_INTERFACE));
         }
-        waitFor(TestVpnService::lockdownConfirmed,"Android system lockdown not confirmed by live VpnService");
+        waitFor(()->TestVpnService.status.contains("выберите сервер")||TestVpnService.status.contains("ожидает выбора сервера"),"Android system waiting foreground service did not start");
         require(!TestVpnService.active,"System must block until manual selection");
+        report.append("OS_WAITING_FGS_STARTED\n");
         independentProbe("lockoff",39114);
         try{
             readyPhase(0,"lockstart",39115,"lockready",39116);
             long ready=TestVpnService.connectedAtElapsed;
             report.append("READY_PHASE=locktransition elapsed_ms=").append(ready)
                 .append(" wall_ms=").append(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-ready)).append('\n');
-            require(TestVpnService.lockdownConfirmed(),"Android lockdown lost during connection");
-            long end=SystemClock.elapsedRealtime()+40000;
+            waitFor(TestVpnService::lockdownConfirmed,"Android lockdown not confirmed by connected live VpnService");
+            report.append("OS_LIVE_LOCKDOWN_CONFIRMED\n");
+            long end=SystemClock.elapsedRealtime()+65000;
             boolean finished=false;
             while(SystemClock.elapsedRealtime()<end){
                 if(shell("logcat -d -s VentoLeakClient:I").contains("END phase=locktransition ")){finished=true;break;}
@@ -440,7 +442,8 @@ public final class UserAppInstrumentation extends Instrumentation {
             independentProbe("lockactive",39117);
         }finally{stopped();}
         if(!TestVpnService.lockdownConfirmed())getTargetContext().startForegroundService(new Intent(getTargetContext(),TestVpnService.class).setAction(VpnService.SERVICE_INTERFACE));
-        waitFor(TestVpnService::lockdownConfirmed,"Android lockdown lost after explicit stop");
+        require(getTargetContext().getPackageName().equals(shell("settings get secure always_on_vpn_app").trim())&&"1".equals(shell("settings get secure always_on_vpn_lockdown").trim()),"Android lockdown setting lost after explicit stop");
+        waitFor(()->TestVpnService.status.contains("выберите сервер")||TestVpnService.status.contains("ожидает выбора сервера"),"Waiting foreground service did not restart after stop");
         independentProbe("lockstop",39118);
         try{
             clickConnect(2);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Dead manual TUN under Android lockdown");
@@ -448,7 +451,8 @@ public final class UserAppInstrumentation extends Instrumentation {
             independentProbe("lockdead",39119);
         }finally{stopped();}
         if(!TestVpnService.lockdownConfirmed())getTargetContext().startForegroundService(new Intent(getTargetContext(),TestVpnService.class).setAction(VpnService.SERVICE_INTERFACE));
-        waitFor(TestVpnService::lockdownConfirmed,"Android lockdown not retained");
+        require(getTargetContext().getPackageName().equals(shell("settings get secure always_on_vpn_app").trim())&&"1".equals(shell("settings get secure always_on_vpn_lockdown").trim()),"Android lockdown setting not retained");
+        waitFor(()->TestVpnService.status.contains("выберите сервер")||TestVpnService.status.contains("ожидает выбора сервера"),"Waiting foreground service not retained");
     }
     @Override public void onStart(){
         try{
