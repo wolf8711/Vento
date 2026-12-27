@@ -6,6 +6,16 @@ LAB=/tmp/xray-lab
 mkdir -p "$LAB/quicktile"
 sha256sum "$LAB/app-debug.apk" > "$LAB/quicktile/apk.log"
 adb install -r "$LAB/app-debug.apk"
+# SystemUI is a real emulator, but shell lacks netlink permission.
+# Root is only for independent route observation, never for a user device.
+for attempt in 1 2 3; do
+    adb root || true
+    timeout 60 adb wait-for-device
+    if [[ "$(adb shell id -u | tr -d '\r')" = 0 ]]; then break; fi
+    sleep 2
+done
+test "$(adb shell id -u | tr -d '\r')" = 0
+adb shell ip link show > "$LAB/quicktile/pre-test-interfaces.log"
 adb logcat -c
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
