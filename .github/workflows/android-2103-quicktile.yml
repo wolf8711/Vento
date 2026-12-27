@@ -1,4 +1,4 @@
-name: Android 2103 real Quick Settings tile
+name: Android lifecycle fix real Quick Settings tile
 on:
   pull_request:
     branches: [main]
@@ -29,16 +29,16 @@ jobs:
       - name: Confirm exact target source unchanged
         run: |
           set -euo pipefail
-          git diff --name-only dd1091d571d18c32b31eae99c371944f97ad5034 HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          git diff --name-only 0d416d19c4b42bd2857ae995daf7501650df2e23 HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
           test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 3
           grep -Fx '.github/workflows/android-2103-quicktile.yml' "$RUNNER_TEMP/qa-only-diff.txt"
           grep -Fx '.github/scripts/test-quicktile-systemui.py' "$RUNNER_TEMP/qa-only-diff.txt"
           grep -Fx '.github/scripts/test-quicktile-exact.sh' "$RUNNER_TEMP/qa-only-diff.txt"
-      - name: Download exact optimized #2103 test pair
+      - name: Download exact optimized lifecycle fix test pair
         uses: actions/download-artifact@v4
         with:
           name: compatibility-emulator-apks
-          run-id: 52133994386
+          run-id: 52140243261
           repository: wolf8711/Vento
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/vento-compat-apks
@@ -48,7 +48,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: quicktile-2103-api-${{ matrix.api }}
+          name: quicktile-lifecycle-api-${{ matrix.api }}
           path: ${{ runner.temp }}/vento-quicktile-api-${{ matrix.api }}/**
           if-no-files-found: warn
           retention-days: 14

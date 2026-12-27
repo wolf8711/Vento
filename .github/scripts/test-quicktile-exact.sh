@@ -19,8 +19,8 @@ app_apk="$apk_dir/target.apk"
 test_apk="$apk_dir/test.apk"
 test -f "$app_apk" && test -f "$test_apk"
 sha256sum "$app_apk" "$test_apk" | tee "$out/apk-sha256.txt"
-echo "1059106e4a2fe8e319519aab010f632e080f0ca95b14219c87fa6ffc20c4364f  $app_apk" | sha256sum --check
-echo "cfcbe52031edd5bd69c6e8654e37df8ffcc15a82e00034fa65fb43f522644d69  $test_apk" | sha256sum --check
+echo "792885e9cc7f78097669761ff48abefc21353dbd9d3d8894de73d80694db2678  $app_apk" | sha256sum --check
+echo "846bf065c87cfd67bf344f68c8ee5421bf640cce4a85740b2ebb2b2fd9c6047e  $test_apk" | sha256sum --check
 printf '%s\n' "$image" > "$out/image.txt"
 yes | "$sdkmanager" --licenses >/dev/null || true
 "$sdkmanager" --install "platform-tools" "emulator" "$image"
