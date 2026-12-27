@@ -1,0 +1,47 @@
+name: Xray 0.23 exact APK leak retry with Google fingerprint
+on:
+  push:
+    branches: [qa/xray-023-leak-google]
+    paths: ['.github/workflows/xray-023-leak-google.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  leak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [31,32,33,34,35,36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Fetch and verify exact original APK and independent UID package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir -p /tmp/xray-lab
+          cd /tmp/xray-lab
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17977891486/zip" -o runtime.zip
+          echo 'eaca80cb1d4220a414d8f49b3ff19b84189d866d411bb96b6bf9cd310991d565  runtime.zip' | sha256sum -c
+          unzip -q runtime.zip
+          sha256sum -c SHA256SUMS
+      - name: Independent leak peer, Google APIs emulator with original manual capture method
+        run: bash experiments/xray-android/qa/manual-leak.sh ${{ matrix.api }} "system-images;android-${{ matrix.api }};google_apis;x86_64" /tmp/xray-lab
+      - name: Upload independent peer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-023-leak-google-api-${{ matrix.api }}
+          path: |
+            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.txt
+            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.json*
+            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.log
+            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.png
+            ${{ runner.temp }}/vento-leak-api-${{ matrix.api }}/*.xml
+          if-no-files-found: warn
