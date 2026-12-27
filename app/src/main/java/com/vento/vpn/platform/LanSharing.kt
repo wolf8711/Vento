@@ -57,18 +57,20 @@ internal class AndroidLanListener(
             check(route.isCurrent() && route.protectInbound(fd))
             Os.bind(fd,binding.address,port)
             Os.listen(fd,8)
-            Os.fcntlInt(fd,OsConstants.F_SETFL,OsConstants.O_NONBLOCK)
+            // fcntlInt is not exported by Android 10 libcore. Poll and a
+            // bounded accept timeout use API 21 socket operations instead.
+            Os.setsockoptTimeval(fd,OsConstants.SOL_SOCKET,OsConstants.SO_RCVTIMEO,StructTimeval.fromMillis(250))
             check(route.isCurrent())
         }catch(error:Exception){close();throw error}
+        catch(error:LinkageError){close();throw error}
     }
     override fun accept():LanClient? {
         if(closed.get())return null
         val poll=StructPollfd().apply{fd=this@AndroidLanListener.fd;events=OsConstants.POLLIN.toShort()}
         if(Os.poll(arrayOf(poll),250)<=0 || (poll.revents.toInt() and OsConstants.POLLIN)==0)return null
         if(closed.get() || !route.isCurrent())return null
-        val client=try{Os.accept(fd,null)}catch(e:ErrnoException){if(e.errno==OsConstants.EAGAIN || e.errno==OsConstants.EINTR)return null else throw e}
+        val client=try{Os.accept(fd,null)}catch(e:ErrnoException){if(e.errno==OsConstants.EAGAIN || e.errno==OsConstants.EINTR || e.errno==OsConstants.ETIMEDOUT)return null else throw e}
         try{
-            Os.fcntlInt(client,OsConstants.F_SETFL,0)
             val local=(Os.getsockname(client) as InetSocketAddress).address
             val remote=(Os.getpeername(client) as InetSocketAddress).address
             if(!binding.accepts(local,remote) || !route.isCurrent() || !route.protectInbound(client)){
@@ -224,7 +226,8 @@ internal object LanSharing {
                 listener=null
                 server.start()
             }
-        }catch(_:Exception){
+        }catch(error:Throwable){
+            if(error !is Exception && error !is LinkageError)throw error
             listener?.close()
             synchronized(lock){
                 if(epoch==request){
