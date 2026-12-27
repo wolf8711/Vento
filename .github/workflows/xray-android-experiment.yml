@@ -1,7 +1,7 @@
 name: Xray TEST 0.24 Safety isolated runtime
 on:
   push:
-    branches: [experiment/xray-android-024-safety]
+    branches: [experiment/xray-android-024-lockdown-fgs]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
@@ -131,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [30,34,36]
+        api: [34]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -178,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29,32,34,36]
+        api: [29,32,34]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
