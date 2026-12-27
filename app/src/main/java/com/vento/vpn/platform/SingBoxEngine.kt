@@ -1,6 +1,10 @@
 package com.vento.vpn.platform
 
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.net.wifi.WifiManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,6 +15,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.diagnostics.NativeLogPolicy
 import com.vento.vpn.core.profile.VlessProfile
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
@@ -26,7 +31,6 @@ import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
-import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
@@ -48,11 +52,14 @@ import org.json.JSONObject
  */
 internal class SingBoxEngine(
     private val vpnService: VpnService,
+    private val onProtectionFailed: (() -> Unit)? = null,
     private val onStopped: () -> Unit
 ) {
+    private val diagnosticLog = DiagnosticsStore(vpnService)
     private var commandServer: CommandServer? = null
     @Volatile private var activeConfig: String? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
+    @Volatile private var tunProbeAddresses: Set<InetAddress> = emptySet()
     private var started = false
     @Volatile private var stopping = false
     private val upstreamProtectFailed = AtomicBoolean(false)
@@ -69,7 +76,11 @@ internal class SingBoxEngine(
         stopping = false
         upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val config = VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy)
+        val detailed = diagnosticLog.detailedNativeLogs()
+        val config = NativeLogPolicy.configure(vpnService.tunnelOptions().applyTo(
+            VlessSingBoxConfig.create(profile, fullRoute, appRouting, wsHostMode, runtimePolicy)
+        ), detailed)
+        diagnosticLog.add("sing-box: уровень журнала ${NativeLogPolicy.level(detailed)}")
         SingBoxConfigValidator.requireValid(config)
         if (profile.network == "xhttp") {
             DiagnosticsStore(vpnService).add(describeXhttpConfig(config))
@@ -110,21 +121,13 @@ internal class SingBoxEngine(
     ) {
         check(!started) { "sing-box уже запущен" }
         stopping = false
+        upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
-        val connectionPrefs = vpnService.getSharedPreferences("vento_connection_settings", android.content.Context.MODE_PRIVATE)
-        val muxEnabled = connectionPrefs.getBoolean("mux_enabled", false)
-        val tlsRecordFragment = connectionPrefs.getBoolean("tls_record_fragment_enabled", false)
-        val tunMtu = connectionPrefs.getInt("tun_mtu", 1500).coerceIn(576, 9000)
-        val quicProcessing = connectionPrefs.getString("quic_processing", "allow") ?: "allow"
-        val dnsStrategy = connectionPrefs.getString("dns_ip_strategy", "prefer_ipv4") ?: "prefer_ipv4"
-        val config = ProtocolSingBoxConfig.create(
-            profile, fullRoute, appRouting, runtimePolicy,
-            muxEnabled = muxEnabled,
-            tlsRecordFragment = tlsRecordFragment,
-            tunMtu = tunMtu,
-            quicProcessing = quicProcessing,
-            dnsStrategy = dnsStrategy
-        )
+        val detailed = diagnosticLog.detailedNativeLogs()
+        val config = NativeLogPolicy.configure(vpnService.tunnelOptions().applyTo(
+            ProtocolSingBoxConfig.create(profile, fullRoute, appRouting, runtimePolicy)
+        ), detailed)
+        diagnosticLog.add("sing-box: уровень журнала ${NativeLogPolicy.level(detailed)}")
         SingBoxConfigValidator.requireValid(config)
         setupLibbox()
         val platform = VentoPlatformInterface()
@@ -150,12 +153,51 @@ internal class SingBoxEngine(
         }
     }
 
+    /** Effective provider + user DNS policy, used for the full-route address race. */
+    fun fullRouteDnsStrategy(): String? = activeConfig?.let { config ->
+        JSONObject(config).optJSONObject("dns")?.optString("strategy")?.takeIf(String::isNotBlank)
+    }
+
+    /**
+     * Bind diagnostic DNS/TCP to this established VPN, not a physical default
+     * during Android's asynchronous route publication or a stop/restart.
+     * Only the app's active VPN containing our actual TUN link address qualifies.
+     */
+    fun currentVpnProbeNetwork(): Network? {
+        val expected = tunProbeAddresses
+        if (expected.isEmpty() || stopping) return null
+        val cm = vpnService.getSystemService(ConnectivityManager::class.java)
+        return runCatching {
+            val network = cm.activeNetwork ?: return@runCatching null
+            val caps = cm.getNetworkCapabilities(network)
+            network.takeIf {
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
+                    cm.getLinkProperties(network)?.linkAddresses?.any { it.address in expected } == true
+            }
+        }.getOrNull()
+    }
+
+    fun awaitVpnProbeNetwork(cancelled: () -> Boolean): Network? {
+        val deadline = SystemClock.elapsedRealtime() + 2_500L
+        while (!cancelled() && !Thread.currentThread().isInterrupted) {
+            currentVpnProbeNetwork()?.let { return it }
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            try { Thread.sleep(50L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+        }
+        return null
+    }
+
     /**
      * libbox's callback has a void return type; propagate protect() failure
      * through a latch and fail closed after each real connectivity probe.
      */
+    fun hasUpstreamProtectionFailure(): Boolean = upstreamProtectFailed.get()
+
     fun assertUpstreamSocketsProtected() {
-        check(!upstreamProtectFailed.get()) {
+        check(!hasUpstreamProtectionFailure()) {
             "Android не смог исключить исходящий сокет sing-box из VPN (VpnService.protect вернул false)"
         }
     }
@@ -209,11 +251,15 @@ internal class SingBoxEngine(
             // physical network.
             val protected = runCatching { vpnService.protect(fd) }.getOrDefault(false)
             if (!protected) {
-                upstreamProtectFailed.set(true)
+                val firstFailure = upstreamProtectFailed.compareAndSet(false, true)
                 Log.e(TAG, "CRITICAL: VpnService.protect(fd=$fd) returned false; upstream socket must not be used")
                 runCatching {
                     DiagnosticsStore(vpnService).add("КРИТИЧЕСКАЯ ОШИБКА: protect() вернул false для upstream-сокета; подключение запрещено")
                 }
+                // A manual TUN may already be visible as active while verification runs.
+                // Notify the service immediately on the first failure; it releases the
+                // native engine on a worker, never from this JNI callback.
+                if (firstFailure) runCatching { onProtectionFailed?.invoke() }
             }
         }
         override fun openTun(options: TunOptions): Int = openTunTyped(options)
@@ -230,7 +276,7 @@ internal class SingBoxEngine(
             }
         }
         override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.stop(vpnService) }
-        override fun getInterfaces(): NetworkInterfaceIterator = buildNetworkInterfaces()
+        override fun getInterfaces(): NetworkInterfaceIterator = LibboxPhysicalInterfaces.enumerate(vpnService)
         override fun underNetworkExtension(): Boolean = false
         override fun includeAllNetworks(): Boolean = false
         override fun clearDNSCache() {}
@@ -345,14 +391,14 @@ internal class SingBoxEngine(
         override fun writeDebugMessage(message: String) {
             if (message.isBlank()) return
             val safeMessage = message
-                .replace(Regex("(?i)vless://[^\\s]+"), "vless://[скрыто]")
+                .replace(NATIVE_VLESS_PATTERN, "vless://[скрыто]")
                 .replace(
-                    Regex("(?i)(uuid|password|token|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie)([\\s:=]+)([^\\s,;\\\"}]+)"),
+                    NATIVE_SECRET_PATTERN,
                     "$1$2<скрыто>"
                 )
                 .take(500)
-            Log.d(TAG, safeMessage)
-            runCatching { DiagnosticsStore(vpnService).add("sing-box: $safeMessage") }
+            if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, safeMessage)
+            runCatching { diagnosticLog.addNative("sing-box: $safeMessage") }
         }
     }
 
@@ -364,62 +410,6 @@ internal class SingBoxEngine(
         override fun len(): Int = count
     }
 
-    private class VentoNetworkInterfaceIterator(values: List<io.nekohasekai.libbox.NetworkInterface>) : NetworkInterfaceIterator {
-        private val iterator = values.iterator()
-        override fun hasNext(): Boolean = iterator.hasNext()
-        override fun next(): io.nekohasekai.libbox.NetworkInterface = if (iterator.hasNext()) iterator.next() else io.nekohasekai.libbox.NetworkInterface()
-    }
-    /**
-     * Report Android's physical interfaces to libbox. Returning an empty iterator
-     * here makes interface selection/network routing unreliable on Android.
-     * Every JNI-facing callback is fail-safe: platform API failures return an
-     * empty iterator rather than throwing across the Go/JNI boundary.
-     */
-    private fun buildNetworkInterfaces(): NetworkInterfaceIterator = runCatching {
-        val connectivity = vpnService.getSystemService(android.net.ConnectivityManager::class.java)
-        // Android's ConnectivityManager is the source of truth for networks
-        // owned by the system. Do not require java.net.NetworkInterface to
-        // enumerate the same device: on some Android builds that list can lag
-        // behind LinkProperties during VPN startup.
-        val networks = runCatching { connectivity.allNetworks.toList() }
-            .getOrElse { AndroidDefaultNetworkMonitor.physicalNetworkSnapshot() }
-        val entries = networks.mapNotNull { network ->
-            val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
-            val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
-            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
-                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
-            val name = link.interfaceName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            // if_nametoindex queries the kernel directly and avoids depending
-            // on NetworkInterface.getNetworkInterfaces() enumeration timing.
-            val interfaceIndex = runCatching { android.system.Os.if_nametoindex(name) }.getOrDefault(0)
-            if (interfaceIndex <= 0) {
-                Log.w(TAG, "Skipping physical network $network: interface $name has no kernel index")
-                return@mapNotNull null
-            }
-            LibboxNetworkInterface().apply {
-                this.name = name
-                dnsServer = VentoStringIterator(link.dnsServers.mapNotNull { it.hostAddress })
-                type = when {
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
-                    else -> Libbox.InterfaceTypeOther
-                }
-                index = interfaceIndex
-                if (link.mtu > 0) runCatching { mtu = link.mtu }
-                addresses = VentoStringIterator(link.linkAddresses.mapNotNull { address ->
-                    address.address?.hostAddress?.let { "$it/${address.prefixLength}" }
-                })
-                flags = android.system.OsConstants.IFF_UP or android.system.OsConstants.IFF_RUNNING
-                metered = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            }
-        }
-        Log.i(TAG, "Enumerated ${entries.size} physical Internet interface(s) for libbox: ${entries.joinToString { "${it.name}#${it.index}" }}")
-        VentoNetworkInterfaceIterator(entries)
-    }.getOrElse {
-        Log.w(TAG, "Cannot enumerate Android network interfaces; using empty list", it)
-        VentoNetworkInterfaceIterator(emptyList())
-    }
     /**
      * Typed libbox 1.14 TUN adapter. Keep the PFD alive while the Go service
      * owns its duplicated descriptor; replace/close it only after establish().
@@ -431,15 +421,18 @@ internal class SingBoxEngine(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
 
+        val probeAddresses = mutableSetOf<InetAddress>()
         val inet4 = options.inet4Address
         while (inet4.hasNext()) {
             val address = inet4.next()
             builder.addAddress(address.address(), address.prefix())
+            probeAddresses += InetAddress.getByName(address.address())
         }
         val inet6 = options.inet6Address
         while (inet6.hasNext()) {
             val address = inet6.next()
             builder.addAddress(address.address(), address.prefix())
+            probeAddresses += InetAddress.getByName(address.address())
         }
 
         if (options.autoRoute) {
@@ -519,6 +512,7 @@ internal class SingBoxEngine(
             ?: throw IllegalStateException("Android не создал TUN для sing-box")
         val previous = tunDescriptor
         tunDescriptor = descriptor
+        tunProbeAddresses = probeAddresses.toSet()
         if (previous !== descriptor) {
             runCatching { previous?.close() }
                 .onFailure { Log.w(TAG, "Previous TUN descriptor close failed", it) }
@@ -530,6 +524,7 @@ internal class SingBoxEngine(
     private fun closeTun() {
         val descriptor = tunDescriptor
         tunDescriptor = null
+        tunProbeAddresses = emptySet()
         runCatching { descriptor?.close() }
             .onFailure { Log.w(TAG, "TUN descriptor close failed", it) }
     }
@@ -619,5 +614,7 @@ internal class SingBoxEngine(
 
     companion object {
         private const val TAG = "VentoSingBox"
+        private val NATIVE_VLESS_PATTERN = Regex("(?i)vless://[^\\s]+")
+        private val NATIVE_SECRET_PATTERN = Regex("(?i)(uuid|password|token|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie)([\\s:=]+)([^\\s,;\\\"}]+)")
     }
 }
