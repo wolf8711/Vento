@@ -1,0 +1,37 @@
+name: Xray TEST exact package and signer audit
+on:
+  push:
+    branches: [qa/xray-023-signers]
+    paths: ['.github/workflows/xray-023-signers.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact built artifacts and verify bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir /tmp/xray-signer-audit
+          cd /tmp/xray-signer-audit
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17977891486/zip" -o runtime.zip
+          echo 'eaca80cb1d4220a414d8f49b3ff19b84189d866d411bb96b6bf9cd310991d565  runtime.zip' | sha256sum -c
+          unzip -q runtime.zip
+          sha256sum -c SHA256SUMS
+          tool="$(find -L "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          badging="$(find -L "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          test -x "$tool" && test -x "$badging"
+          for apk in upgrade-baseline.apk app-debug.apk; do
+            echo "APK=$apk"
+            sha256sum "$apk"
+            "$tool" verify --print-certs "$apk" | tee "$apk.signer.txt"
+            "$badging" dump badging "$apk" | grep -E '^package:|^sdkVersion:|^targetSdkVersion:|^native-code:'
+          done
+          old="$(grep -F 'Signer #1 certificate SHA-256 digest:' upgrade-baseline.apk.signer.txt)"
+          new="$(grep -F 'Signer #1 certificate SHA-256 digest:' app-debug.apk.signer.txt)"
+          test -n "$old" && test -n "$new"
+          if [[ "$old" == "$new" ]]; then echo "ORIGINAL_SIGNER_MATCH=true"; else echo "ORIGINAL_SIGNER_MATCH=false"; fi
