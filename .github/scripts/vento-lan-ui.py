@@ -218,6 +218,21 @@ def held_stop(ip,pw,user=0):
         try:proc.wait(timeout=10)
         except subprocess.TimeoutExpired:proc.kill()
     (out/"hold-probe.txt").write_text("\n".join(loglines()[before:]))
+def held_interface_loss(ip,pw,user=0):
+    before=len(loglines())
+    cmd=["adb","shell","am","broadcast","--user",str(user),"-f","0x20","--receiver-foreground","-n",probe+"/.LanProbe","--es","ip",ip,"--es","pw",pw,"--es","mode","hold"]
+    proc=subprocess.Popen(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        wait("Held client not connected before interface loss",lambda:any("HOLD_READY" in l for l in loglines()[before:]),40 if user else 10)
+        assert not any("HOLD_CLOSED_PASS" in l for l in loglines()[before:])
+        start=time.monotonic()
+        shell("svc","data","enable");time.sleep(.5);shell("svc","wifi","disable")
+        wait("Held socket not closed on interface loss",lambda:any("HOLD_CLOSED_PASS" in l for l in loglines()[before:]),5)
+        summary["interface_held_close_observed_ms"]=int((time.monotonic()-start)*1000)
+    finally:
+        try:proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:proc.kill()
+    (out/"hold-interface-probe.txt").write_text("\n".join(loglines()[before:]))
 def fixture_route(mode,direct=None,package_name=None):
     # Synthetic test profile only, app explicitly OFF. The actual engine reads
     # these settings on its next native start. No user files or production edits.
@@ -242,10 +257,29 @@ def denied_config(label,mode,direct=None,package_name=None):
     fixture_route(mode,direct,package_name)
     start_vpn(label,verified=True)
     open_panel(label);select_wifi(label);time.sleep(2)
-    n=find("Включить раздачу VPN",label+"-denied-enable")
-    assert n.get("enabled")=="false","Connected but unsafe config enabled sharing"
+    find("Включить раздачу VPN",label+"-denied-enable")
+    # Compose TextView children remain enabled while the actual clickable
+    # TextButton parent is disabled. Assert the real interaction ancestor.
+    tree=ET.fromstring((out/(label+"-denied-enable.xml")).read_bytes())
+    parents={child:parent for parent in tree.iter() for child in parent}
+    n=next(x for x in tree.iter("node") if x.get("text")=="Включить раздачу VPN")
+    while n.get("clickable")!="true" and n in parents:n=parents[n]
+    assert n.get("clickable")=="true" and n.get("enabled")=="false","Connected but unsafe actual sharing button enabled"
+    pref="/data/user/0/com.vento.vpn/shared_prefs/vento_app_routing.xml"
+    raw=adb("exec-out","cat",pref);route=ET.fromstring(raw)
+    values={x.get("name"):x.text for x in route if x.tag=="string"}
+    assert values.get("mode")==mode
+    if direct is not None:assert values.get("direct_cidrs")==direct
+    if package_name:assert package_name in [x.text for x in route.iter("string")]
+    (out/(label+"-actual-routing-prefs.xml")).write_bytes(raw)
+    (out/(label+"-actual-connectivity.txt")).write_text(shell("dumpsys","connectivity"))
+    screen(label+"-disabled-button")
+    click(n);time.sleep(1.5)
+    nodes=dump(label+"-after-disabled-tap")
+    assert not any(x.get("text","").startswith("Пароль: ") for x in nodes),"Unsafe route generated credentials"
     no_listener(label)
-    summary[label]={"state":state(),"sharing_denied":True}
+    assert state().get("state")=="connected" and tun(),"Unsafe gate interrupted active VPN"
+    summary[label]={"state":state(),"sharing_denied":True,"actual_disabled_ancestor":True,"prefs_verified":True,"disabled_tap_no_listener":True,"no_secret":True}
     close_panel();home();stop_vpn(label)
 try:
     shell("svc","wifi","enable");shell("svc","data","disable")
@@ -299,12 +333,14 @@ try:
     open_panel("second-enable")
     ip2,pw2=enable("second-enable")
     assert pw2!=pw,"Password reused"
+    summary["password_rotated"]=True
     close_panel();home()
-    shell("svc","data","enable");time.sleep(.5);shell("svc","wifi","disable")
+    held_interface_loss(ip2,pw2,peer_user)
     no_listener("wifi-interface-lost")
     summary["interface_loss_closed"]=True
     if tun():stop_vpn("radio-switch")
     shell("svc","wifi","enable");shell("svc","data","disable");time.sleep(7)
+    no_listener("wifi-restored-default-off")
     denied_config("direct-lan-exemption","ALL","192.168.0.0/16")
     denied_config("split-exclude-other-app","EXCLUDE",package_name="com.android.settings")
     print("LAN_SHARING_QA_PASS auth=9 https=2 held_closed=1 rotated=1 no_auto_reenable=1 direct_split_denied=2 no_wildcard=1",flush=True)
