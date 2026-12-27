@@ -18,6 +18,25 @@ class QuickTilePolicyTest {
         assertEquals(QuickTileAction.OPEN, quickTileState("stopping", true, false, false).action)
         assertEquals(QuickTileAction.OPEN, quickTileState("connected", true, false, false).action)
     }
+    @Test fun serviceDestroyRefreshesListeningTileWithoutPreferenceChange() {
+        val observers = QuickTileLifecycleObservers()
+        var live = true
+        var latest = quickTileState("disconnected", live, false, false)
+        val observe: () -> Unit = { latest = quickTileState("disconnected", live, false, false) }
+        val failing: () -> Unit = { error("SystemUI went away") }
+        observers.add(failing)
+        observers.add(observe)
+        assertEquals(QuickTileAction.OPEN, latest.action)
+        live = false
+        observers.changed()
+        assertEquals("Отключено", latest.label)
+        assertEquals(QuickTileAction.START, latest.action)
+        assertFalse(latest.active)
+        observers.remove(observe)
+        live = true
+        observers.changed()
+        assertEquals(QuickTileAction.START, latest.action)
+    }
     @Test fun ticketRejectsExternalAndRepeatedIntents() {
         val gate = QuickTileTicketGate({ 100L }) { "internal" }
         assertNull(gate.consume("internal"))

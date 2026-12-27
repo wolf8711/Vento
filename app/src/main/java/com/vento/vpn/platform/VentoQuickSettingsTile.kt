@@ -14,6 +14,7 @@ import java.util.UUID
 internal object QuickTileCommands {
     const val EXTRA_TICKET = "com.vento.vpn.extra.QS_TICKET"
     val gate = QuickTileTicketGate(SystemClock::elapsedRealtime) { UUID.randomUUID().toString() }
+    val lifecycle = QuickTileLifecycleObservers()
 
     fun current(context: Context): QuickTileState {
         val values = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE).all
@@ -33,6 +34,7 @@ internal object QuickTileCommands {
 
 class VentoQuickSettingsTile : TileService() {
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> updateState() }
+    private val lifecycleListener: () -> Unit = { updateState() }
     private var listening = false
 
     override fun onStartListening() {
@@ -41,6 +43,7 @@ class VentoQuickSettingsTile : TileService() {
             listening = true
             getSharedPreferences(VentoVpnService.STATUS_PREFS, MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(listener)
+            QuickTileCommands.lifecycle.add(lifecycleListener)
         }
         updateState()
     }
@@ -60,6 +63,7 @@ class VentoQuickSettingsTile : TileService() {
             listening = false
             getSharedPreferences(VentoVpnService.STATUS_PREFS, MODE_PRIVATE)
                 .unregisterOnSharedPreferenceChangeListener(listener)
+            QuickTileCommands.lifecycle.remove(lifecycleListener)
         }
     }
 

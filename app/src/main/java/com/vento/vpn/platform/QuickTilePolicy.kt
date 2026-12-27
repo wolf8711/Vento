@@ -42,3 +42,16 @@ internal class QuickTileTicketGate(private val now: () -> Long, private val toke
         return current.action
     }
 }
+
+// The service can publish DISCONNECTED before Android delivers onDestroy.
+// In that interval a listening tile must remain conservative. The later
+// in-process lifecycle event refreshes it even if no preference changes.
+internal class QuickTileLifecycleObservers {
+    private val callbacks = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+    fun add(callback: () -> Unit) { callbacks.add(callback) }
+    fun remove(callback: () -> Unit) { callbacks.remove(callback) }
+    fun changed() {
+        // Tile UI is auxiliary; a failed SystemUI callback must not stop VPN.
+        callbacks.forEach { callback -> runCatching { callback() } }
+    }
+}
