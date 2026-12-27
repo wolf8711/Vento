@@ -163,18 +163,24 @@ internal class SingBoxEngine(
      * during Android's asynchronous route publication or a stop/restart.
      * Only the app's active VPN containing our actual TUN link address qualifies.
      */
-    fun awaitVpnProbeNetwork(cancelled: () -> Boolean): Network? {
+    fun currentVpnProbeNetwork(): Network? {
         val expected = tunProbeAddresses
-        if (expected.isEmpty()) return null
+        if (expected.isEmpty() || stopping) return null
         val cm = vpnService.getSystemService(ConnectivityManager::class.java)
-        val deadline = SystemClock.elapsedRealtime() + 2_500L
-        while (!cancelled() && !Thread.currentThread().isInterrupted) {
-            val network = runCatching { cm.activeNetwork }.getOrNull()
-            if (network != null && runCatching {
-                val caps = cm.getNetworkCapabilities(network)
+        return runCatching {
+            val network = cm.activeNetwork ?: return@runCatching null
+            val caps = cm.getNetworkCapabilities(network)
+            network.takeIf {
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
                     cm.getLinkProperties(network)?.linkAddresses?.any { it.address in expected } == true
-            }.getOrDefault(false)) return network
+            }
+        }.getOrNull()
+    }
+
+    fun awaitVpnProbeNetwork(cancelled: () -> Boolean): Network? {
+        val deadline = SystemClock.elapsedRealtime() + 2_500L
+        while (!cancelled() && !Thread.currentThread().isInterrupted) {
+            currentVpnProbeNetwork()?.let { return it }
             if (SystemClock.elapsedRealtime() >= deadline) break
             try { Thread.sleep(50L) } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()

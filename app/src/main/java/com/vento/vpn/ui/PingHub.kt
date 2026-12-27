@@ -288,7 +288,7 @@ internal fun PingHub(
                 }) { Text("Проверить список · " + if (selectedPingMode == "icmp") "ICMP" else proxyMethod) }
                 Text(when (selectedPingMode) {
                     "proxy_get", "proxy_head" -> "Для проверки каждого сервера отключите VPN. Результаты появятся рядом с серверами на главной."
-                    else -> "Быстрый предварительный этап: короткая TCP-попытка через физическую Wi-Fi/мобильную сеть. Он показывает доступность порта, но не подтверждает рабочий VPN."
+                    else -> "Быстрый предварительный этап: TCP напрямую через физическую Wi-Fi/мобильную сеть (мимо VPN). Он показывает доступность порта, но не подтверждает рабочий VPN."
                 }, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (directTesting) {
                     Row(
@@ -349,7 +349,7 @@ internal fun PingHub(
                                 return@Thread
                             }
                             Handler(Looper.getMainLooper()).post {
-                                if (directScanGeneration.get() == generation) status = "Проверяю ${snapshot.size} серверов через физическую сеть…"
+                                if (directScanGeneration.get() == generation) status = "TCP напрямую (мимо VPN): ${snapshot.size} серверов…"
                             }
                             val completed = AtomicInteger(0)
                             val pendingResults = ConcurrentHashMap<String, String>()
@@ -651,7 +651,7 @@ internal fun PingHub(
                             Thread({
                                 val method = proxyMethod
                                 val result = runCatching {
-                                    val measured = testActiveVpn(context, method)
+                                    val measured = testActiveVpn(context, selected.identity, method)
                                     check(vpnPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == selected.identity &&
                                         vpnPrefs.getString(VentoVpnService.KEY_STATE, null) in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
                                         "Активный туннель изменился"
@@ -795,16 +795,13 @@ internal fun PingHub(
     }
 }
 
-private fun testActiveVpn(context: android.content.Context, method: String = "GET"): String {
+private fun testActiveVpn(context: android.content.Context, profileId: String, method: String = "GET"): String {
     require(method == "GET" || method == "HEAD") { "Поддерживаются только GET и HEAD" }
+    val lease = VentoVpnService.ownVpnRequestLease(context, profileId)
+        ?: error("Сеть собственного VPN недоступна; прямой обход запрещён")
     val started = System.nanoTime()
-    // Bind this diagnostic to Android's VPN network. An unverified tunnel
-    // must not accidentally get a successful HTTPS label via physical fallback.
-    val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-    val vpn = cm.allNetworks.firstOrNull {
-        cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
-    } ?: error("VPN-сеть недоступна")
-    val connection = vpn.openConnection(java.net.URL("https://www.cloudflare.com/cdn-cgi/trace")) as java.net.HttpURLConnection
+    val connection = lease.network.openConnection(java.net.URL("https://www.cloudflare.com/cdn-cgi/trace"),
+        java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
     return try {
         connection.connectTimeout = 5_000
         connection.readTimeout = 8_000
@@ -813,6 +810,7 @@ private fun testActiveVpn(context: android.content.Context, method: String = "GE
         connection.useCaches = false
         connection.setRequestProperty("Cache-Control", "no-cache")
         connection.setRequestProperty("User-Agent", "VentoVPN")
+        check(lease.isCurrent()) { "Активный VPN изменился" }
         val code = connection.responseCode
         check(code in 200..399) { "$method через VPN вернул HTTP $code" }
         if (method == "GET") {
@@ -821,6 +819,7 @@ private fun testActiveVpn(context: android.content.Context, method: String = "GE
                     val buffer = ByteArray(2_048)
                     var remaining = buffer.size
                     while (remaining > 0) {
+                        check(lease.isCurrent()) { "Активный VPN изменился" }
                         val count = input.read(buffer, 0, remaining)
                         if (count <= 0) break
                         remaining -= count
@@ -828,6 +827,7 @@ private fun testActiveVpn(context: android.content.Context, method: String = "GE
                 }
             }
         }
+        check(lease.isCurrent()) { "Активный VPN изменился" }
         val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
         "$method через активный VPN: HTTP $code · $elapsed мс"
     } finally {

@@ -15,6 +15,9 @@ import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
 import com.vento.vpn.platform.DirectPingBatch
 import com.vento.vpn.platform.DirectPingTarget
 import com.vento.vpn.platform.directPingEndpoints
+import com.vento.vpn.platform.automaticDirectPingAllowed
+import com.vento.vpn.platform.directBackgroundStateAllowed
+import com.vento.vpn.platform.watchAutomaticDirectPing
 import java.net.InetSocketAddress
 
 import com.vento.vpn.core.routing.AppRoutingStore
@@ -804,6 +807,7 @@ internal fun HomeDashboard(
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var manualPingSource by remember { mutableStateOf<String?>(null) }
+    var importPingRequest by remember { mutableStateOf(false) }
     val pingBatchGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pingStatus by remember { mutableStateOf("") }
@@ -825,16 +829,18 @@ internal fun HomeDashboard(
             DiagnosticsStore(context.applicationContext).add(message)
         }
     }
-    fun requestHomePing(ids: Set<String>, source: String? = null) {
+    fun requestHomePing(ids: Set<String>, source: String? = null, afterImport: Boolean = false) {
         logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} request count=${ids.size} busy=${manualPingRequest != 0}")
         if (ids.isEmpty() || manualPingRequest != 0) {
             Toast.makeText(context, if (ids.isEmpty()) "Нет серверов для проверки" else "Проверка уже запущена", Toast.LENGTH_SHORT).show()
             return
         }
         // An explicit check replaces the periodic background check instead of being silently ignored.
+        importPingRequest = afterImport
         manualPingSource = source
         pingTargetIdentities = ids
-        pingStatus = if (autoConnectRunning) "Пинг запустится после AUTO" else "Проверка задержки: ${ids.size} серверов…"
+        val pathLabel = if (listMethod in setOf("tcp", "icmp")) " · напрямую (мимо VPN)" else ""
+        pingStatus = if (autoConnectRunning) "Пинг запустится после AUTO" else "Проверка: ${ids.size} серверов$pathLabel"
         Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
         manualPingRequest++
     }
@@ -891,8 +897,8 @@ internal fun HomeDashboard(
             }
         }
     }
-    LaunchedEffect(subscriptionUrls, profiles, refreshProfilesRequest, manualPingRequest, homeVisible) {
-        if (!homeVisible || manualPingRequest != 0) return@LaunchedEffect
+    LaunchedEffect(subscriptionUrls, profiles, refreshProfilesRequest, manualPingRequest, homeVisible, vpnState, autoConnectRunning) {
+        if (!homeVisible || manualPingRequest != 0 || autoConnectRunning) return@LaunchedEffect
         // Handle every newly imported subscription, not only the first one after app launch.
         // A per-subscription pending flag survives process recreation and is cleared only
         // after its profile identities are available in the local store.
@@ -904,15 +910,20 @@ internal fun HomeDashboard(
                     }
             }
             if (pendingUrls.isNotEmpty()) {
+                val runImportPing = pingPrefs.getBoolean("ping_on_import", true) && listMethod == "tcp"
+                if (runImportPing && !automaticDirectPingAllowed(context)) {
+                    pingStatus = "Автопинг новых серверов отложен до выключения VPN (TCP напрямую)"
+                    return@LaunchedEffect
+                }
                 val targetUrl = pendingUrls.first()
                 setExpandedSubscription(targetUrl, cancelAuto = false)
                 val ids = pendingUrls.flatMapTo(mutableSetOf()) { url ->
                     subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
                 }
-                if (pingPrefs.getBoolean("ping_on_import", true) && listMethod == "tcp") {
+                if (runImportPing) {
                     val tcpIds = profiles.filter { it.identity in ids && !isUdpAutoProtocol(it.protocol) }
                         .mapTo(mutableSetOf()) { it.identity }
-                    if (tcpIds.isNotEmpty()) requestHomePing(tcpIds, targetUrl)
+                    if (tcpIds.isNotEmpty()) requestHomePing(tcpIds, targetUrl, afterImport = true)
                 }
                 subscriptionPrefs.edit().also { editor ->
                     pendingUrls.forEach { url -> editor.remove("initial_ping_pending_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}") }
@@ -1012,13 +1023,36 @@ internal fun HomeDashboard(
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
     LaunchedEffect(pingProfileIdentities, listMethod, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick,
-        autoConnectRunning, isConnecting, isStopping, isUnverifiedTunnel) {
+        autoConnectRunning, isConnecting, isStopping, isConnected) {
+        // Manual TCP/ICMP is an explicit direct diagnostic. A background or
+        // import-triggered check must not expose physical DNS/TCP while any
+        // VPN is active or starting, even during a UI state transition.
+        val automatic = manualPingRequest == 0 || importPingRequest
+        if (automatic && (autoConnectRunning || !automaticDirectPingAllowed(context))) {
+            if (importPingRequest) {
+                pingBatchGeneration.incrementAndGet()
+                manualPingRequest = 0
+                manualPingSource = null
+                pingTargetIdentities = null
+                importPingRequest = false
+                pingActiveIdentities = emptySet()
+                pingingKey = null
+                pingStatus = "Автопинг остановлен: VPN активен. Ручной TCP-пинг доступен напрямую."
+            }
+            return@LaunchedEffect
+        }
         // Never compete with manual VPN startup or AUTO for physical DNS/sockets.
         if (!pingHistoryLoaded || autoConnectRunning || isConnecting || isStopping) return@LaunchedEffect
         val batchGeneration = pingBatchGeneration.incrementAndGet()
         val forceAll = manualPingRequest > 0
-        if (!forceAll && isUnverifiedTunnel) return@LaunchedEffect
         val method = listMethod
+        if (importPingRequest && method != "tcp") {
+            importPingRequest = false
+            manualPingRequest = 0
+            manualPingSource = null
+            pingTargetIdentities = null
+            return@LaunchedEffect
+        }
         val icmp = method == "icmp"
         val proxy = method == "proxy_get" || method == "proxy_head"
         if (!forceAll && method != "tcp") return@LaunchedEffect
@@ -1079,12 +1113,13 @@ internal fun HomeDashboard(
                 }
                 manualPingSource = null
                 pingTargetIdentities = null
+                importPingRequest = false
                 manualPingRequest = 0
                 return@LaunchedEffect
             }
             val tcpCandidates = if (icmp) candidates else candidates.filterNot { isUdpAutoProtocol(it.protocol) }
             val udpCandidates = if (icmp) emptyList() else candidates.filter { isUdpAutoProtocol(it.protocol) }
-            pingStatus = if (forceAll) "Проверка задержки: ${candidates.size} серверов…" else "Обновление устаревших результатов"
+            pingStatus = if (forceAll) "Проверка напрямую (мимо VPN): ${candidates.size} серверов…" else "Фоновый TCP-пинг · VPN выключен"
             pingingKey = "batch"
             val connectTimeout = pingPrefs.getInt("list_timeout_ms", 700).coerceIn(500, 3000)
             val checked = if (tcpCandidates.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
@@ -1099,10 +1134,18 @@ internal fun HomeDashboard(
                 val iface = (context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager)
                     .getLinkProperties(network)?.interfaceName
                 val job = coroutineContext[kotlinx.coroutines.Job]
+                val backgroundBlocked = java.util.concurrent.atomic.AtomicBoolean(false)
                 val batch = DirectPingBatch(connectTimeout, { network.getAllByName(it).toList() },
                     { network.socketFactory.createSocket() },
                     if (icmp) ({ address, timeout -> VentoProbeSession.icmpDelay(address, iface, timeout) }) else null,
-                    isCancelled = { job?.isActive == false || pingBatchGeneration.get() != batchGeneration })
+                    isCancelled = {
+                        job?.isActive == false || pingBatchGeneration.get() != batchGeneration ||
+                            (automatic && (backgroundBlocked.get() || !directBackgroundStateAllowed(vpnStatusPrefs)))
+                    })
+                val backgroundWatch = if (automatic) watchAutomaticDirectPing(context) {
+                    backgroundBlocked.set(true)
+                    batch.close()
+                } else null
                 val executor = Executors.newFixedThreadPool(parallelism) { task ->
                     Thread(task, "Vento-list-ping").apply { isDaemon = true }
                 }
@@ -1123,7 +1166,8 @@ internal fun HomeDashboard(
                     var lastPublished = SystemClock.elapsedRealtime()
                     suspend fun flushResults() {
                         coroutineContext.ensureActive()
-                        if (pending.isEmpty() || pingBatchGeneration.get() != batchGeneration) return
+                        if (pending.isEmpty() || pingBatchGeneration.get() != batchGeneration ||
+                            (automatic && backgroundBlocked.get())) return
                         val batch = pending.toMap()
                         pending.clear()
                         val checkedAt = System.currentTimeMillis()
@@ -1152,18 +1196,30 @@ internal fun HomeDashboard(
                         val future = completion.poll(minOf(remaining, 120_000_000L), java.util.concurrent.TimeUnit.NANOSECONDS)
                         val item = future?.let { runCatching { it.get() }.getOrNull() }
                         if (future != null) completedEndpoints++
-                        if (item != null) {
+                        if (item != null && item.none { it.second == "Отменено" }) {
                             results += item
                             pending += item
                         }
+                        if (automatic && backgroundBlocked.get()) break
                         if (pending.size >= 8 || SystemClock.elapsedRealtime() - lastPublished >= 120L) flushResults()
                     }
                     flushResults()
                     results
                 } finally {
+                    backgroundWatch?.close()
                     batch.close()
                     executor.shutdownNow()
                 }
+            }
+            if (automatic && !automaticDirectPingAllowed(context)) {
+                if (importPingRequest) {
+                    importPingRequest = false
+                    manualPingRequest = 0
+                    manualPingSource = null
+                    pingTargetIdentities = null
+                    pingStatus = "Автопинг остановлен: сеть или VPN изменились"
+                }
+                return@LaunchedEffect
             }
             if (pingBatchGeneration.get() != batchGeneration) return@LaunchedEffect
             // UDP protocols cannot be measured by a TCP handshake. A manual check
@@ -1171,7 +1227,7 @@ internal fun HomeDashboard(
             // Never interrupt an active VPN, AUTO or another diagnostic session.
             var udpChecked = 0
             var udpOk = 0
-            if (forceAll && !vpnRunning && pingPrefs.getBoolean("list_udp_checks", true)) for ((index, profile) in udpCandidates.withIndex()) {
+            if (forceAll && !automatic && !vpnRunning && pingPrefs.getBoolean("list_udp_checks", true)) for ((index, profile) in udpCandidates.withIndex()) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 pingStatus = "URLTest UDP: ${index + 1} из ${udpCandidates.size}"
                 val measurement = withContext(Dispatchers.IO) {
@@ -1217,6 +1273,7 @@ internal fun HomeDashboard(
             }
         }
         if (forceAll && pingBatchGeneration.get() == batchGeneration) {
+            importPingRequest = false
             manualPingRequest = 0
             manualPingSource = null
             pingTargetIdentities = null
@@ -1228,6 +1285,7 @@ internal fun HomeDashboard(
                 pingStatus = "Ошибка проверки: ${error.message.orEmpty()}"
                 logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} failed type=${error.javaClass.simpleName}")
                 if (forceAll) {
+                    importPingRequest = false
                     manualPingRequest = 0
                     manualPingSource = null
                     pingTargetIdentities = null
@@ -1450,6 +1508,7 @@ internal fun HomeDashboard(
     fun cancelManualPing() {
         if (manualPingRequest == 0) return
         pingBatchGeneration.incrementAndGet()
+        importPingRequest = false
         manualPingRequest = 0
         manualPingSource = null
         pingTargetIdentities = null
@@ -1477,7 +1536,7 @@ internal fun HomeDashboard(
         library.manual = sessionManual
         library.message = sessionMessage
         library.refreshing = sessionRefreshing
-        library.ping = ::requestHomePing
+        library.ping = { ids, source -> requestHomePing(ids, source) }
         library.cancelPing = ::cancelManualPing
         library.refresh = { refreshHomeSubscription(it) }
         library.refreshAll = ::refreshAllSources
@@ -2148,7 +2207,8 @@ internal fun HomeDashboard(
                                                         VpnSubscriptionParser.diagnosticLayers(payload).forEach { layer ->
                                                             importDiagnostics.add("HOME_IMPORT decode $layer")
                                                         }
-                                                        val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, source, SubscriptionRequestIdentity.headers(context))
+                                                        val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, source, SubscriptionRequestIdentity.headers(context),
+                                                            SubscriptionRequestIdentity.providerDownloader(context))
                                                         val entries = parsedSubscription.entries
                                                         importDiagnostics.add("HOME_IMPORT load_parse_ms=${SystemClock.elapsedRealtime() - loadStartedAt} parsed_profiles=${entries.size} unique_identities=${entries.map { it.second.identity }.distinct().size} groups=${parsedSubscription.groups.size}")
                                                         if (parsedSubscription.skippedTypes.isNotEmpty()) importDiagnostics.add("HOME_IMPORT skipped_categories=${parsedSubscription.skippedTypes.size} types=${VpnSubscriptionParser.diagnosticSkippedSummary(parsedSubscription.skippedTypes)}")
@@ -2926,7 +2986,8 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                 if (download != null) importDiagnostics.add("PROFILE_IMPORT formats=${download.counts}")
                                 val payload = fetched?.payload ?: normalizedSource
                                 if (fetched != null) importDiagnostics.add("PROFILE_IMPORT fetch_parse_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} status=${fetched.httpStatusCode} content_type_present=${fetched.contentType != null} bytes=${fetched.responseBytes} format=${fetched.responseFormat} uri_count=${fetched.detectedUriCount}")
-                                val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, normalizedSource, SubscriptionRequestIdentity.headers(context))
+                                val parsedSubscription = download?.parsed ?: SubscriptionImportPipeline.parseDetailed(payload, normalizedSource, SubscriptionRequestIdentity.headers(context),
+                                    SubscriptionRequestIdentity.providerDownloader(context))
                                 val entries = parsedSubscription.entries
                                 importDiagnostics.add("PROFILE_IMPORT load_parse_ms=${SystemClock.elapsedRealtime() - fetchStartedAt} new_profiles=${entries.size}")
                                 val saveStartedAt = SystemClock.elapsedRealtime()
@@ -3860,8 +3921,8 @@ fun SettingsHub(
             val pingModes = listOf(
                 Triple("proxy_get", "Proxy GET", "HTTPS GET через каждый выбранный сервер при выключенном VPN."),
                 Triple("proxy_head", "Proxy HEAD", "HTTPS HEAD через каждый сервер без загрузки тела ответа."),
-                Triple("icmp", "ICMP", "Эхо-запрос к адресу сервера. Ответ может блокироваться сетью."),
-                Triple("tcp", "TCP", "Подключение к порту. Для UDP доступен отдельный URLTest.")
+                Triple("icmp", "ICMP", "Эхо-запрос напрямую через физическую сеть (мимо VPN). Ответ может блокироваться."),
+                Triple("tcp", "TCP", "Подключение к порту напрямую (мимо VPN). Для UDP доступен отдельный URLTest.")
             )
             var selectedPingMode by remember { mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp") }
             SettingsGroup(title = "ПИНГ СЕРВЕРОВ И ПОДПИСОК") {
@@ -3911,7 +3972,7 @@ fun SettingsHub(
                         icon = Icons.Default.Speed,
                         iconTint = Color(0xFF43D982),
                         title = "Автопроверка пинга",
-                        detail = "На главной проверять до 12 TCP-серверов за проход каждые $pingInterval мин.",
+                        detail = "До 12 TCP-серверов каждые $pingInterval мин. Только при выключенном VPN; при активном TUN фоновый прямой пинг приостанавливается.",
                         checked = autoPingEnabled,
                         onCheckedChange = { enabled ->
                             autoPingEnabled = enabled
@@ -3924,7 +3985,7 @@ fun SettingsHub(
                         pingPrefs.edit().putInt("list_interval_minutes", it).apply()
                     }
                 }
-                SettingsSwitchRow(title = "Пинг после импорта", detail = "Проверять порты новых серверов в режиме TCP; Proxy GET/HEAD запускается вручную.",
+                SettingsSwitchRow(title = "Пинг после импорта", detail = "Проверять порты новых серверов при выключенном VPN. При активном VPN автопинг отложен.",
                     checked = pingOnImport, onCheckedChange = {
                         pingOnImport = it
                         pingPrefs.edit().putBoolean("ping_on_import", it).apply()

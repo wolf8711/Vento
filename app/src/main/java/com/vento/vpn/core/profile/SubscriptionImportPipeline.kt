@@ -15,7 +15,10 @@ object SubscriptionImportPipeline {
     fun parseDetailed(
         payload: String,
         sourceUrl: String? = null,
-        requestHeaders: Map<String, String> = emptyMap()
+        requestHeaders: Map<String, String> = emptyMap(),
+        // Provided by Android at the import entry point. Never construct an
+        // unbound network client for a nested provider.
+        downloadProvider: ((String, Map<String, String>) -> SubscriptionFetchResult)? = null
     ): VpnSubscriptionParser.ParsedSubscription {
         // Decode metadata/Base64 envelopes before looking for root proxy-providers.
         val normalizedConfig = VpnSubscriptionParser.structuredImportCandidates(payload)
@@ -40,7 +43,8 @@ object SubscriptionImportPipeline {
             val configuredHeaders = ClashYamlImporter.providerHeaders(normalizedConfig!!)[name].orEmpty()
             val providerHeaders = safeProviderRequestHeaders(requestHeaders) + configuredHeaders
             val body = runCatching {
-                VlessSubscriptionClient().downloadWithMetadata(providerUrl.toExternalForm(), providerHeaders).payload
+                requireNotNull(downloadProvider) { "Не выбрана сеть вложенного proxy-provider" }
+                    .invoke(providerUrl.toExternalForm(), providerHeaders).payload
             }.getOrElse {
                 throw VpnShareLinkParseException(
                     "Не удалось загрузить Clash/Mihomo proxy-provider. Предыдущий список серверов сохранён; повторите обновление."

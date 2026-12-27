@@ -356,6 +356,13 @@ object SubscriptionRequestIdentity {
     internal fun requiresFormatDiscovery(requestedMode: String?, presentationSchema: Int): Boolean =
         requestedMode != null || presentationSchema < com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
 
+    /** Local pasted/YAML documents may reference remote provider URLs. Lazily
+     * choose one route only if a provider is actually fetched. */
+    internal fun providerDownloader(context: Context): (String, Map<String, String>) -> SubscriptionFetchResult {
+        val client by lazy { VlessSubscriptionClient(SubscriptionNetworkBinding.capture(context.applicationContext)) }
+        return { url, headers -> client.downloadWithMetadata(url, headers) }
+    }
+
     fun load(context: Context, url: String, background: Boolean = false, requestedMode: String? = null, approvedSize: Pair<Int, Int>? = null): Download {
         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
         val key = SubscriptionKey.key(prefs, url)
@@ -369,7 +376,8 @@ object SubscriptionRequestIdentity {
         val cached = options.firstOrNull { it.value == winner }
         val reuse = !needsDiscovery && cached != null
         val formats = if (reuse) options.sortedBy { it != cached } else options
-        val client = VlessSubscriptionClient()
+        val binding = SubscriptionNetworkBinding.capture(context)
+        val client = VlessSubscriptionClient(binding)
         val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty()
         val previous = previousIds.size
         val oldGroups = SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key", null))
@@ -379,8 +387,10 @@ object SubscriptionRequestIdentity {
         return choose(formats, previous, { option ->
             client.downloadWithMetadata(formatUrl(url, option.value), headers(context, option.value))
         }, { response, option ->
-            SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url, headers(context, option.value))
+            SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url,
+                headers(context, option.value), client::downloadWithMetadata)
         }, reuseFirst = reuse, previousGroups = previousGroups, previousLabels = previousLabels).also { result ->
+            binding.requireCurrent()
             val parsed = result.parsed
             val presentation = subscriptionListPresentation(parsed.entries.map { it.second }, parsed.groups, true)
             DiagnosticsStore(context).add("SUBSCRIPTION_FORMAT build=${BuildConfig.CI_RUN_NUMBER} identity=Vento format=${result.fetched.responseFormat} physical=${parsed.entries.size} logical=${presentation.rootProfiles.size + presentation.groups.size} groups=${parsed.groups.size} xray_docs=${parsed.groups.count { it.type.startsWith("xray") }} headers=${parsed.groups.count { it.isHeader() }} unavailable=${parsed.groups.count { it.isUnavailable() }} formats=${result.counts}")

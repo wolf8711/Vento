@@ -16,9 +16,9 @@ import java.util.concurrent.TimeUnit
  * addresses. OkHttp connects to these exact returned addresses, avoiding a second
  * DNS lookup between validation and socket creation.
  */
-internal object PublicOnlySubscriptionDns : Dns {
+internal class PublicOnlySubscriptionDns(private val resolve: (String) -> List<InetAddress>) : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
-        val resolved = Dns.SYSTEM.lookup(hostname)
+        val resolved = resolve(hostname)
         if (resolved.isEmpty() || resolved.any { !isPublicInternetAddress(it) }) {
             throw UnknownHostException("Subscription host resolves to a non-public address")
         }
@@ -137,7 +137,7 @@ internal class SubscriptionHttpException(
 }
 
 /** HTTPS-only subscription downloader. Reads standard subscription-userinfo metadata when supplied. */
-class VlessSubscriptionClient {
+class VlessSubscriptionClient internal constructor(private val binding: SubscriptionHttpBinding? = null) {
     private companion object {
         const val MAX_SUBSCRIPTION_BYTES = 10 * 1024 * 1024
     }
@@ -147,10 +147,16 @@ class VlessSubscriptionClient {
             first.host.equals(second.host, ignoreCase = true) && first.port == second.port
 
     private val httpClient: OkHttpClient by lazy {
+        val route = checkNotNull(binding) { "Не выбрана сеть подписки" }
         OkHttpClient.Builder()
-            // OkHttp uses the returned addresses for the actual socket connection.
-            // This closes the DNS-check/second-resolution gap that exists with URLConnection.
-            .dns(PublicOnlySubscriptionDns)
+            // Pin DNS and socket to the SAME captured Android Network. No
+            // ProxySelector/default resolver or physical fallback on route loss.
+            .dns(PublicOnlySubscriptionDns { host ->
+                route.requireCurrent()
+                route.resolve(host).also { route.requireCurrent() }
+            })
+            .socketFactory(route.socketFactory)
+            .proxy(java.net.Proxy.NO_PROXY)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(false)
@@ -161,6 +167,8 @@ class VlessSubscriptionClient {
     fun download(address: String): String = downloadWithMetadata(address).payload
 
     fun downloadWithMetadata(address: String, requestHeaders: Map<String, String> = emptyMap()): SubscriptionFetchResult {
+        val route = checkNotNull(binding) { "Не выбрана сеть подписки" }
+        route.requireCurrent()
         var current = runCatching { address.toHttpUrl() }.getOrElse {
             throw IllegalArgumentException("Некорректный адрес подписки")
         }
@@ -192,99 +200,106 @@ class VlessSubscriptionClient {
                     requestBuilder.header(name, value)
                 }
             }
-            httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                val code = response.code
-                if (code in 300..399) {
-                    val location = response.header("Location") ?: error("Переадресация без адреса")
-                    val redirected = current.resolve(location) ?: error("Некорректный адрес переадресации")
-                    require(redirected.scheme == "https" && redirected.username.isEmpty() &&
-                        redirected.password.isEmpty()) {
-                        "Небезопасная HTTPS-переадресация запрещена"
-                    }
-                    activeRequestHeaders = safeHeadersAfterRedirect(
-                        activeRequestHeaders,
-                        sameHttpsOrigin(current, redirected)
-                    )
-                    current = redirected
-                } else {
-                    val body = response.body
-                    // Standard device-limit headers can accompany a 200 notice or
-                    // a 404 response. Treat them as denial; don't try another format.
-                    fun flag(name: String) = response.header(name)?.trim()?.equals("true", true) == true
-                    if (flag("x-hwid-max-devices-reached") || flag("x-hwid-limit")) {
-                        throw SubscriptionHttpException(code,
-                            "Достигнут максимальный лимит устройств у провайдера. Список не изменён.", true)
-                    }
-                    if (flag("x-hwid-not-supported")) {
-                        throw SubscriptionHttpException(code,
-                            "Провайдер требует ID устройства. Проверьте отправку данных устройства в Vento.", true)
-                    }
-                    if (code !in 200..299) {
-                        val errorBody = runCatching {
-                            response.peekBody(1200L).string()
-                        }.getOrDefault("")
-                        val providerNotice = firstHeader(response.headers, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
-                        val bodyMetadata = extractPayloadMetadata(errorBody)
-                        val bodyNotice = bodyMetadata["device-limit-message"]
-                            ?: bodyMetadata["announce"]
-                            ?: bodyMetadata["sub-info-text"]
-                        val plainError = errorBody.trim().takeIf {
-                            it.isNotBlank() && it.length <= 500 &&
-                                !it.startsWith("<!doctype", true) && !it.startsWith("<html", true)
+            route.requireCurrent()
+            val call = httpClient.newCall(requestBuilder.build())
+            route.observe(call::cancel).use {
+                route.requireCurrent()
+                call.execute().use { response ->
+                    route.requireCurrent()
+                    val code = response.code
+                    if (code in 300..399) {
+                        val location = response.header("Location") ?: error("Переадресация без адреса")
+                        val redirected = current.resolve(location) ?: error("Некорректный адрес переадресации")
+                        require(redirected.scheme == "https" && redirected.username.isEmpty() &&
+                            redirected.password.isEmpty()) {
+                            "Небезопасная HTTPS-переадресация запрещена"
                         }
-                        val notice = providerNotice ?: bodyNotice ?: plainError
-                        val deviceLimit = notice?.let(::isDeviceLimitNotice) == true || isDeviceLimitNotice(errorBody)
-                        throw SubscriptionHttpException(
-                            code,
-                            when {
-                                deviceLimit -> "Достигнут максимальный лимит устройств у провайдера. Удалите лишнее устройство в личном кабинете и повторите импорт."
-                                !notice.isNullOrBlank() -> notice
-                                else -> "Сервер подписки ответил HTTP $code"
-                            },
-                            deviceRestricted = deviceLimit
+                        activeRequestHeaders = safeHeadersAfterRedirect(
+                            activeRequestHeaders,
+                            sameHttpsOrigin(current, redirected)
+                        )
+                        current = redirected
+                    } else {
+                        val body = response.body
+                        // Standard device-limit headers can accompany a 200 notice or
+                        // a 404 response. Treat them as denial; don't try another format.
+                        fun flag(name: String) = response.header(name)?.trim()?.equals("true", true) == true
+                        if (flag("x-hwid-max-devices-reached") || flag("x-hwid-limit")) {
+                            throw SubscriptionHttpException(code,
+                                "Достигнут максимальный лимит устройств у провайдера. Список не изменён.", true)
+                        }
+                        if (flag("x-hwid-not-supported")) {
+                            throw SubscriptionHttpException(code,
+                                "Провайдер требует ID устройства. Проверьте отправку данных устройства в Vento.", true)
+                        }
+                        if (code !in 200..299) {
+                            val errorBody = runCatching {
+                                response.peekBody(1200L).string()
+                            }.getOrDefault("")
+                            val providerNotice = firstHeader(response.headers, "announce", "sub-info-text", "device-limit-message", "x-device-limit-message")
+                            val bodyMetadata = extractPayloadMetadata(errorBody)
+                            val bodyNotice = bodyMetadata["device-limit-message"]
+                                ?: bodyMetadata["announce"]
+                                ?: bodyMetadata["sub-info-text"]
+                            val plainError = errorBody.trim().takeIf {
+                                it.isNotBlank() && it.length <= 500 &&
+                                    !it.startsWith("<!doctype", true) && !it.startsWith("<html", true)
+                            }
+                            val notice = providerNotice ?: bodyNotice ?: plainError
+                            val deviceLimit = notice?.let(::isDeviceLimitNotice) == true || isDeviceLimitNotice(errorBody)
+                            throw SubscriptionHttpException(
+                                code,
+                                when {
+                                    deviceLimit -> "Достигнут максимальный лимит устройств у провайдера. Удалите лишнее устройство в личном кабинете и повторите импорт."
+                                    !notice.isNullOrBlank() -> notice
+                                    else -> "Сервер подписки ответил HTTP $code"
+                                },
+                                deviceRestricted = deviceLimit
+                            )
+                        }
+                        val bytes = body?.byteStream()?.use { readBounded(it, MAX_SUBSCRIPTION_BYTES) }
+                            ?: ByteArray(0)
+                        val payload = String(bytes, Charsets.UTF_8)
+                        val metadata = extractPayloadMetadata(payload)
+                        val headerUserInfo = response.header("subscription-userinfo")
+                        val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
+                        route.requireCurrent()
+                        return SubscriptionFetchResult(
+                            payload = payload,
+                            uploadBytes = info["upload"],
+                            downloadBytes = info["download"],
+                            totalBytes = info["total"],
+                            expiresAtEpochSeconds = info["expire"],
+                            title = firstHeader(response.headers, "profile-title", "subscription-name", "x-subscription-name")
+                                ?.let { cleanMetadataValue(it) } ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"]
+                                ?: contentDispositionName(firstHeader(response.headers, "content-disposition")),
+                            description = firstHeader(response.headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
+                                ?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
+                            supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
+                            webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
+                            renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
+                                ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
+                            updateIntervalHours = parseUpdateInterval(firstHeader(response.headers, "profile-update-interval", "x-profile-update-interval")
+                                ?: metadata["profile-update-interval"]),
+                            subExpireEnabled = parseEnabled(firstHeader(response.headers, "sub-expire") ?: metadata["sub-expire"]),
+                            subExpireButtonLink = safeWebUrl(firstHeader(response.headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
+                            subInfoText = firstHeader(response.headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
+                            subInfoColor = (firstHeader(response.headers, "sub-info-color") ?: metadata["sub-info-color"])
+                                ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
+                            subInfoButtonText = (firstHeader(response.headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
+                            subInfoButtonLink = safeWebUrl(firstHeader(response.headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
+                            deviceLimitMessage = firstHeader(response.headers, "device-limit-message", "device-limit", "hwid-message")
+                                ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+                            httpStatusCode = code,
+                            contentType = normalizeContentType(body?.contentType()?.toString()),
+                            responseBytes = bytes.size,
+                            responseFormat = classifyResponseFormat(payload),
+                            detectedUriCount = countShareUriSchemes(payload).values.sum(),
+                            detectedUriSchemes = countShareUriSchemes(payload),
+                            effectiveUrl = current.toString(),
+                            providerSortMode = providerSortMode(firstHeader(response.headers, "subscriptions-sort-type") ?: metadata["subscriptions-sort-type"])
                         )
                     }
-                    val bytes = body?.byteStream()?.use { readBounded(it, MAX_SUBSCRIPTION_BYTES) }
-                        ?: ByteArray(0)
-                    val payload = String(bytes, Charsets.UTF_8)
-                    val metadata = extractPayloadMetadata(payload)
-                    val headerUserInfo = response.header("subscription-userinfo")
-                    val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
-                    return SubscriptionFetchResult(
-                        payload = payload,
-                        uploadBytes = info["upload"],
-                        downloadBytes = info["download"],
-                        totalBytes = info["total"],
-                        expiresAtEpochSeconds = info["expire"],
-                        title = firstHeader(response.headers, "profile-title", "subscription-name", "x-subscription-name")
-                            ?.let { cleanMetadataValue(it) } ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"]
-                            ?: contentDispositionName(firstHeader(response.headers, "content-disposition")),
-                        description = firstHeader(response.headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
-                            ?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
-                        supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
-                        webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
-                        renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
-                            ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
-                        updateIntervalHours = parseUpdateInterval(firstHeader(response.headers, "profile-update-interval", "x-profile-update-interval")
-                            ?: metadata["profile-update-interval"]),
-                        subExpireEnabled = parseEnabled(firstHeader(response.headers, "sub-expire") ?: metadata["sub-expire"]),
-                        subExpireButtonLink = safeWebUrl(firstHeader(response.headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
-                        subInfoText = firstHeader(response.headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
-                        subInfoColor = (firstHeader(response.headers, "sub-info-color") ?: metadata["sub-info-color"])
-                            ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
-                        subInfoButtonText = (firstHeader(response.headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
-                        subInfoButtonLink = safeWebUrl(firstHeader(response.headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
-                        deviceLimitMessage = firstHeader(response.headers, "device-limit-message", "device-limit", "hwid-message")
-                            ?: metadata["device-limit-message"] ?: metadata["device-limit"],
-                        httpStatusCode = code,
-                        contentType = normalizeContentType(body?.contentType()?.toString()),
-                        responseBytes = bytes.size,
-                        responseFormat = classifyResponseFormat(payload),
-                        detectedUriCount = countShareUriSchemes(payload).values.sum(),
-                        detectedUriSchemes = countShareUriSchemes(payload),
-                        effectiveUrl = current.toString(),
-                        providerSortMode = providerSortMode(firstHeader(response.headers, "subscriptions-sort-type") ?: metadata["subscriptions-sort-type"])
-                    )
                 }
             }
         }

@@ -129,7 +129,7 @@ object SequentialHttpsProbe {
                         .apply()
                     if (started == VentoVpnService.STATUS_CONNECTED && !cancel.get() && measureSpeed) {
                         publish("Сервер ${index + 1}/${candidates.size}: HTTPS OK · измеряю скорость загрузки…")
-                        val measurement = measureDownloadMbps()
+                        val measurement = measureDownloadMbps(app, profile.identity, probeSessionId)
                         val manualChange = statusPrefs.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != initialManualCommandGeneration
                         val owner = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, null)
                         if (manualChange || owner != probeSessionId) {
@@ -205,8 +205,13 @@ object SequentialHttpsProbe {
      * Partial transfers are useful too: a slow but working server must not stall Auto
      * for ~40 seconds or be discarded just because the full payload did not finish.
      */
-    private fun measureDownloadMbps(): SpeedMeasurement {
-        val connection = (URL("https://speed.cloudflare.com/__down?bytes=524288").openConnection() as HttpURLConnection)
+    private fun measureDownloadMbps(context: Context, profileId: String, probeSessionId: String): SpeedMeasurement {
+        val lease = VentoVpnService.ownVpnRequestLease(context, profileId, probeSessionId)
+            ?: return SpeedMeasurement(null, null, 0, 0, "Сеть тестового VPN недоступна")
+        val connection = runCatching {
+            lease.network.openConnection(URL("https://speed.cloudflare.com/__down?bytes=524288"),
+                java.net.Proxy.NO_PROXY) as HttpURLConnection
+        }.getOrElse { return SpeedMeasurement(null, null, 0, 0, "Не удалось открыть соединение через тестовый VPN") }
         val startedAt = System.nanoTime()
         var total = 0L
         var code: Int? = null
@@ -218,6 +223,7 @@ object SequentialHttpsProbe {
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept-Encoding", "identity")
+            check(lease.isCurrent()) { "Тестовый VPN изменился" }
             val responseCode = connection.responseCode
             code = responseCode
             if (responseCode !in 200..299) {
@@ -227,12 +233,14 @@ object SequentialHttpsProbe {
                 val buffer = ByteArray(16 * 1024)
                 connection.inputStream.use { input ->
                     while (total < 524_288L && System.nanoTime() < deadline) {
+                        check(lease.isCurrent()) { "Тестовый VPN изменился" }
                         val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 524_288L - total).toInt())
                         if (count < 0) break
                         total += count
                     }
                 }
             }
+            check(lease.isCurrent()) { "Тестовый VPN изменился" }
             val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
             val speed = if (code != null && code in 200..299 && total >= 64L * 1024L) {
                 ((total * 8.0 / (elapsedMs / 1000.0)) / 1_000_000.0).toFloat()

@@ -50,7 +50,14 @@ internal class DirectPingBatch(
         if (cancelled()) return "Отменено"
         val addresses = try {
             val key = endpoint.server.lowercase(Locale.ROOT)
-            val future = dns.computeIfAbsent(key) { listDns.submit<List<InetAddress>> { resolve(endpoint.server) } }
+            val future = dns.computeIfAbsent(key) {
+                listDns.submit<List<InetAddress>> {
+                    // A queued DNS task must not start after the scan/VPN state
+                    // changed while it was waiting for a worker.
+                    if (cancelled()) throw java.io.InterruptedIOException("Проверка отменена")
+                    resolve(endpoint.server)
+                }
+            }
             // One DNS result (including failures) shared across this batch.
             if (cancelled()) {
                 future.cancel(true)

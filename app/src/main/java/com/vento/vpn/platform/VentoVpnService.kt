@@ -45,9 +45,11 @@ class VentoVpnService : VpnService() {
     private var reconnectRunnable: Runnable? = null
     private val lifecycleLock = Any()
 
+    private fun serviceLiveInstance(): Boolean = !destroyed && !userRequestedStop && !stopping
+
     override fun onCreate() {
         super.onCreate()
-        synchronized(serviceProcessLock) { serviceLive = true }
+        synchronized(serviceProcessLock) { serviceLive = true; liveService = this }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -631,7 +633,9 @@ class VentoVpnService : VpnService() {
         try {
             if (engine != null || starting || stopping) stopEngine()
         } finally {
-            synchronized(serviceProcessLock) { serviceLive = false }
+            synchronized(serviceProcessLock) {
+                if (liveService === this) { liveService = null; serviceLive = false }
+            }
             reconcileOrphanedStatus(this)
             super.onDestroy()
         }
@@ -714,6 +718,33 @@ class VentoVpnService : VpnService() {
         private val serviceProcessLock = Any()
         @Volatile internal var serviceLive = false
             private set
+        @Volatile private var liveService: VentoVpnService? = null
+
+        /**
+         * A diagnostic/update may use only this manual TUN or its explicitly
+         * owned probe session. Capture the native engine, VPN Network and
+         * lifecycle generation together; never accept an arbitrary VPN on the
+         * device or fall back to a physical network after a restart.
+         */
+        internal fun ownVpnRequestLease(context: Context, expectedProfileId: String? = null,
+                                        expectedProbeSession: String? = null): VpnRequestLease? {
+            val service = liveService ?: return null
+            val candidate = service.engine ?: return null
+            val generation = service.startGeneration.get()
+            val prefs = context.getSharedPreferences(STATUS_PREFS, Context.MODE_PRIVATE)
+            fun sameOwner(): Boolean =
+                liveService === service && service.serviceLiveInstance() &&
+                    service.engine === candidate && service.startGeneration.get() == generation &&
+                    service.activeProbeSessionId == expectedProbeSession &&
+                    prefs.getString(KEY_ACTIVE_PROBE_SESSION_ID, null) == expectedProbeSession &&
+                    prefs.getString(KEY_STATE, STATUS_DISCONNECTED) in setOf(STATUS_CONNECTED, STATUS_TUN_READY) &&
+                    (expectedProfileId == null || prefs.getString(KEY_ACTIVE_PROFILE_ID, null) == expectedProfileId)
+            if (!sameOwner()) return null
+            val network = candidate.currentVpnProbeNetwork() ?: return null
+            return VpnRequestLease(network) { sameOwner() && candidate.currentVpnProbeNetwork() == network }
+                .takeIf { it.isCurrent() }
+        }
+
 
         /**
          * Both the Activity and the VPN service live in the same process. Recover
