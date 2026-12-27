@@ -23,6 +23,10 @@ import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import com.vento.vpn.core.profile.VpnProfile
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -39,16 +43,21 @@ internal object VentoProbeSession : CommandServerHandler {
         val id: Long,
         val server: CommandServer,
         val client: CommandClient,
-        val context: Context
+        val context: Context,
+        val methodProbes: List<MethodProbe> = emptyList()
     ) {
         val cancelled = AtomicBoolean(false)
         val clientClosed = AtomicBoolean(false)
         fun disconnect() {
+            methodProbes.forEach { it.close() }
             if (clientClosed.compareAndSet(false, true)) runCatching { client.disconnect() }
         }
     }
 
     private val lock = Any()
+    // Never let a delayed JNI teardown share command.sock with a future owner.
+    // Access only under lock.
+    private var closing: CountDownLatch? = null
     private val ids = AtomicLong()
     private val active = AtomicReference<Active?>(null)
     private val clientHandler = object : CommandClientHandler {
@@ -98,10 +107,18 @@ internal object VentoProbeSession : CommandServerHandler {
         } finally { stop(id) }
     }
 
-    private fun open(context: Context, profile: com.vento.vpn.core.profile.VpnProfile, probe: MethodProbe?): Long = synchronized(lock) {
+    private fun open(context: Context, profile: VpnProfile, probe: MethodProbe?): Long = synchronized(lock) {
         check(!isVpnRunning(context)) { "VPN работает или запускается: проверка должна использовать активный туннель" }
         stopLocked()
         val app = context.applicationContext
+        val config = VentoProbeConfig.create(profile, options = app.tunnelOptions(),
+            detailedLogging = com.vento.vpn.core.diagnostics.DiagnosticsStore(app).detailedNativeLogs())
+        openConfig(app, probe?.attach(config) ?: config, listOfNotNull(probe))
+    }
+
+    // Only called while holding lock, after the old native owner is released.
+    private fun openConfig(app: Context, config: String, probes: List<MethodProbe>): Long {
+        awaitClosingLocked()
         VentoLibboxRuntime.ensure(app)
         check(AndroidDefaultNetworkMonitor.findPhysicalNetwork(app) != null) {
             "Не обнаружена физическая сеть Wi-Fi/мобильной связи для проверки"
@@ -113,21 +130,166 @@ internal object VentoProbeSession : CommandServerHandler {
             val commandServer = CommandServer(this, platform)
             server = commandServer
             commandServer.start()
-            val config = VentoProbeConfig.create(profile, options = app.tunnelOptions(),
-                detailedLogging = com.vento.vpn.core.diagnostics.DiagnosticsStore(app).detailedNativeLogs())
-            commandServer.startOrReloadService(probe?.attach(config) ?: config, OverrideOptions())
+            commandServer.startOrReloadService(config, OverrideOptions())
             val commandClient = CommandClient(clientHandler, CommandClientOptions())
             client = commandClient
             commandClient.connect()
             val id = ids.incrementAndGet()
-            active.set(Active(id, commandServer, commandClient, app))
-            Log.i(TAG, "headless probe session started id=$id")
-            id
+            active.set(Active(id, commandServer, commandClient, app, probes))
+            Log.i(TAG, "headless probe session started id=$id inlets=${probes.size}")
+            return id
         } catch (error: Throwable) {
+            probes.forEach { it.close() }
             runCatching { client?.disconnect() }
-            server?.let(::closeServer)
-            AndroidDefaultNetworkMonitor.stop(app)
+            if (server != null) closeServer(server, app)
+            else AndroidDefaultNetworkMonitor.stop(app)
             throw error
+        }
+    }
+
+    private data class MethodCandidate(val profile: VpnProfile, val config: String, val eligible: Boolean)
+    private data class MethodGroup(val results: Map<String, Result>, val startFailed: Boolean = false)
+
+    /**
+     * A single exclusive libbox server, at most four authenticated loopback
+     * inlets, four real HTTP requests. Return null if cancelled or ownership
+     * changes; such results must not enter the UI history. Complex profiles
+     * retain the former serial path.
+     */
+    @androidx.annotation.Keep
+    fun measureHttpChunk(context: Context, profiles: List<VpnProfile>, method: String,
+                         cancelled: () -> Boolean, localFixture: Boolean = false): Map<String, Result>? {
+        require(profiles.size in 1..VentoMethodBatchConfig.MAX_PARALLEL)
+        require(method == "GET" || method == "HEAD")
+        require(!localFixture || profiles.all { it.server == "127.0.0.1" })
+        val app = context.applicationContext
+        fun allowed() = !cancelled() && !isVpnRunning(app) && automaticDirectPingAllowed(app)
+        if (!allowed()) return null
+        // Conservative eligibility snapshot. Do not reparse the entire
+        // profile store for every one of hundreds of published rows.
+        val subscriptions = app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+        val policyIdentities = subscriptions.all.keys.asSequence()
+            .filter { it.startsWith("runtime_policy_") &&
+                !subscriptions.getString(it, null).isNullOrBlank() }
+            .flatMap { subscriptions.getStringSet("profiles_" + it.removePrefix("runtime_policy_"), emptySet()).orEmpty().asSequence() }
+            .toHashSet()
+        val options = app.tunnelOptions()
+        val logging = com.vento.vpn.core.diagnostics.DiagnosticsStore(app).detailedNativeLogs()
+        val results = linkedMapOf<String, Result>()
+        val pending = profiles.mapNotNull { profile ->
+            try {
+                val config = VentoProbeConfig.create(profile, options = options, detailedLogging = logging)
+                MethodCandidate(profile, config,
+                    profile.identity !in policyIdentities &&
+                        profile.legacyIdentity?.let { it in policyIdentities } != true &&
+                        VentoMethodBatchConfig.eligible(config))
+            } catch (_: Exception) {
+                results[profile.identity] = Result(0, "Конфигурация не поддерживает Proxy $method")
+                null
+            }
+        }
+        val parallel = pending.filter { it.eligible }
+        val serial = pending.filterNot { it.eligible }.toMutableList()
+        if (parallel.size > 1) {
+            if (!allowed()) return null
+            val group = runMethodGroup(app, parallel, method, cancelled, localFixture) ?: return null
+            if (group.startFailed) {
+                // A native incompatibility is not a measured network failure.
+                // Retry the same selected profiles using their original
+                // one-outbound configuration, but never retry another peer.
+                serial.addAll(parallel)
+            } else results.putAll(group.results)
+        } else serial.addAll(parallel)
+        for (candidate in serial) {
+            if (!allowed()) return null
+            val group = runMethodGroup(app, listOf(candidate), method, cancelled, localFixture) ?: return null
+            results.putAll(group.results)
+        }
+        return if (allowed()) results else null
+    }
+
+    private fun runMethodGroup(app: Context, candidates: List<MethodCandidate>, method: String,
+                               cancelled: () -> Boolean, localFixture: Boolean): MethodGroup? {
+        val ports = hashSetOf<Int>()
+        val probes = candidates.mapIndexed { index, _ ->
+            var probe = MethodProbe("method-in-$index")
+            while (!ports.add(probe.listenPort)) probe = MethodProbe("method-in-$index")
+            probe
+        }
+        val config = try {
+            if (candidates.size == 1) probes.single().attach(candidates.single().config)
+            else VentoMethodBatchConfig.create(candidates.map { it.config }, probes.map { it.inlet() })
+        } catch (_: Exception) {
+            return MethodGroup(candidates.associate { it.profile.identity to Result(0, "Конфигурация Proxy $method") },
+                startFailed = true)
+        }
+        val id = try {
+            synchronized(lock) {
+                if (active.get() != null || cancelled() || isVpnRunning(app) || !automaticDirectPingAllowed(app))
+                    return null
+                openConfig(app, config, probes)
+            }
+        } catch (error: Exception) {
+            // If cleanup timed out, do not immediately retry and overlap JNI.
+            if (synchronized(lock) { closing != null }) return null
+            return MethodGroup(candidates.associate { it.profile.identity to Result(0, "Запуск Proxy $method") },
+                startFailed = true)
+        }
+        val blocked = AtomicBoolean(false)
+        val executor = Executors.newFixedThreadPool(candidates.size) { task ->
+            Thread(task, "Vento-method-probe").apply { isDaemon = true }
+        }
+        val completion = ExecutorCompletionService<Pair<String, Result>>(executor)
+        var watch: java.io.Closeable? = null
+        try {
+            watch = watchAutomaticDirectPing(app) {
+                blocked.set(true)
+                // Preference/network callbacks may arrive on the UI thread;
+                // close Java sockets immediately but leave JNI teardown to
+                // the worker's finally block / service takeover.
+                probes.forEach { it.close() }
+            }
+            if (cancelled() || blocked.get() || !owns(id)) return null
+            candidates.forEachIndexed { index, candidate ->
+                completion.submit(Callable {
+                    val result = try {
+                        check(owns(id) && !blocked.get())
+                        val elapsed = probes[index].run(method, localFixture,
+                            fixtureDomain = candidates.size > 1)
+                        Result(elapsed, "")
+                    } catch (_: Exception) {
+                        Result(0, "Нет ответа · $method")
+                    }
+                    candidate.profile.identity to result
+                })
+            }
+            val results = linkedMapOf<String, Result>()
+            var completed = 0
+            // Socket read timeout is per read, not a total deadline. A peer
+            // trickling bytes must not keep an entire list scan alive forever.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            while (completed < candidates.size) {
+                if (cancelled() || blocked.get() || !owns(id)) return null
+                val ready = completion.poll(50, TimeUnit.MILLISECONDS)
+                if (ready != null) {
+                    val result = ready.get()
+                    results[result.first] = result.second
+                    completed++
+                } else if (System.nanoTime() >= deadline) {
+                    probes.forEach { it.close() }
+                    candidates.forEach {
+                        results.putIfAbsent(it.profile.identity, Result(0, "Истекло время Proxy $method"))
+                    }
+                    break
+                }
+            }
+            return if (!cancelled() && !blocked.get() && owns(id) && automaticDirectPingAllowed(app))
+                MethodGroup(results) else null
+        } finally {
+            watch?.close()
+            probes.forEach { it.close() }
+            executor.shutdownNow()
+            stop(id)
         }
     }
 
@@ -164,23 +326,33 @@ internal object VentoProbeSession : CommandServerHandler {
     }
 
     private fun stopLocked() {
+        awaitClosingLocked()
         val session = active.getAndSet(null)
         session?.let {
             it.cancelled.set(true)
             it.disconnect()
-            closeServer(it.server)
-            AndroidDefaultNetworkMonitor.stop(it.context)
+            closeServer(it.server, it.context)
         }
     }
 
-    private fun closeServer(server: CommandServer) {
+    private fun awaitClosingLocked() {
+        val done = closing ?: return
+        check(done.await(3, TimeUnit.SECONDS)) { "Завершение проверки ядра ещё не подтверждено" }
+        closing = null
+    }
+
+    private fun closeServer(server: CommandServer, context: Context) {
+        awaitClosingLocked()
         val done = CountDownLatch(1)
+        closing = done
         Thread({
-            runCatching { server.close() }
-            runCatching { server.closeService() }
-            done.countDown()
+            try {
+                runCatching { server.close() }
+                runCatching { server.closeService() }
+                runCatching { AndroidDefaultNetworkMonitor.stop(context) }
+            } finally { done.countDown() }
         }, "Vento-probe-close").apply { isDaemon = true }.start()
-        runCatching { done.await(3, TimeUnit.SECONDS) }
+        awaitClosingLocked()
     }
 
     private fun isVpnRunning(context: Context): Boolean {
@@ -249,37 +421,42 @@ internal object VentoProbeSession : CommandServerHandler {
 }
 
 /** A short-lived authenticated HTTP inlet used only by an explicit GET or HEAD test. */
-internal class MethodProbe {
+internal class MethodProbe(private val tag: String = "method-check") {
     private val secret = java.util.UUID.randomUUID().toString()
-    private val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    val listenPort = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    private val closed = AtomicBoolean(false)
+    private val activeSocket = AtomicReference<java.net.Socket?>(null)
 
-    fun attach(raw: String): String {
+    fun inlet(): org.json.JSONObject {
         val user = org.json.JSONObject().put("username", "vento").put("password", secret)
-        val inlet = org.json.JSONObject().put("type", "http").put("tag", "method-check")
-            .put("listen", "127.0.0.1").put("listen_port", port)
+        return org.json.JSONObject().put("type", "http").put("tag", tag)
+            .put("listen", "127.0.0.1").put("listen_port", listenPort)
             .put("users", org.json.JSONArray().put(user))
-        return org.json.JSONObject(raw).put("inbounds", org.json.JSONArray().put(inlet)).toString()
     }
 
-    /** The default route of the headless configuration is the single tested profile. */
-    fun run(method: String, localFixture: Boolean): Long {
+    fun attach(raw: String): String = org.json.JSONObject(raw)
+        .put("inbounds", org.json.JSONArray().put(inlet())).toString()
+
+    fun close() {
+        closed.set(true)
+        activeSocket.getAndSet(null)?.let { runCatching { it.close() } }
+    }
+
+    /** The authenticated inlet is routed to the tested profile only. */
+    fun run(method: String, localFixture: Boolean, fixtureDomain: Boolean = false): Long {
         require(method == "GET" || method == "HEAD")
-        val host = if (localFixture) "192.0.2.1" else "www.gstatic.com"
+        val host = if (localFixture) (if (fixtureDomain) "proxy-probe.invalid" else "192.0.2.1")
+            else "www.gstatic.com"
         val token = android.util.Base64.encodeToString("vento:$secret".toByteArray(), android.util.Base64.NO_WRAP)
         val start = System.nanoTime()
         java.net.Socket().use { socket ->
+            check(activeSocket.compareAndSet(null, socket) && !closed.get())
             socket.soTimeout = 4000
-            socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 1000)
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", listenPort), 1000)
             val connect = "CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\nProxy-Authorization: Basic $token\r\n\r\n"
             socket.getOutputStream().write(connect.toByteArray())
-            val input = socket.getInputStream()
-            val header = StringBuilder()
-            while (!header.endsWith("\r\n\r\n")) {
-                val b = input.read()
-                check(b >= 0 && header.length < 8192)
-                header.append(b.toChar())
-            }
-            check(header.toString().substringBefore("\r\n").split(' ').getOrNull(1) == "200")
+            val connectHeader = readHeaders(socket.getInputStream())
+            check(statusCode(connectHeader) == 200)
             val channel = if (localFixture) socket else {
                 val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
                 (factory.createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket).apply {
@@ -290,10 +467,35 @@ internal class MethodProbe {
             }
             channel.use { tls ->
                 tls.getOutputStream().write("$method /generate_204 HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray())
-                val status = tls.getInputStream().bufferedReader().readLine()
-                check(status?.split(' ')?.getOrNull(1) == "204")
+                val response = readHeaders(tls.getInputStream())
+                check(statusCode(response) == 204)
+                // No redirected response or a malformed partial status line
+                // can be treated as a successful HTTPS check.
+                val lengths = response.lineSequence().drop(1)
+                    .filter { it.substringBefore(':').equals("Content-Length", true) }
+                    .map { it.substringAfter(':').trim() }.toList()
+                check(lengths.all { it == "0" })
+                check(response.lineSequence().drop(1).none {
+                    it.substringBefore(':').equals("Transfer-Encoding", true)
+                })
                 return ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)
             }
         }
     }
+    private fun readHeaders(input: java.io.InputStream): String {
+        val header = StringBuilder()
+        while (!header.endsWith("\r\n\r\n")) {
+            val b = input.read()
+            check(b >= 0 && header.length < 8192)
+            header.append(b.toChar())
+        }
+        return header.toString()
+    }
+
+    private fun statusCode(header: String): Int? {
+        val line = header.substringBefore("\r\n")
+        val match = Regex("HTTP/1\\.[01] ([0-9]{3})(?: .*)?").matchEntire(line)
+        return match?.groupValues?.get(1)?.toIntOrNull()
+    }
+
 }

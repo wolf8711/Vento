@@ -1127,25 +1127,48 @@ internal fun HomeDashboard(
                 } else {
                     pingingKey = "batch"
                     var ok = 0
-                    for ((index, profile) in candidates.withIndex()) {
-                        if (pingBatchGeneration.get() != batchGeneration || method != listMethod) break
-                        pingStatus = "Proxy $verb · ${index + 1} из ${candidates.size}"
-                        val value = withContext(Dispatchers.IO) {
-                            runCatching { VentoProbeSession.measureHttp(context, profile, verb) }
-                                .fold({ "$it мс · $verb" }, { "Нет ответа · $verb" })
-                        }
-                        if (pingBatchGeneration.get() != batchGeneration || method != listMethod) break
-                        val id = profile.identity
-                        val at = System.currentTimeMillis()
-                        if (value.first().isDigit()) ok++
-                        pingPrefs.edit().putString("$id:list:$method", value).putLong("$id:list:$method:at", at).apply()
-                        pingResults = pingResults + (id to value)
-                        pingCheckedAt = pingCheckedAt + (id to at)
-                        pingActiveIdentities = pingActiveIdentities - id
+                    var checked = 0
+                    val job = coroutineContext[kotlinx.coroutines.Job]
+                    val stopped = {
+                        job?.isActive == false || pingBatchGeneration.get() != batchGeneration
                     }
-                    pingStatus = "Проверено: $verb · успешных $ok из ${candidates.size}"
-                    logHomeAction("HOME_PING finish checked=${candidates.size} method=$verb ok=$ok")
+                    for (chunk in candidates.chunked(com.vento.vpn.platform.VentoMethodBatchConfig.MAX_PARALLEL)) {
+                        if (stopped() || method != listMethod) break
+                        pingStatus = "Proxy $verb · ${checked + 1}–${checked + chunk.size} из ${candidates.size}"
+                        val measured = withContext(Dispatchers.IO) {
+                            VentoProbeSession.measureHttpChunk(context, chunk, verb, stopped)
+                        } ?: break
+                        if (stopped() || method != listMethod) break
+                        // A stopped or displaced session returns no results; never
+                        // persist a cancellation as a failed server or as freshness.
+                        val at = System.currentTimeMillis()
+                        val history = pingPrefs.edit()
+                        val values = linkedMapOf<String, String>()
+                        val times = linkedMapOf<String, Long>()
+                        chunk.forEach { profile ->
+                            val id = profile.identity
+                            val result = measured[id] ?: return@forEach
+                            val success = result.error.isBlank() && result.delayMillis > 0L
+                            val value = if (success) "${result.delayMillis} мс · $verb" else "Нет ответа · $verb"
+                            if (success) ok++
+                            checked++
+                            history.putString("$id:list:$method", value).putLong("$id:list:$method:at", at)
+                            values[id] = value
+                            times[id] = at
+                        }
+                        history.apply()
+                        pingResults = pingResults + values
+                        pingCheckedAt = pingCheckedAt + times
+                        pingActiveIdentities = pingActiveIdentities - values.keys
+                    }
+                    if (pingBatchGeneration.get() == batchGeneration) {
+                        pingStatus = if (checked == candidates.size)
+                            "Проверено: $verb · успешных $ok из $checked"
+                        else "Проверка остановлена: $verb · успешных $ok, проверено $checked из ${candidates.size}"
+                        logHomeAction("HOME_PING finish checked=$checked method=$verb ok=$ok")
+                    }
                 }
+                if (pingBatchGeneration.get() != batchGeneration) return@LaunchedEffect
                 manualPingSource = null
                 pingTargetIdentities = null
                 importPingRequest = false

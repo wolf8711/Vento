@@ -287,7 +287,7 @@ internal fun PingHub(
                     library.ping(filteredProfiles.mapTo(linkedSetOf()) { it.identity }, null)
                 }) { Text("Проверить список · " + if (selectedPingMode == "icmp") "ICMP" else proxyMethod) }
                 Text(when (selectedPingMode) {
-                    "proxy_get", "proxy_head" -> "Для проверки каждого сервера отключите VPN. Результаты появятся рядом с серверами на главной."
+                    "proxy_get", "proxy_head" -> "Отключите VPN. Proxy GET/HEAD проверяет до четырёх совместимых серверов одновременно; сложные конфигурации — отдельно. Результаты появятся рядом с серверами на главной."
                     else -> "Быстрый предварительный этап: TCP напрямую через физическую Wi-Fi/мобильную сеть (мимо VPN). Он показывает доступность порта, но не подтверждает рабочий VPN."
                 }, color = Color(0xFF9EABC2), style = MaterialTheme.typography.bodySmall)
                 if (directTesting) {

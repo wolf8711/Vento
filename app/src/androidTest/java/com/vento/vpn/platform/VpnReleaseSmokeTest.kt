@@ -114,6 +114,223 @@ class VpnReleaseSmokeTest {
         }
     }
 
+
+    /**
+     * Real native SOCKS peers, not mocks of the HTTP results. The barrier
+     * proves that distinct proxy requests are simultaneously in flight.
+     */
+    private class BatchPeer(
+        private val expectedHost: String,
+        private val method: String?,
+        private val barrier: java.util.concurrent.CountDownLatch,
+        private val response: String?
+    ) : java.io.Closeable {
+        private val listener = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val port: Int get() = listener.localPort
+        val received = AtomicBoolean(false)
+        val closedByClient = AtomicBoolean(false)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        private val active = java.util.concurrent.atomic.AtomicReference<java.net.Socket?>(null)
+        private val worker = Thread {
+            try {
+                listener.soTimeout = 12_000
+                listener.accept().use { socket ->
+                    active.set(socket)
+                    socket.soTimeout = 12_000
+                    val input = DataInputStream(socket.getInputStream())
+                    val output = socket.getOutputStream()
+                    check(input.readUnsignedByte() == 5)
+                    input.readFully(ByteArray(input.readUnsignedByte()))
+                    output.write(byteArrayOf(5, 0)); output.flush()
+                    check(input.readUnsignedByte() == 5)
+                    check(input.readUnsignedByte() == 1)
+                    input.readUnsignedByte()
+                    val address = when (input.readUnsignedByte()) {
+                        1 -> InetAddress.getByAddress(ByteArray(4).also(input::readFully)).hostAddress
+                        3 -> String(ByteArray(input.readUnsignedByte()).also(input::readFully), Charsets.US_ASCII)
+                        4 -> InetAddress.getByAddress(ByteArray(16).also(input::readFully)).hostAddress
+                        else -> error("Invalid SOCKS address")
+                    }
+                    val port = input.readUnsignedShort()
+                    check(address == expectedHost && port == 443) { "Unexpected proxy target: $address:$port" }
+                    output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0)); output.flush()
+                    if (method == null) {
+                        // This is the actual production Home test, not the
+                        // plaintext localFixture helper. A TLS ClientHello
+                        // must reach this peer; deliberately don't forward it.
+                        check(input.readUnsignedByte() == 22) { "Expected TLS handshake" }
+                    } else {
+                        val bytes = java.io.ByteArrayOutputStream()
+                        var tail = 0
+                        do {
+                            val b = input.readUnsignedByte()
+                            bytes.write(b)
+                            tail = (tail shl 8) or b
+                            check(bytes.size() <= 8192)
+                        } while (tail != 0x0d0a0d0a)
+                        check(bytes.toString("US-ASCII").startsWith("$method /generate_204 HTTP/1.1\r\n"))
+                    }
+                    received.set(true)
+                    barrier.countDown()
+                    check(barrier.await(3, java.util.concurrent.TimeUnit.SECONDS)) { "Requests were not parallel" }
+                    if (response != null) {
+                        output.write(response.toByteArray(Charsets.US_ASCII)); output.flush()
+                    } else if (method != null) {
+                        // Hold the real tunneled socket until cancellation.
+                        // Closing the native stream can yield TCP EOF or reset.
+                        closedByClient.set(try { input.read() == -1 } catch (_: java.net.SocketException) { true })
+                    }
+                }
+            } catch (error: Throwable) {
+                failure.set(error)
+            }
+        }.apply { isDaemon = true; start() }
+        fun awaitDone() {
+            worker.join(3000)
+            assertFalse("Peer still running", worker.isAlive)
+            assertNull("Peer error", failure.get())
+            assertTrue("No request reached this particular peer", received.get())
+        }
+        override fun close() {
+            runCatching { active.getAndSet(null)?.close() }
+            runCatching { listener.close() }
+            worker.join(1000)
+        }
+    }
+
+    private fun resetHeadlessFixture() {
+        VentoProbeSession.stop()
+        app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE).edit()
+            .clear().putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+            .putBoolean(VentoVpnService.KEY_DESIRED, false).commit()
+    }
+
+    @Test fun proxyMethodsBatchThroughDistinctNativePeers() {
+        resetHeadlessFixture()
+        for (verb in listOf("GET", "HEAD")) {
+            val barrier = java.util.concurrent.CountDownLatch(3)
+            val ok = "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            val denied = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            val peers = listOf(BatchPeer("proxy-probe.invalid", verb, barrier, ok),
+                BatchPeer("proxy-probe.invalid", verb, barrier, ok),
+                BatchPeer("proxy-probe.invalid", verb, barrier, denied))
+            try {
+                val deadPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+                val profiles = (peers.map { it.port } + deadPort).mapIndexed { index, port ->
+                    SimpleProxyProfile("socks", "127.0.0.1", port, "method-$index")
+                }
+                val started = SystemClock.elapsedRealtime()
+                val results = checkNotNull(VentoProbeSession.measureHttpChunk(app, profiles, verb,
+                    cancelled = { false }, localFixture = true))
+                assertEquals(4, results.size)
+                profiles.take(2).forEach {
+                    val result = checkNotNull(results[it.identity])
+                    assertTrue("Positive peer not measured", result.delayMillis > 0 && result.error.isBlank())
+                }
+                profiles.drop(2).forEach {
+                    val result = checkNotNull(results[it.identity])
+                    assertFalse("HTTP 403 or dead peer cannot pass", result.delayMillis > 0 && result.error.isBlank())
+                }
+                peers.forEach { it.awaitDone() }
+                android.util.Log.i("VentoFixture", "METHOD_BATCH verb=$verb peers=3 dead=1 ok=2 elapsed_ms=${SystemClock.elapsedRealtime()-started}")
+            } finally { peers.forEach { it.close() }; VentoProbeSession.stop() }
+        }
+    }
+
+    @Test fun methodBatchCancellationAndNativeTakeoverCloseEverySocket() {
+        resetHeadlessFixture()
+        for (takeover in listOf(false, true)) {
+            val barrier = java.util.concurrent.CountDownLatch(2)
+            val peers = List(2) { BatchPeer("proxy-probe.invalid", "GET", barrier, null) }
+            val cancel = AtomicBoolean(false)
+            val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                val profiles = peers.mapIndexed { index, peer ->
+                    SimpleProxyProfile("socks", "127.0.0.1", peer.port, "hold-$index")
+                }
+                val future = pool.submit(java.util.concurrent.Callable {
+                    VentoProbeSession.measureHttpChunk(app, profiles, "GET", cancel::get, localFixture = true)
+                })
+                assertTrue("Both native peers must be active", barrier.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                val started = SystemClock.elapsedRealtime()
+                // This is the exact exclusive stop used by VentoVpnService
+                // immediately before creating a production native server.
+                if (takeover) VentoProbeSession.stop() else cancel.set(true)
+                assertNull("Cancelled results cannot be persisted", future.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                peers.forEach {
+                    it.awaitDone()
+                    assertTrue("Native peer was not closed", it.closedByClient.get())
+                }
+                android.util.Log.i("VentoFixture", "METHOD_CANCEL takeover=$takeover elapsed_ms=${SystemClock.elapsedRealtime()-started}")
+            } finally {
+                cancel.set(true)
+                VentoProbeSession.stop()
+                pool.shutdownNow()
+                peers.forEach { it.close() }
+            }
+            // Fresh exclusive owner must still start and pass after teardown.
+            exerciseProbe("GET")
+        }
+    }
+
+    @Test fun homeProxyListUsesParallelTlsAndDoesNotPersistFalseSuccess() {
+        resetHeadlessFixture()
+        val barrier = java.util.concurrent.CountDownLatch(2)
+        val peers = List(2) { BatchPeer("www.gstatic.com", null, barrier, null) }
+        val source = "https://127.0.0.1:9/ci-method-batch"
+        val prefs = app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+        val history = app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
+        val journal = DiagnosticsStore(app)
+        try {
+            for (name in listOf("vento_subscriptions", "vento_profiles", "vento_navigation", "vento_home_layout"))
+                app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+            history.edit().clear().putBoolean("auto_ping_enabled", false).putString("ping_method", "proxy_get").commit()
+            journal.clear()
+            val store = VpnProfileStore(app)
+            val profiles = peers.mapIndexed { index, peer ->
+                store.save("socks5://127.0.0.1:${peer.port}#Method%20$index")
+            }
+            store.select(profiles.first())
+            val key = SubscriptionKey.key(prefs, source)
+            prefs.edit().putStringSet("urls", setOf(source))
+                .putStringSet("profiles_$key", profiles.mapTo(linkedSetOf()) { it.identity })
+                .putString("custom_title_$key", "Method fixture")
+                .putString("home_expanded_subscription", source)
+                .putBoolean("home_all_subscriptions_collapsed", false)
+                .putBoolean("auto_refresh_$key", false)
+                .putInt("presentation_schema_$key", 4).commit()
+            app.startActivity(Intent(app, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            val label = By.desc("Проверить пинг этой подписки")
+            repeat(8) {
+                if (!device.hasObject(label)) {
+                    device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                        device.displayWidth / 2, device.displayHeight / 3, 25)
+                    device.waitForIdle()
+                }
+            }
+            val button = device.wait(Until.findObject(label), 8000)
+            assertNotNull("Manual subscription ping action missing", button)
+            button!!.click()
+            assertTrue("Actual TLS from both candidate inlets missing", barrier.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            peers.forEach { it.awaitDone() }
+            val deadline = SystemClock.elapsedRealtime() + 12000
+            while (SystemClock.elapsedRealtime() < deadline &&
+                profiles.any { history.getLong("${it.identity}:list:proxy_get:at", 0) <= 0 })
+                SystemClock.sleep(80)
+            profiles.forEach {
+                assertTrue("Actual manual result not persisted", history.getLong("${it.identity}:list:proxy_get:at", 0) > 0)
+                assertEquals("Нет ответа · GET", history.getString("${it.identity}:list:proxy_get", null))
+            }
+            android.util.Log.i("VentoFixture", "METHOD_HOME_TLS_PARALLEL=true no_false_success=true")
+        } finally {
+            VentoProbeSession.stop()
+            peers.forEach { it.close() }
+            history.edit().clear().commit()
+            prefs.edit().clear().commit()
+        }
+    }
+
     /** Exercise actual optimized Compose click dispatch, not just pure data helpers. */
     @Test fun homeSubscriptionButtonsDispatchActions() {
         val source = "https://127.0.0.1:9/ci-smoke"
