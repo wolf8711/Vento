@@ -61,6 +61,15 @@ class VentoVpnService : VpnService() {
         }
         when (requestedAction) {
             ACTION_STOP -> {
+                // User OFF is always allowed. An internally requested active
+                // handover is refused before any generation/engine teardown if
+                // the OS is not actually blocking non-VPN traffic.
+                if (intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true &&
+                    (engine != null || starting || stopping) &&
+                    TransitionProtection.enabled(this) && !systemLockdownConfirmed()) {
+                    publishTransitionRefused()
+                    return START_STICKY
+                }
                 val stopProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
                 if (stopProbeSessionId != null && stopProbeSessionId != activeProbeSessionId) {
                     DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
@@ -111,6 +120,15 @@ class VentoVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_RECONNECT -> {
+                // If a guarded STOP was rejected, the queued START must also
+                // preserve the live engine and republish its actual state.
+                if (requestedAction == ACTION_START &&
+                    intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true &&
+                    engine != null && !stopping &&
+                    TransitionProtection.enabled(this) && !systemLockdownConfirmed()) {
+                    publishTransitionRefused()
+                    return START_STICKY
+                }
                 val requestedProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
                 if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
@@ -528,6 +546,18 @@ class VentoVpnService : VpnService() {
         reconnectRunnable = null
     }
 
+    private fun publishTransitionRefused() {
+        // Do not call publishStatus(CONNECTED, ...) with selected(), because the
+        // engine still owns the previous profile and its verified/unverified state.
+        val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+        val state = prefs.getString(KEY_STATE, STATUS_DISCONNECTED) ?: STATUS_DISCONNECTED
+        prefs.edit().putString(KEY_MESSAGE, TransitionProtection.BLOCKED_MESSAGE)
+            .putLong(KEY_UPDATED_AT, System.currentTimeMillis()).apply()
+        DiagnosticsStore(this).add("VPN_ACTION transition_guard_blocked state=$state")
+        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName)
+            .putExtra(EXTRA_STATE,state).putExtra(EXTRA_MESSAGE,TransitionProtection.BLOCKED_MESSAGE))
+    }
+
     private fun publishStatus(state: String, message: String, activeProfile: VpnProfile? = null) {
         val statusPrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
         val editor = statusPrefs.edit()
@@ -710,6 +740,7 @@ class VentoVpnService : VpnService() {
         const val EXTRA_PROBE_SESSION_ID = "probe_session_id"
         const val EXTRA_START_REQUEST_ELAPSED = "start_request_elapsed"
         const val EXTRA_REQUIRE_VERIFIED = "require_verified"
+        const val EXTRA_PROTECTED_TRANSITION = "protected_transition"
         private const val KEY_REQUIRE_VERIFIED = "require_verified"
         const val KEY_ACTIVE_PROFILE_NAME = "active_profile_name"
         const val KEY_UPDATED_AT = "updated_at"
@@ -719,6 +750,13 @@ class VentoVpnService : VpnService() {
         @Volatile internal var serviceLive = false
             private set
         @Volatile private var liveService: VentoVpnService? = null
+
+        /** Actual Android policy, not a local toggle or guessed Settings value. */
+        internal fun systemLockdownConfirmed(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+            val service = liveService ?: return false
+            return !service.destroyed && runCatching { service.isAlwaysOn && service.isLockdownEnabled }.getOrDefault(false)
+        }
 
         /**
          * A diagnostic/update may use only this manual TUN or its explicitly

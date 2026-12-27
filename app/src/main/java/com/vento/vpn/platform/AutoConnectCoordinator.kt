@@ -90,15 +90,22 @@ class AutoConnectCoordinator private constructor(
                         finish(false, "Автоподключение отменено.")
                         return@Thread
                     }
+                    if (TransitionProtection.blocksTransition(context)) {
+                        finish(false, TransitionProtection.BLOCKED_MESSAGE)
+                        return@Thread
+                    }
                     onProgress("Auto: переключаю текущий VPN…")
-                    if (!stopAndWait()) {
-                        finish(false, "Не удалось остановить текущий VPN. AUTO не запущен.")
+                    if (!stopAndWait(protectedTransition = true)) {
+                        finish(false, if (TransitionProtection.blocksTransition(context)) TransitionProtection.BLOCKED_MESSAGE
+                            else "Не удалось остановить текущий VPN. AUTO не запущен.")
                         return@Thread
                     }
                     switchedFromActive = true
                 } else if (stateBeforeSearch !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
                     finish(false, "Дождитесь завершения текущего подключения.")
                     return@Thread
+                } else {
+                    onProgress("AUTO: поиск до запуска VPN · соединение ещё не подтверждено")
                 }
 
                 // Fast, network-bound TCP pre-scan: one bounded parallel batch.
@@ -432,8 +439,10 @@ class AutoConnectCoordinator private constructor(
         return VentoVpnService.STATUS_FAILED
     }
 
-    private fun stopAndWait(): Boolean {
-        context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+    private fun stopAndWait(protectedTransition: Boolean = false): Boolean {
+        if (protectedTransition && TransitionProtection.blocksTransition(context)) return false
+        context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
+            .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, protectedTransition))
         val deadline = SystemClock.elapsedRealtime() + STOP_TIMEOUT_MS
         while (SystemClock.elapsedRealtime() < deadline) {
             val state = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)

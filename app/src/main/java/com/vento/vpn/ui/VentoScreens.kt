@@ -10,6 +10,7 @@ import com.vento.vpn.core.profile.isSectionMarker
 import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.platform.isUdpAutoProtocol
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.platform.TransitionProtection
 import com.vento.vpn.platform.VentoProbeSession
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
 import com.vento.vpn.platform.DirectPingBatch
@@ -816,7 +817,7 @@ internal fun HomeDashboard(
     LaunchedEffect(pingStatus, pingingKey) {
         val completed = pingStatus.startsWith("Подписка обновлена:") ||
             pingStatus == "Подписка удалена" ||
-            pingStatus.startsWith("HTTP GET напрямую завершён:") ||
+            pingStatus.startsWith("HTTP GET напрямую (мимо VPN) завершён:") ||
             pingStatus.startsWith("Проверено:")
         if (completed && pingingKey == null) {
             val displayed = pingStatus
@@ -851,12 +852,23 @@ internal fun HomeDashboard(
             return
         }
         if (pendingSelectionId != null) return
+        // Do not change the stored selection, source, or running route when the
+        // active handover guard cannot verify system lockdown.
+        if (TransitionProtection.blocksProfileSelection(context, profile.identity)) {
+            pingStatus = TransitionProtection.BLOCKED_MESSAGE
+            Toast.makeText(context, pingStatus, Toast.LENGTH_LONG).show()
+            logHomeAction("UI_ACTION transition_guard_blocked")
+            return
+        }
         pendingSelectionId = profile.identity
         pingStatus = "Переключаю выбранный сервер…"
         Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
         logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} server_click protocol=${profile.protocol}")
         subscriptionSelectionExecutor.execute {
-            val saved = runCatching { store.select(profile) }
+            val saved = runCatching {
+                check(!TransitionProtection.blocksProfileSelection(context, profile.identity)) { TransitionProtection.BLOCKED_MESSAGE }
+                store.select(profile)
+            }
             Handler(Looper.getMainLooper()).post {
                 if (pendingSelectionId != profile.identity) return@post
                 saved.onSuccess {
@@ -1304,7 +1316,7 @@ internal fun HomeDashboard(
     fun requestHomeHttpGet(url: String, snapshot: List<VpnProfile>) {
         if (snapshot.isEmpty() || httpGetTestingFor != null) return
         httpGetTestingFor = url
-        pingStatus = "HTTP GET напрямую: 0 из ${snapshot.size}"
+        pingStatus = "HTTP GET напрямую (мимо VPN): 0 из ${snapshot.size}"
         Thread({
             val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
             val executor = Executors.newFixedThreadPool(minOf(24, snapshot.size.coerceAtLeast(1)))
@@ -1315,7 +1327,7 @@ internal fun HomeDashboard(
                         val result = runCatching {
                             check(network != null) { "Нет физической сети" }
                             val scheme = if (profile.port == 443 || profile.port == 8443) "https" else "http"
-                            val connection = network.openConnection(java.net.URL("$scheme://${profile.server}:${profile.port}/")) as java.net.HttpURLConnection
+                            val connection = network.openConnection(java.net.URL("$scheme://${profile.server}:${profile.port}/"), java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
                             connection.requestMethod = "GET"
                             connection.connectTimeout = 1500
                             connection.readTimeout = 1500
@@ -1345,7 +1357,7 @@ internal fun HomeDashboard(
                     completedResults += completedResult
                     val completedCount = completedResults.size
                     Handler(Looper.getMainLooper()).post {
-                        pingStatus = "HTTP GET напрямую: $completedCount из ${snapshot.size}"
+                        pingStatus = "HTTP GET напрямую (мимо VPN): $completedCount из ${snapshot.size}"
                     }
                 }
                 // DNS or a stalled socket may outlive connect/read timeouts.
@@ -1683,7 +1695,7 @@ internal fun HomeDashboard(
             ) {
                 EnergyPowerButton(waterStyle, powerStyle, isConnected, isConnecting, isStopping,
                     elapsed = { connectionElapsedSeconds }, onClick = onToggleVpn, auto = autoControl, verified = isVerified)
-                if (isConnecting || isStopping || isUnverifiedTunnel || vpnState == VentoVpnService.STATUS_FAILED ||
+                if (vpnMessage == TransitionProtection.BLOCKED_MESSAGE || isConnecting || isStopping || isUnverifiedTunnel || vpnState == VentoVpnService.STATUS_FAILED ||
                     autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
                     vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
                     vpnMessage.startsWith("Автоподключение отменено") || vpnMessage.startsWith("AUTO не нашёл") ||
@@ -1691,7 +1703,7 @@ internal fun HomeDashboard(
                     vpnMessage.startsWith("AUTO:") || vpnMessage.startsWith("Нет LTE-серверов") || vpnMessage.startsWith("Нет обычных серверов") ||
                     vpnMessage.startsWith("Нет физической сети") || vpnMessage.startsWith("Сеть изменилась")) {
                     Text(vpnMessage.ifBlank { if (isUnverifiedTunnel) "Туннель активен · HTTPS не подтверждён" else "" },
-                        color = if (isUnverifiedTunnel) Color(0xFFFFC247) else if (isVerified && vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
+                        color = if (isUnverifiedTunnel || vpnMessage == TransitionProtection.BLOCKED_MESSAGE) Color(0xFFFFC247) else if (isVerified && vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
                         style = MaterialTheme.typography.labelSmall)
                 }
                 selectedProfile?.let { profile ->
@@ -2415,8 +2427,8 @@ internal fun HomeDashboard(
                         }
                     }
                     SubscriptionDiagnosticAction(Icons.Default.Http,
-                        if (httpGetTestingFor == url) "HTTP GET: проверка…" else "HTTP GET напрямую",
-                        subtitle = "Проверка ответа от адресов серверов",
+                        if (httpGetTestingFor == url) "HTTP GET: проверка…" else "HTTP GET напрямую (мимо VPN)",
+                        subtitle = "Проверяет адрес сервера через физическую сеть; не подтверждает защищённый VPN",
                         enabled = httpGetTestingFor == null && snapshot.isNotEmpty()) {
                         subscriptionDiagnosticsUrl = null
                         requestHomeHttpGet(url, snapshot)
@@ -3740,6 +3752,18 @@ fun SettingsHub(
     val connectionPrefs = remember(context) {
         context.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
     }
+    
+    var protectTransitions by remember { mutableStateOf(TransitionProtection.enabled(context)) }
+    var lockdownConfirmed by remember { mutableStateOf(VentoVpnService.systemLockdownConfirmed()) }
+    var confirmUnprotectedTransitions by remember { mutableStateOf(false) }
+    // Refresh on this settings screen, including after the user returns from
+    // Android settings. Never infer lockdown from the local toggle or a cached value.
+    LaunchedEffect(context) {
+        while (true) {
+            lockdownConfirmed = withContext(Dispatchers.IO) { VentoVpnService.systemLockdownConfirmed() }
+            delay(2000L)
+        }
+    }
     var preciseAuto by remember { mutableStateOf(preferredAutoMode(context) == AutoConnectMode.FASTEST) }
     var pingOnImport by remember { mutableStateOf(pingPrefs.getBoolean("ping_on_import", true)) }
     var udpChecks by remember { mutableStateOf(pingPrefs.getBoolean("list_udp_checks", true)) }
@@ -3816,6 +3840,53 @@ fun SettingsHub(
                 LookPicker("Готовая тема", homeLooks.map { "Стиль · $it" }, appearance.preset) { setLook(HomeLook(it, 6 + it, it)) }
                 LookPicker("Фон главного экрана", homeLooks.map { "Фон · $it" }, appearance.background) { setLook(appearance.copy(background = it)) }
                 LookPicker("Подписки и серверы", listLooks.map { "Список · $it" }, appearance.servers) { setLook(appearance.copy(servers = it)) }
+            }
+        }
+        item {
+            SettingsGroup(title = "ЗАЩИТА ПРИ СМЕНЕ VPN") {
+                SettingsSwitchRow(
+                    title = "Защита при смене сервера",
+                    detail = if (protectTransitions)
+                        "Смена активного VPN, AUTO и перезапуск требуют подтверждённой блокировки Android. Иначе текущий туннель не прерывается."
+                    else "Разрывы между туннелями разрешены: в это время возможен прямой интернет.",
+                    icon = Icons.Default.Shield,
+                    iconTint = if (protectTransitions) Color(0xFF43D982) else Color(0xFFFFB52E),
+                    checked = protectTransitions,
+                    onCheckedChange = { enabled ->
+                        if (!enabled) confirmUnprotectedTransitions = true
+                        else {
+                            protectTransitions = true
+                            TransitionProtection.setEnabled(context, true)
+                        }
+                    }
+                )
+                Text(
+                    if (lockdownConfirmed) "Android: постоянный VPN и блокировка подтверждены."
+                    else "Android: блокировка без VPN НЕ подтверждена.",
+                    color = if (lockdownConfirmed) Color(0xFF43D982) else Color(0xFFFFB52E),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                SettingsActionRow(
+                    icon = Icons.Default.VpnKey,
+                    title = "Системная блокировка VPN",
+                    detail = "В Android включите «Постоянный VPN» и «Блокировать соединения без VPN». Vento не включает их самостоятельно.",
+                    onClick = {
+                        runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
+                            .onFailure { Toast.makeText(context, "Откройте настройки VPN в Android", Toast.LENGTH_LONG).show() }
+                    }
+                )
+                Text("Первый ручной запуск и AUTO из выключенного состояния доступны, но до запуска туннеля трафик не защищён без системной блокировки. Явное отключение VPN разрешено.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                if (confirmUnprotectedTransitions) AlertDialog(
+                    onDismissRequest = { confirmUnprotectedTransitions = false },
+                    title = { Text("Разрешить разрыв VPN?") },
+                    text = { Text("Без системной блокировки Android при смене сервера, AUTO и перезапуске приложения могут выйти в интернет напрямую.") },
+                    confirmButton = { TextButton(onClick = {
+                        protectTransitions = false
+                        TransitionProtection.setEnabled(context, false)
+                        confirmUnprotectedTransitions = false
+                    }) { Text("Разрешить") } },
+                    dismissButton = { TextButton(onClick = { confirmUnprotectedTransitions = false }) { Text("Отмена") } }
+                )
             }
         }
         item {
