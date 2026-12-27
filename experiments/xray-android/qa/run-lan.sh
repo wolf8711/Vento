@@ -8,6 +8,7 @@ sha256sum "$LAB/app-debug.apk" "$LAB/probe.apk" > "$LAB/lan/apk.log"
 python3 experiments/xray-android/fixture.py "$LAB" > "$LAB/http.log" 2>&1 &
 HTTP_PID=$!
 cleanup(){
+  if [[ -n "${OBS_PID:-}" ]];then kill "$OBS_PID" 2>/dev/null || true;fi
   cp "$LAB/http.log" "$LAB/server.log" "$LAB/lan/" 2>/dev/null || true
   adb shell iptables -L VENTO_LAN_QA -n -v -x > "$LAB/lan/direct-counter.log" 2>/dev/null || true
   adb shell iptables -D OUTPUT -j VENTO_LAN_QA >/dev/null 2>&1 || true
@@ -53,6 +54,10 @@ adb shell dumpsys connectivity > "$LAB/lan/before.log"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
+# Root only in disposable CI. Record actual local listeners/connections, not
+# packets/credential payloads, to locate a same-device route or accept failure.
+(while true;do date -u '+%H:%M:%S.%N';adb shell ss -ltn | grep -E '10\.0\.2\.' || true;adb shell ss -tn | grep -E '10\.0\.2\.' || true;sleep 0.4;done) > "$LAB/lan/local-sockets.log" 2>&1 &
+OBS_PID=$!
 set +e
 timeout 240 adb shell am instrument -w -r -e lanOnly true -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/lan/results.log"
 rc=${PIPESTATUS[0]}

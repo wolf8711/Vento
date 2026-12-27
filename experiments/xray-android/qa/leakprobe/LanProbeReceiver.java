@@ -14,6 +14,8 @@ import javax.net.ssl.*;
 public final class LanProbeReceiver extends BroadcastReceiver {
     private static final String PRODUCT="org.vento.xraylab.safety",HOST="lan-vpn.test";
     private static final int TARGET_PORT=18456;
+    private static final ThreadLocal<String> STEP=new ThreadLocal<>();
+    private static void stage(String step){STEP.set(step);android.util.Log.i("VentoLanQA","step="+step);}
     private static void require(boolean ok)throws IOException{if(!ok)throw new IOException("fixture");}
     private static int u8(InputStream in)throws IOException{int b=in.read();if(b<0)throw new EOFException();return b;}
     private static void send(OutputStream out,int... bytes)throws IOException{for(int b:bytes)out.write(b);out.flush();}
@@ -22,17 +24,20 @@ public final class LanProbeReceiver extends BroadcastReceiver {
             .putExtra("token",token).putExtra("stage",stage).putExtra("uid",android.os.Process.myUid()));
     }
     private static Socket local(Context c,String host,int port)throws Exception{
-        Network wifi=null;
-        ConnectivityManager manager=c.getSystemService(ConnectivityManager.class);
-        for(Network n:manager.getAllNetworks()){
-            NetworkCapabilities caps=manager.getNetworkCapabilities(n);
-            if(caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){wifi=n;break;}
-        }
-        require(wifi!=null);
+        // This is a same-device ordinary UID, not another physical phone.
+        // Android can deny explicit physical Network binding under allowBypass=false.
+        // Bind the actual private interface source address and connect to the
+        // actual local listener address using the normal kernel local route;
+        // never use loopback, adb forward/reverse, or a bypass permission.
+        InetAddress local=InetAddresses.parseNumericAddress(host);
+        require(local instanceof Inet4Address&&local.isSiteLocalAddress());
         Socket s=new Socket();
         try{
-            wifi.bindSocket(s); // only local second-phone simulation ingress
-            s.connect(new InetSocketAddress(InetAddresses.parseNumericAddress(host),port),2500);
+            android.util.Log.i("VentoLanQA","step="+STEP.get()+" local-source-bind");
+            s.bind(new InetSocketAddress(local,0));
+            s.connect(new InetSocketAddress(local,port),2500);
+            require(local.equals(s.getLocalAddress())&&local.equals(s.getInetAddress()));
+            android.util.Log.i("VentoLanQA","step="+STEP.get()+" local-connected");
             s.setSoTimeout(3500);return s;
         }catch(Exception e){try{s.close();}catch(IOException ignored){}throw e;}
     }
@@ -82,12 +87,14 @@ public final class LanProbeReceiver extends BroadcastReceiver {
         }
     }
     private static void negatives(Context c,String address,int port,String user,String pass)throws Exception{
+        stage("no-auth");
         try(Socket s=local(c,address,port)){send(s.getOutputStream(),5,1,0);require(u8(s.getInputStream())==5&&u8(s.getInputStream())==255);}
-        try(Socket s=local(c,address,port)){auth(s,user,"wrong-password",false);}
-        try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,HOST,3)==7);}
-        try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,"127.0.0.1",1)==2);}
-        try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,"lan-private.test",1)==2);}
-        try(Socket s=local(c,address,port)){require(httpConnect(s,user,"wrong-password",false)==407);}
+        stage("wrong-password");try(Socket s=local(c,address,port)){auth(s,user,"wrong-password",false);}
+        stage("udp-reject");try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,HOST,3)==7);}
+        stage("private-ip");try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,"127.0.0.1",1)==2);}
+        stage("private-dns");try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,"lan-private.test",1)==2);}
+        stage("http-wrong");try(Socket s=local(c,address,port)){require(httpConnect(s,user,"wrong-password",false)==407);}
+        stage("http-duplicate");
         try(Socket s=local(c,address,port)){
             boolean closed=false;
             try{httpConnect(s,user,pass,true);}catch(EOFException|SocketException expected){closed=true;}
@@ -95,8 +102,8 @@ public final class LanProbeReceiver extends BroadcastReceiver {
         }
     }
     private static void good(Context c,String address,int port,String user,String pass,String cert)throws Exception{
-        try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,HOST,1)==0);tls(s,cert);}
-        try(Socket s=local(c,address,port)){require(httpConnect(s,user,pass,false)==200);tls(s,cert);}
+        stage("socks-tls");try(Socket s=local(c,address,port)){auth(s,user,pass,true);require(socksRequest(s,HOST,1)==0);tls(s,cert);}
+        stage("http-tls");try(Socket s=local(c,address,port)){require(httpConnect(s,user,pass,false)==200);tls(s,cert);}
     }
     private static void closed(Context c,String address,int port)throws Exception{
         boolean failed=false;
@@ -113,6 +120,7 @@ public final class LanProbeReceiver extends BroadcastReceiver {
         PendingResult result=goAsync();
         new Thread(()->{
             try{
+                stage(mode);
                 if("closed".equals(mode))closed(c,address,port);
                 else{
                     require(user!=null&&pass!=null);
@@ -129,7 +137,10 @@ public final class LanProbeReceiver extends BroadcastReceiver {
                     }else throw new IOException("mode");
                 }
                 ack(c,token,"pass");
-            }catch(Throwable e){ack(c,token,"fail");}
+            }catch(Throwable e){
+                android.util.Log.i("VentoLanQA","fail step="+STEP.get()+" class="+e.getClass().getSimpleName());
+                ack(c,token,"fail");
+            }
             finally{result.finish();}
         },"LanIndependentQA").start();
     }
