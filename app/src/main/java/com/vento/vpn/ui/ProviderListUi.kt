@@ -103,12 +103,15 @@ internal fun ProviderServerRow(
                     // An unsupported publication must show its status even if its
                     // protocol/source/description line is truncated by the layout.
                     val disabledPublication = group?.isUnavailable() == true
+                    val unverified = status == "Туннель активен"
                     val subtitle = listOfNotNull(line.takeIf { it.isNotBlank() }, sourceLabel,
-                        status.takeUnless { disabledPublication }).joinToString(" · ")
+                        status.takeUnless { disabledPublication || unverified }).joinToString(" · ")
                     if (subtitle.isNotBlank()) Text(subtitle, color = ink,
                         modifier = if (chip) Modifier.background(ink.copy(alpha = .13f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp) else Modifier,
                         fontSize = 10.sp, lineHeight = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (unverified) Text("Туннель активен · HTTPS не подтверждён", color = Color(0xFFFFC247),
+                        fontSize = 10.sp, lineHeight = 12.sp)
                     if (disabledPublication) Text("Не поддерживается", color = Color(0xFFFFBD80),
                         fontSize = 10.sp, lineHeight = 12.sp)
                 }

@@ -347,15 +347,21 @@ object SubscriptionRequestIdentity {
         return selected.copy(counts = results.joinToString(" · "))
     }
 
+    internal fun requiresFormatDiscovery(requestedMode: String?, presentationSchema: Int): Boolean =
+        requestedMode != null || presentationSchema < com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
+
     fun load(context: Context, url: String, background: Boolean = false, requestedMode: String? = null, approvedSize: Pair<Int, Int>? = null): Download {
         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
         val key = SubscriptionKey.key(prefs, url)
         val currentMode = sourceMode(context, url)
         val winner = prefs.getString("client_winner_$key", null)
-        val options = refreshCandidates(requestedMode ?: currentMode, winner, requestedMode != null || !background)
+        // Ordinary refresh (manual button or scheduled) should use the previously
+        // successful Vento format. Explicit format/Auto selection and migration
+        // from an old flattened list still perform full discovery.
+        val needsDiscovery = requiresFormatDiscovery(requestedMode, prefs.getInt("presentation_schema_$key", 0))
+        val options = refreshCandidates(requestedMode ?: currentMode, winner, needsDiscovery)
         val cached = options.firstOrNull { it.value == winner }
-        // A smaller cached response triggers a fresh comparison with the other native formats.
-        val reuse = background && requestedMode == null && cached != null
+        val reuse = !needsDiscovery && cached != null
         val formats = if (reuse) options.sortedBy { it != cached } else options
         val client = VlessSubscriptionClient()
         val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty()

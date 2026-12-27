@@ -135,6 +135,8 @@ object SubscriptionAutoRefresh {
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
             )
+            .setInitialDelay(refreshDelayMillis(System.currentTimeMillis(),
+                prefs.getLong("updated_$key", 0L), interval), TimeUnit.MILLISECONDS)
             .setInputData(workDataOf(SubscriptionRefreshWorker.KEY_URL to url))
             .addTag("vento-subscription-refresh")
             .build()
@@ -173,6 +175,14 @@ class SubscriptionRefreshWorker(
             val generation = SubscriptionMutationLock.generation(prefs, url)
             val key = SubscriptionKey.key(prefs, url)
             val previousUpdate = prefs.getLong("updated_$key", 0L)
+            // A WorkManager retry/update can run before its intended interval.
+            // Check live state again, especially after import, manual refresh,
+            // deletion or an auto-refresh switch change.
+            if (url !in prefs.getStringSet("urls", emptySet()).orEmpty() ||
+                !prefs.getBoolean("auto_refresh_$key", true)) return Result.success()
+            val interval = prefs.getLong("interval_hours_$key", DEFAULT_REFRESH_HOURS).coerceIn(1L, 720L)
+            if (refreshDelayMillis(System.currentTimeMillis(), previousUpdate, interval) > 0L)
+                return Result.success()
             val download = SubscriptionRequestIdentity.load(applicationContext, url, background = true)
             val fetched = download.fetched
             val parsed = download.parsed
@@ -180,7 +190,8 @@ class SubscriptionRefreshWorker(
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
             // A manual refresh may have found a larger response while this worker waited.
-            if (prefs.getLong("updated_$key", 0L) != previousUpdate) return@withCurrent Result.success()
+            if (prefs.getLong("updated_$key", 0L) != previousUpdate ||
+                !prefs.getBoolean("auto_refresh_$key", true)) return@withCurrent Result.success()
             val store = VpnProfileStore(applicationContext)
             store.migrateSubscriptionReferences(prefs)
             val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
@@ -238,5 +249,6 @@ class SubscriptionRefreshWorker(
 
     companion object {
         const val KEY_URL = "subscription_url"
+        private const val DEFAULT_REFRESH_HOURS = 6L
     }
 }

@@ -59,3 +59,17 @@ internal fun readListPing(prefs: SharedPreferences, profile: VpnProfile): Pair<S
         else prefs.getLong("$id:checked_at", 0L)
     return label to checked
 }
+
+/** A provider AUTO row may publish the minimum measured member latency, but
+ * never a made-up measurement for the logical group itself. Prefer comparable
+ * measurement types; TCP and real proxy URLTest must not compete numerically. */
+internal fun bestGroupMemberPing(values: List<String?>): String? {
+    val measured = values.filterNotNull().filter { it.substringBefore(' ').toLongOrNull()?.let { ms -> ms > 0L } == true }
+    if (measured.isEmpty()) return null
+    val direct = measured.filter { it.endsWith(" · TCP") }
+    val comparable = if (direct.isNotEmpty()) direct else {
+        val method = measured.first().substringAfter(" · ", "")
+        measured.filter { it.substringAfter(" · ", "") == method }
+    }
+    return comparable.minByOrNull { it.substringBefore(' ').toLong() }
+}

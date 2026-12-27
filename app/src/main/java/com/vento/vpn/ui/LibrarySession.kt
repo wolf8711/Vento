@@ -10,6 +10,7 @@ internal class LibrarySession {
     var selected by mutableStateOf<String?>(null)
     var publishedRow by mutableStateOf<Pair<String, String>?>(null)
     var active by mutableStateOf<String?>(null)
+    var verified by mutableStateOf(false)
     var pending by mutableStateOf<String?>(null)
     var pings by mutableStateOf<Map<String, String>>(emptyMap())
     var checking by mutableStateOf<Set<String>>(emptySet())

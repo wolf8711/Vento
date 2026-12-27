@@ -15,3 +15,11 @@ internal fun recordProviderInterval(
     val custom = prefs.getBoolean("custom_interval_hours_$key", false)
     editor.putLong("interval_hours_$key", refreshIntervalHours(provider, custom, prefs.getLong("interval_hours_$key", 6L)))
 }
+
+/** Periodic work can run immediately after enqueue/update. Never redownload a
+ * just-imported source before its configured interval, including on app launch. */
+internal fun refreshDelayMillis(now: Long, lastUpdated: Long, intervalHours: Long): Long {
+    if (lastUpdated <= 0L || lastUpdated > now) return 0L
+    val intervalMillis = intervalHours.coerceIn(1L, 720L) * 3_600_000L
+    return (intervalMillis - (now - lastUpdated)).coerceAtLeast(0L)
+}
