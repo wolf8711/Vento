@@ -47,21 +47,8 @@ adb shell iptables -I OUTPUT 1 -j VENTO_LAN_QA
 adb shell svc wifi enable
 adb shell svc data disable
 PEER_USER=0
-# API29 same-user VPN-local SYN did not reach actual listener in prior verified
-# diagnostic. Try a full disposable secondary Android user (no VPN for its UID
-# range), independent from owner's VPN policy, rather than weakening allowBypass.
-if [[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29 ]];then
-  created=$(adb shell pm create-user --ephemeral "Vento LAN QA" 2>&1 || true)
-  candidate=$(printf '%s\n' "$created" | sed -nE 's/.*user id ([0-9]+).*/\1/p')
-  if [[ "$candidate" =~ ^[0-9]+$ && "$candidate" != 0 ]];then
-    if adb shell am start-user -w "$candidate" && adb shell cmd package install-existing --user "$candidate" com.vento.leakprobe;then
-      PEER_USER="$candidate"
-    else
-      adb shell pm remove-user "$candidate" || true
-    fi
-  fi
-  if [[ "$PEER_USER" = 0 ]];then echo "SECONDARY_PEER_UNAVAILABLE";fi
-fi
+# Protected ingress listener: repeat same-user independent ordinary UID
+# to the exact selected private WiFi address on each API; no secondary user.
 echo "LAN_PEER_USER=$PEER_USER" | tee "$LAB/lan/peer-user.log"
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 check_peer(){ printf 'GET /check HTTP/1.0\r\nHost: fixture.test\r\n\r\n' | timeout 6 adb shell 'toybox nc -w 3 10.0.2.2 18080' | grep -F VENTO_XRAY_FIXTURE_OK; }

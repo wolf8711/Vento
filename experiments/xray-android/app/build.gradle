@@ -7,8 +7,8 @@ android {
         applicationId 'org.vento.xraylab.safety'
         minSdk 29
         targetSdk 32
-        versionCode 32
-        versionName '0.31-test'
+        versionCode 33
+        versionName '0.32-test'
     }
 }
 dependencies {

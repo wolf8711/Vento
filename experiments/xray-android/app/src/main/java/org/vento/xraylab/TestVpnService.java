@@ -93,6 +93,12 @@ public final class TestVpnService extends VpnService {
             TestLanShare.Lease lease=new TestLanShare.Lease(){
                 public Network network(){return network;}
                 public boolean current(){return s.lanVerified(cm,network,session,revision);}
+                public boolean protectIngress(java.io.FileDescriptor fd){
+                    if(!current())return false;
+                    try(android.os.ParcelFileDescriptor duplicate=android.os.ParcelFileDescriptor.dup(fd)){
+                        return s.protect(duplicate.getFd())&&current();
+                    }catch(Exception e){return false;}
+                }
                 public boolean coreRunning(){
                     if(!current())return false;
                     Future<Boolean> query;

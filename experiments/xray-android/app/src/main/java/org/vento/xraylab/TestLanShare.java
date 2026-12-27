@@ -9,6 +9,11 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.LinkAddress;
 import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.ErrnoException;
+import android.system.StructPollfd;
+import android.system.StructTimeval;
 import android.util.Base64;
 import java.io.*;
 import java.net.*;
@@ -29,6 +34,8 @@ final class TestLanShare implements Closeable {
         Network network();
         boolean current();
         boolean coreRunning();
+        /** Only listener and accepted same-LAN ingress FDs; never upstream. */
+        boolean protectIngress(FileDescriptor fd);
     }
     static final class Endpoint {
         final String iface;
@@ -150,11 +157,12 @@ final class TestLanShare implements Closeable {
     }
     private final Lease lease;
     private final Endpoint endpoint;
-    private final ServerSocket server;
+    private final FileDescriptor server;
     private final Info info;
     private final byte[] password, basic;
     private final AtomicBoolean closed=new AtomicBoolean(false);
     private final Set<Socket> sockets=ConcurrentHashMap.newKeySet();
+    private final Set<Ingress> clients=ConcurrentHashMap.newKeySet();
     private final Consumer<TestLanShare> onClosed;
     private final ThreadPoolExecutor handlers=pool(CLIENTS,"lan-client",0), relays=pool(CLIENTS,"lan-relay",0), dns=pool(2,"lan-dns",2);
     private Thread acceptThread, watchThread;
@@ -172,14 +180,20 @@ final class TestLanShare implements Closeable {
         Arrays.fill(entropy,(byte)0);
         password=secret.getBytes(StandardCharsets.US_ASCII);
         basic=(USER+":"+secret).getBytes(StandardCharsets.US_ASCII);
-        ServerSocket bound=new ServerSocket();
+        FileDescriptor bound=null;
         try{
-            bound.setReuseAddress(false);
-            bound.bind(new InetSocketAddress(endpoint.address,0),CLIENTS*2);
-            if(!endpoint.address.equals(bound.getInetAddress())||!lease.current()||!endpoint.present())
+            bound=Os.socket(OsConstants.AF_INET,OsConstants.SOCK_STREAM,OsConstants.IPPROTO_TCP);
+            if(!lease.current()||!endpoint.present()||!lease.protectIngress(bound))throw new IOException("bind");
+            // Exclusive TCP listener; SO_REUSEADDR only, never SO_REUSEPORT.
+            Os.setsockoptInt(bound,OsConstants.SOL_SOCKET,OsConstants.SO_REUSEADDR,1);
+            Os.bind(bound,endpoint.address,0);
+            Os.listen(bound,CLIENTS*2);
+            Os.setsockoptTimeval(bound,OsConstants.SOL_SOCKET,OsConstants.SO_RCVTIMEO,StructTimeval.fromMillis(250));
+            InetSocketAddress local=(InetSocketAddress)Os.getsockname(bound);
+            if(!endpoint.address.equals(local.getAddress())||local.getPort()==0||!lease.current()||!endpoint.present())
                 throw new IOException("bind");
-        }catch(IOException|RuntimeException e){try{bound.close();}catch(IOException ignored){}throw e;}
-        server=bound;info=new Info(endpoint,server.getLocalPort(),secret);
+            server=bound;info=new Info(endpoint,local.getPort(),secret);
+        }catch(Exception|LinkageError e){closeFd(bound);throw new IOException("bind",e);}
     }
     static TestLanShare create(Lease lease,Endpoint endpoint,Consumer<TestLanShare> onClosed)throws IOException{
         return new TestLanShare(lease,endpoint,onClosed);
@@ -237,15 +251,82 @@ final class TestLanShare implements Closeable {
         return true;
     }
     private void remove(Socket s){sockets.remove(s);quiet(s);}
-    private static void quiet(Socket s){if(s!=null)try{s.close();}catch(IOException ignored){}}
+    private static void quiet(Closeable s){if(s!=null)try{s.close();}catch(IOException ignored){}}
+    private static void closeFd(FileDescriptor fd){
+        if(fd==null)return;
+        try{Os.shutdown(fd,OsConstants.SHUT_RDWR);}catch(Exception ignored){}
+        try{Os.close(fd);}catch(Exception ignored){}
+    }
+    private static IOException io(ErrnoException e){
+        if(e.errno==OsConstants.EAGAIN||e.errno==OsConstants.ETIMEDOUT)return new SocketTimeoutException("LAN timeout");
+        return new IOException("LAN socket",e);
+    }
+    // This descriptor has no connect method. It can only read/write from the
+    // accepted private-subnet peer, which was checked before protectIngress.
+    private static final class Ingress implements Closeable {
+        private final FileDescriptor fd;
+        private final AtomicBoolean ended=new AtomicBoolean();
+        Ingress(FileDescriptor fd){this.fd=fd;}
+        boolean isClosed(){return ended.get();}
+        void setSoTimeout(int ms)throws IOException{
+            try{
+                Os.setsockoptTimeval(fd,OsConstants.SOL_SOCKET,OsConstants.SO_RCVTIMEO,StructTimeval.fromMillis(ms));
+                Os.setsockoptTimeval(fd,OsConstants.SOL_SOCKET,OsConstants.SO_SNDTIMEO,StructTimeval.fromMillis(4000));
+            }catch(ErrnoException e){throw io(e);}
+        }
+        final InputStream input=new InputStream(){
+            @Override public int read()throws IOException{byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;}
+            @Override public int read(byte[] b,int off,int len)throws IOException{
+                if(len==0)return 0;
+                try{int n=Os.read(fd,b,off,len);return n==0?-1:n;}
+                catch(ErrnoException e){throw io(e);}
+                catch(java.io.InterruptedIOException e){throw e;}
+            }
+        };
+        final OutputStream output=new OutputStream(){
+            @Override public void write(int b)throws IOException{write(new byte[]{(byte)b});}
+            @Override public void write(byte[] b,int off,int len)throws IOException{
+                int written=0;
+                while(written<len){
+                    try{int n=Os.write(fd,b,off+written,len-written);if(n<=0)throw new IOException("LAN write");written+=n;}
+                    catch(ErrnoException e){throw io(e);}
+                    catch(java.io.InterruptedIOException e){throw e;}
+                }
+            }
+        };
+        @Override public void close(){if(ended.compareAndSet(false,true))closeFd(fd);}
+    }
+    private boolean track(Ingress c){
+        if(closed.get()){quiet(c);return false;}
+        clients.add(c);
+        if(closed.get()){remove(c);return false;}
+        return true;
+    }
+    private void remove(Ingress c){clients.remove(c);quiet(c);}
     private void acceptLoop(){
         try{
             while(valid()){
-                Socket client=server.accept();
-                if(!endpoint.contains(client.getInetAddress())||!valid()||!track(client)){quiet(client);continue;}
-                try{handlers.execute(()->handle(client));}catch(RejectedExecutionException e){remove(client);}
+                StructPollfd poll=new StructPollfd();poll.fd=server;poll.events=(short)OsConstants.POLLIN;
+                if(Os.poll(new StructPollfd[]{poll},250)<=0||(poll.revents&OsConstants.POLLIN)==0)continue;
+                if(!valid())break;
+                FileDescriptor fd;
+                try{fd=Os.accept(server,null);}
+                catch(ErrnoException e){if(e.errno==OsConstants.EAGAIN||e.errno==OsConstants.EINTR||e.errno==OsConstants.ETIMEDOUT)continue;throw e;}
+                Ingress client=null;
+                try{
+                    InetAddress local=((InetSocketAddress)Os.getsockname(fd)).getAddress();
+                    InetAddress remote=((InetSocketAddress)Os.getpeername(fd)).getAddress();
+                    // Protect only an accepted socket with exact selected local
+                    // address and actual same-private-subnet remote. No outbound.
+                    if(!endpoint.address.equals(local)||!endpoint.contains(remote)||!valid()
+                        ||!lease.protectIngress(fd)){closeFd(fd);continue;}
+                    client=new Ingress(fd);
+                    if(!track(client))continue;
+                    final Ingress accepted=client;
+                    try{handlers.execute(()->handle(accepted));}catch(RejectedExecutionException e){remove(accepted);}
+                }catch(Exception|LinkageError e){if(client!=null)remove(client);else closeFd(fd);}
             }
-        }catch(IOException ignored){}finally{close();}
+        }catch(Exception|LinkageError ignored){}finally{close();}
     }
     private static final class Target {
         final String host;final int port;
@@ -303,8 +384,8 @@ final class TestLanShare implements Closeable {
     }
     /** A slow unauthenticated sender cannot hold a worker by trickling bytes. */
     private static final class HandshakeInput extends InputStream {
-        final Socket s;final InputStream in;final long deadline=SystemClock.elapsedRealtime()+HANDSHAKE_MS;
-        HandshakeInput(Socket s)throws IOException{this.s=s;in=s.getInputStream();}
+        final Ingress s;final InputStream in;final long deadline=SystemClock.elapsedRealtime()+HANDSHAKE_MS;
+        HandshakeInput(Ingress s)throws IOException{this.s=s;in=s.input;}
         private void remaining()throws IOException{
             long left=deadline-SystemClock.elapsedRealtime();
             if(left<=0)throw new SocketTimeoutException("handshake");
@@ -313,11 +394,11 @@ final class TestLanShare implements Closeable {
         @Override public int read()throws IOException{remaining();return in.read();}
         @Override public int read(byte[] b,int off,int len)throws IOException{remaining();return in.read(b,off,len);}
     }
-    private void handle(Socket client){
+    private void handle(Ingress client){
         Socket upstream=null;
         try{
             client.setSoTimeout(HANDSHAKE_MS);
-            InputStream in=new HandshakeInput(client);OutputStream out=client.getOutputStream();
+            InputStream in=new HandshakeInput(client);OutputStream out=client.output;
             int first=in.read();
             if(first==5)upstream=socks(in,out);
             else if(first=='C')upstream=http(in,out,first);
@@ -425,36 +506,40 @@ final class TestLanShare implements Closeable {
         try{out.write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));out.flush();return s;}
         catch(IOException e){remove(s);throw e;}
     }
-    private void relay(Socket client,Socket upstream)throws IOException{
+    private void relay(Ingress client,Socket upstream)throws IOException{
         client.setSoTimeout(1000);upstream.setSoTimeout(1000);
         AtomicLong last=new AtomicLong(SystemClock.elapsedRealtime());
-        try{relays.execute(()->pump(upstream,client,last));}
+        InputStream upstreamIn=upstream.getInputStream();OutputStream upstreamOut=upstream.getOutputStream();
+        java.util.function.BooleanSupplier alive=()->current()&&!client.isClosed()&&!upstream.isClosed();
+        Runnable finish=()->{remove(client);remove(upstream);};
+        try{relays.execute(()->pump(upstreamIn,client.output,alive,finish,last));}
         catch(RejectedExecutionException e){return;}
-        pump(client,upstream,last);
+        pump(client.input,upstreamOut,alive,finish,last);
     }
-    private void pump(Socket from,Socket to,AtomicLong last){
+    private void pump(InputStream in,OutputStream out,java.util.function.BooleanSupplier alive,Runnable finish,AtomicLong last){
         byte[] b=new byte[8192];
         try{
-            InputStream in=from.getInputStream();OutputStream out=to.getOutputStream();
-            while(current()&&!from.isClosed()&&!to.isClosed()){
+            while(alive.getAsBoolean()){
                 int n;
                 try{n=in.read(b);}catch(SocketTimeoutException e){
                     if(SystemClock.elapsedRealtime()-last.get()>IDLE_MS)break;continue;
                 }
-                if(n<0||!current())break;
+                if(n<0||!alive.getAsBoolean())break;
                 if(n==0)continue;
                 last.set(SystemClock.elapsedRealtime());
-                if(!current())break;
+                if(!alive.getAsBoolean())break;
                 out.write(b,0,n);out.flush();
             }
-        }catch(IOException ignored){}finally{remove(from);remove(to);}
+        }catch(IOException ignored){}finally{finish.run();}
     }
     private void unregister(ConnectivityManager.NetworkCallback callback,AtomicBoolean registered){
         if(callback!=null&&registered.compareAndSet(true,false))try{endpoint.manager.unregisterNetworkCallback(callback);}catch(RuntimeException ignored){}
     }
     @Override public void close(){
         if(!closed.compareAndSet(false,true))return;
-        try{server.close();}catch(IOException ignored){}
+        closeFd(server);
+        for(Ingress c:clients)quiet(c);
+        clients.clear();
         for(Socket s:sockets)quiet(s);
         sockets.clear();
         handlers.shutdownNow();relays.shutdownNow();dns.shutdownNow();

@@ -361,14 +361,15 @@ public final class UserAppInstrumentation extends Instrumentation {
             shell("svc wifi disable");
             waitFor(()->TestVpnService.lanInfo()==null,"LAN listener survived interface loss");
             lanProbeResult("interface-loss held TCP closed");
-            stopped();shell("svc wifi enable");
+            shell("svc wifi enable");stopped();
             waitFor(()->!TestLanShare.endpoints(getTargetContext()).isEmpty(),"WiFi did not return");
             require(TestVpnService.lanInfo()==null,"LAN re-enabled after interface return");
             beginLanProbe("closed",second);lanProbeResult("old port after interface return");
             report.append("LAN_QA_LOSS_PASS held_closed no_restart rotated_password\n");
         }finally{
-            TestVpnService.stopLan();stopped();
+            TestVpnService.stopLan();
             try{shell("svc wifi enable");}catch(Exception ignored){}
+            stopped();
             if(ui!=null)runOnMainSync(()->ui.autoProbeForTest=null);
             getTargetContext().unregisterReceiver(lanReceiver);
         }
