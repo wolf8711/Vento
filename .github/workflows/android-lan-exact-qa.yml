@@ -1,0 +1,61 @@
+name: Exact 2116 authenticated LAN sharing QA
+on:
+  push:
+    branches: [qa/source-pinned-lan-exact-2116]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-lan-2116-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lan-sharing:
+    name: Native LAN sharing independent UID API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Require only QA additions
+        run: |
+          set -euo pipefail
+          git diff --name-only 3852fc8c39f557501460bc410c059f4c5cdf06ce HEAD | sort | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          git diff --exit-code 3852fc8c39f557501460bc410c059f4c5cdf06ce HEAD -- app
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 9
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Wait for exact product artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 80); do
+            n=$(gh api repos/wolf8711/Vento/actions/runs/52184060207/artifacts --jq '[.artifacts[] | select(.name=="compatibility-emulator-apks" and .expired==false)] | length')
+            if [[ "$n" == 1 ]]; then exit 0; fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52184060207
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compatible-apks
+      - name: Actual Wi-Fi LAN proxy and protected remote TLS
+        run: bash .github/scripts/test-vento-lan-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compatible-apks"
+      - name: Preserve sanitized LAN routing evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exact-2116-lan-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-lan-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
