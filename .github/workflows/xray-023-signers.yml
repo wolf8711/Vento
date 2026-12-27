@@ -55,3 +55,20 @@ jobs:
             echo "=== $log ==="
             test ! -f "$log" || tail -n 120 "$log"
           done
+
+  api36-crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and inspect synthetic API36 crash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir /tmp/xray-api36-audit
+          cd /tmp/xray-api36-audit
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17978510182/zip" -o evidence.zip
+          echo '30717a72eba4db7ba36534cd7b9f3a23e6960ea5dff48e79fc2311e38aa42598  evidence.zip' | sha256sum -c
+          unzip -q evidence.zip
+          echo '=== user-android crash ==='
+          grep -n -E -C 6 'FATAL EXCEPTION|Fatal signal|org.vento.xraylab.*(crash|died|Exception)|AndroidRuntime|Process crashed|ANR in org.vento.xraylab' user-android.log | tail -n 220 || true
