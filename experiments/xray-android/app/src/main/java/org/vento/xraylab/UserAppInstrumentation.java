@@ -258,11 +258,15 @@ public final class UserAppInstrumentation extends Instrumentation {
             // A full secondary emulator user is outside the owner user's VPN UID
             // range. This is still a guest-local peer, not a physical second phone.
             // Synthetic transient fixture credentials only; never print command.
-            String command="am broadcast --user "+lanPeerUser+" -f 0x20 -n com.vento.leakprobe/.LanProbeReceiver"
-                +" --es mode "+mode+" --es token "+lanToken+" --es address "+info.endpoint.address.getHostAddress()
-                +" --ei port "+info.port+" --es user "+info.user+" --es password "+info.password+" --es certDer "+certDer;
-            Thread dispatch=new Thread(()->{try{shell(command);}catch(Exception ignored){}},"lan-secondary-fixture");
-            dispatch.setDaemon(true);dispatch.start();
+            try{
+                File cache=getTargetContext().getCacheDir();
+                File target=new File(cache,"lan-peer-request");
+                File temp=new File(cache,"lan-peer-request.tmp");
+                String request=lanToken+"\n"+mode+"\n"+info.endpoint.address.getHostAddress()+"\n"
+                    +info.port+"\n"+info.user+"\n"+info.password+"\n"+certDer+"\n";
+                try(FileOutputStream stream=new FileOutputStream(temp)){stream.write(request.getBytes(StandardCharsets.US_ASCII));}
+                if(!temp.renameTo(target))throw new IOException("fixture request publish");
+            }catch(IOException e){lanAck.set("fail");}
         }else{
             Intent probe=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.LanProbeReceiver"))
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
@@ -274,9 +278,11 @@ public final class UserAppInstrumentation extends Instrumentation {
     private String lanStage(){
         if(lanPeerUser<=0)return lanAck.get();
         try{
-            String log=shell("logcat -d -s VentoLanQA:I");
-            java.util.regex.Matcher m=java.util.regex.Pattern.compile("ack token="+java.util.regex.Pattern.quote(lanToken)+" stage=(ready|pass|fail) uid=([0-9]+)").matcher(log);
-            while(m.find())if(Integer.parseInt(m.group(2))/100000==lanPeerUser)lanAck.set(m.group(1));
+            File response=new File(getTargetContext().getCacheDir(),"lan-peer-response");
+            String line=new String(java.nio.file.Files.readAllBytes(response.toPath()),StandardCharsets.US_ASCII).trim();
+            String[] fields=line.split(" ");
+            if(fields.length==3&&lanToken.equals(fields[0])&&Integer.parseInt(fields[2])/100000==lanPeerUser
+                &&fields[1].matches("ready|pass|fail"))lanAck.set(fields[1]);
         }catch(Exception ignored){}
         return lanAck.get();
     }
@@ -361,14 +367,15 @@ public final class UserAppInstrumentation extends Instrumentation {
             shell("svc wifi disable");
             waitFor(()->TestVpnService.lanInfo()==null,"LAN listener survived interface loss");
             lanProbeResult("interface-loss held TCP closed");
-            stopped();shell("svc wifi enable");
+            shell("svc wifi enable");stopped();
             waitFor(()->!TestLanShare.endpoints(getTargetContext()).isEmpty(),"WiFi did not return");
             require(TestVpnService.lanInfo()==null,"LAN re-enabled after interface return");
             beginLanProbe("closed",second);lanProbeResult("old port after interface return");
             report.append("LAN_QA_LOSS_PASS held_closed no_restart rotated_password\n");
         }finally{
-            TestVpnService.stopLan();stopped();
+            TestVpnService.stopLan();
             try{shell("svc wifi enable");}catch(Exception ignored){}
+            stopped();
             if(ui!=null)runOnMainSync(()->ui.autoProbeForTest=null);
             getTargetContext().unregisterReceiver(lanReceiver);
         }

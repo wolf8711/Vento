@@ -8,6 +8,10 @@ sha256sum "$LAB/app-debug.apk" "$LAB/probe.apk" > "$LAB/lan/apk.log"
 python3 experiments/xray-android/fixture.py "$LAB" > "$LAB/http.log" 2>&1 &
 HTTP_PID=$!
 cleanup(){
+  if [[ -n "${BROKER_PID:-}" ]];then
+    kill "$BROKER_PID" 2>/dev/null || true
+    adb shell run-as org.vento.xraylab.safety rm -f cache/lan-peer-request cache/lan-peer-request.tmp cache/lan-peer-response cache/lan-peer-response.tmp >/dev/null 2>&1 || true
+  fi
   if [[ -n "${OBS_PID:-}" ]];then kill "$OBS_PID" 2>/dev/null || true;fi
   if [[ "${PEER_USER:-0}" != 0 ]];then
     adb shell am stop-user -w -f "$PEER_USER" >/dev/null 2>&1 || true
@@ -75,12 +79,18 @@ adb shell dumpsys connectivity > "$LAB/lan/before.log"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
+if [[ "$PEER_USER" != 0 ]];then
+  python3 experiments/xray-android/qa/lan-peer-broker.py "$PEER_USER" > "$LAB/lan/broker.log" 2>&1 &
+  BROKER_PID=$!
+  for attempt in {1..90};do grep -Fx BROKER_READY "$LAB/lan/broker.log" && break; kill -0 "$BROKER_PID"; sleep 1;done
+  grep -Fx BROKER_READY "$LAB/lan/broker.log"
+fi
 # Root only in disposable CI. Record actual local listeners/connections, not
 # packets/credential payloads, to locate a same-device route or accept failure.
 (while true;do date -u '+%H:%M:%S.%N';adb shell ss -ltn | grep -E '10\.0\.2\.' || true;adb shell ss -tn | grep -E '10\.0\.2\.' || true;sleep 0.4;done) > "$LAB/lan/local-sockets.log" 2>&1 &
 OBS_PID=$!
 set +e
-timeout 240 adb shell am instrument -w -r -e lanOnly true -e lanPeerUser "$PEER_USER" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/lan/results.log"
+timeout 360 adb shell am instrument -w -r -e lanOnly true -e lanPeerUser "$PEER_USER" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/lan/results.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d -s AndroidRuntime:E VentoLanQA:I > "$LAB/lan/android.log" || true
 set -e

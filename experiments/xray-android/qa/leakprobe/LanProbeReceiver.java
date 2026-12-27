@@ -137,7 +137,8 @@ public final class LanProbeReceiver extends BroadcastReceiver {
         new Thread(()->{
             try{
                 stage(mode);
-                if("closed".equals(mode))closed(c,address,port);
+                if("warm".equals(mode)) { /* process/receiver warm-up only */ }
+                else if("closed".equals(mode))closed(c,address,port);
                 else{
                     require(user!=null&&pass!=null);
                     if("negative".equals(mode))negatives(c,address,port,user,pass);
