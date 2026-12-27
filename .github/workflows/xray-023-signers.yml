@@ -31,7 +31,7 @@ jobs:
             "$tool" verify --print-certs "$apk" | tee "$apk.signer.txt"
             "$badging" dump badging "$apk" | grep -E '^package:|^sdkVersion:|^targetSdkVersion:|^native-code:'
           done
-          old="$(grep -F 'Signer #1 certificate SHA-256 digest:' upgrade-baseline.apk.signer.txt)"
-          new="$(grep -F 'Signer #1 certificate SHA-256 digest:' app-debug.apk.signer.txt)"
+          old="$(grep -E '^(Signer #1|V2 Signer):? certificate SHA-256 digest:' upgrade-baseline.apk.signer.txt)"
+          new="$(grep -E '^(Signer #1|V2 Signer):? certificate SHA-256 digest:' app-debug.apk.signer.txt)"
           test -n "$old" && test -n "$new"
           if [[ "$old" == "$new" ]]; then echo "ORIGINAL_SIGNER_MATCH=true"; else echo "ORIGINAL_SIGNER_MATCH=false"; fi
