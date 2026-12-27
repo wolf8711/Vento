@@ -17,8 +17,8 @@
     <application
         android:enableOnBackInvokedCallback="true"
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
-        android:roundIcon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Vento">
@@ -42,6 +42,17 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/vento_file_paths" />
         </provider>
+        <receiver
+            android:name=".platform.VentoUpdateInstallReceiver"
+            android:exported="false" />
+        <receiver android:name=".platform.VentoCompactWidget" android:label="@string/widget_compact_name" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/vento_widget_compact_info" />
+        </receiver>
+        <receiver android:name=".platform.VentoStatusWidget" android:label="@string/widget_status_name" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/vento_widget_status_info" />
+        </receiver>
         <service
             android:name=".platform.VentoVpnService"
             android:exported="false"
@@ -53,6 +64,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="VPN tunnel lifecycle and protected transport sockets" />
+        </service>
+        <service
+            android:name=".platform.VentoQuickSettingsTile"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@drawable/ic_quick_vpn"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
     </application>
 </manifest>
