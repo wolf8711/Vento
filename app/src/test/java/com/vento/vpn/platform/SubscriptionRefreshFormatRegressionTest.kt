@@ -16,4 +16,11 @@ class SubscriptionRefreshFormatRegressionTest {
         assertEquals("@auto", SubscriptionRequestIdentity.normalizeMode("@compare"))
         assertEquals("@vento", SubscriptionRequestIdentity.normalizeMode("@vento"))
     }
+    @Test fun ordinaryRefreshDoesNotRediscoverEveryFormatUnlessCatalogNeedsMigration() {
+        val schema = com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
+        assertFalse(SubscriptionRequestIdentity.requiresFormatDiscovery(null, schema))
+        assertTrue(SubscriptionRequestIdentity.requiresFormatDiscovery(null, schema - 1))
+        assertTrue(SubscriptionRequestIdentity.requiresFormatDiscovery("@auto", schema))
+        assertTrue(SubscriptionRequestIdentity.requiresFormatDiscovery("@json", schema))
+    }
 }

@@ -179,7 +179,9 @@ internal fun ServersHub(
                 ProviderServerRow(
                     title = entry.title, profile = entry.profile, group = entry.logicalGroup?.group,
                     description = caption, selected = isSelected, enabled = library.pending == null && !entry.unavailable,
-                    status = if (entry.unavailable) "Не поддерживается" else if (isSelected) if (activeId != null) "Подключено" else "Выбран" else null,
+                    status = if (entry.unavailable) "Не поддерживается" else if (isSelected) {
+                        if (activeId != null) if (library.verified) "Подключено" else "Туннель активен" else "Выбран"
+                    } else null,
                     sourceLabel = if (filter == null) entry.sourceTitle else null,
                     onClick = {
                         if (entry.unavailable) Unit
@@ -188,8 +190,10 @@ internal fun ServersHub(
                     }
                 ) {
                     if (entry.unavailable) Unit
-                    else if (entry.automatic) SubscriptionToolbarIcon(Icons.Default.Speed, "Пинг группы", enabled = !library.manual,
-                        onClick = { library.ping(entry.probeIds, entry.sourceUrl) })
+                    else if (entry.automatic) HomePingAction(bestGroupMemberPing(entry.probeIds.map { pings[it] }),
+                        entry.probeIds.any { it in library.checking }, !library.manual, groupMemberMeasurement = true) {
+                        library.ping(entry.probeIds, entry.sourceUrl)
+                    }
                     else if (id != null) HomePingAction(pings[id], id in library.checking, !library.manual) {
                         library.ping(setOf(id), entry.sourceUrl)
                     }

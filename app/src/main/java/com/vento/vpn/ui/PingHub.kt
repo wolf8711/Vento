@@ -38,6 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
+import com.vento.vpn.platform.DirectPingBatch
+import com.vento.vpn.platform.DirectPingTarget
+import com.vento.vpn.platform.directPingEndpoints
+import com.vento.vpn.platform.isUdpAutoProtocol
 import com.vento.vpn.platform.SequentialHttpsProbe
 import com.vento.vpn.platform.VentoProbeSession
 import com.vento.vpn.platform.VentoVpnService
@@ -382,71 +386,51 @@ internal fun PingHub(
                                     }
                                 }, 100L)
                             }
-                            val dnsExecutor = Executors.newFixedThreadPool(16) { task ->
-                                Thread(task, "Vento-ping-dns").apply { isDaemon = true }
-                            }
-                            val executor = Executors.newFixedThreadPool(16) { task ->
+                            val tcpProfiles = snapshot.filterNot { isUdpAutoProtocol(it.protocol) }
+                            val endpoints = directPingEndpoints(tcpProfiles.map {
+                                DirectPingTarget(it.identity, it.server, it.port)
+                            })
+                            val batch = DirectPingBatch(pingPrefs.getInt("list_timeout_ms", 700).coerceIn(500, 3000),
+                                { physicalNetwork.getAllByName(it).toList() },
+                                { physicalNetwork.socketFactory.createSocket() },
+                                isCancelled = { directScanGeneration.get() != generation })
+                            val executor = Executors.newFixedThreadPool(minOf(16, endpoints.size.coerceAtLeast(1))) { task ->
                                 Thread(task, "Vento-ping-tcp").apply { isDaemon = true }
                             }
-                            snapshot.forEach { profile ->
-                                executor.execute {
-                                    if (directScanGeneration.get() != generation) return@execute
-                                    val key = profile.identity
-                                    activeKeys.add(key)
-                                    publishBatch()
-                                    // Hysteria, Hysteria2, TUIC and WireGuard use UDP. A TCP
-                                    // handshake cannot measure them and must not be reported as a dead server.
-                                    val tcpNotApplicable = profile.protocol.lowercase() in setOf(
-                                        "hysteria", "hysteria2", "hysteria+", "tuic", "wireguard", "amneziawg"
-                                    )
-                                    val attempt = if (tcpNotApplicable) {
-                                        Result.success("UDP · TCP не применяется")
-                                    } else runCatching {
-                                        // Bounded per-server budget; the scan uses a modest pool to avoid exhausting Android sockets.
-                                        val probeDeadline = android.os.SystemClock.elapsedRealtime() + 2_600L
-                                        val dnsFuture = dnsExecutor.submit<java.net.InetAddress?> {
-                                            physicalNetwork.getAllByName(profile.server).firstOrNull()
-                                        }
-                                        val address = try {
-                                            dnsFuture.get(1_200, TimeUnit.MILLISECONDS)
-                                        } catch (timeout: Exception) {
-                                            dnsFuture.cancel(true)
-                                            throw IllegalStateException("DNS timeout", timeout)
-                                        } ?: error("DNS не вернул адрес")
-                                        val remaining = (probeDeadline - android.os.SystemClock.elapsedRealtime())
-                                            .coerceAtLeast(1L).coerceAtMost(1_400L).toInt()
-                                        val started = System.nanoTime()
-                                        physicalNetwork.socketFactory.createSocket().use { socket ->
-                                            socket.connect(InetSocketAddress(address, profile.port), remaining)
-                                        }
-                                        val latency = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
-                                        "${latency} мс · TCP"
-                                    }
-                                    val value = attempt.fold(
-                                        onSuccess = { it },
-                                        onFailure = { if (it.message?.contains("DNS timeout") == true) "Нет ответа · DNS" else "Нет ответа · TCP" }
-                                    )
-                                    activeKeys.remove(key)
-                                    if (directScanGeneration.get() != generation) return@execute
-                                    val checkedTime = System.currentTimeMillis()
-                                    synchronized(persistLock) {
+                            fun record(keys: Collection<String>, value: String) {
+                                if (directScanGeneration.get() != generation) return
+                                val checkedTime = System.currentTimeMillis()
+                                synchronized(persistLock) {
+                                    keys.forEach { key ->
                                         pendingResults[key] = value
                                         pendingTimes[key] = checkedTime
                                         persistBuffer[key] = value to checkedTime
-                                        val count = completed.incrementAndGet()
-                                        if (persistBuffer.size >= 8 || count == snapshot.size ||
-                                            android.os.SystemClock.elapsedRealtime() - lastPersisted >= 150L) {
-                                            val editor = pingPrefs.edit()
-                                            persistBuffer.forEach { (identity, measurement) ->
-                                                editor.putString(identity, measurement.first)
-                                                    .putLong("${identity}:checked_at", measurement.second)
-                                            }
-                                            editor.apply()
-                                            persistBuffer.clear()
-                                            lastPersisted = android.os.SystemClock.elapsedRealtime()
-                                        }
                                     }
+                                    val count = completed.addAndGet(keys.size)
+                                    if (persistBuffer.size >= 8 || count == snapshot.size ||
+                                        android.os.SystemClock.elapsedRealtime() - lastPersisted >= 150L) {
+                                        val editor = pingPrefs.edit()
+                                        persistBuffer.forEach { (identity, measurement) ->
+                                            editor.putString(identity, measurement.first)
+                                                .putLong("${identity}:checked_at", measurement.second)
+                                        }
+                                        editor.apply()
+                                        persistBuffer.clear()
+                                        lastPersisted = android.os.SystemClock.elapsedRealtime()
+                                    }
+                                }
+                                publishBatch()
+                            }
+                            val udp = snapshot.filter { isUdpAutoProtocol(it.protocol) }.map { it.identity }
+                            if (udp.isNotEmpty()) record(udp, "UDP · TCP не применяется")
+                            endpoints.forEach { endpoint ->
+                                executor.execute {
+                                    if (directScanGeneration.get() != generation) return@execute
+                                    activeKeys.addAll(endpoint.identities)
                                     publishBatch()
+                                    val value = batch.measure(endpoint)
+                                    activeKeys.removeAll(endpoint.identities.toSet())
+                                    record(endpoint.identities, value)
                                 }
                             }
                             executor.shutdown()
@@ -455,8 +439,8 @@ internal fun PingHub(
                                     if (generation != directScanGeneration.get()) break
                                 }
                             } finally {
+                                batch.close()
                                 executor.shutdownNow()
-                                dnsExecutor.shutdownNow()
                             }
                         }, "Vento-ping-scan-start").start()
                     }
@@ -484,7 +468,7 @@ internal fun PingHub(
                                 val vpnPrefs = context.getSharedPreferences("vento_vpn_status", android.content.Context.MODE_PRIVATE)
                                 val vpnState = vpnPrefs.getString("state", "disconnected")
                                 val vpnDesired = vpnPrefs.getBoolean("desired_connection", false)
-                                if (vpnDesired || vpnState == "connecting" || vpnState == "connected" || vpnState == "stopping") {
+                                if (vpnDesired || vpnState in setOf("connecting", "connected", "stopping", VentoVpnService.STATUS_TUN_READY)) {
                                     outboundProgress = "Отключите VPN перед полным прокси-пингом. Активный туннель не будет остановлен."
                                 } else {
                                 val snapshot = profiles.toList()
@@ -657,7 +641,7 @@ internal fun PingHub(
                             val vpnPrefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, android.content.Context.MODE_PRIVATE)
                             val vpnState = vpnPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                             val activeProfileId = vpnPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
-                            if (vpnState != VentoVpnService.STATUS_CONNECTED) {
+                            if (vpnState !in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
                                 tunnelResult = "Сначала подключите VPN. Без активного туннеля GET/HEAD не запускается."
                             } else if (activeProfileId != selected.identity) {
                                 tunnelResult = "Подключён другой сервер. Выберите активный сервер в списке или переподключитесь."
@@ -666,7 +650,14 @@ internal fun PingHub(
                             tunnelResult = "Проверяю HTTPS через активный туннель…"
                             Thread({
                                 val method = proxyMethod
-                                val result = runCatching { testActiveVpn(method) }
+                                val result = runCatching {
+                                    val measured = testActiveVpn(context, method)
+                                    check(vpnPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == selected.identity &&
+                                        vpnPrefs.getString(VentoVpnService.KEY_STATE, null) in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
+                                        "Активный туннель изменился"
+                                    }
+                                    measured
+                                }
                                 val checkedTime = System.currentTimeMillis()
                                 val label = result.fold(
                                     onSuccess = { "HTTPS OK · $it" },
@@ -804,10 +795,16 @@ internal fun PingHub(
     }
 }
 
-private fun testActiveVpn(method: String = "GET"): String {
+private fun testActiveVpn(context: android.content.Context, method: String = "GET"): String {
     require(method == "GET" || method == "HEAD") { "Поддерживаются только GET и HEAD" }
     val started = System.nanoTime()
-    val connection = (java.net.URL("https://www.cloudflare.com/cdn-cgi/trace").openConnection() as java.net.HttpURLConnection)
+    // Bind this diagnostic to Android's VPN network. An unverified tunnel
+    // must not accidentally get a successful HTTPS label via physical fallback.
+    val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+    val vpn = cm.allNetworks.firstOrNull {
+        cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+    } ?: error("VPN-сеть недоступна")
+    val connection = vpn.openConnection(java.net.URL("https://www.cloudflare.com/cdn-cgi/trace")) as java.net.HttpURLConnection
     return try {
         connection.connectTimeout = 5_000
         connection.readTimeout = 8_000

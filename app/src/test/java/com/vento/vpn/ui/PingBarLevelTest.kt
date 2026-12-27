@@ -26,4 +26,10 @@ class PingBarLevelTest {
         )
         cases.forEach { (value, level) -> assertEquals("value=$value", level, pingBarLevel(value)) }
     }
+    @Test fun automaticGroupShowsMeasuredMemberMinimumNotFabricatedProxySuccess() {
+        assertEquals(null, bestGroupMemberPing(listOf(null, "Нет ответа · TCP", "UDP · TCP не применяется")))
+        assertEquals("70 мс · TCP", bestGroupMemberPing(listOf("100 мс · TCP", "70 мс · TCP", "20 мс · URLTest OK")))
+        assertEquals("90 мс · URLTest OK", bestGroupMemberPing(listOf("90 мс · URLTest OK", "110 мс · URLTest OK")))
+        assertEquals("40 мс · GET", bestGroupMemberPing(listOf("80 мс · GET", "40 мс · GET")))
+    }
 }
