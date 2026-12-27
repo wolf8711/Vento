@@ -48,16 +48,38 @@ def add_tile():
     time.sleep(2)
 def tile_click(name, expected):
     shell("input","keyevent","KEYCODE_HOME")
+    # HOME and the launcher animation are asynchronous on some AOSP images.
+    # Do not open the shade until the home window has had time to settle.
+    time.sleep(1.5)
     shell("cmd","statusbar","expand-settings")
+    attempts = 0
     def find():
+        nonlocal attempts
         h=hierarchy(name)
-        for n in h.iter("node"):
+        nodes=list(h.iter("node"))
+        for n in nodes:
             desc=n.get("content-desc","")
             label=n.get("text","")
             if n.get("package")=="com.android.systemui" and "Vento" in desc and expected in desc and n.get("clickable")=="true":
                 return n
+        # Recover only a missing shade, never a visible tile with the wrong state.
+        if not any(n.get("package")=="com.android.systemui" for n in nodes):
+            if attempts == 0:
+                attempts += 1
+                shell("cmd","statusbar","expand-settings")
+                time.sleep(1)
+            elif attempts == 1:
+                attempts += 1
+                size=shell("wm","size")
+                dims=re.findall(r"(\d+)x(\d+)",size)
+                assert dims, size
+                width,height=map(int,dims[-1])
+                x=width//2
+                for _ in range(2):
+                    shell("input","swipe",str(x),"0",str(x),str(height*3//4),"450")
+                    time.sleep(.6)
         return None
-    n=wait("SystemUI tile with exact state "+expected,find,25)
+    n=wait("SystemUI tile with exact state "+expected,find,35)
     screenshot(name)
     click(n)
 def app_visible():
