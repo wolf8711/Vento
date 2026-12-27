@@ -55,6 +55,10 @@ internal class AndroidLanListener(
     init {
         try {
             check(route.isCurrent() && route.protectInbound(fd))
+            // Allow immediate exclusive rebind after our accepted TCP
+            // connections enter TIME_WAIT. SO_REUSEPORT is deliberately never
+            // enabled: an already-live listener must retain exclusive port ownership.
+            Os.setsockoptInt(fd,OsConstants.SOL_SOCKET,OsConstants.SO_REUSEADDR,1)
             Os.bind(fd,binding.address,port)
             Os.listen(fd,8)
             // fcntlInt is not exported by Android 10 libcore. Poll and a
@@ -228,12 +232,16 @@ internal object LanSharing {
             }
         }catch(error:Throwable){
             if(error !is Exception && error !is LinkageError)throw error
+            val reason=when(error){is ErrnoException->"errno=${error.errno}";is LinkageError->"android_api";else->error.javaClass.simpleName}
+            // Fixed reason only: never emit request bytes, routes, or credentials.
+            android.util.Log.w("VentoLanSharing","LAN_START_FAILED $reason")
             listener?.close()
             synchronized(lock){
                 if(epoch==request){
                     val old=active;active=null;activeRoute=null
                     old?.close()
-                    mutable.value=LanSharingState(message="Не удалось включить: нужен проверенный полный VPN, доступная локальная сеть и свободный порт")
+                    mutable.value=LanSharingState(message=if(error is ErrnoException && error.errno==OsConstants.EADDRINUSE)
+                        "Порт 10809 занят · раздача выключена" else "Не удалось включить: нужен проверенный полный VPN, доступная локальная сеть и свободный порт")
                 }
             }
         }
