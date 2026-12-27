@@ -15,13 +15,13 @@ public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
     private String key,pin,certDer,transportOnly;
-    private boolean leakOnly,leakLockdownOnly;
+    private boolean leakOnly,leakLockdownOnly,lanOnly;
     private UiAutomation qaAutomation;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -221,15 +221,120 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(log.contains("AUTO_START eligible=1 mobile="+(mobile?1:0)+" fallback=0"),"AUTO eligibility did not match actual network");
             waitFor(()->TestDiagnostics.snapshot().contains("AUTO_ACCEPT attempts=1 index="+index),"AUTO did not verify selected category");
             http("198.18.0.1","10.78.0.2");
-            runOnMainSync(()->{
-                require(ui.selectedProfileIndex()==index,"Incorrect selected row");
-                String name=mobile?"LTE-fixture":"Ordinary";
-                require(((TextView)ui.findViewById(TestActivity.SESSION_ID)).getText().toString().startsWith(name+" · "),"Incorrect connected label");
-            });
+            // Service state and real peer acceptance precede the asynchronous Activity
+            // status broadcast. Wait for the actual selected row and rendered timer, rather
+            // than crashing the instrumented app's main thread before UI dispatch.
+            String name=mobile?"LTE-fixture":"Ordinary";
+            waitFor(()->{
+                AtomicBoolean ready=new AtomicBoolean();
+                runOnMainSync(()->{
+                    TextView session=ui.findViewById(TestActivity.SESSION_ID);
+                    ready.set(ui.selectedProfileIndex()==index&&session.getVisibility()==android.view.View.VISIBLE
+                        &&session.getText().toString().startsWith(name+" · "));
+                });
+                return ready.get();
+            },"Actual AUTO selected row or connected label not rendered");
+            report.append("TRANSPORT_UI_READY transport=").append(transportOnly)
+                .append(" eligible=1 selected=").append(index).append(" verifiedTLS204=1\n");
             captureFixture("auto-"+transportOnly+"-ui",TestActivity.AUTO_ID);
         }finally{
             stopped();
             runOnMainSync(()->ui.autoProbeForTest=null);
+        }
+    }
+    private volatile String lanToken="";
+    private final AtomicReference<String> lanAck=new AtomicReference<>("");
+    private final BroadcastReceiver lanReceiver=new BroadcastReceiver(){
+        @Override public void onReceive(Context c,Intent i){
+            if(lanToken.equals(i.getStringExtra("token"))&&i.getIntExtra("uid",-1)>0&&i.getIntExtra("uid",-1)!=android.os.Process.myUid())
+                lanAck.set(i.getStringExtra("stage"));
+        }
+    };
+    private void beginLanProbe(String mode,TestLanShare.Info info){
+        lanToken=java.util.UUID.randomUUID().toString();lanAck.set("");
+        // Explicit independent disposable QA package, never a product credential export path.
+        Intent probe=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.LanProbeReceiver"))
+            .putExtra("mode",mode).putExtra("token",lanToken).putExtra("address",info.endpoint.address.getHostAddress())
+            .putExtra("port",info.port).putExtra("user",info.user).putExtra("password",info.password).putExtra("certDer",certDer);
+        getTargetContext().sendBroadcast(probe);
+    }
+    private void lanProbeResult(String mode)throws Exception{
+        waitFor(()->"pass".equals(lanAck.get())||"fail".equals(lanAck.get()),"Independent LAN "+mode+" timed out");
+        require("pass".equals(lanAck.get()),"Independent LAN "+mode+" failed");
+    }
+    private void lanStartVerified()throws Exception{
+        javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+        runOnMainSync(()->{
+            ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+            ui.findViewById(TestActivity.AUTO_ID).performClick();
+        });
+        waitFor(()->TestVpnService.active&&!TestVpnService.busy&&TestVpnService.lanAvailable(),"VPN not verified for LAN");
+        require(TestVpnService.lanInfo()==null,"LAN restarted without opt-in");
+    }
+    private TestLanShare.Info lanEnableUi()throws Exception{
+        runOnMainSync(()->ui.findViewById(TestActivity.LAN_ID).performClick());
+        waitFor(()->{AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
+            AlertDialog d=ui.lanSetupForFixture();ready.set(d!=null&&d.isShowing()&&d.getButton(DialogInterface.BUTTON_POSITIVE)!=null);
+        });return ready.get();},"LAN setup not displayed");
+        runOnMainSync(()->ui.lanSetupForFixture().getButton(DialogInterface.BUTTON_POSITIVE).performClick());
+        waitFor(()->TestVpnService.lanInfo()!=null,"LAN listener did not start");
+        TestLanShare.Info info=TestVpnService.lanInfo();
+        require(info!=null&&!info.endpoint.address.isAnyLocalAddress()&&info.endpoint.present()
+            &&info.password.length()>=24&&!TestLanShare.publicDestination(info.endpoint.address),"Invalid LAN bind/auth");
+        waitFor(()->{AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
+            AlertDialog d=ui.lanInfoForFixture();ready.set(d!=null&&d.isShowing()&&d.getWindow()!=null
+                &&(d.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0);
+        });return ready.get();},"Secure LAN credentials dialog absent");
+        runOnMainSync(()->ui.lanInfoForFixture().getButton(DialogInterface.BUTTON_POSITIVE).performClick());
+        return info;
+    }
+    private void lanFixture()throws Exception{
+        require(emulatorFixture(),"Fixture only on emulator");
+        qaAutomation=getUiAutomation();
+        IntentFilter filter=new IntentFilter("org.vento.leakprobe.LAN_ACK");
+        if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(lanReceiver,filter,Context.RECEIVER_EXPORTED);
+        else getTargetContext().registerReceiver(lanReceiver,filter);
+        try{
+            ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->importReady(),"Initial encrypted store");
+            require(groups()==0&&!TestVpnService.lanAvailable()&&TestVpnService.lanInfo()==null,"LAN must default OFF");
+            paste(first().replace("#Test-TCP","#LAN-QA-ordinary"));
+            waitFor(()->groups()==1&&count()==1&&importReady(),"LAN fixture import");
+            lanStartVerified();
+            require(!TestLanShare.endpoints(getTargetContext()).isEmpty(),"Actual WiFi LAN endpoint unavailable");
+            TestLanShare.Info info=lanEnableUi();
+            beginLanProbe("negative",info);lanProbeResult("authentication, UDP/private SSRF and malformed");
+            report.append("LAN_QA_NEGATIVE_PASS noauth wrongpass udp private_ip private_dns http_auth malformed\n");
+            beginLanProbe("good",info);lanProbeResult("SOCKS and HTTP TLS");
+            report.append("LAN_QA_TLS_PASS socks5=1 http_connect=1 independent_uid=1\n");
+            require(!TestDiagnostics.snapshot().contains(info.password),"LAN credential in diagnostics");
+            beginLanProbe("hold",info);
+            waitFor(()->"ready".equals(lanAck.get())||"fail".equals(lanAck.get()),"Independent held TCP unavailable");
+            require("ready".equals(lanAck.get()),"Independent held TCP failed");
+            runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
+            waitFor(()->TestVpnService.lanInfo()==null,"LAN still active after VPN stop");
+            lanProbeResult("hold closed and new connection rejected after VPN stop");
+            stopped();
+            report.append("LAN_QA_STOP_PASS held_closed new_rejected no_credential_log\n");
+            lanStartVerified();
+            TestLanShare.Info second=lanEnableUi();
+            require(!second.password.equals(info.password),"LAN reused password");
+            beginLanProbe("hold",second);
+            waitFor(()->"ready".equals(lanAck.get())||"fail".equals(lanAck.get()),"Interface-loss held TCP unavailable");
+            require("ready".equals(lanAck.get()),"Interface-loss held TCP failed");
+            shell("svc wifi disable");
+            waitFor(()->TestVpnService.lanInfo()==null,"LAN listener survived interface loss");
+            lanProbeResult("interface-loss held TCP closed");
+            stopped();shell("svc wifi enable");
+            waitFor(()->!TestLanShare.endpoints(getTargetContext()).isEmpty(),"WiFi did not return");
+            require(TestVpnService.lanInfo()==null,"LAN re-enabled after interface return");
+            beginLanProbe("closed",second);lanProbeResult("old port after interface return");
+            report.append("LAN_QA_LOSS_PASS held_closed no_restart rotated_password\n");
+        }finally{
+            TestVpnService.stopLan();stopped();
+            try{shell("svc wifi enable");}catch(Exception ignored){}
+            if(ui!=null)runOnMainSync(()->ui.autoProbeForTest=null);
+            getTargetContext().unregisterReceiver(lanReceiver);
         }
     }
     private static final class RunningProbe {
@@ -456,6 +561,7 @@ public final class UserAppInstrumentation extends Instrumentation {
     }
     @Override public void onStart(){
         try{
+            if(lanOnly){check("Authenticated LAN proxy actual UI, independent UID TLS and teardown",this::lanFixture);return;}
             if(leakOnly){qaAutomation=getUiAutomation();android.accessibilityservice.AccessibilityServiceInfo ai=qaAutomation.getServiceInfo();ai.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;qaAutomation.setServiceInfo(ai);IntentFilter ackFilter=new IntentFilter("org.vento.leakprobe.PROBE_ACK");if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(probeReceiver,ackFilter,Context.RECEIVER_EXPORTED);else getTargetContext().registerReceiver(probeReceiver,ackFilter);try{check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);if(failures==0)check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);}finally{getTargetContext().unregisterReceiver(probeReceiver);}return;}
             if(!transportOnly.isEmpty()){
                 check("Actual "+transportOnly+" AUTO category and HTTPS through TUN",this::transportFixture);
@@ -553,8 +659,16 @@ public final class UserAppInstrumentation extends Instrumentation {
                     long connected=TestVpnService.connectedAtElapsed;
                     require(connected>0&&"Test-TCP".equals(TestVpnService.connectedName),"Wrong actual connected name/timestamp");
                     AtomicReference<String> oldTimer=new AtomicReference<>("");
-                    runOnMainSync(()->oldTimer.set(((TextView)ui.findViewById(TestActivity.SESSION_ID)).getText().toString()));
-                    require(oldTimer.get().startsWith("Test-TCP · "),"Session name missing");
+                    waitFor(()->{
+                        AtomicBoolean ready=new AtomicBoolean();
+                        runOnMainSync(()->{
+                            TextView session=ui.findViewById(TestActivity.SESSION_ID);
+                            String text=session.getText().toString();
+                            ready.set(session.getVisibility()==android.view.View.VISIBLE&&text.startsWith("Test-TCP · "));
+                            if(ready.get())oldTimer.set(text);
+                        });
+                        return ready.get();
+                    },"Session name not rendered");
                     runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity did not close during VPN");
                     SystemClock.sleep(1200);
                     Intent reopened=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

@@ -7,7 +7,7 @@ jar="$sdk/platforms/android-36/android.jar"
 tmp="$RUNNER_TEMP/vento-leakprobe-build"
 mkdir -p "$tmp/classes" "$tmp/dex" "$out"
 src="experiments/xray-android/qa/leakprobe"
-javac -source 8 -target 8 -classpath "$jar" -d "$tmp/classes" "$src/ProbeReceiver.java" "$src/LongProbeService.java" "$src/WidgetHostActivity.java"
+javac -source 8 -target 8 -classpath "$jar" -d "$tmp/classes" "$src/ProbeReceiver.java" "$src/LongProbeService.java" "$src/WidgetHostActivity.java" "$src/LanProbeReceiver.java"
 "$bt/d8" --min-api 29 --lib "$jar" --output "$tmp/dex" $(find "$tmp/classes" -name '*.class')
 "$bt/aapt2" link -I "$jar" --manifest "$src/AndroidManifest.xml" -o "$tmp/unsigned.apk" \
     --min-sdk-version 29 --target-sdk-version 35 --version-code 1 --version-name QA

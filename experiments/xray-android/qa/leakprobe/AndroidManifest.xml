@@ -10,6 +10,7 @@
   <application android:label="Vento local leak QA" android:debuggable="false" android:allowBackup="false">
     <activity android:name=".WidgetHostActivity" android:label="QA widget host" android:theme="@android:style/Theme.Material.NoActionBar" android:exported="true" android:launchMode="singleTop"/>
     <receiver android:name=".ProbeReceiver" android:exported="true"/>
+    <receiver android:name=".LanProbeReceiver" android:exported="true"/>
     <service android:name=".LongProbeService" android:exported="false" android:foregroundServiceType="dataSync"/>
     <activity android:name=".ProbeReceiver$ProbeHome" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>

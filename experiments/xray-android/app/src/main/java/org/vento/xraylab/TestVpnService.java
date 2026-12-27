@@ -19,6 +19,7 @@ public final class TestVpnService extends VpnService {
     static volatile int autoSelected=-1;
     static volatile TestAuto.Report autoReport;
     static final String STATUS="org.vento.xraylab.STATUS";
+    static final String LAN_STATUS="org.vento.xraylab.LAN_STATUS";
     static final String EXTRA_OUTBOUND="outbound", EXTRA_LABEL="label";
     static volatile long connectedAtElapsed=0;
     static volatile String connectedName="";
@@ -33,6 +34,8 @@ public final class TestVpnService extends VpnService {
     private final AtomicBoolean closed=new AtomicBoolean(false);
     private final AtomicBoolean protectionFailed=new AtomicBoolean(false);
     private volatile Network vpnNetwork;
+    private volatile boolean lanEgressSafe;
+    private final AtomicReference<TestLanShare> lanShare=new AtomicReference<>();
     private volatile boolean waitingForSystem;
     private final Object stateLock=new Object();
     private volatile Future<Boolean> autoProbeFuture;
@@ -57,6 +60,61 @@ public final class TestVpnService extends VpnService {
             s.cancel();
             return true;
         }
+    }
+    // LAN sharing is a process/session-scoped opt-in, never a persisted preference
+    // or an exported Service start action. Do not start it from tile/widget/boot.
+    private boolean lanVerified(ConnectivityManager cm,Network network,long session,long revision){
+        return live.get()==this&&owner.get()==this&&!closed.get()&&wanted.get()&&!protectionFailed.get()
+            &&active&&!busy&&session>0&&session==connectedAtElapsed&&revision==tileRevision()
+            &&lanEgressSafe&&status.endsWith("HTTPS доступен")&&network!=null&&network.equals(ownVpn(cm));
+    }
+    static boolean lanAvailable(){
+        TestVpnService s=live.get();
+        if(s==null)return false;
+        ConnectivityManager cm=s.getSystemService(ConnectivityManager.class);
+        return s.lanVerified(cm,ownVpn(cm),connectedAtElapsed,tileRevision());
+    }
+    static TestLanShare.Info lanInfo(){
+        TestVpnService s=live.get();TestLanShare share=s==null?null:s.lanShare.get();
+        return share==null?null:share.info();
+    }
+    static boolean startLan(TestLanShare.Endpoint endpoint){
+        TestVpnService s=live.get();
+        if(s==null||endpoint==null)return false;
+        synchronized(s.stateLock){
+            if(s.lanShare.get()!=null)return false;
+            ConnectivityManager cm=s.getSystemService(ConnectivityManager.class);
+            Network network=ownVpn(cm);long session=connectedAtElapsed,revision=tileRevision();
+            if(!s.lanVerified(cm,network,session,revision))return false;
+            boolean found=false;
+            for(TestLanShare.Endpoint e:TestLanShare.endpoints(s))
+                if(e.address.equals(endpoint.address)&&e.iface.equals(endpoint.iface)&&e.prefix==endpoint.prefix){found=true;break;}
+            if(!found)return false;
+            TestLanShare.Lease lease=new TestLanShare.Lease(){
+                public Network network(){return network;}
+                public boolean current(){return s.lanVerified(cm,network,session,revision);}
+            };
+            try{
+                TestLanShare share=TestLanShare.create(lease,endpoint,closedShare->{
+                    if(s.lanShare.compareAndSet(closedShare,null)){
+                        TestDiagnostics.event("LAN_SHARE_STOP");s.signalLan();
+                    }
+                });
+                s.lanShare.set(share);
+                share.start();
+                if(share.info()==null)return false;
+                TestDiagnostics.event("LAN_SHARE_START");s.signalLan();return true;
+            }catch(Exception e){s.stopLanInternal();return false;}
+        }
+    }
+    static void stopLan(){TestVpnService s=live.get();if(s!=null)s.stopLanInternal();}
+    private void signalLan(){
+        sendBroadcast(new Intent(LAN_STATUS).setPackage(getPackageName()));
+        if(active)try{getSystemService(NotificationManager.class).notify(9,notification(status));}catch(RuntimeException ignored){}
+    }
+    private void stopLanInternal(){
+        TestLanShare share=lanShare.getAndSet(null);
+        if(share!=null){share.close();TestDiagnostics.event("LAN_SHARE_STOP");signalLan();}
     }
     private void tileChanged(){tileRevision.incrementAndGet();XrayQuickTile.signal(this);}
     @Override public void onCreate(){super.onCreate();live.set(this);tileChanged();}
@@ -110,6 +168,7 @@ public final class TestVpnService extends VpnService {
         return START_NOT_STICKY;
     }
     private void update(String value,boolean working,boolean running) {
+        if(working||!running||!value.endsWith("HTTPS доступен"))stopLanInternal();
         boolean transition=busy!=working||active!=running;
         status=value;busy=working;active=running;
         if(transition)tileChanged();else XrayQuickTile.signal(this);
@@ -122,7 +181,7 @@ public final class TestVpnService extends VpnService {
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,TestActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,TestVpnService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setContentTitle("Vento Xray TEST").setContentText(value).setOngoing(true).setContentIntent(open)
+            .setContentTitle("Vento Xray TEST").setContentText(value+(lanShare.get()==null?"":" · LAN")).setOngoing(true).setContentIntent(open)
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Отключить",stop).build()).build();
     }
     private static JSONObject invoke(String method,JSONObject payload) throws Exception {
@@ -155,7 +214,7 @@ public final class TestVpnService extends VpnService {
     // physical routing. Only explicit stop/revoke releases this blocked tunnel.
     private boolean holdAfterProtectionFailure(){
         if(!protectionFailed.get()||!wanted.get()||closed.get()||tun==null)return false;
-        cancelManualHealth();
+        stopLanInternal();cancelManualHealth();
         try{if(startedCore)invoke("stopXray",null);}catch(Throwable ignored){}
         startedCore=false;
         synchronized(stateLock){
@@ -265,7 +324,23 @@ public final class TestVpnService extends VpnService {
             if(x!=null&&x.optString("host").isEmpty())x.put("host",hostname);
         }
     }
+    private static boolean lanConfigSafe(JSONObject cfg){
+        // Do not assume every verified TUN is an all-proxy egress. Restrict
+        // sharing to a single audited proxy outbound: no route exemptions,
+        // provider balancers, chain/dialer dependencies, direct/freedom path.
+        try{
+            JSONArray outbounds=cfg.getJSONArray("outbounds");
+            if(cfg.has("routing")||outbounds.length()!=1)return false;
+            JSONObject out=outbounds.getJSONObject(0),stream=out.getJSONObject("streamSettings");
+            String protocol=out.getString("protocol");
+            if(!java.util.Arrays.asList("vless","vmess","trojan","shadowsocks","hysteria").contains(protocol))return false;
+            JSONObject sockopt=stream.optJSONObject("sockopt");
+            return !out.has("proxySettings")&&!out.has("sendThrough")
+                &&(sockopt==null||!sockopt.has("dialerProxy")&&!sockopt.has("mark"));
+        }catch(Exception e){return false;}
+    }
     private Network attempt(String raw,Network required,long deadline) {
+        lanEgressSafe=false;
         long started=TestDiagnostics.now(),step=started;
         String phase="NETWORK",result="Ошибка: обычная сеть недоступна";
         TestDiagnostics.event("VPN_START");
@@ -285,6 +360,7 @@ public final class TestVpnService extends VpnService {
             owner.set(this);
             result="Ошибка: разрешение адреса или параметры сервера";
             JSONObject cfg=resolvedConfig(raw,physical);
+            lanEgressSafe=lanConfigSafe(cfg);
             JSONObject out=cfg.getJSONArray("outbounds").getJSONObject(0);
             if(cfg.has("routing"))TestDiagnostics.elapsed("VPN_CONFIG_OK protocol=group transport=BALANCER security=MEMBERS nodes="+(cfg.getJSONArray("outbounds").length()-1),step);
             else {
@@ -478,6 +554,7 @@ public final class TestVpnService extends VpnService {
         catch(RejectedExecutionException ignored){}
     }
     private void releaseResources(){
+        stopLanInternal();lanEgressSafe=false;
         long start=TestDiagnostics.now();
         try {if(startedCore)invoke("stopXray",null);}
         catch(Throwable ignored){}
@@ -498,7 +575,7 @@ public final class TestVpnService extends VpnService {
     }
     @Override public void onRevoke(){cancel();super.onRevoke();}
     @Override public void onDestroy(){
-        wanted.set(false);cancelManualHealth();
+        stopLanInternal();wanted.set(false);cancelManualHealth();
         try {worker.execute(()->{if(tun!=null||startedCore)finishConnection("Отключено");});}catch(RejectedExecutionException ignored){}
         worker.shutdown();
         live.compareAndSet(this,null);tileChanged();

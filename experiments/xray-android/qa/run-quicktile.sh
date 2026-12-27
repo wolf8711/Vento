@@ -15,6 +15,17 @@ for attempt in 1 2 3; do
     sleep 2
 done
 test "$(adb shell id -u | tr -d '\r')" = 0
+# This explicit regression fixture models a user who already granted notification access.
+# Earlier exact runs independently observed the first-use OS prompt interrupting start.
+# The permission setup applies only to disposable CI emulators, not a user's device.
+if [[ "${VENTO_QA_NOTIFICATION_GRANTED:-}" = 1 ]]; then
+    test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 33
+    adb shell pm grant org.vento.xraylab.safety android.permission.POST_NOTIFICATIONS
+    adb shell pm set-permission-flags org.vento.xraylab.safety android.permission.POST_NOTIFICATIONS user-set
+    adb shell pm clear-permission-flags org.vento.xraylab.safety android.permission.POST_NOTIFICATIONS user-fixed
+    adb shell dumpsys package org.vento.xraylab.safety > "$LAB/quicktile/notification-permission.log"
+    grep -F 'android.permission.POST_NOTIFICATIONS: granted=true' "$LAB/quicktile/notification-permission.log"
+fi
 adb shell ip link show > "$LAB/quicktile/pre-test-interfaces.log"
 adb logcat -c
 adb shell input keyevent KEYCODE_WAKEUP

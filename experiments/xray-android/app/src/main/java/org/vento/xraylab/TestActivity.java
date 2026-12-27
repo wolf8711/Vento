@@ -20,11 +20,16 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService manualChecks=Executors.newFixedThreadPool(2);
     private final ExecutorService logWriter=Executors.newSingleThreadExecutor();
+    private final ExecutorService lanWorker=Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean lanStartWanted=new java.util.concurrent.atomic.AtomicBoolean();
+    private boolean lanStarting;
+    private Button lanButton;
+    private AlertDialog lanInfoDialog,lanSetupDialog;
     private String pendingLogExport;
     private TestManualProbe.Check manualCheck;
     private long manualResultSession;
@@ -100,6 +105,9 @@ public final class TestActivity extends Activity {
         TextView version=label("XRAY · TEST "+TestDiagnostics.VERSION,11,MUTED);version.setId(VERSION_ID);top.addView(version);
         add=button("+");add.setTextSize(23);add.setId(ADD_ID);add.setContentDescription("Добавить подписку");
         top.addView(add,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        lanButton=button("LAN");lanButton.setId(LAN_ID);lanButton.setContentDescription("Раздача VPN по Wi-Fi");
+        lanButton.setOnClickListener(v->showLanSharing());
+        top.addView(lanButton,new LinearLayout.LayoutParams(dp(54),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
         top.addView(logs,new LinearLayout.LayoutParams(dp(48),dp(48)));page.addView(top);
         status=label("Отключено",16,FG);status.setMaxLines(3);page.addView(status);
@@ -308,7 +316,9 @@ public final class TestActivity extends Activity {
         if(command.current())toggle();
     }
     @Override protected void onStart(){
-        super.onStart();visible=true;registerReceiver(receiver,new IntentFilter(TestVpnService.STATUS));
+        super.onStart();visible=true;
+        IntentFilter stateEvents=new IntentFilter(TestVpnService.STATUS);stateEvents.addAction(TestVpnService.LAN_STATUS);
+        registerReceiver(receiver,stateEvents);
         // Reconcile host after process recreation, even when persisted selection already matches.
         XrayHomeWidget.signal(this);
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
@@ -328,7 +338,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -350,6 +360,12 @@ public final class TestActivity extends Activity {
     }
     private void refreshState(){
         status.setText(TestVpnService.status);showSession();showProtectionState();
+        boolean lanOn=TestVpnService.lanInfo()!=null;
+        lanButton.setText(lanOn?"LAN ✓":"LAN");
+        lanButton.setContentDescription(lanOn?"Раздача VPN включена":"Раздача VPN по Wi-Fi");
+        if(!lanOn&&lanInfoDialog!=null&&lanInfoDialog.isShowing()){
+            lanInfoDialog.dismiss();Toast.makeText(this,"Раздача остановлена",Toast.LENGTH_SHORT).show();
+        }
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError&&pingCheck==null;
@@ -808,6 +824,67 @@ public final class TestActivity extends Activity {
         if(e instanceof IOException)return "IO";
         return "INVALID";
     }
+    private void showLanSharing(){
+        TestLanShare.Info info=TestVpnService.lanInfo();
+        if(info!=null){showLanInfo(info);return;}
+        if(lanStarting){Toast.makeText(this,"Раздача запускается…",Toast.LENGTH_SHORT).show();return;}
+        if(!TestVpnService.lanAvailable()){
+            new AlertDialog.Builder(this).setTitle("Раздача VPN · выключена")
+                .setMessage("Сначала подключите VPN и дождитесь HTTPS-проверки. Раздача работает только через подтверждённый туннель с одним прокси-выходом, без цепочек и правил обхода. При остановке VPN или смене сети раздача отключается.")
+                .setPositiveButton("Закрыть",null).show();return;
+        }
+        java.util.List<TestLanShare.Endpoint> endpoints=TestLanShare.endpoints(this);
+        if(endpoints.isEmpty()){
+            new AlertDialog.Builder(this).setTitle("Раздача VPN · выключена")
+                .setMessage("Нет подходящего локального IPv4-адреса Wi-Fi или точки доступа. Подключите устройства к одной доверенной сети самостоятельно. Мобильный интерфейс не используется для входящих подключений.")
+                .setPositiveButton("Закрыть",null).show();return;
+        }
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(20),dp(10),dp(20),dp(8));
+        TextView warning=new TextView(this);warning.setText("Выберите локальный интерфейс. Только TCP через SOCKS5 или HTTP CONNECT с паролем. На втором телефоне нужно настроить прокси вручную. Это не прозрачная раздача всего телефона.\n\nЛогин и пароль передаются по локальной сети без шифрования: используйте только доверенный Wi-Fi/точку доступа. Не открывайте порт в интернет.");
+        box.addView(warning,new LinearLayout.LayoutParams(-1,-2));
+        Spinner choice=new Spinner(this,Spinner.MODE_DROPDOWN);
+        java.util.ArrayList<String> labels=new java.util.ArrayList<>();for(TestLanShare.Endpoint e:endpoints)labels.add(e.label());
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);choice.setAdapter(adapter);
+        box.addView(choice,new LinearLayout.LayoutParams(-1,dp(52)));
+        AlertDialog setup=new AlertDialog.Builder(this).setTitle("Раздача VPN · выключена").setView(box)
+            .setNegativeButton("Отмена",null).setPositiveButton("Включить с паролем",(d,which)->{
+                int index=choice.getSelectedItemPosition();
+                if(index<0||index>=endpoints.size()||lanStarting)return;
+                lanStarting=true;lanStartWanted.set(true);
+                TestLanShare.Endpoint selected=endpoints.get(index);
+                try{lanWorker.execute(()->{
+                    boolean ok=lanStartWanted.get()&&TestVpnService.startLan(selected);
+                    if(ok&&!lanStartWanted.get()){TestVpnService.stopLan();ok=false;}
+                    final boolean started=ok;
+                    runOnUiThread(()->{
+                        if(isDestroyed())return;lanStarting=false;refreshState();
+                        TestLanShare.Info live=TestVpnService.lanInfo();
+                        if(started&&live!=null){if(visible)showLanInfo(live);}
+                        else Toast.makeText(this,"Раздача не запущена: проверьте VPN и локальную сеть",Toast.LENGTH_LONG).show();
+                    });
+                });}catch(RejectedExecutionException ignored){lanStarting=false;}
+            }).create();
+        lanSetupDialog=setup;setup.setOnDismissListener(d->{if(lanSetupDialog==setup)lanSetupDialog=null;});
+        setup.show();
+    }
+    // Package-private instrumentation accesses real displayed controls, not an
+    // exported Intent or a direct server-start hook.
+    AlertDialog lanSetupForFixture(){return lanSetupDialog;}
+    AlertDialog lanInfoForFixture(){return lanInfoDialog;}
+    private void showLanInfo(TestLanShare.Info info){
+        if(lanInfoDialog!=null&&lanInfoDialog.isShowing())lanInfoDialog.dismiss();
+        String message="На втором телефоне в настройках совместимого прокси-клиента:\n\n"
+            +"SOCKS5 или HTTP CONNECT (TCP)\nАдрес: "+info.endpoint.address.getHostAddress()+"\nПорт: "+info.port+"\nЛогин: "+info.user+"\nПароль: "+info.password
+            +"\n\nПароль действителен только до остановки. UDP не поддерживается. Только публичные адреса; локальные сети не проксируются. Не весь телефон автоматически использует прокси.\n\nИспользуйте доверенную Wi-Fi сеть: авторизация не шифруется.";
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Раздача VPN · включена").setMessage(message)
+            .setNegativeButton("Отключить раздачу",(d,w)->{lanStartWanted.set(false);TestVpnService.stopLan();refreshState();})
+            .setPositiveButton("Закрыть",null).create();
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        lanInfoDialog=dialog;
+        dialog.setOnDismissListener(d->{if(lanInfoDialog==dialog)lanInfoDialog=null;});
+        dialog.show();
+    }
     private void showLogs(){
         String snapshot=TestDiagnostics.snapshot();
         TextView log=label(snapshot,12,FG);log.setTextIsSelectable(true);
@@ -1072,10 +1149,10 @@ public final class TestActivity extends Activity {
     }
     private void showLicenses(){
         String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
-            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-029-widget-stable\n"
+            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-030-lan-share\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"
-            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-029-widget-stable/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
+            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-030-lan-share/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }

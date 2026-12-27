@@ -3,7 +3,7 @@ root=pathlib.Path(sys.argv[1]).resolve()
 EXPECTED_CLIENT_VERSION=re.search(r"versionName\s+'([^']+)'",(pathlib.Path(__file__).parent/"app/build.gradle").read_text()).group(1).removesuffix("-test")
 cert=root/"tls-cert.pem"
 cert_key=root/"tls-key.pem"
-subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test,IP:10.0.2.2,IP:198.18.0.1","-keyout",str(cert_key),"-out",str(cert)], check=True)
+subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes","-days","1","-subj","/CN=fixture.test","-addext","subjectAltName=DNS:fixture.test,DNS:lan-vpn.test,IP:10.0.2.2,IP:198.18.0.1,IP:93.184.216.34","-keyout",str(cert_key),"-out",str(cert)], check=True)
 private_pem=subprocess.check_output(["openssl","genpkey","-algorithm","X25519"])
 priv_der=subprocess.check_output(["openssl","pkey","-outform","DER"],input=private_pem)
 pub_der=subprocess.check_output(["openssl","pkey","-pubout","-outform","DER"],input=private_pem)
@@ -31,7 +31,7 @@ vmess={"listen":"127.0.0.1","port":18452,"protocol":"vmess","settings":{"clients
 trojan={"listen":"127.0.0.1","port":18453,"protocol":"trojan","settings":{"clients":[{"password":"fixture-password"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}}
 ss={"listen":"127.0.0.1","port":18454,"protocol":"shadowsocks","settings":{"method":"aes-256-gcm","password":"fixture:password","network":"tcp,udp"}}
 ss2022={"listen":"127.0.0.1","port":18455,"protocol":"shadowsocks","settings":{"method":"2022-blake3-aes-128-gcm","password":base64.b64encode(b"fixture-key-1234").decode(),"network":"tcp,udp"}}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out,https_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.1/32"],"network":"tcp","port":"18456","outboundTag":"https-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out,https_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.1/32","93.184.216.34/32"],"network":"tcp","port":"18456","outboundTag":"https-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"udp","port":"53","outboundTag":"dns-fixture"}]}}
 
 # Chain hop listens separately and can reach only dedicated synthetic final
 # proxy endpoints. It cannot reach the HTTP test marker directly.
@@ -99,13 +99,13 @@ class DnsHandler(socketserver.BaseRequestHandler):
         qtype,qclass=struct.unpack("!HH",packet[pos:pos+4])
         name=b".".join(labels).lower()
         answer=b""
-        if name==b"vento-fixture.test" and qclass==1:
-            if qtype==1: data=socket.inet_pton(socket.AF_INET,"198.18.0.1")
-            elif qtype==28: data=socket.inet_pton(socket.AF_INET6,"2001:db8:78::1")
+        if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") and qclass==1:
+            if qtype==1: data=socket.inet_pton(socket.AF_INET,{b"vento-fixture.test":"198.18.0.1",b"lan-vpn.test":"93.184.216.34",b"lan-private.test":"10.0.2.2"}[name])
+            elif qtype==28 and name==b"vento-fixture.test": data=socket.inet_pton(socket.AF_INET6,"2001:db8:78::1")
             else: data=b""
             if data:
                 answer=b"\xc0\x0c"+struct.pack("!HHIH",qtype,1,0,len(data))+data
-        flags=0x8180 if name==b"vento-fixture.test" else 0x8183
+        flags=0x8180 if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") else 0x8183
         response=packet[:2]+struct.pack("!HHHHH",flags,1,int(bool(answer)),0,0)+packet[12:pos+4]+answer
         sock.sendto(response,self.client_address)
         print("DNS",name,qtype,"answered",bool(answer),flush=True)
@@ -126,6 +126,8 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path)
         if path.path=="/auto204":
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
+        if path.path=="/lan-share-ok" and self.server.server_port==18456:
+            self.send_response(204);self.send_header("X-Vento-Lan-Fixture","yes");self.send_header("Content-Length","0");self.end_headers();return
         if path.path=="/active":
             proxied=self.server.server_port==18460
             with self.lock:
