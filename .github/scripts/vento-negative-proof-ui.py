@@ -153,6 +153,7 @@ try:
         label="held-"+str(i);n=find("Подключить VPN",label+"-start",enabled=True);start=time.time_ns();click(n);vpn_consent()
         wait("Actual manual TUN_READY",lambda:tun() and state().get("state")=="tun_ready",25)
         wait("Real held socks peer",lambda:any(x.get("kind")=="held-socks-open" and x.get("host_time_ns",0)>=start for x in events()),5)
+        wait("Actual native proof bound",lambda:"stage=probe_network_bound" in diagnostics().rsplit("stage=service_accepted",1)[-1],4)
         latest=diagnostics().rsplit("stage=service_accepted",1)[-1]
         assert "stage=probe_network_bound" in latest
         # The same Home power button coordinate is still Stop while proof is held.
