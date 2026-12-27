@@ -49,13 +49,13 @@ internal object SubscriptionNetworkBinding {
             ?: throw IllegalStateException("Обновление отложено: собственный TUN ещё недоступен или Vento исключён из VPN. Прямой обход запрещён.")
             else null
         val network = lease?.network ?: cm.activeNetwork
-            ?: throw IllegalStateException("Нет активной системной сети для подписки")
+            ?: throw IllegalStateException("Нет активной системной сети для обновления")
         fun valid(): Boolean = if (vpnRequired) {
             lease?.isCurrent() == true
         } else {
             !needsVpn() && cm.activeNetwork == network
         }
-        check(valid()) { "Сеть подписки изменилась до начала загрузки" }
+        check(valid()) { "Сеть изменилась до начала загрузки" }
         return SubscriptionHttpBinding(
             socketFactory = network.socketFactory,
             resolve = { host -> network.getAllByName(host).toList() },

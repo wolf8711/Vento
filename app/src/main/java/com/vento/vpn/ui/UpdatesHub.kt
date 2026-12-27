@@ -50,8 +50,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import com.vento.vpn.platform.SubscriptionNetworkBinding
+import com.vento.vpn.platform.withPinnedUpdateResponse
 import java.util.Locale
 
 private val UpdateMuted = Color(0xFF9EABC2)
@@ -165,19 +165,14 @@ fun UpdatesHub(modifier: Modifier) {
         status = "Проверяем GitHub Releases…"
         Thread({
             val result = runCatching {
-                val connection = (URL("https://api.github.com/repos/wolf8711/Vento/releases/latest").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 30000
-                    readTimeout = 30000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "Vento-Android-Updater")
-                    setRequestProperty("Cache-Control", "no-cache")
-                }
-                try {
-                    if (connection.responseCode !in 200..299) {
-                        if (connection.responseCode == 404) throw IllegalStateException("Опубликованный релиз Vento пока не найден.")
-                        throw IllegalStateException("GitHub вернул HTTP ${connection.responseCode}.")
+                val binding = SubscriptionNetworkBinding.capture(context.applicationContext)
+                withPinnedUpdateResponse(binding, "https://api.github.com/repos/wolf8711/Vento/releases/latest",
+                    mapOf("Accept" to "application/vnd.github+json", "Cache-Control" to "no-cache")) { response ->
+                    if (response.code !in 200..299) {
+                        if (response.code == 404) throw IllegalStateException("Опубликованный релиз Vento пока не найден.")
+                        throw IllegalStateException("GitHub вернул HTTP ${response.code}.")
                     }
-                    val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    val json = JSONObject(requireNotNull(response.body).string())
                     if (json.optBoolean("draft", false) || json.optString("published_at").isBlank()) {
                         throw IllegalStateException("Последний релиз ещё не опубликован.")
                     }
@@ -202,8 +197,6 @@ fun UpdatesHub(modifier: Modifier) {
                         assetName = chosen.optString("name"),
                         downloadUrl = downloadUrl
                     )
-                } finally {
-                    connection.disconnect()
                 }
             }
             Handler(Looper.getMainLooper()).post {
@@ -230,20 +223,24 @@ fun UpdatesHub(modifier: Modifier) {
         status = "Загружаем ${selected.assetName}…"
         Thread({
             val result = runCatching {
-                val connection = (URL(selected.downloadUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20000
-                    readTimeout = 30000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "Vento-Android-Updater")
-                }
-                try {
-                    if (connection.responseCode !in 200..299) throw IllegalStateException("Ошибка загрузки: HTTP ${connection.responseCode}")
-                    connection.inputStream.use { input ->
-                        VentoApkInstaller.cache(context.applicationContext, input, connection.contentLengthLong)
+                val binding = SubscriptionNetworkBinding.capture(context.applicationContext)
+                withPinnedUpdateResponse(binding, selected.downloadUrl) { response ->
+                    if (response.code !in 200..299) throw IllegalStateException("Ошибка загрузки: HTTP ${response.code}")
+                    val body = requireNotNull(response.body)
+                    // Guard before each read as well as cancelling the socket on transition.
+                    val guarded = object : java.io.FilterInputStream(body.byteStream()) {
+                        override fun read(): Int {
+                            binding.requireCurrent()
+                            return super.read().also { binding.requireCurrent() }
+                        }
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            binding.requireCurrent()
+                            return super.read(buffer, offset, length).also { binding.requireCurrent() }
+                        }
                     }
-                } finally {
-                    connection.disconnect()
+                    guarded.use { VentoApkInstaller.cache(context.applicationContext, it, body.contentLength()) }
                 }
+
             }
             Handler(Looper.getMainLooper()).post {
                 busy = false

@@ -1,6 +1,7 @@
 package com.vento.vpn.core.profile
 
 import org.junit.Assert.*
+import com.vento.vpn.platform.withPinnedUpdateResponse
 import org.junit.Test
 import java.io.Closeable
 import java.io.IOException
@@ -34,7 +35,40 @@ class SubscriptionHttpBindingTest {
         }
     }
 
-    @Test fun realHttpClientUsesOnlyInjectedDnsAndSocketAndCancelsOnRouteLoss() {
+    @Test fun nestedProvidersUseCallerOwnedDownloaderAndKeepDeviceIdentityOut() {
+        val root = """
+            proxy-providers:
+              example:
+                type: http
+                url: https://provider.invalid/nodes.yml
+            proxy-groups:
+              - name: AUTO
+                type: select
+                use: [example]
+        """.trimIndent()
+        val body = """
+            proxies:
+              - name: Fixture
+                type: socks5
+                server: 192.0.2.1
+                port: 1080
+        """.trimIndent()
+        val requests = mutableListOf<String>()
+        val parsed = SubscriptionImportPipeline.parseDetailed(root, "https://root.invalid/sub",
+            mapOf("User-Agent" to "Vento/test", "X-HWID" to "private-fixture")) { url, headers ->
+            requests += url
+            assertEquals(mapOf("User-Agent" to "Vento/test"), headers)
+            SubscriptionFetchResult(body, null, null, null, null, null, null, null, null, null, null)
+        }
+        assertEquals(listOf("https://provider.invalid/nodes.yml"), requests)
+        assertTrue(parsed.entries.isNotEmpty())
+        assertTrue(runCatching { SubscriptionImportPipeline.parseDetailed(root, "https://root.invalid/sub") }.isFailure)
+    }
+
+    @Test fun subscriptionUsesOnlyInjectedDnsAndSocketAndCancelsOnRouteLoss() = verifyPinnedClient(false)
+    @Test fun updaterUsesOnlyInjectedDnsAndSocketAndCancelsOnRouteLoss() = verifyPinnedClient(true)
+
+    private fun verifyPinnedClient(updater: Boolean) {
         val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         val requested = InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
         val lookups = AtomicInteger()
@@ -78,7 +112,10 @@ class SubscriptionHttpBindingTest {
                     Closeable {}
                 })
                 val future = workers.submit<Boolean> {
-                    runCatching { VlessSubscriptionClient(binding).download("https://fixture.invalid/sub") }.isFailure
+                    runCatching {
+                        if (updater) withPinnedUpdateResponse(binding, "https://fixture.invalid/sub") { it.code }
+                        else VlessSubscriptionClient(binding).download("https://fixture.invalid/sub")
+                    }.isFailure
                 }
                 assertTrue("local TLS peer must receive hello", accepted.await(5, TimeUnit.SECONDS))
                 valid.set(false)
