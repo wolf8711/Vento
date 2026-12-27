@@ -1,6 +1,6 @@
 import pathlib,re,subprocess,sys,time,json,threading,os,socket,struct,xml.etree.ElementTree as ET
 out=pathlib.Path(sys.argv[1]);pkg="com.vento.vpn";probe="com.vento.lanprobe"
-secret_file=pathlib.Path(sys.argv[2]);secret=None;summary={}
+secret_file=pathlib.Path(sys.argv[2]);secret=None;summary={};secondary_id=None
 def adb(*args,timeout=40):
     try:return subprocess.check_output(["adb",*args],stderr=subprocess.STDOUT,timeout=timeout)
     except subprocess.SubprocessError as e:raise RuntimeError("ADB operation failed: "+type(e).__name__) from None
@@ -137,7 +137,7 @@ def home():
 def loglines():return shell("logcat","-d","-s","VentoLanProbe:I").splitlines()
 def run_probe(ip,pw,mode,user=0,allow_failure=False):
     before=len(loglines());started=time.time_ns()
-    res=shell("am","broadcast","--user",str(user),"-f","0x20","--receiver-foreground","-n",probe+"/.LanProbe","--es","ip",ip,"--es","pw",pw,"--es","mode",mode,timeout=40)
+    res=shell("am","broadcast","--user",str(user),"-f","0x20","--receiver-foreground","-n",probe+"/.LanProbe","--es","ip",ip,"--es","pw",pw,"--es","mode",mode,timeout=105 if user else 40)
     assert "Broadcast completed" in res
     lines=loglines()[before:]
     sanitized="\n".join(l.replace(pw,"[redacted]") if pw else l for l in lines)
@@ -147,12 +147,22 @@ def run_probe(ip,pw,mode,user=0,allow_failure=False):
     if not allow_failure:assert passed,"Independent "+mode+" failed"
     return {"start_ns":started,"finish_ns":time.time_ns(),"pass":passed,"user":user}
 def second_user():
+    global secondary_id
     # Separate Android user with its own policy/UID, no VPN installed or
     # enabled there; first owner Vento remains active. Synthetic emulator only.
     response=shell("pm","create-user","--ephemeral","LAN QA")
     match=re.search(r"created user id (\d+)",response,re.I)
     assert match,"Secondary Android user unavailable"
-    user=int(match[1]);shell("am","start-user","-w",str(user),timeout=60)
+    user=int(match[1]);secondary_id=user;shell("am","start-user","-w",str(user),timeout=90)
+    # Avoid a receiver queued until the secondary user unlocks. On API29 this
+    # can take tens of seconds even though the start-user command completed.
+    deadline=time.monotonic()+65
+    while time.monotonic()<deadline:
+        observed=shell("am","get-started-user-state",str(user))
+        if "RUNNING_UNLOCKED" in observed:break
+        if "Unknown command" in observed:time.sleep(10);break
+        time.sleep(2)
+    (out/"secondary-user-state.txt").write_text(observed)
     shell("cmd","package","install-existing","--user",str(user),probe,timeout=45)
     shell("pm","enable","--user",str(user),probe)
     evidence=shell("pm","list","packages","-U","--user",str(user),probe)
@@ -165,7 +175,7 @@ def held_stop(ip,pw,user=0):
     cmd=["adb","shell","am","broadcast","--user",str(user),"-f","0x20","--receiver-foreground","-n",probe+"/.LanProbe","--es","ip",ip,"--es","pw",pw,"--es","mode","hold"]
     proc=subprocess.Popen(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     try:
-        wait("Independent client did not establish held authenticated TLS",lambda:any("HOLD_READY" in l for l in loglines()[before:]),10)
+        wait("Independent client did not establish held authenticated TLS",lambda:any("HOLD_READY" in l for l in loglines()[before:]),40 if user else 10)
         assert not any("HOLD_CLOSED_PASS" in l for l in loglines()[before:]),"Held client ended before VPN stop"
         stopped_at=time.monotonic()
         click(stop_button)
@@ -256,3 +266,6 @@ finally:
     (out/"lan-summary.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2))
     try:screen("final")
     except Exception:pass
+    if secondary_id is not None:
+        try:shell("am","stop-user","-w","-f",str(secondary_id),timeout=60);shell("pm","remove-user",str(secondary_id),timeout=60)
+        except Exception:pass
