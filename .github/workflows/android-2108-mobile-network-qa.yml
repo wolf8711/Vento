@@ -1,0 +1,50 @@
+name: Exact 2108 virtual cellular and Wi-Fi network QA
+on:
+  push:
+    branches: [qa/transport-mobile-exact-2108]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-mobile-2108-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mobile-network:
+    name: Actual emulator virtual transports API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Require only QA additions
+        run: |
+          set -euo pipefail
+          git diff --name-only 375e39b9edff129f9c03a07d2930ab07d81add9b HEAD | sort | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          git diff --exit-code 375e39b9edff129f9c03a07d2930ab07d81add9b HEAD -- app
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 9
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52163623439
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compatible-apks
+      - name: Real Wi-Fi and cellular TUN, AUTO and independent UID traffic
+        run: bash .github/scripts/test-vento-mobile-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compatible-apks"
+      - name: Preserve transport and routing evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exact-2108-mobile-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-mobile-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
