@@ -15,12 +15,12 @@ public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
     private String key,pin,certDer,transportOnly;
-    private boolean leakOnly;
+    private boolean leakOnly,leakLockdownOnly;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -179,8 +179,9 @@ public final class UserAppInstrumentation extends Instrumentation {
     }
     private int count(){AtomicInteger n=new AtomicInteger();runOnMainSync(()->n.set(((ListView)ui.findViewById(TestActivity.PROFILES_ID)).getCount()));return n.get();}
     private void clickConnect(int selected){runOnMainSync(()->{ui.selectProfile(selected,true);ui.findViewById(TestActivity.CONNECT_ID).performClick();});}
+    private static boolean emulatorFixture(){return Build.FINGERPRINT.contains("generic")||Build.FINGERPRINT.contains("sdk_gphone")||"ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE);}
     private void transportFixture() throws Exception {
-        require(android.os.Build.FINGERPRINT.contains("generic")||android.os.Build.FINGERPRINT.contains("sdk_gphone"),"Fixture only on emulator");
+        require(emulatorFixture(),"Fixture only on emulator");
         require("wifi".equals(transportOnly)||"cellular".equals(transportOnly),"Unknown fixture transport");
         boolean mobile="cellular".equals(transportOnly);
         ConnectivityManager manager=getTargetContext().getSystemService(ConnectivityManager.class);
@@ -230,14 +231,60 @@ public final class UserAppInstrumentation extends Instrumentation {
             runOnMainSync(()->ui.autoProbeForTest=null);
         }
     }
+    private static final class RunningProbe {
+        final String phase;final Thread worker;final AtomicReference<Throwable> error;
+        RunningProbe(String phase,Thread worker,AtomicReference<Throwable> error){this.phase=phase;this.worker=worker;this.error=error;}
+    }
+    private String shell(String command)throws IOException{
+        ParcelFileDescriptor fd=getUiAutomation().executeShellCommand(command);
+        try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd)){
+            ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[4096];int n;
+            while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+            return out.toString("UTF-8");
+        }
+    }
+    private RunningProbe beginIndependent(String phase,int port,int duration,boolean sticky)throws Exception{
+        AtomicReference<Throwable> error=new AtomicReference<>();
+        Thread thread=new Thread(()->{
+            try{
+                String result=shell("am broadcast -f 0x20 --receiver-foreground -n com.vento.leakprobe/.ProbeReceiver --es phase "+phase+" --ei port "+port+" --ei duration "+duration+" --ez sticky "+sticky);
+                if(!result.contains("Broadcast completed"))throw new IOException("Independent broadcast incomplete");
+            }catch(Throwable failure){error.set(failure);}
+        },"xray-independent-probe");thread.setDaemon(true);thread.start();
+        // Wait for the independent sender to actually begin; no fixed sleep can
+        // stand in for receiver delivery on a slow emulator.
+        waitFor(()->{
+            if(error.get()!=null)return true;
+            try{return shell("logcat -d -s VentoLeakClient:I").contains("BEGIN phase="+phase+" ");}catch(IOException e){return false;}
+        },"Independent sender did not begin");
+        require(error.get()==null,"Independent sender failed before traffic");
+        return new RunningProbe(phase,thread,error);
+    }
+    private void finishIndependent(RunningProbe running)throws Exception{
+        running.worker.join(14_000);
+        require(!running.worker.isAlive()&&running.error.get()==null,"Independent sender did not finish");
+        require(shell("logcat -d -s VentoLeakClient:I").contains("END phase="+running.phase+" "),"Independent receiver END missing");
+    }
     private void independentProbe(String phase,int port)throws Exception{
-        Intent intent=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.ProbeReceiver"))
-            .putExtra("phase",phase).putExtra("port",port).putExtra("duration",2500);
-        getTargetContext().sendBroadcast(intent);
-        SystemClock.sleep(4300);
+        finishIndependent(beginIndependent(phase,port,2500,false));
+    }
+    private void readyPhase(int index,String startPhase,int startPort,String readyPhase,int readyPort)throws Exception{
+        RunningProbe continuous=beginIndependent(startPhase,startPort,6500,true);
+        // Existing sockets begin before startup. Fresh sockets continue throughout.
+        SystemClock.sleep(180);
+        clickConnect(index);
+        long limit=SystemClock.elapsedRealtime()+15000;
+        while(SystemClock.elapsedRealtime()<limit&&(!TestVpnService.active||TestVpnService.busy))SystemClock.sleep(10);
+        require(TestVpnService.active&&!TestVpnService.busy,"Manual route never ready");
+        long ready=TestVpnService.connectedAtElapsed;
+        report.append("READY_PHASE=").append(startPhase).append(" elapsed_ms=").append(ready)
+            .append(" wall_ms=").append(System.currentTimeMillis()-(SystemClock.elapsedRealtime()-ready)).append('\n');
+        RunningProbe first=beginIndependent(readyPhase,readyPort,1800,false);
+        finishIndependent(first);finishIndependent(continuous);
+        require(TestVpnService.active&&ready==TestVpnService.connectedAtElapsed,"TUN dropped across startup probes");
     }
     private void leakFixture()throws Exception{
-        require(android.os.Build.FINGERPRINT.contains("generic")||android.os.Build.FINGERPRINT.contains("sdk_gphone"),"Fixture only on emulator");
+        require(emulatorFixture(),"Fixture only on emulator");
         ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         waitFor(()->importReady(),"Initial isolated store not ready");require(groups()==0,"Fixture requires empty store");
         independentProbe("baseline",39100);
@@ -245,8 +292,9 @@ public final class UserAppInstrumentation extends Instrumentation {
         String[] phases={"vless","shadowsocks","dead"};int[] ports={39109,39110,39103};
         paste(String.join("\n",links));waitFor(()->groups()==1&&count()==3&&importReady(),"Leak fixture import");
         for(int i=0;i<links.length;i++){
-            clickConnect(i);
             try{
+                if(i==0)readyPhase(i,"starting",39112,"firstready",39113);
+                else clickConnect(i);
                 waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Manual TUN did not start");
                 long session=TestVpnService.connectedAtElapsed;
                 ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
@@ -269,9 +317,31 @@ public final class UserAppInstrumentation extends Instrumentation {
         }
         independentProbe("off",39105);
     }
+    private void lockdownFixture()throws Exception{
+        require(emulatorFixture(),"Fixture only on emulator");
+        ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        waitFor(()->importReady()&&groups()==1&&count()==3,"Lockdown fixture catalog unavailable");
+        waitFor(TestVpnService::lockdownConfirmed,"Android system lockdown not confirmed by live VpnService");
+        require(!TestVpnService.active,"System must block until manual selection");
+        independentProbe("lockoff",39114);
+        try{
+            readyPhase(0,"lockstart",39115,"lockready",39116);
+            require(TestVpnService.lockdownConfirmed(),"Android lockdown lost during connection");
+            independentProbe("lockactive",39117);
+        }finally{stopped();}
+        waitFor(TestVpnService::lockdownConfirmed,"Android lockdown lost after explicit stop");
+        independentProbe("lockstop",39118);
+        try{
+            clickConnect(2);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Dead manual TUN under Android lockdown");
+            require(TestVpnService.lockdownConfirmed(),"Android lockdown lost with dead server");
+            independentProbe("lockdead",39119);
+        }finally{stopped();}
+        require(TestVpnService.lockdownConfirmed(),"Android lockdown not retained");
+    }
     @Override public void onStart(){
         try{
             if(leakOnly){check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);return;}
+            if(leakLockdownOnly){check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);return;}
             if(!transportOnly.isEmpty()){
                 check("Actual "+transportOnly+" AUTO category and HTTPS through TUN",this::transportFixture);
                 return;
@@ -442,9 +512,9 @@ public final class UserAppInstrumentation extends Instrumentation {
                     waitFor(()->oldCheck.get()!=null&&oldCheck.get().cancelled.get(),"Old HTTPS check was not cancelled");
                     clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Second HTTPS session unavailable");
                     require(TestVpnService.connectedAtElapsed!=oldSession,"Session did not change");
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.PROBE_ID).isEnabled()));return enabled.get();},"Old request still blocks HTTPS button");
                     runOnMainSync(()->{
                         ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust);
-                        require(ui.findViewById(TestActivity.PROBE_ID).isEnabled(),"Old request still blocks HTTPS button");
                         ui.findViewById(TestActivity.PROBE_ID).performClick();
                     });
                     AtomicReference<String> result=new AtomicReference<>("");

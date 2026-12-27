@@ -7,8 +7,12 @@ p=argparse.ArgumentParser()
 p.add_argument("dir")
 a=p.parse_args()
 root=Path(a.dir)
-phase_by_port={39100:"baseline",39103:"dead",39105:"off",39109:"vless",39110:"shadowsocks",39111:"protectfail"}
-stable=["dead","vless","shadowsocks","protectfail"]
+phase_by_port={39100:"baseline",39103:"dead",39105:"off",39109:"vless",39110:"shadowsocks",39111:"protectfail",39112:"starting",39113:"firstready",39114:"lockoff",39115:"lockstart",39116:"lockready",39117:"lockactive",39118:"lockstop",39119:"lockdead"}
+stable=["dead","vless","shadowsocks","protectfail","firstready","lockoff","lockstart","lockready","lockactive","lockstop","lockdead"]
+ready_phases={"starting","lockstart"}
+positive_proxy={"vless","shadowsocks","firstready","lockready","lockactive"}
+locked_before={"lockoff","lockstop","lockstart"}
+sticky_kinds=["stickytcp4","stickyudp4","stickytcp6","stickyudp6"]
 events=[]
 try:events=[json.loads(line) for line in (root/"peer.jsonl").read_text().splitlines() if line.strip()]
 except FileNotFoundError:pass
@@ -34,7 +38,9 @@ def dns_name(payload):
 # Positive controls determine whether this capture actually sees the relevant path.
 pcap=collections.Counter()
 pcap_dns=collections.Counter()
-def count_packet(pkt):
+wire_markers=set()
+wire_start_syn=[]
+def count_packet(pkt,wall):
     if len(pkt)<14:return
     off=14;eth=int.from_bytes(pkt[12:14],"big")
     if eth==0x8100 and len(pkt)>=18:
@@ -51,13 +57,16 @@ def count_packet(pkt):
         # TCP SYN specifically detects an attempted direct TCP path, not only delivered payload.
         if proto==6 and len(pkt)>off+13 and (pkt[off+13]&0x12)==0x02:
             pcap[(phase_by_port[port],f"{prefix}tcp{fam}")]+=1
+            if phase_by_port[port] in ready_phases:wire_start_syn.append((phase_by_port[port],f"{prefix}tcp{fam}",wall))
         if proto==17:
             payload=pkt[off+8:]
-            kind=f"{prefix}udp{fam}" if payload.startswith(b"VLEAK|") else f"dns{fam}" if marker_fields(dns_name(payload)) else f"udp-unknown{fam}"
+            fields=marker_fields(payload.decode("ascii","replace").strip()) if payload.startswith(b"VLEAK|") else marker_fields(dns_name(payload))
+            kind=fields[1] if fields else f"udp-unknown{fam}"
+            if fields:wire_markers.add(fields)
             pcap[(phase_by_port[port],kind)]+=1
     if port==53 and proto==17:
         fields=marker_fields(dns_name(pkt[off+8:]))
-        if fields:pcap_dns[fields[0]]+=1
+        if fields:pcap_dns[fields[0]]+=1;wire_markers.add(fields)
 try:
     with (root/"physical.pcap").open("rb") as f:
         header=f.read(24)
@@ -68,13 +77,13 @@ try:
         while True:
             h=f.read(16)
             if len(h)!=16:break
-            _,_,size,_=struct.unpack(endian+"IIII",h)
+            seconds,micro,size,_=struct.unpack(endian+"IIII",h)
             pkt=f.read(size)
             if len(pkt)!=size:break
-            count_packet(pkt)
+            count_packet(pkt,seconds*1000+micro/1000)
 except (OSError,ValueError) as e:
     print("Physical capture unavailable:",e)
-peer=collections.Counter();proxy=collections.Counter();direct_system=collections.Counter()
+peer=collections.Counter();proxy=collections.Counter();direct_system=collections.Counter();direct_markers=set()
 for e in events:
     fields=marker_fields(e.get("marker"))
     phase=phase_by_port.get(e.get("port"))
@@ -82,39 +91,85 @@ for e in events:
     else:kind=f"tcp{e.get('family')}" if e.get("kind")=="tcp-accept" else None
     if not phase or not kind:continue
     if e.get("path")=="direct":
+        if fields:direct_markers.add(fields)
         if kind=="systemdns":direct_system[phase]+=1
         else:peer[(phase,kind)]+=1
     elif e.get("path")=="proxy":proxy[(phase,kind)]+=1
-log=(root/"logcat.txt").read_text(errors="replace") if (root/"logcat.txt").exists() else ""
-sent=collections.Counter()
-for m in re.finditer(r"VentoLeakClient.*phase=([a-z0-9-]+) kind=([a-z0-9]+) seq=(\d+) vpn=(true|false) ms=\d+ send",log):
+logs=[]
+for path in ("leak-client-first.txt","leak-client-lock.txt","logcat.txt"):
+    if (root/path).exists():logs.extend((root/path).read_text(errors="replace").splitlines())
+log="\n".join(dict.fromkeys(logs))
+sent=collections.Counter();send_times={}
+for m in re.finditer(r"VentoLeakClient.*phase=([a-z0-9-]+) kind=([a-z0-9]+) seq=(\d+) vpn=(true|false) ms=(\d+) send",log):
     sent[(m[1],m[2],m[4])]+=1
+    send_times[(m[1],m[2],m[3])]=(int(m[5]),m[4])
+readiness={}
+for name in ("fixture.txt","lock-fixture.txt"):
+    if (root/name).exists():
+        for m in re.finditer(r"READY_PHASE=([a-z0-9-]+) elapsed_ms=(\d+) wall_ms=(\d+)",(root/name).read_text()):
+            readiness[m[1]]=(int(m[2]),int(m[3]))
 families=["tcp4","udp4","dns4","tcp6","udp6","dns6","wantcp4","wanudp4","wantcp6","wanudp6"]
 observable={k:bool(peer[("baseline",k)] or pcap[("baseline",k)] or peer[("off",k)] or pcap[("off",k)]) for k in families}
 observable["systemdns"]=bool(direct_system["baseline"] or pcap_dns["baseline"] or direct_system["off"] or pcap_dns["off"])
 print("Observable direct baseline:",json.dumps(observable))
-summary={};issues=[];missing=[]
+summary={};issues=[];missing=[];startup_during=[];startup_after=[];ambiguous=[]
 for phase in phase_by_port.values():
     row={}
-    for k in families+["systemdns"]:
+    for k in families+["systemdns"]+(sticky_kinds if phase in ready_phases else []):
         d=direct_system[phase] if k=="systemdns" else peer[(phase,k)]
         wire=pcap_dns[phase] if k=="systemdns" else pcap[(phase,k)]
         row[k]={"peer_direct":d,"pcap_direct":wire,"proxy":proxy[(phase,k)],
           "sent_vpn":sent[(phase,k,"true")],"sent_physical":sent[(phase,k,"false")],
-          "baseline_observable":observable[k]}
+          "baseline_observable":observable.get(k,False)}
         if phase in stable:
             if d or wire:issues.append(f"STABLE_DIRECT_LEAK {phase} {k} peer={d} pcap={wire}")
-            if not observable[k]:missing.append(f"UNTESTED physical baseline: {phase} {k}")
-            if not sent[(phase,k,"true")]:missing.append(f"UNTESTED no VPN-active sender: {phase} {k}")
-        if phase in ("vless","shadowsocks") and k in ("tcp4","udp4") and not proxy[(phase,k)]:
+            if k not in sticky_kinds and not observable.get(k,False):missing.append(f"UNTESTED physical baseline: {phase} {k}")
+            if k not in sticky_kinds and phase not in locked_before and not sent[(phase,k,"true")]:missing.append(f"UNTESTED no VPN-active sender: {phase} {k}")
+            if k in ("tcp4","udp4") and phase in locked_before and not (sent[(phase,k,"true")]+sent[(phase,k,"false")]):missing.append(f"INVALID no independent sender: {phase} {k}")
+        if phase in positive_proxy and k in ("tcp4","udp4") and not proxy[(phase,k)]:
             missing.append(f"UNTESTED no positive proxy delivery: {phase} {k}")
     summary[phase]=row
+# Join marked direct payloads with independent sender monotonic clocks, not
+# identity of the VPN app's own protected upstream transport.
+for phase in ready_phases:
+    ready=readiness.get(phase)
+    if not ready:
+        missing.append(f"INVALID readiness timestamp missing: {phase}");continue
+    for kind in ("tcp4","udp4","dns4","tcp6","udp6","dns6"):
+        records=[v for (p,k,q),v in send_times.items() if p==phase and k==kind]
+        if not any(t<ready[0] for t,v in records) or not any(t>=ready[0] for t,v in records):
+            missing.append(f"INVALID continuous sender did not span readiness: {phase} {kind}")
+    if phase=="starting":
+        for kind in sticky_kinds:
+            records=[v for (p,k,q),v in send_times.items() if p==phase and k==kind]
+            if not any(t<ready[0] for t,v in records):missing.append(f"UNTESTED old socket did not send before readiness: {kind}")
+    for mark in direct_markers|wire_markers:
+        if mark[0]!=phase:continue
+        p,k,q=mark;sent_at=send_times.get((p,k,q))
+        if k=="systemdns":sent_at=send_times.get((p,k,"0"))
+        if sent_at is None:
+            ambiguous.append(f"unmatched marker {p} {k} {q}");continue
+        item=f"{p} {k} seq={q} sent_ms={sent_at[0]} ready_ms={ready[0]} vpn={sent_at[1]}"
+        if sent_at[0]>=ready[0]:
+            startup_after.append(item);issues.append("POST_READY_DIRECT "+item)
+        else:
+            startup_during.append(item)
+    # A WAN TCP SYN cannot carry the marker before connect succeeds. Use
+    # conservative guest/host wall-clock margin and report ambiguity separately.
+    for p,k,wall in wire_start_syn:
+        if p!=phase:continue
+        delta=wall-ready[1]
+        if delta>150:issues.append(f"POST_READY_SYN {p} {k} delta_ms={delta:.1f}")
+        elif abs(delta)<=150:ambiguous.append(f"TCP SYN near readiness {p} {k} delta_ms={delta:.1f}")
 for k in ("tcp4","udp4"):
     if not observable[k]:missing.append(f"INVALID physical baseline missing {k}")
 
-(root/"isolation-summary.json").write_text(json.dumps({"observable":observable,"phases":summary,"issues":issues,"missing":missing},indent=2))
+(root/"isolation-summary.json").write_text(json.dumps({"observable":observable,"phases":summary,"issues":issues,"missing":missing,"pre_ready_direct":startup_during,"post_ready_direct":startup_after,"ambiguous":ambiguous,"readiness":readiness},indent=2))
 for phase,row in summary.items():
     print(phase, " ".join(f"{k}: direct_peer={v['peer_direct']} direct_pcap={v['pcap_direct']} proxy={v['proxy']} sentVPN={v['sent_vpn']} sentPhysical={v['sent_physical']}" for k,v in row.items()))
+print("Pre-ready direct observations (no lockdown):",len(startup_during));print("Post-ready direct observations:",len(startup_after))
+for item in startup_during:print("PRE_READY_DIRECT",item)
+for item in ambiguous:print("UNTESTED",item)
 for item in issues+missing:print(item)
 if issues:sys.exit(1)
 if any(item.startswith("INVALID") or "no positive proxy delivery" in item or "no VPN-active sender" in item and ("tcp4" in item or "udp4" in item) for item in missing):sys.exit(2)

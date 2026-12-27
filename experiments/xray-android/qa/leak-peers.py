@@ -55,13 +55,15 @@ class PhysicalTCP(socketserver.BaseRequestHandler):
         if port!=53:record(path="direct",kind="tcp-accept",port=port,family=family)
         try:
             self.request.settimeout(0.7)
-            data=self.request.recv(2048)
-            if port==53 and len(data)>2:
-                ans=reply(data[2:],"direct",port,"tcp",family)
-                if ans:self.request.sendall(struct.pack("!H",len(ans))+ans)
-            else:
-                ans=reply(data,"direct",port,"tcp",family)
-                if ans:self.request.sendall(ans)
+            while True:
+                data=self.request.recv(2048)
+                if not data:return
+                if port==53 and len(data)>2:
+                    ans=reply(data[2:],"direct",port,"tcp",family)
+                    if ans:self.request.sendall(struct.pack("!H",len(ans))+ans)
+                else:
+                    ans=reply(data,"direct",port,"tcp",family)
+                    if ans:self.request.sendall(ans)
         except (OSError,ValueError):pass
 
 class PhysicalUDP(socketserver.BaseRequestHandler):
@@ -112,9 +114,11 @@ class Observer(socketserver.BaseRequestHandler):
             dst,port,_=addr_stream(s)
             if cmd==1:
                 s.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
-                data=s.recv(2048);ans=reply(data,"proxy",port,"tcp",dst=dst)
-                if ans:s.sendall(ans)
-                return
+                while True:
+                    data=s.recv(2048)
+                    if not data:return
+                    ans=reply(data,"proxy",port,"tcp",dst=dst)
+                    if ans:s.sendall(ans)
             if cmd!=3:return
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:
                 u.bind(("127.0.0.1",0));relay=u.getsockname()[1]

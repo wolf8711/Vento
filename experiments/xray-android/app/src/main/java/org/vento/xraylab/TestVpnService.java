@@ -26,6 +26,7 @@ public final class TestVpnService extends VpnService {
     static volatile boolean busy=false, active=false;
     private static final String CHANNEL="vento_xray_test";
     private static final AtomicReference<TestVpnService> owner=new AtomicReference<>();
+    private static final AtomicReference<TestVpnService> live=new AtomicReference<>();
     private static final AtomicBoolean controllerInstalled=new AtomicBoolean(false);
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicBoolean wanted=new AtomicBoolean(false);
@@ -42,8 +43,23 @@ public final class TestVpnService extends VpnService {
     private volatile ParcelFileDescriptor tun;
     private boolean startedCore=false;
 
+    @Override public void onCreate(){super.onCreate();live.set(this);}
+    static boolean lockdownConfirmed(){
+        TestVpnService s=live.get();
+        if(s==null)return false;
+        try{return s.isAlwaysOn()&&s.isLockdownEnabled();}catch(RuntimeException e){return false;}
+    }
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
-        if(intent==null || STOP.equals(intent.getAction())) { cancel(); return START_NOT_STICKY; }
+        if(intent==null||intent.getAction()==null||VpnService.SERVICE_INTERFACE.equals(intent.getAction())){
+            // Android Always-on may start us without a selected profile. Keep the
+            // system block if enabled, but never invent a profile or report ready.
+            if(!wanted.get()&&!closed.get()&&isAlwaysOn()){
+                String value=isLockdownEnabled()?"Блокировка Android · выберите сервер":"VPN ожидает выбора сервера";
+                startForeground(9,notification(value));update(value,false,false);
+            }
+            return START_NOT_STICKY;
+        }
+        if(STOP.equals(intent.getAction())) { cancel(); return START_NOT_STICKY; }
         boolean automatic=AUTO.equals(intent.getAction());
         if(!START.equals(intent.getAction())&&!automatic) {stopSelf();return START_NOT_STICKY;}
         TestAuto.Request request=automatic?TestAuto.take(intent.getStringExtra(EXTRA_AUTO)):null;
@@ -287,9 +303,17 @@ public final class TestVpnService extends VpnService {
     private Network awaitVpnReady(long budgetDeadline) throws Exception {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         long deadline=Math.min(budgetDeadline,SystemClock.elapsedRealtime()+10000);
+        Network candidate=null;long stableSince=0;
         while(wanted.get()&&!protectionFailed.get()&&SystemClock.elapsedRealtime()<deadline){
             Network net=manager.getActiveNetwork();
-            if(matchesVpn(manager,net))return net;
+            long now=SystemClock.elapsedRealtime();
+            if(matchesVpn(manager,net)){
+                if(!net.equals(candidate)){candidate=net;stableSince=now;}
+                // Android may report the VPN Network before routing every fresh
+                // unbound socket through it. This is a conservative readiness
+                // interval, not a Kill Switch or a guarantee against OS leaks.
+                if(now-stableSince>=750&&matchesVpn(manager,net))return net;
+            }else{candidate=null;stableSince=0;}
             SystemClock.sleep(50);
         }
         throw new IllegalStateException("VPN route not ready");
@@ -313,8 +337,11 @@ public final class TestVpnService extends VpnService {
         }finally{if(!keep)finishConnection(wanted.get()?lastError:"Отключено");}
     }
     private void checkManualHealth(Network vpn){
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        if(!wanted.get()||!vpn.equals(ownVpn(manager)))return;
         final long session=connectedAtElapsed;
         manualHealthFuture=probes.submit(()->{
+            if(!wanted.get()||!vpn.equals(ownVpn(manager)))return;
             boolean ok=false;
             try{ok=TestAuto.defaultProbe().verify(vpn,manualHealthConnection);}catch(Exception ignored){}
             ConnectivityManager cm=getSystemService(ConnectivityManager.class);
@@ -438,6 +465,7 @@ public final class TestVpnService extends VpnService {
         wanted.set(false);cancelManualHealth();
         try {worker.execute(()->{if(tun!=null||startedCore)finishConnection("Отключено");});}catch(RejectedExecutionException ignored){}
         worker.shutdown();
+        live.compareAndSet(this,null);
         super.onDestroy();
     }
 }

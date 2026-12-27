@@ -20,13 +20,19 @@ adb shell svc wifi enable
 adb shell svc data disable
 sleep 3
 
+# A missing physical positive control invalidates native traffic results; do not
+# treat it as a product routing failure. Retry only the disposable emulator network.
+check_peer(){ printf 'GET /check HTTP/1.0\r\nHost: fixture.test\r\n\r\n' | timeout 6 adb shell 'toybox nc -w 3 10.0.2.2 18080' | grep -F VENTO_XRAY_FIXTURE_OK; }
+for attempt in {1..10};do if check_peer;then echo PHYSICAL_PEER_READY;break;fi;sleep 1;done
+if ! check_peer;then echo PHYSICAL_PEER_UNAVAILABLE;exit 1;fi
+
 # Test actual version upgrade of synthetic data BEFORE ordinary runtime tests.
-bash experiments/xray-android/upgrade-run.sh
+bash experiments/xray-android/qa/side-by-side-run.sh
 adb install -r experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk
-adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
+adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 300 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab/.LabInstrumentation | tee "$LAB/instrumentation.log"
+timeout 300 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab.safety/org.vento.xraylab.LabInstrumentation | tee "$LAB/instrumentation.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/android.log"
 set -e
@@ -46,18 +52,21 @@ grep -Fx 'PASS Android VPN DNS resolution' "$LAB/instrumentation.log"
 grep -Fx 'PASS Dual-stack VPN lifecycle' "$LAB/instrumentation.log"
 grep -F "DNS b'vento-fixture.test' 1 answered True" "$LAB/http.log"
 # End the lab's Go process before running the real Activity and VPN service.
-adb shell am force-stop org.vento.xraylab
-adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
+adb shell am force-stop org.vento.xraylab.safety
+adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 600 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/user-app.log"
+timeout 600 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/user-android.log"
 set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 21
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 35
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 38
+grep -Fx "PASS Provider publication subtitles and logical-row retention" "$LAB/user-app.log"
+grep -Fx "PASS Dead valid manual profile starts TUN without verified internet and rejects lease" "$LAB/user-app.log"
+grep -Fx "PASS Manual HTTPS HEAD via the exact VPN" "$LAB/user-app.log"
 grep -Fx 'PASS Sanitized skip reasons for mixed provider response and limit reporting' "$LAB/user-app.log"
 grep -Fx 'PASS Open real test application and import two profiles' "$LAB/user-app.log"
 grep -Fx 'PASS Connect via UI full IPv4 and IPv6 TUN VLESS/TCP' "$LAB/user-app.log"
@@ -92,7 +101,7 @@ grep -Fx "PASS AUTO only selected subscription, rejects failed HTTPS, accepts lo
 
 # Screenshots are from synthetic fixture Activity, never a user's subscriptions.
 for screen in ping-ui auto-ui provider-ui large-list-ui session-ui; do
-  if ! adb exec-out run-as org.vento.xraylab cat "files/$screen.png" > "$LAB/$screen.png" || ! test -s "$LAB/$screen.png"; then
+  if ! adb exec-out run-as org.vento.xraylab.safety cat "files/$screen.png" > "$LAB/$screen.png" || ! test -s "$LAB/$screen.png"; then
     rm -f "$LAB/$screen.png"
     echo "SCREENSHOT_UNAVAILABLE $screen"
   fi
@@ -102,15 +111,15 @@ grep -E '^FRAME_METRICS list frames=[0-9]+ p50_ms=[0-9]+ p95_ms=[0-9]+ max_ms=[0
 # Repeat identical subscription fixtures on actual Wi-Fi and simulated cellular.
 # This is a disposable CI emulator, never a user's device or mobile operator.
 for transport in wifi cellular; do
-  adb shell am force-stop org.vento.xraylab
-  adb shell pm clear org.vento.xraylab | grep -Fx Success
-  adb shell cmd appops set org.vento.xraylab ACTIVATE_VPN allow
+  adb shell am force-stop org.vento.xraylab.safety
+  adb shell pm clear org.vento.xraylab.safety | grep -Fx Success
+  adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
   if [[ "$transport" == cellular ]]; then
     adb shell svc data enable
     adb shell svc wifi disable
   fi
   set +e
-  timeout 90 adb shell am instrument -w -r -e transportOnly "$transport" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab/.UserAppInstrumentation | tee "$LAB/auto-$transport.log"
+  timeout 90 adb shell am instrument -w -r -e transportOnly "$transport" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/auto-$transport.log"
   rc=${PIPESTATUS[0]}
   adb logcat -d > "$LAB/auto-$transport-android.log"
   if [[ "$transport" == cellular ]]; then
@@ -121,10 +130,15 @@ for transport in wifi cellular; do
   test "$rc" = 0
   grep -Fx 'APP_FAILURES=0' "$LAB/auto-$transport.log"
   grep -Fx "PASS Actual $transport AUTO category and HTTPS through TUN" "$LAB/auto-$transport.log"
-  adb exec-out run-as org.vento.xraylab cat "files/auto-$transport-ui.png" > "$LAB/auto-$transport-ui.png" || rm -f "$LAB/auto-$transport-ui.png"
+  adb exec-out run-as org.vento.xraylab.safety cat "files/auto-$transport-ui.png" > "$LAB/auto-$transport-ui.png" || rm -f "$LAB/auto-$transport-ui.png"
 done
 # CI scratch emulator only: validate the seed for the next exact-version upgrade test.
-adb shell am force-stop org.vento.xraylab
-adb shell pm clear org.vento.xraylab | grep -Fx Success
-timeout 45 adb shell am instrument -w -r -e mode seed org.vento.xraylab/.UpgradeInstrumentation | tee "$LAB/upgrade-seed.log"
+adb shell am force-stop org.vento.xraylab.safety
+adb shell pm clear org.vento.xraylab.safety | grep -Fx Success
+timeout 45 adb shell am instrument -w -r -e mode seed org.vento.xraylab.safety/org.vento.xraylab.UpgradeInstrumentation | tee "$LAB/upgrade-seed.log"
 grep -Fx 'PASS UPGRADE_SEED' "$LAB/upgrade-seed.log"
+
+# Verify old package data still exists after the entire new package regression suite.
+test "$(cat "$LAB/side-old-uid.log")" = "$(adb shell pm list packages -U org.vento.xraylab | grep '^package:org.vento.xraylab uid:')"
+test "$(cat "$LAB/side-old-hash.log")" = "$(adb exec-out run-as org.vento.xraylab cat no_backup/subscriptions-v1.enc | sha256sum)"
+echo "PASS SIDE_BY_SIDE_OLD_DATA_RETAINED_AFTER_FULL_SUITE" | tee -a "$LAB/side-by-side.log"

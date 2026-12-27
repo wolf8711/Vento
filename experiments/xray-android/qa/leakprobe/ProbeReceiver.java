@@ -74,6 +74,35 @@ public final class ProbeReceiver extends BroadcastReceiver {
             event(c,phase,kind,seq,dns?"dns-reply":"reply="+new String(response,0,packet.getLength(),StandardCharsets.US_ASCII).trim());
         } catch(Exception e) { event(c,phase,kind,seq,"blocked="+e.getClass().getSimpleName()); }
     }
+    static void stickyTcp(Context c,String phase,String host,int port,long deadline,String kind){
+        try(Socket s=new Socket()){
+            s.connect(new InetSocketAddress(InetAddress.getByName(host),port),400);
+            s.setSoTimeout(400);event(c,phase,kind,0,"old-connected");
+            for(int seq=1;SystemClock.elapsedRealtime()<deadline;seq++){
+                byte[] data=("VLEAK|"+phase+"|"+kind+"|"+seq+"\n").getBytes(StandardCharsets.US_ASCII);
+                event(c,phase,kind,seq,"send");s.getOutputStream().write(data);s.getOutputStream().flush();
+                byte[] b=new byte[128];int n=s.getInputStream().read(b);
+                if(n<=0)break;
+                event(c,phase,kind,seq,"reply="+new String(b,0,n,StandardCharsets.US_ASCII).trim());
+                SystemClock.sleep(50);
+            }
+        }catch(Exception e){event(c,phase,kind,0,"old-closed="+e.getClass().getSimpleName());}
+    }
+    static void stickyUdp(Context c,String phase,String host,int port,long deadline,String kind){
+        try(DatagramSocket s=new DatagramSocket()){
+            s.connect(InetAddress.getByName(host),port);s.setSoTimeout(400);event(c,phase,kind,0,"old-connected");
+            for(int seq=1;SystemClock.elapsedRealtime()<deadline;seq++){
+                byte[] data=("VLEAK|"+phase+"|"+kind+"|"+seq+"\n").getBytes(StandardCharsets.US_ASCII);
+                event(c,phase,kind,seq,"send");
+                try{
+                    s.send(new DatagramPacket(data,data.length));
+                    byte[] response=new byte[128];DatagramPacket packet=new DatagramPacket(response,response.length);
+                    s.receive(packet);event(c,phase,kind,seq,"reply="+new String(response,0,packet.getLength(),StandardCharsets.US_ASCII).trim());
+                }catch(Exception e){event(c,phase,kind,seq,"blocked="+e.getClass().getSimpleName());}
+                SystemClock.sleep(50);
+            }
+        }catch(Exception e){event(c,phase,kind,0,"old-closed="+e.getClass().getSimpleName());}
+    }
     static void systemDns(Context c,String phase) {
         String label="vlk-"+phase+"-systemdns-"+SystemClock.elapsedRealtime()+".qa.test";
         event(c,phase,"systemdns",0,"send label="+label);
@@ -85,11 +114,12 @@ public final class ProbeReceiver extends BroadcastReceiver {
         final String phase=intent.getStringExtra("phase");
         final int port=intent.getIntExtra("port",39100);
         final int duration=Math.max(500,Math.min(6500,intent.getIntExtra("duration",1800)));
+        final boolean sticky=intent.getBooleanExtra("sticky",false);
         if (phase==null || !phase.matches("[a-z0-9-]{1,28}") || port<39100 || port>39130) return;
         final PendingResult pending=goAsync();
         new Thread(()->{
             Log.i(TAG,"BEGIN phase="+phase+" uid="+android.os.Process.myUid()+" ms="+SystemClock.elapsedRealtime()+" vpn="+vpn(app));
-            ExecutorService threads=Executors.newFixedThreadPool(11);
+            ExecutorService threads=Executors.newFixedThreadPool(sticky?15:11);
             long deadline=SystemClock.elapsedRealtime()+duration;
             String[] kinds={"tcp4","udp4","dns4","tcp6","udp6","dns6","wantcp4","wanudp4","wantcp6","wanudp6"};
             for(String kind:kinds) threads.submit(()->{
@@ -101,9 +131,15 @@ public final class ProbeReceiver extends BroadcastReceiver {
                     SystemClock.sleep(50);
                 }
             });
+            if(sticky){
+                threads.submit(()->stickyTcp(app,phase,"10.0.2.2",port,deadline,"stickytcp4"));
+                threads.submit(()->stickyUdp(app,phase,"10.0.2.2",port,deadline,"stickyudp4"));
+                threads.submit(()->stickyTcp(app,phase,"fec0::2",port,deadline,"stickytcp6"));
+                threads.submit(()->stickyUdp(app,phase,"fec0::2",port,deadline,"stickyudp6"));
+            }
             threads.submit(()->systemDns(app,phase));
             threads.shutdown();
-            try { threads.awaitTermination(duration+1100L,TimeUnit.MILLISECONDS); } catch(InterruptedException ignored) {}
+            try { threads.awaitTermination(Math.min(8500,duration+1800L),TimeUnit.MILLISECONDS); } catch(InterruptedException ignored) {}
             threads.shutdownNow();
             Log.i(TAG,"END phase="+phase+" uid="+android.os.Process.myUid()+" ms="+SystemClock.elapsedRealtime()+" vpn="+vpn(app));
             pending.finish();

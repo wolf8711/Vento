@@ -32,7 +32,7 @@ public final class TestActivity extends Activity {
     TestManualProbe.Task manualTaskForTest;
     private TestProfiles.Result imported=new TestProfiles.Result();
     private ArrayList<TestSubscriptions.Group> groups=new ArrayList<>();
-    private TextView status, info, probeStatus, providerInfo, sessionInfo;
+    private TextView status, info, probeStatus, providerInfo, sessionInfo,protectionInfo;
     private EditText input,groupName;
     private ListView profiles;
     private Spinner groupPicker;
@@ -155,7 +155,9 @@ public final class TestActivity extends Activity {
         profiles.setDivider(new android.graphics.drawable.ColorDrawable(0xff263342));profiles.setDividerHeight(dp(1));
         profiles.setCacheColorHint(Color.TRANSPARENT);profiles.setSelector(new android.graphics.drawable.ColorDrawable(0x2270deca));
         page.addView(profiles,new LinearLayout.LayoutParams(-1,0,1));
-        TextView license=label("Исходники и лицензии",11,MUTED);license.setOnClickListener(v->showLicenses());page.addView(license);
+        LinearLayout footer=new LinearLayout(this);
+        TextView license=label("Лицензии",11,MUTED);license.setOnClickListener(v->showLicenses());footer.addView(license,new LinearLayout.LayoutParams(dp(65),-2));
+        protectionInfo=label("",11,MUTED);protectionInfo.setOnClickListener(v->showAndroidProtection());footer.addView(protectionInfo,new LinearLayout.LayoutParams(0,-2,1));page.addView(footer);
         setContentView(page);
         makeImportPanel();
         add.setOnClickListener(v->showImport());
@@ -304,6 +306,7 @@ public final class TestActivity extends Activity {
     }
     private void refreshState(){
         status.setText(TestVpnService.status);showSession();
+        protectionInfo.setText(TestVpnService.lockdownConfirmed()?"Android: блокировка без VPN подтверждена":"Android: блокировка без VPN не подтверждена · ⚙");
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError&&pingCheck==null;
@@ -333,7 +336,7 @@ public final class TestActivity extends Activity {
         deleteGroup.setEnabled(editable&&chosen);
         ping.setText(pingCheck==null?"Пинг TCP":"Остановить пинг");
         ping.setEnabled(pingCheck!=null&&!pingCancelled||editable&&chosen&&current!=null&&!imported.rows.isEmpty());
-        auto.setEnabled(editable&&chosen&&current!=null&&!imported.rows.isEmpty());
+        auto.setEnabled(editable&&chosen&&TestPing.connectionPhysical(manager)!=null&&!imported.rows.isEmpty());
         TestAuto.Report report=TestVpnService.autoReport;
         if(!busy&&report!=null&&autoSessionToken!=null&&autoSessionToken.equals(report.token)){
             autoSessionToken=null;
@@ -387,7 +390,7 @@ public final class TestActivity extends Activity {
     private void chooseAuto(){
         if(TestVpnService.active||TestVpnService.busy||pingCheck!=null||importing||initializing||storageError)return;
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
-        Network physical=TestPing.physical(manager);
+        Network physical=TestPing.connectionPhysical(manager);
         if(physical==null){status.setText("AUTO: нет обычной сети");return;}
         boolean cellular=TestAuto.cellular(manager,physical);
         TestPing.Batch cached=cachedPing();
@@ -411,7 +414,7 @@ public final class TestActivity extends Activity {
         TestAuto.Request request=pendingAuto;pendingAuto=null;
         if(request==null)return;
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
-        if(!request.physical.equals(TestPing.physical(cm))||request.plan.mobile!=TestAuto.cellular(cm,request.physical)
+        if(!request.physical.equals(TestPing.connectionPhysical(cm))||request.plan.mobile!=TestAuto.cellular(cm,request.physical)
                 ||imported!=autoScope){
             status.setText("AUTO: сеть или выбранная подписка изменилась");return;
         }
@@ -1005,12 +1008,21 @@ public final class TestActivity extends Activity {
         }
         throw new IOException();
     }
+    private void showAndroidProtection(){
+        String state=TestVpnService.lockdownConfirmed()?"Системная блокировка подтверждена для Vento.":"Системная блокировка не подтверждена.";
+        new AlertDialog.Builder(this).setTitle("Защита Android при обрыве")
+            .setMessage(state+"\nДля блокировки до запуска и при остановке VPN в системных настройках выберите Vento Xray TEST: «Всегда включённый VPN» и «Блокировать соединения без VPN». При перезагрузке до ручного выбора сервера интернет может быть заблокирован. Для обычной сети отключите блокировку в Android.")
+            .setPositiveButton("Настройки Android",(d,w)->{
+                try{startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS));}
+                catch(ActivityNotFoundException e){Toast.makeText(this,"Откройте настройки VPN вручную",Toast.LENGTH_SHORT).show();}
+            }).setNegativeButton("Закрыть",null).show();
+    }
     private void showLicenses(){
         String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
-            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-023-safety\n"
+            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-024-safety\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"
-            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-023-safety/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
+            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-024-safety/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }
