@@ -208,53 +208,37 @@ object SequentialHttpsProbe {
     private fun measureDownloadMbps(context: Context, profileId: String, probeSessionId: String): SpeedMeasurement {
         val lease = VentoVpnService.ownVpnRequestLease(context, profileId, probeSessionId)
             ?: return SpeedMeasurement(null, null, 0, 0, "Сеть тестового VPN недоступна")
-        val connection = runCatching {
-            lease.network.openConnection(URL("https://speed.cloudflare.com/__down?bytes=524288"),
-                java.net.Proxy.NO_PROXY) as HttpURLConnection
-        }.getOrElse { return SpeedMeasurement(null, null, 0, 0, "Не удалось открыть соединение через тестовый VPN") }
         val startedAt = System.nanoTime()
         var total = 0L
         var code: Int? = null
         var failure: String? = null
-        return try {
-            connection.connectTimeout = 1_800
-            connection.readTimeout = 1_200
-            connection.requestMethod = "GET"
-            connection.useCaches = false
-            connection.setRequestProperty("Cache-Control", "no-cache")
-            connection.setRequestProperty("Accept-Encoding", "identity")
-            check(lease.isCurrent()) { "Тестовый VPN изменился" }
-            val responseCode = connection.responseCode
-            code = responseCode
-            if (responseCode !in 200..299) {
-                failure = "HTTP $responseCode"
-            } else {
-                val deadline = startedAt + 2_500_000_000L
-                val buffer = ByteArray(16 * 1024)
-                connection.inputStream.use { input ->
-                    while (total < 524_288L && System.nanoTime() < deadline) {
-                        check(lease.isCurrent()) { "Тестовый VPN изменился" }
-                        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), 524_288L - total).toInt())
-                        if (count < 0) break
-                        total += count
+        return try{
+            withPinnedVpnResponse(lease,"https://speed.cloudflare.com/__down?bytes=524288",
+                connectTimeout=1_800,readTimeout=1_200,
+                headers=mapOf("Cache-Control" to "no-cache","Accept-Encoding" to "identity")){response->
+                code=response.code
+                if(response.code !in 200..299)failure="HTTP ${response.code}"
+                else{
+                    val deadline=startedAt+2_500_000_000L
+                    val buffer=ByteArray(16*1024)
+                    checkNotNull(response.body).byteStream().use{input->
+                        while(total<524_288L&&System.nanoTime()<deadline){
+                            check(lease.isCurrent()){"Тестовый VPN изменился"}
+                            val count=input.read(buffer,0,minOf(buffer.size.toLong(),524_288L-total).toInt())
+                            if(count<0)break
+                            total+=count
+                        }
                     }
                 }
             }
-            check(lease.isCurrent()) { "Тестовый VPN изменился" }
-            val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
-            val speed = if (code != null && code in 200..299 && total >= 64L * 1024L) {
-                ((total * 8.0 / (elapsedMs / 1000.0)) / 1_000_000.0).toFloat()
-            } else null
-            if (speed == null && failure == null) {
-                failure = if (total < 64L * 1024L) "меньше 64 KiB получено" else "скорость не рассчитана"
-            }
-            SpeedMeasurement(speed, code, total, elapsedMs, failure)
-        } catch (error: Exception) {
-            val elapsedMs = ((System.nanoTime() - startedAt).coerceAtLeast(1L) / 1_000_000L)
-            failure = "${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}"
-            SpeedMeasurement(null, code, total, elapsedMs, failure)
-        } finally {
-            connection.disconnect()
+            val elapsedMs=((System.nanoTime()-startedAt).coerceAtLeast(1L)/1_000_000L)
+            val speed=if(code!=null && code!! in 200..299 && total>=64L*1024L && elapsedMs>0)
+                ((total*8.0/(elapsedMs/1000.0))/1_000_000.0).toFloat() else null
+            if(speed==null&&failure==null)failure=if(total<64L*1024L)"меньше 64 KiB получено" else "скорость не рассчитана"
+            SpeedMeasurement(speed,code,total,elapsedMs,failure)
+        }catch(error:Exception){
+            val elapsedMs=((System.nanoTime()-startedAt).coerceAtLeast(1L)/1_000_000L)
+            SpeedMeasurement(null,code,total,elapsedMs,"${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
         }
     }
 }

@@ -60,6 +60,9 @@ internal class SingBoxEngine(
     @Volatile private var activeConfig: String? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
     @Volatile private var tunProbeAddresses: Set<InetAddress> = emptySet()
+    @Volatile private var tunProbePrefixes: List<VpnSourcePrefix> = emptyList()
+    @Volatile private var tunProbeDns: Set<InetAddress> = emptySet()
+    private val vpnFlowWitnesses = VpnFlowWitnesses()
     private var started = false
     @Volatile private var stopping = false
     private val upstreamProtectFailed = AtomicBoolean(false)
@@ -179,8 +182,32 @@ internal class SingBoxEngine(
             val caps = cm.getNetworkCapabilities(network)
             network.takeIf {
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
-                    cm.getLinkProperties(network)?.linkAddresses?.any { it.address in expected } == true
+                    cm.getLinkProperties(network)?.linkAddresses?.map { it.address }?.containsAll(expected) == true
             }
+        }.getOrNull()
+    }
+
+    /** Capture exact native generation, VPN source addresses and virtual DNS.
+     * The netId alone is not a route proof on Android startup. */
+    internal fun capturePinnedVpnTransport(network: Network, stillCurrent: () -> Boolean): VpnSourceTransport? {
+        val config=activeConfig?:return null
+        val policy=vpnProxyProofPolicy(config)?:return null
+        val sources=tunProbeAddresses.toList()
+        val dns=tunProbeDns
+        val prefixes=tunProbePrefixes
+        if(sources.isEmpty()||dns.isEmpty()||prefixes.isEmpty()||currentVpnProbeNetwork()!=network)return null
+        val cm=vpnService.getSystemService(ConnectivityManager::class.java)
+        val links=cm.getLinkProperties(network)?:return null
+        val interfaceName=links.interfaceName?:return null
+        val endpoints=links.dnsServers.filter{it in dns && it !in sources && prefixes.any{p->p.contains(it)} &&
+            sources.any{a->a.address.size==it.address.size}}.distinct()
+        if(endpoints.isEmpty())return null
+        fun valid():Boolean = stillCurrent() && !stopping && !upstreamProtectFailed.get() &&
+            activeConfig==config && tunProbeAddresses==sources.toSet() && tunProbeDns==dns &&
+            currentVpnProbeNetwork()==network && cm.getLinkProperties(network)?.interfaceName==interfaceName
+        return runCatching{
+            VpnSourceTransport(network,sources,endpoints,fullRouteDnsStrategy(),policy,vpnFlowWitnesses,::valid)
+                .takeIf{it.isCurrent()}
         }.getOrNull()
     }
 
@@ -271,6 +298,9 @@ internal class SingBoxEngine(
         }
         override fun openTun(options: TunOptions): Int = openTunTyped(options)
         override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): ConnectionOwner {
+            // Corroborate the exact source-bound native TUN flow before any
+            // diagnostic/update/LAN socket may send its application payload.
+            runCatching{vpnFlowWitnesses.observe(ipProtocol,sourceAddress,sourcePort,destinationAddress,destinationPort)}
             val uid = runCatching { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) vpnService.getSystemService(android.net.ConnectivityManager::class.java).getConnectionOwnerUid(ipProtocol, java.net.InetSocketAddress(sourceAddress, sourcePort), java.net.InetSocketAddress(destinationAddress, destinationPort)) else Libbox.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort).userId }.getOrElse { Log.w(TAG, "findConnectionOwner failed; owner unknown", it); android.os.Process.INVALID_UID }
             if (uid == android.os.Process.INVALID_UID) return ConnectionOwner().apply { userId = android.os.Process.INVALID_UID }
             val packages = runCatching { vpnService.packageManager.getPackagesForUid(uid)?.toList().orEmpty() }.getOrElse { Log.w(TAG, "getPackagesForUid failed", it); emptyList() }
@@ -431,24 +461,33 @@ internal class SingBoxEngine(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
 
         val probeAddresses = mutableSetOf<InetAddress>()
+        val probePrefixes = mutableListOf<VpnSourcePrefix>()
+        val probeDns = mutableSetOf<InetAddress>()
         val inet4 = options.inet4Address
         while (inet4.hasNext()) {
             val address = inet4.next()
             builder.addAddress(address.address(), address.prefix())
-            probeAddresses += InetAddress.getByName(address.address())
+            val parsed=InetAddress.getByName(address.address())
+            probeAddresses += parsed
+            probePrefixes += VpnSourcePrefix(parsed,address.prefix())
         }
         val inet6 = options.inet6Address
         while (inet6.hasNext()) {
             val address = inet6.next()
             builder.addAddress(address.address(), address.prefix())
-            probeAddresses += InetAddress.getByName(address.address())
+            val parsed=InetAddress.getByName(address.address())
+            probeAddresses += parsed
+            probePrefixes += VpnSourcePrefix(parsed,address.prefix())
         }
 
         if (options.autoRoute) {
             val dnsServers = options.dnsServerAddress
             while (dnsServers.hasNext()) {
                 val dns = dnsServers.next()
-                if (dns.isNotBlank()) builder.addDnsServer(dns)
+                if (dns.isNotBlank()) {
+                    builder.addDnsServer(dns)
+                    numericVpnAddress(dns)?.let{probeDns+=it}
+                }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -521,7 +560,10 @@ internal class SingBoxEngine(
             ?: throw IllegalStateException("Android не создал TUN для sing-box")
         val previous = tunDescriptor
         tunDescriptor = descriptor
+        vpnFlowWitnesses.clear()
         tunProbeAddresses = probeAddresses.toSet()
+        tunProbePrefixes = probePrefixes.toList()
+        tunProbeDns = probeDns.toSet()
         if (previous !== descriptor) {
             runCatching { previous?.close() }
                 .onFailure { Log.w(TAG, "Previous TUN descriptor close failed", it) }
@@ -534,6 +576,9 @@ internal class SingBoxEngine(
         val descriptor = tunDescriptor
         tunDescriptor = null
         tunProbeAddresses = emptySet()
+        tunProbePrefixes = emptyList()
+        tunProbeDns = emptySet()
+        vpnFlowWitnesses.clear()
         runCatching { descriptor?.close() }
             .onFailure { Log.w(TAG, "TUN descriptor close failed", it) }
     }

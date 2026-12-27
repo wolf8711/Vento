@@ -262,12 +262,14 @@ class VentoVpnService : VpnService() {
                         timing("interface_published")
                         val vpn = candidate.awaitVpnProbeNetwork(cancelled)
                             ?: return unavailable("VPN_NETWORK", "Android не подтвердил сеть текущего TUN для проверки")
+                        val transport = candidate.capturePinnedVpnTransport(vpn) { !cancelled() }
+                            ?: return unavailable("VPN_SOURCE_DNS", "Нет безопасного исходного адреса и DNS текущего TUN")
                         timing("probe_network_bound")
                         return FullRouteConnectivityCheck.run(
                             dnsStrategy = candidate.fullRouteDnsStrategy(),
-                            resolve = vpn::getAllByName,
-                            openSocket = { vpn.socketFactory.createSocket() },
-                            cancelled = cancelled
+                            resolve = { host -> transport.resolve(host).toTypedArray() },
+                            openSocket = { transport.socketFactory.createSocket() },
+                            cancelled = { cancelled() || !transport.isCurrent() }
                         )
                     }
                     fun reportVerification(candidate: SingBoxEngine, profile: VpnProfile, proof: FullRouteConnectivityCheck.Result) {
@@ -793,7 +795,7 @@ class VentoVpnService : VpnService() {
          * device or fall back to a physical network after a restart.
          */
         internal fun ownVpnRequestLease(context: Context, expectedProfileId: String? = null,
-                                        expectedProbeSession: String? = null): VpnRequestLease? {
+                                        expectedProbeSession: String? = null, requireVerified: Boolean = false): VpnRequestLease? {
             val service = liveService ?: return null
             val candidate = service.engine ?: return null
             val generation = service.startGeneration.get()
@@ -803,12 +805,13 @@ class VentoVpnService : VpnService() {
                     service.engine === candidate && service.startGeneration.get() == generation &&
                     service.activeProbeSessionId == expectedProbeSession &&
                     prefs.getString(KEY_ACTIVE_PROBE_SESSION_ID, null) == expectedProbeSession &&
-                    prefs.getString(KEY_STATE, STATUS_DISCONNECTED) in setOf(STATUS_CONNECTED, STATUS_TUN_READY) &&
+                    prefs.getString(KEY_STATE, STATUS_DISCONNECTED) in (if(requireVerified)setOf(STATUS_CONNECTED) else setOf(STATUS_CONNECTED, STATUS_TUN_READY)) &&
                     (expectedProfileId == null || prefs.getString(KEY_ACTIVE_PROFILE_ID, null) == expectedProfileId)
             if (!sameOwner()) return null
             val network = candidate.currentVpnProbeNetwork() ?: return null
-            return VpnRequestLease(network) { sameOwner() && candidate.currentVpnProbeNetwork() == network }
-                .takeIf { it.isCurrent() }
+            fun valid() = sameOwner() && candidate.currentVpnProbeNetwork() == network
+            val transport=candidate.capturePinnedVpnTransport(network,::valid)?:return null
+            return VpnRequestLease(network,transport,::valid).takeIf { it.isCurrent() }
         }
 
 
@@ -822,7 +825,7 @@ class VentoVpnService : VpnService() {
             val prefs=context.getSharedPreferences(STATUS_PREFS,Context.MODE_PRIVATE)
             val activeId=prefs.getString(KEY_ACTIVE_PROFILE_ID,null) ?:return null
             val generation=prefs.getLong(KEY_MANUAL_COMMAND_GENERATION,0L)
-            val lease=ownVpnRequestLease(context,expectedProfileId=activeId) ?:return null
+            val lease=ownVpnRequestLease(context,expectedProfileId=activeId,requireVerified=true) ?:return null
             fun current()=liveService===service && service.engine===candidate && service.serviceLiveInstance() &&
                 candidate.isLanSharingConfigCurrent(config) &&
                 prefs.getString(KEY_STATE,null)==STATUS_CONNECTED && prefs.getBoolean(KEY_DESIRED,false) &&
@@ -833,12 +836,12 @@ class VentoVpnService : VpnService() {
                 override fun isCurrent()=runCatching{current()}.getOrDefault(false)
                 override fun resolve(host:String):List<java.net.InetAddress>{
                     check(isCurrent())
-                    val addresses=lease.network.getAllByName(host).toList()
+                    val addresses=lease.resolve(host)
                     check(isCurrent());return addresses
                 }
                 override fun newSocket():java.net.Socket {
                     check(isCurrent())
-                    val socket=lease.network.socketFactory.createSocket()
+                    val socket=lease.socketFactory.createSocket()
                     if(!isCurrent()){socket.close();error("VPN changed")}
                     return socket
                 }

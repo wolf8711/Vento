@@ -45,6 +45,7 @@ import com.vento.vpn.platform.isUdpAutoProtocol
 import com.vento.vpn.platform.SequentialHttpsProbe
 import com.vento.vpn.platform.VentoProbeSession
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.platform.withPinnedVpnResponse
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.net.InetSocketAddress
@@ -800,38 +801,25 @@ private fun testActiveVpn(context: android.content.Context, profileId: String, m
     val lease = VentoVpnService.ownVpnRequestLease(context, profileId)
         ?: error("Сеть собственного VPN недоступна; прямой обход запрещён")
     val started = System.nanoTime()
-    val connection = lease.network.openConnection(java.net.URL("https://www.cloudflare.com/cdn-cgi/trace"),
-        java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
-    return try {
-        connection.connectTimeout = 5_000
-        connection.readTimeout = 8_000
-        connection.requestMethod = method
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        connection.setRequestProperty("Cache-Control", "no-cache")
-        connection.setRequestProperty("User-Agent", "VentoVPN")
-        check(lease.isCurrent()) { "Активный VPN изменился" }
-        val code = connection.responseCode
-        check(code in 200..399) { "$method через VPN вернул HTTP $code" }
-        if (method == "GET") {
-            runCatching {
-                connection.inputStream.use { input ->
-                    val buffer = ByteArray(2_048)
-                    var remaining = buffer.size
-                    while (remaining > 0) {
-                        check(lease.isCurrent()) { "Активный VPN изменился" }
-                        val count = input.read(buffer, 0, remaining)
-                        if (count <= 0) break
-                        remaining -= count
-                    }
+    return withPinnedVpnResponse(lease,"https://www.cloudflare.com/cdn-cgi/trace",method,
+        headers=mapOf("Cache-Control" to "no-cache","User-Agent" to "VentoVPN")){response->
+        val code=response.code
+        check(code in 200..399){"$method через VPN вернул HTTP $code"}
+        if(method=="GET"){
+            checkNotNull(response.body).byteStream().use{input->
+                val buffer=ByteArray(2_048)
+                var remaining=buffer.size
+                while(remaining>0){
+                    check(lease.isCurrent()){"Активный VPN изменился"}
+                    val count=input.read(buffer,0,remaining)
+                    if(count<=0)break
+                    remaining-=count
                 }
             }
         }
-        check(lease.isCurrent()) { "Активный VPN изменился" }
-        val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1)
+        check(lease.isCurrent()){"Активный VPN изменился"}
+        val elapsed=((System.nanoTime()-started)/1_000_000L).coerceAtLeast(1)
         "$method через активный VPN: HTTP $code · $elapsed мс"
-    } finally {
-        connection.disconnect()
     }
 }
 

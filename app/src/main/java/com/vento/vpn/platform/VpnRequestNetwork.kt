@@ -9,8 +9,13 @@ import com.vento.vpn.core.profile.SubscriptionHttpBinding
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class VpnRequestLease(val network: Network, private val valid: () -> Boolean) {
-    fun isCurrent(): Boolean = runCatching(valid).getOrDefault(false)
+internal class VpnRequestLease(val network: Network, private val transport:VpnSourceTransport, private val valid: () -> Boolean) {
+    val socketFactory get() = transport.socketFactory
+    fun resolve(host:String):List<java.net.InetAddress>{
+        check(isCurrent()) { "Активный VPN изменился" }
+        return transport.resolve(host).also{check(isCurrent())}
+    }
+    fun isCurrent(): Boolean = runCatching { valid() && transport.isCurrent() }.getOrDefault(false)
 }
 
 /** Automatic direct TCP/ICMP (unlike an explicit user diagnostic) never
@@ -47,7 +52,7 @@ internal object SubscriptionNetworkBinding {
             prefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED),
             prefs.getBoolean(VentoVpnService.KEY_DESIRED, false), TransitionProtection.handoverInProgress(app))
         val vpnRequired = needsVpn()
-        val lease = if (vpnRequired) VentoVpnService.ownVpnRequestLease(app)
+        val lease = if (vpnRequired) VentoVpnService.ownVpnRequestLease(app,requireVerified=true)
             ?: throw IllegalStateException("Обновление отложено: собственный TUN ещё недоступен или Vento исключён из VPN. Прямой обход запрещён.")
             else null
         val network = lease?.network ?: cm.activeNetwork
@@ -59,8 +64,8 @@ internal object SubscriptionNetworkBinding {
         }
         check(valid()) { "Сеть изменилась до начала загрузки" }
         return SubscriptionHttpBinding(
-            socketFactory = network.socketFactory,
-            resolve = { host -> network.getAllByName(host).toList() },
+            socketFactory = lease?.socketFactory ?: network.socketFactory,
+            resolve = { host -> if(vpnRequired)checkNotNull(lease).resolve(host) else network.getAllByName(host).toList() },
             isCurrent = ::valid,
             watch = { cancel ->
                 val closed = AtomicBoolean(false)
@@ -127,4 +132,37 @@ internal fun watchAutomaticDirectPing(context: Context, onBlocked: () -> Unit): 
             if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
         }
     }
+}
+
+/** Active diagnostics use the very same source- and native-flow-pinned
+ * transport as active subscriptions. Network.openConnection cannot be used:
+ * on API30 its DNS/socket path was observed on the physical network. */
+internal fun <T> withPinnedVpnResponse(
+    lease:VpnRequestLease,url:String,method:String="GET",
+    connectTimeout:Int=5_000,readTimeout:Int=8_000,
+    headers:Map<String,String> = emptyMap(),block:(okhttp3.Response)->T
+):T{
+    require(url.startsWith("https://") && method in setOf("GET","HEAD"))
+    check(lease.isCurrent()){"Активный VPN изменился"}
+    val client=okhttp3.OkHttpClient.Builder()
+        .dns(com.vento.vpn.core.profile.PublicOnlySubscriptionDns{host->lease.resolve(host)})
+        .socketFactory(lease.socketFactory).proxy(java.net.Proxy.NO_PROXY)
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .connectTimeout(connectTimeout.toLong(),java.util.concurrent.TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeout.toLong(),java.util.concurrent.TimeUnit.MILLISECONDS).build()
+    val request=okhttp3.Request.Builder().url(url).method(method,null).apply{headers.forEach{(n,v)->header(n,v)}}.build()
+    val call=client.newCall(request)
+    val stopped=AtomicBoolean(false)
+    val watcher=Thread({
+        while(!stopped.get()){
+            if(!lease.isCurrent()){call.cancel();break}
+            try{Thread.sleep(150)}catch(_:InterruptedException){break}
+        }
+    },"Vento-pinned-http-watch").apply{isDaemon=true;start()}
+    try{
+        call.execute().use{response->
+            check(lease.isCurrent()){"Активный VPN изменился"}
+            return block(response).also{check(lease.isCurrent()){"Активный VPN изменился"}}
+        }
+    }finally{stopped.set(true);watcher.interrupt();call.cancel()}
 }
