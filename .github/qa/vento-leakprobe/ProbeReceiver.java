@@ -23,6 +23,14 @@ import java.util.concurrent.TimeUnit;
 /** Separate, ordinary app UID. No VpnService, protect(), bindProcessToNetwork or privileged permission. */
 public final class ProbeReceiver extends BroadcastReceiver {
     static final String TAG = "VentoLeakClient";
+    // Visible to Vento's normal MAIN/LAUNCHER package queries, so the real
+    // per-app routing selector can include or exclude this independent UID.
+    public static final class ProbeHome extends android.app.Activity {
+        @Override public void onCreate(android.os.Bundle state) {
+            super.onCreate(state); android.widget.TextView label=new android.widget.TextView(this);
+            label.setText("Disposable local leak QA client"); setContentView(label);
+        }
+    }
     static boolean vpn(Context context) {
         try {
             ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
