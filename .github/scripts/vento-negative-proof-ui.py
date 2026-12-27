@@ -89,9 +89,15 @@ def closed_port_evidence(port,label):
         lines += [l for l in shell("cat",path).splitlines()[1:] if ":"+hexport in l.upper() and l.split()[3]=="0A"]
     (out/(label+"-guest-listeners.txt")).write_text("\n".join(lines))
     assert not lines,"Closed endpoint unexpectedly listening"
-def cycle(label,closed=True):
+def cycle(label,closed=True,already_started=False,start_ns=None):
     if closed:closed_port_evidence(30999,label)
-    before=diagnostics();start=time.time_ns();tap("Подключить VPN",label+"-start")
+    before=diagnostics();start=start_ns or time.time_ns()
+    if not already_started:tap("Подключить VPN",label+"-start")
+    elif state().get("desired_connection")!="true" and not tun():
+        # Selecting a server row usually starts immediately; if UI settings
+        # disable auto-connect on selection, the normal connect button remains.
+        time.sleep(1)
+        if state().get("desired_connection")!="true" and not tun():tap("Подключить VPN",label+"-start")
     vpn_consent()
     wait("TUN established",lambda:tun() and state().get("desired_connection")=="true",30)
     deadline=time.monotonic()+75;final=None
@@ -104,6 +110,8 @@ def cycle(label,closed=True):
         time.sleep(.25)
     if final is None:final=state().copy()
     finished=time.time_ns()
+    expected="QA-Closed" if closed else "QA-Reachable"
+    assert final.get("active_profile_name")==expected,"Wrong actual selected profile"
     (out/(label+"-state.txt")).write_text(str(final)+"\n"+shell("ip","link","show"))
     (out/(label+"-connectivity.txt")).write_text(shell("dumpsys","connectivity"))
     (out/(label+"-diagnostics.txt")).write_text(diagnostics())
@@ -136,8 +144,9 @@ try:
         if tun():tap("Отключить VPN","strict-recover-stop")
         shell("am","force-stop",pkg);shell("am","start","-W","-n",pkg+"/.MainActivity")
     import_links(["socks5://10.0.2.2:39080#QA-Reachable"])
+    positive_start=time.time_ns()
     click(find("QA-Reachable","select-positive",scroll=True,reverse=True,seconds=50))
-    cycle("positive",False)
+    cycle("positive",False,already_started=True,start_ns=positive_start)
     summary["false_verified_count"]=sum(1 for v in summary.values() if isinstance(v,dict) and v.get("closed") and v.get("verified"))
     print("PINNED_ROUTE_TEST_COMPLETE false_verified_count="+str(summary["false_verified_count"]),flush=True)
     assert summary["false_verified_count"]==0 and all(v.get("proof_settled") for v in summary.values() if isinstance(v,dict) and v.get("closed")),"Closed endpoint acquired proof or did not settle"
