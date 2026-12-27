@@ -18,6 +18,10 @@ public final class WidgetHostActivity extends Activity {
     private static final String PKG="org.vento.xraylab.safety",JAVA="org.vento.xraylab.";
     private AppWidgetHost host;
     private LinearLayout root;
+    private int pendingId=-1;
+    private String pendingKey;
+    private ComponentName pendingProvider;
+    private boolean bindFailed;
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         host=new AppWidgetHost(this,280);
@@ -39,10 +43,11 @@ public final class WidgetHostActivity extends Activity {
                 label("FORGED_ACTIVITY_NOT_BLOCKED");
             }catch(SecurityException expected){label("FORGED_ACTIVITY_BLOCKED");}
         }
-        add("small","XrayHomeWidget",83,83);
-        add("large","XrayStatusWidget",190,83);
+        if(bindFailed){label("BIND_FAILED");return;}
+        if(pendingId>=0){label("Waiting for widget consent");return;}
+        if(add("small","XrayHomeWidget",83,83))add("large","XrayStatusWidget",190,83);
     }
-    private void add(String key,String cls,int width,int height){
+    private boolean add(String key,String cls,int width,int height){
         AppWidgetManager manager=AppWidgetManager.getInstance(this);
         SharedPreferences p=getSharedPreferences("widget-qa",MODE_PRIVATE);
         int id=p.getInt(key,-1);
@@ -50,14 +55,42 @@ public final class WidgetHostActivity extends Activity {
         AppWidgetProviderInfo info=id>=0?manager.getAppWidgetInfo(id):null;
         if(info==null||!provider.equals(info.provider)){
             id=host.allocateAppWidgetId();
-            if(!manager.bindAppWidgetIdIfAllowed(id,provider)){
-                host.deleteAppWidgetId(id);label("BIND_DENIED "+cls);return;
+            Bundle options=new Bundle();
+            options.putInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY,AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN);
+            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,width);
+            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,width);
+            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,height);
+            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,height);
+            if(!manager.bindAppWidgetIdIfAllowed(id,provider,options)){
+                // This is the documented host path; the test taps the real system confirmation.
+                // No privileged grant or product receiver change is needed.
+                pendingId=id;pendingKey=key;pendingProvider=provider;
+                Intent bind=new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER,provider)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_OPTIONS,options);
+                startActivityForResult(bind,280);
+                return false;
             }
             p.edit().putInt(key,id).apply();
             info=manager.getAppWidgetInfo(id);
         }
-        if(info==null){label("NO_PROVIDER "+cls);return;}
+        if(info==null){label("NO_PROVIDER "+cls);return false;}
         AppWidgetHostView view=host.createView(this,id,info);
         root.addView(view,new LinearLayout.LayoutParams(dp(width),dp(height)));
+        return true;
+    }
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode!=280||pendingId<0)return;
+        int id=pendingId;
+        AppWidgetProviderInfo info=AppWidgetManager.getInstance(this).getAppWidgetInfo(id);
+        boolean ok=resultCode==RESULT_OK&&data!=null
+            &&data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,-1)==id
+            &&info!=null&&pendingProvider.equals(info.provider);
+        if(ok)getSharedPreferences("widget-qa",MODE_PRIVATE).edit().putInt(pendingKey,id).apply();
+        else{host.deleteAppWidgetId(id);bindFailed=true;}
+        pendingId=-1;pendingKey=null;pendingProvider=null;
+        render(getIntent());
     }
 }

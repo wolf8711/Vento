@@ -1,0 +1,120 @@
+name: Xray 0.28 exact APK widget and tile QA
+on:
+  push:
+    branches: [qa/xray-028-widget-host-bind]
+    paths: ['experiments/xray-android/qa/**', '.github/workflows/xray-android-widget-qa.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Fetch and verify exact previously built product APK, build only corrected independent host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir -p /tmp/xray-lab /tmp/xray-lab/new-probe /tmp/xray-lab/runtime-bundle
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17997577265/zip" -o /tmp/xray-lab/original.zip
+          echo '2ea828619af514357eac8e7cf44c953a42d997fa3e265cae711b187077f22846  /tmp/xray-lab/original.zip' | sha256sum -c
+          unzip -q /tmp/xray-lab/original.zip -d /tmp/xray-lab/runtime-bundle
+          cd /tmp/xray-lab/runtime-bundle
+          sha256sum -c SHA256SUMS
+          echo '98db78e23002629da31d3787231446033ba116e2b2ba8a1f30c9d7c7e87e2af6  app-debug.apk' | sha256sum -c
+          cd "$GITHUB_WORKSPACE"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+          bash experiments/xray-android/qa/build-leakprobe.sh /tmp/xray-lab/new-probe
+          cp /tmp/xray-lab/new-probe/probe.apk /tmp/xray-lab/new-probe/probe-signer.txt /tmp/xray-lab/runtime-bundle/
+          cd /tmp/xray-lab/runtime-bundle
+          sha256sum app-debug.apk upgrade-baseline.apk probe.apk libxray-linux-x64/xray > SHA256SUMS
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app-debug.apk > target-signer.txt
+          test "$(grep -F 'Signer #1 certificate SHA-256 digest:' target-signer.txt)" != "$(grep -F 'Signer #1 certificate SHA-256 digest:' probe-signer.txt)"
+      - name: Upload exact product APK and updated separate QA host
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab/runtime-bundle
+          if-no-files-found: error
+  quicktile:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real SystemUI tile lifecycle (disposable emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash experiments/xray-android/qa/run-quicktile.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-028-qa-systemui-api-${{ matrix.api }}
+          path: /tmp/xray-lab/quicktile/
+          if-no-files-found: warn
+
+  widgets:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real framework AppWidgetHost click lifecycle (disposable emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash experiments/xray-android/qa/run-widgets.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-028-qa-widgets-api-${{ matrix.api }}
+          path: /tmp/xray-lab/widgets/
+          if-no-files-found: warn

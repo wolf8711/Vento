@@ -14,8 +14,11 @@ for attempt in 1 2 3; do
     sleep 2
 done
 test "$(adb shell id -u | tr -d '\r')" = 0
-# Bind permission only to the independently signed disposable QA host, not the product.
-adb shell cmd appwidget grantbind --package com.vento.leakprobe --user 0
+# The independently signed host requests real user consent via ACTION_APPWIDGET_BIND.
+# Start the empty VPN app once to clear Android's package-stopped state.
+adb shell am start -n org.vento.xraylab.safety/org.vento.xraylab.TestActivity
+sleep 2
+adb shell dumpsys appwidget > "$LAB/widgets/initial-providers.log"
 adb shell ip link show > "$LAB/widgets/pre-test-interfaces.log"
 adb logcat -c
 adb shell input keyevent KEYCODE_WAKEUP
@@ -24,6 +27,7 @@ set +e
 python3 experiments/xray-android/qa/test-widget-host.py "$LAB/widgets" | tee "$LAB/widgets/results.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/widgets/android.log"
+adb shell dumpsys appwidget > "$LAB/widgets/final-widgets.log" || true
 set -e
 test "$rc" = 0
 grep -Fx "XRAY_WIDGET_PASS small_large=2 real_on_off=2 no_profile_opens=1 forged_private_blocked=1 false_https=0" "$LAB/widgets/results.log"

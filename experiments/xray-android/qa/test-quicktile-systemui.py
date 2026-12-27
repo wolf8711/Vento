@@ -56,8 +56,9 @@ def tile_click(name, expected):
     time.sleep(1.5)
     shell("cmd","statusbar","expand-settings")
     attempts = 0
+    page_swipes=0
     def find():
-        nonlocal attempts
+        nonlocal attempts,page_swipes
         h=hierarchy(name)
         nodes=list(h.iter("node"))
         for n in nodes:
@@ -65,6 +66,15 @@ def tile_click(name, expected):
             label=n.get("text","")
             if n.get("package")=="com.android.systemui" and "Vento" in desc and expected in desc and n.get("clickable")=="true":
                 return n
+        # AOSP API33 can restore page 3 after tile ordering. Navigate only when an
+        # actual off-first-page indicator is observed; never accept a wrong tile state.
+        for n in nodes:
+            m=re.fullmatch(r"Page (\d+) of (\d+)",n.get("content-desc",""))
+            if m and int(m.group(1))>1 and page_swipes<5:
+                dims=re.findall(r"(\d+)x(\d+)",shell("wm","size"))
+                width,height=map(int,dims[-1]);page_swipes+=1
+                shell("input","swipe",str(width//5),str(height//2),str(width*4//5),str(height//2),"350")
+                time.sleep(.6);return None
         # Recover only a missing shade, never a visible tile with the wrong state.
         if not any(n.get("package")=="com.android.systemui" for n in nodes):
             if attempts == 0:
@@ -94,8 +104,19 @@ def text_visible(expected):
     h=hierarchy("opened")
     return any(n.get("package")==pkg and expected in n.get("text","") for n in h.iter("node"))
 def forged():
-    shell("am","start","-n",activity,"-a","org.vento.xraylab.QUICK_TILE","--es","tileTicket","fake-ticket")
+    shell("am","start","--activity-single-top","--activity-clear-top","-n",activity,"-a","org.vento.xraylab.QUICK_TILE","--es","tileTicket","fake-ticket")
     time.sleep(2)
+def notification_consent():
+    if int(shell("getprop","ro.build.version.sdk"))<33:return
+    focus=" ".join(line for line in shell("dumpsys","window","windows").splitlines() if "mCurrentFocus" in line or "mFocusedApp" in line)
+    if "GrantPermissionsActivity" not in focus and "permissioncontroller" not in focus:return
+    h=hierarchy("notification-consent")
+    nodes=list(h.iter("node"))
+    msg=" ".join(" ".join(n.get("text","") for n in nodes).split())
+    if "Vento Xray TEST Safety" not in msg or "notifications" not in msg:return
+    for n in nodes:
+        if n.get("text")=="Allow" and "permissioncontroller" in n.get("package","") and n.get("clickable")=="true":
+            screenshot("notification-consent");click(n);time.sleep(1);return
 def selection():
     s=state()
     return s.get("group")=="1" and s.get("row")=="1" and bool(s.get("snapshot"))
@@ -127,6 +148,7 @@ try:
         screenshot(f"app-active-{i}")
         forged()
         assert tun(),"Forged launch stopped a VPN"
+        notification_consent()
         tile_click(f"tile-stop-{i}", "Туннель, без проверки")
         wait("Actual TUN stopped directly by tile",lambda: not tun(),35)
         (out/f"connectivity-stopped-{i}.log").write_text(shell("dumpsys","connectivity"))
@@ -135,6 +157,9 @@ try:
         # The next cycle must see actual disconnected label. Stop is proved
         # without opening an Activity or dismissing Android's permission modal.
         assert selection()
+        if i==0:
+            shell("am","start","--activity-single-top","--activity-clear-top","-n",activity)
+            time.sleep(1.0);notification_consent()
     print("XRAY_SYSTEMUI_TILE_PASS empty_opens=1 real_on_off=2 forged_start_stop_blocked=1 false_https=0")
 finally:
     try: screenshot("final")

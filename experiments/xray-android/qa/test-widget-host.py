@@ -35,6 +35,42 @@ def wait(label,pred,seconds=40):
 def host_open(forge=False):
     args=["am","start","-n",host,"--ez","forge",str(forge).lower()]
     shell(*args);time.sleep(1.0)
+def tap_node(n):
+    x,y,x2,y2=map(int,re.findall(r"\d+",n.get("bounds","")))
+    assert x2>x and y2>y
+    shell("input","tap",str((x+x2)//2),str((y+y2)//2))
+def allow_bind_prompts():
+    # Bind dialogs are system UI; only grant an identified widget-add request.
+    deadline=time.monotonic()+70
+    accepted=0
+    while time.monotonic()<deadline:
+        h=hierarchy("bind-observed")
+        nodes=list(h.iter("node"))
+        if any(n.get("content-desc","")=="Vento Xray компактный · Отключено" for n in nodes) and any(n.get("content-desc","")=="Vento Xray панель · Отключено" for n in nodes):
+            assert accepted>=1, "Expected real host consent (no shell grant)"
+            return
+        sysnodes=[n for n in nodes if n.get("package") in ("com.android.settings","com.android.systemui","com.google.android.settings")]
+        text=" ".join(n.get("text","") for n in sysnodes).lower()
+        if ("widget" in text and ("create" in text or "add" in text or "allow" in text) and ("qa widget host" in text or "vento local leak qa" in text)):
+            for n in sysnodes:
+                if n.get("text","").lower() in ("create","add","add widget","allow") and n.get("clickable")=="true":
+                    screenshot(f"bind-consent-{accepted}")
+                    tap_node(n);accepted+=1;time.sleep(2);break
+        if any(n.get("text")=="BIND_FAILED" for n in nodes):raise AssertionError("System bind result unsuccessful")
+        time.sleep(.6)
+    raise AssertionError("Both real widgets not bound after system consent")
+def notification_consent():
+    if int(shell("getprop","ro.build.version.sdk"))<33:return
+    focus=" ".join(line for line in shell("dumpsys","window","windows").splitlines() if "mCurrentFocus" in line or "mFocusedApp" in line)
+    if "GrantPermissionsActivity" not in focus and "permissioncontroller" not in focus:return
+    h=hierarchy("notification-consent")
+    nodes=list(h.iter("node"))
+    msg=" ".join(" ".join(n.get("text","") for n in nodes).split())
+    if "Vento Xray TEST Safety" not in msg or "notifications" not in msg:return
+    for n in nodes:
+        if n.get("text")=="Allow" and "permissioncontroller" in n.get("package","") and n.get("clickable")=="true":
+            screenshot("notification-consent")
+            tap_node(n);time.sleep(1);return
 def click(name,kind,expected):
     def find():
         h=hierarchy(name)
@@ -44,16 +80,15 @@ def click(name,kind,expected):
         return None
     n=wait("Actual host RemoteViews "+kind+" "+expected,find,55)
     screenshot(name)
-    x,y,x2,y2=map(int,re.findall(r"\d+",n.get("bounds","")))
-    assert x2>x and y2>y
-    shell("input","tap",str((x+x2)//2),str((y+y2)//2))
+    tap_node(n)
 def visible(name):
     return any(n.get("package")==pkg for n in hierarchy(name).iter("node"))
 def forged_tile():
-    shell("am","start","-n",activity,"-a","org.vento.xraylab.QUICK_TILE","--es","tileTicket","fake-ticket")
+    shell("am","start","--activity-single-top","--activity-clear-top","-n",activity,"-a","org.vento.xraylab.QUICK_TILE","--es","tileTicket","fake-ticket")
     time.sleep(2)
 try:
     host_open()
+    allow_bind_prompts()
     click("empty-small","компактный","Отключено")
     wait("No-profile widget opens app",lambda:visible("empty-app"))
     assert not tun()
@@ -78,6 +113,7 @@ try:
         (out/f"connectivity-active-{i}.log").write_text(shell("dumpsys","connectivity"))
         screenshot(f"app-active-{i}")
         forged_tile();assert tun()
+        notification_consent()
         host_open(True)
         wait("Independent UID cannot stop",lambda:any(n.get("text")=="FORGED_ACTIVITY_BLOCKED" for n in hierarchy("forged-active").iter("node")))
         assert tun()
@@ -88,6 +124,10 @@ try:
         (out/f"connectivity-stopped-{i}.log").write_text(shell("dumpsys","connectivity"))
         assert selection()
         screenshot(f"host-stopped-{i}")
+        # A first-use target32 notification modal may be waiting in the app task.
+        if i==0:
+            shell("am","start","--activity-single-top","--activity-clear-top","-n",activity)
+            time.sleep(1.0);notification_consent()
     host_open()
     wait("Both widgets update disconnected",lambda:sum(n.get("content-desc","").endswith(" · Отключено") for n in hierarchy("both-stopped").iter("node"))>=2)
     print("XRAY_WIDGET_PASS small_large=2 real_on_off=2 no_profile_opens=1 forged_private_blocked=1 false_https=0")
