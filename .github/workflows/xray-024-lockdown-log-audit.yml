@@ -1,0 +1,32 @@
+name: Xray lockdown evidence audit
+on:
+  push:
+    branches: [qa/xray-024-lockdown-log-audit]
+permissions:
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read exact isolated emulator fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          while read -r id digest label; do
+            echo "=== $label ==="
+            mkdir "$label"
+            cd "$label"
+            curl --retry 3 -fL -s -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o evidence.zip
+            echo "$digest  evidence.zip" | sha256sum -c
+            unzip -q evidence.zip
+            find . -maxdepth 3 -type f | sort
+            find . -type f \( -iname '*logcat*' -o -iname '*android*.log' \) -print0 | xargs -0 -r grep -Ein 'FATAL EXCEPTION|AndroidRuntime|LabVpn|TestVpnService|startAlwaysOnVpn|always.on.vpn|mAlwaysOn|lockdown|foreground service|did not then call|native crash|am_crash|am_kill|Force stopping|Process.*org.vento' | tail -n 150 || true
+            cd ..
+          done <<'EVIDENCE'
+          17980220789 c6379498f953ab3848c6142c761998703bf3dc356154af7bb7bc941da1dfe16d xray-024-leak-api-36
+          17980057056 dafac8a13d1c5f3458f8253cab644bc247c841585865f509ac4c9bedac83d677 xray-024-leak-api-32
+          17979557354 888ccc2616c5a4a1053c47ebb56bc76b99a82646eb48e9545100a589aa775e7b xray-024-leak-api-29
+          17979288195 1f66c9a3db881662237e565c3c701ce13f85aafee77b0ffb97f1f084b1a1cf85 xray-024-leak-api-34
+          EVIDENCE
