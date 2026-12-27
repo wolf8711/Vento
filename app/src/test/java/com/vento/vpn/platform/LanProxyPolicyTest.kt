@@ -76,7 +76,7 @@ class LanProxyPolicyTest {
         assertFalse(lanSharingConfigSafe(change{it.getJSONObject("route").put("final","direct")}))
         assertFalse(lanSharingConfigSafe(change{it.getJSONObject("route").put("rules",org.json.JSONArray().put(JSONObject().put("outbound","direct")))}))
         assertFalse(lanSharingConfigSafe(change{it.getJSONObject("route").put("rules",org.json.JSONArray().put(JSONObject().put("ip_is_private",true).put("action","route").put("outbound","direct")))}))
-        assertFalse(lanSharingConfigSafe(change{it.getJSONArray("inbounds").getJSONObject(0).put("route_exclude_address",org.json.JSONArray().put("192.168.0.0/16")))}))
+        assertFalse(lanSharingConfigSafe(change{it.getJSONArray("inbounds").getJSONObject(0).put("route_exclude_address",org.json.JSONArray().put("192.168.0.0/16"))}))
         assertFalse(lanSharingConfigSafe(change{it.getJSONArray("inbounds").getJSONObject(0).put("exclude_package",org.json.JSONArray().put("com.vento.vpn"))}))
         assertFalse(lanSharingConfigSafe(change{it.getJSONArray("inbounds").getJSONObject(0).put("include_package",org.json.JSONArray().put("com.vento.vpn"))}))
         assertFalse(lanSharingConfigSafe(change{it.getJSONObject("dns").put("final","bootstrap-dns")}))
