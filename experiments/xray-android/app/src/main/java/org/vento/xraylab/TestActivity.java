@@ -20,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService manualChecks=Executors.newFixedThreadPool(2);
@@ -54,7 +54,7 @@ public final class TestActivity extends Activity {
         RowState(int selected,int first,int top){this.selected=selected;this.first=first;this.top=top;}
     }
     private CheckBox compareFormats;
-    private Button load, connect, updateGroup, deleteGroup, probe,ping,auto;
+    private Button load, connect, updateGroup, deleteGroup, probe,probeHead,ping,auto;
     private TextView pingInfo;
     private TestPing.Check pingCheck;
     private boolean pingCancelled;
@@ -109,11 +109,13 @@ public final class TestActivity extends Activity {
         auto=button("AUTO");auto.setId(AUTO_ID);auto.setContentDescription("AUTO по выбранной подписке");auto.setOnClickListener(v->chooseAuto());
         action.addView(connect,new LinearLayout.LayoutParams(0,dp(54),1));action.addView(auto,new LinearLayout.LayoutParams(0,dp(54),1));page.addView(action);
         LinearLayout connectionTools=new LinearLayout(this);
-        probe=button("HTTPS");probe.setId(PROBE_ID);probe.setContentDescription("Проверить интернет через VPN");probe.setOnClickListener(v->probeInternet());
-        connectionTools.addView(probe,new LinearLayout.LayoutParams(dp(84),dp(44)));
+        probe=button("GET");probe.setId(PROBE_ID);probe.setContentDescription("HTTPS GET через VPN");probe.setOnClickListener(v->probeInternet("GET"));
+        connectionTools.addView(probe,new LinearLayout.LayoutParams(dp(66),dp(44)));
+        probeHead=button("HEAD");probeHead.setId(PROBE_HEAD_ID);probeHead.setContentDescription("HTTPS HEAD через VPN");probeHead.setOnClickListener(v->probeInternet("HEAD"));
+        connectionTools.addView(probeHead,new LinearLayout.LayoutParams(dp(66),dp(44)));
         probeStatus=label("",12,MUTED);probeStatus.setId(PROBE_STATUS_ID);connectionTools.addView(probeStatus,new LinearLayout.LayoutParams(0,-2,1));
         page.addView(connectionTools);
-        probe.setVisibility(View.GONE);probeStatus.setVisibility(View.GONE);
+        probe.setVisibility(View.GONE);probeHead.setVisibility(View.GONE);probeStatus.setVisibility(View.GONE);
         info=label("Загрузка подписок…",12,MUTED);info.setMaxLines(2);info.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Подписки").setMessage(info.getText()).setPositiveButton("Закрыть",null).show());page.addView(info);
         page.addView(label("Подписки",14,ACCENT));
         groupPicker=new Spinner(this,Spinner.MODE_DROPDOWN);groupPicker.setId(GROUPS_ID);groupPicker.setSaveEnabled(false);page.addView(groupPicker,new LinearLayout.LayoutParams(-1,dp(42)));
@@ -318,8 +320,9 @@ public final class TestActivity extends Activity {
         if(manualCheck!=null&&!manualCheck.current(manager))clearManualProbe();
         if(manualResultSession!=0&&(!running||manualResultSession!=TestVpnService.connectedAtElapsed
                 ||!java.util.Objects.equals(manualResultNetwork,manager.getActiveNetwork())))clearManualProbe();
-        probe.setEnabled(running&&manualCheck==null);
-        probe.setVisibility(running?View.VISIBLE:View.GONE);probeStatus.setVisibility(running?View.VISIBLE:View.GONE);
+        boolean verifiedRouteAvailable=running&&TestVpnService.ownVpn(manager)!=null;
+        probe.setEnabled(verifiedRouteAvailable&&manualCheck==null);probeHead.setEnabled(verifiedRouteAvailable&&manualCheck==null);
+        probe.setVisibility(running?View.VISIBLE:View.GONE);probeHead.setVisibility(running?View.VISIBLE:View.GONE);probeStatus.setVisibility(running?View.VISIBLE:View.GONE);
         if(!running)probeStatus.setText("");
         load.setEnabled(editable);add.setEnabled(editable);
         input.setEnabled(editable);groupName.setEnabled(editable);compareFormats.setEnabled(editable);chooseFile.setEnabled(editable);clearFile.setEnabled(editable);
@@ -553,7 +556,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);
         TestPing.Batch batch=cachedPing();
         if(batch==null||!batch.network.equals(displayNetwork)){
-            pingInfo.setText("TCP — доступность порта, не проверка VPN.");return;
+            pingInfo.setText("TCP напрямую (без VPN) — доступность порта.");return;
         }
         int fresh=0,ok=0;long nextExpiry=Long.MAX_VALUE;
         long now=SystemClock.elapsedRealtime();
@@ -563,11 +566,11 @@ public final class TestActivity extends Activity {
             pingInfo.setText(batch.eligible==0?"TCP не применим к этим записям.":"Нет свежего TCP-замера. Повторите проверку.");return;
         }
         pingInfo.setText("TCP: "+fresh+" из "+batch.eligible+" адресов · ответили "+ok+
-            " · не применим к "+batch.unsupported+" записей"+(fresh<batch.eligible?" · повтор — оставшиеся":"")+"\nНе подтверждает доступ к интернету через VPN.");
+            " · не применим к "+batch.unsupported+" записей"+(fresh<batch.eligible?" · повтор — оставшиеся":"")+"\nНапрямую (без VPN), не проверка интернета.");
     }
     private void checkPing(){
         if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();ping.setEnabled(false);pingInfo.setText("Остановка проверки…");return;}
-        if(importing||initializing||storageError)return;
+        if(importing||initializing||storageError||TestVpnService.hasTunnelingPolicy())return;
         final TestProfiles.Result scope=imported;
         final String snapshot=currentSnapshot();
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
@@ -600,6 +603,7 @@ public final class TestActivity extends Activity {
         });
     }
     private void loadProfiles(boolean refresh){
+        if(TestVpnService.hasTunnelingPolicy()||importing||initializing||storageError||pingCheck!=null)return;
         int selected=groupPicker.getSelectedItemPosition();
         TestSubscriptions.Group old=refresh&&selected>=0&&selected<groups.size()?groups.get(selected):null;
         if(refresh&&(old==null||old.url.isEmpty()))return;
@@ -609,6 +613,9 @@ public final class TestActivity extends Activity {
         if(localFile==null&&body.isEmpty()){info.setText("Вставьте ссылку, конфигурацию или выберите файл.");return;}
         if(body.startsWith("https://")&&body.contains("\n")){info.setText("Добавляйте каждую HTTPS-подписку отдельно.");return;}
         boolean isUrl=localFile==null&&body.startsWith("https://")&&!body.contains("\n");
+        final ConnectivityManager networkManager=getSystemService(ConnectivityManager.class);
+        final Network initialNetwork=isUrl?TestPing.physical(networkManager):null;
+        if(isUrl&&initialNetwork==null){info.setText("Загрузка доступна только без активного VPN; прежний список сохранён.");return;}
         ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
         int target=refresh?selected:-1;
         if(isUrl&&!refresh)for(int i=0;i<next.size();i++)if(body.equals(next.get(i).url)){target=i;break;}
@@ -631,8 +638,11 @@ public final class TestActivity extends Activity {
                 TestSubscriptions.ProviderInfo provider=TestSubscriptions.ProviderInfo.empty();
                 TestProfiles.Result parsed;
                 if(isUrl){
-                    Selected response=compare?fetchBest(body):fetchSelected(body,priorFormat);
-                    providerTitle=response.title;providerFormat=response.format;parsed=response.parsed;provider=response.provider;
+                    try(SubscriptionLease lease=new SubscriptionLease(networkManager,initialNetwork)){
+                        Selected response=compare?fetchBest(body,lease):fetchSelected(body,priorFormat,lease);
+                        lease.requireCurrent();
+                        providerTitle=response.title;providerFormat=response.format;parsed=response.parsed;provider=response.provider;
+                    }
                 }else{
                     String localBody=body;
                     if(localFile!=null){
@@ -645,7 +655,7 @@ public final class TestActivity extends Activity {
                 phase="PARSE";
                 TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
                 if(parsed.profiles.isEmpty()&&!parsed.containsNamedRows()){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
-                if(replace>=0&&(parsed.skipped>0||parsed.capped||!providerFormat.equals(next.get(replace).format))&&parsed.profiles.size()<next.get(replace).result.profiles.size()){
+                if(replace>=0&&(parsed.losesLogicalRows(next.get(replace).result)||((parsed.skipped>0||parsed.capped||!providerFormat.equals(next.get(replace).format))&&parsed.profiles.size()<next.get(replace).result.profiles.size()))){
                     TestDiagnostics.elapsed("REFRESH_PRESERVED old="+next.get(replace).result.profiles.size()+" received="+parsed.profiles.size()+" previous="+next.get(replace).format+" incoming="+providerFormat,start);
                     runOnUiThread(()->{
                         if(isDestroyed())return;importing=false;
@@ -700,17 +710,17 @@ public final class TestActivity extends Activity {
         if(previous!=null)previous.cancel();
         manualResultSession=0;manualResultNetwork=null;probeStatus.setText("");
     }
-    private void probeInternet(){
+    private void probeInternet(String method){
         if(!TestVpnService.active||manualCheck!=null)return;
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         TestManualProbe.Check check=TestManualProbe.begin(manager);
         if(check==null)return;
         clearManualProbe();manualCheck=check;
-        TestManualProbe.Task task=manualTaskForTest==null?TestManualProbe.defaultTask():manualTaskForTest;
+        TestManualProbe.Task task=manualTaskForTest==null?TestManualProbe.defaultTask(method):manualTaskForTest;
         refreshState();if(manualCheck!=check)return;probeStatus.setText("Проверка интернета через VPN…");
         check.future=manualChecks.submit(()->{
             long start=TestDiagnostics.now();String display;
-            TestDiagnostics.event("VPN_HTTPS_START");
+            TestDiagnostics.event("VPN_HTTPS_START method="+method);
             try{
                 int code=task.run(check);
                 if(!check.current(manager))throw new IllegalStateException();
@@ -873,7 +883,7 @@ public final class TestActivity extends Activity {
     }
     // Refresh only the exact previously accepted provider format. An unavailable
     // format never fans out to other endpoints or overwrites the saved list.
-    private Selected fetchSelected(String address,String priorFormat)throws Exception {
+    private Selected fetchSelected(String address,String priorFormat,SubscriptionLease lease)throws Exception {
         String format="XRAY_JSON".equals(priorFormat)||"SINGBOX_JSON".equals(priorFormat)?priorFormat:"BASE";
         String request=address;
         if(!"BASE".equals(format)){
@@ -881,15 +891,15 @@ public final class TestActivity extends Activity {
             if(request==null)throw new IOException("Stored format path unavailable");
         }
         TestDiagnostics.event("FORMAT_SINGLE source="+format);
-        Fetched response=fetch(request,!"BASE".equals(format));
+        Fetched response=fetch(request,!"BASE".equals(format),lease);
         TestProfiles.Result parsed=TestProfiles.parse(response.body);
         TestDiagnostics.event("FORMAT_SELECTED source="+format+" accepted="+parsed.profiles.size());
         return new Selected(parsed,response.title,format,response.provider);
     }
-    private Selected fetchBest(String address)throws Exception {
+    private Selected fetchBest(String address,SubscriptionLease lease)throws Exception {
         // Public format URL only: same provider, same subscription token, same Vento identity.
         // Never imitate Happ/INCY, manufacture hardware IDs, combine two responses, or retry denial.
-        Fetched normal=fetch(address,false);
+        Fetched normal=fetch(address,false,lease);
         TestProfiles.Result base;
         try{base=TestProfiles.parse(normal.body);}
         catch(Exception e){base=new TestProfiles.Result();base.skip("","MALFORMED");}
@@ -900,12 +910,12 @@ public final class TestActivity extends Activity {
             if(alternate==null)break;
             String format="json".equals(suffix)?"XRAY_JSON":"SINGBOX_JSON";
             try{
-                Fetched json=fetch(alternate,true);
+                Fetched json=fetch(alternate,true,lease);
                 TestProfiles.Result other=TestProfiles.parse(json.body);
                 TestDiagnostics.event("FORMAT_"+format+" "+other.report());
                 // Keep one coherent response; a format with fewer accepted entries is never preferred.
                 // At a tie, keep the original format unless another coherent response has more named logical entries.
-                if(other.profiles.size()>winner.parsed.profiles.size() || (other.profiles.size()==winner.parsed.profiles.size() && other.rows.size()>winner.parsed.rows.size() && other.namedRows()>winner.parsed.namedRows())){
+                if(other.preferredOver(winner.parsed)){
                     winner=new Selected(other,json.title.isEmpty()?normal.title:json.title,format,json.provider);selected=format;
                 }
             }catch(FetchStatus e){
@@ -953,16 +963,16 @@ public final class TestActivity extends Activity {
     }
     private static int effectivePort(URL url){return url.getPort()<0?443:url.getPort();}
     private static boolean flagged(String value){return value!=null&&("true".equalsIgnoreCase(value.trim())||"1".equals(value.trim()));}
-    private Fetched fetch(String address,boolean jsonFormat) throws Exception {
+    private Fetched fetch(String address,boolean jsonFormat,SubscriptionLease lease) throws Exception {
         URL original=new URL(address),current=original;
         if(!"https".equals(original.getProtocol()) || original.getUserInfo()!=null)throw new IOException();
         String hwid=providerHwid(this,original);
         for(int count=0;count<=3;count++){
-            HttpsURLConnection conn=(HttpsURLConnection)current.openConnection(Proxy.NO_PROXY);
+            HttpsURLConnection conn=lease.open(current);
             conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(12000);conn.setReadTimeout(12000);
             conn.setRequestProperty("User-Agent","Vento-Xray-Test/"+TestDiagnostics.VERSION);conn.setRequestProperty("x-hwid",hwid);conn.setRequestProperty("x-device-os","Android");conn.setRequestProperty("x-ver-os",Build.VERSION.RELEASE);conn.setRequestProperty("Accept",jsonFormat?"application/json, text/plain;q=0.8, */*;q=0.1":"application/json, application/x-yaml, text/plain, */*;q=0.1");
             try {
-                int code=conn.getResponseCode();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
+                lease.requireCurrent();int code=conn.getResponseCode();lease.requireCurrent();TestDiagnostics.event("FETCH_HTTP code="+code+" hop="+count);
                 if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))
                     throw new FetchStatus(code,true,"DEVICE_LIMIT");
                 if(flagged(conn.getHeaderField("x-hwid-not-supported")))throw new FetchStatus(code,true,"HWID_REQUIRED");
@@ -979,7 +989,8 @@ public final class TestActivity extends Activity {
                 if(code!=200)throw new FetchStatus(code,code==401||code==403||code==429,"HTTP_"+code);
                 try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] buffer=new byte[8192];int n;
-                    while((n=in.read(buffer))!=-1){if(out.size()+n>TestProfiles.MAX_INPUT)throw new IOException();out.write(buffer,0,n);}
+                    while((n=in.read(buffer))!=-1){lease.requireCurrent();if(out.size()+n>TestProfiles.MAX_INPUT)throw new IOException();out.write(buffer,0,n);}
+                    lease.requireCurrent();
                     TestDiagnostics.event("FETCH_BYTES count="+out.size());
                     String body=out.toString("UTF-8");
                     // Device-limit notices may be plain or Base64; do not make another request when denied.
@@ -990,16 +1001,16 @@ public final class TestActivity extends Activity {
                     }
                     return new Fetched(body,providerTitle(conn.getHeaderField("profile-title")),readProviderInfo(conn));
                 }
-            } finally {conn.disconnect();}
+            } finally {lease.release(conn);}
         }
         throw new IOException();
     }
     private void showLicenses(){
         String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
-            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android\n"
+            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-023-safety\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"
-            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
+            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-023-safety/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }

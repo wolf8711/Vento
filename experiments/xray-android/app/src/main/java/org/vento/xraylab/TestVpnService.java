@@ -30,9 +30,14 @@ public final class TestVpnService extends VpnService {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicBoolean wanted=new AtomicBoolean(false);
     private final AtomicBoolean closed=new AtomicBoolean(false);
+    private final AtomicBoolean protectionFailed=new AtomicBoolean(false);
+    private volatile Network vpnNetwork;
     private final Object stateLock=new Object();
     private volatile Future<Boolean> autoProbeFuture;
+    private volatile Future<?> manualHealthFuture;
+    private final AtomicReference<javax.net.ssl.HttpsURLConnection> manualHealthConnection=new AtomicReference<>();
     private static final ExecutorService probes=Executors.newFixedThreadPool(2,r->{Thread t=new Thread(r,"vento-auto-https");t.setDaemon(true);return t;});
+    private static final ExecutorService closers=Executors.newFixedThreadPool(2,r->{Thread t=new Thread(r,"vento-health-close");t.setDaemon(true);return t;});
     private String lastError="Не удалось подключиться";
     private volatile ParcelFileDescriptor tun;
     private boolean startedCore=false;
@@ -79,9 +84,61 @@ public final class TestVpnService extends VpnService {
         if(controllerInstalled.compareAndSet(false,true)) {
             LibXray.registerDialerController(socket -> {
                 TestVpnService service=owner.get();
-                return service!=null && service.protect((int)socket);
+                return service!=null && service.protectOutbound((int)socket);
             });
         }
+    }
+    private boolean protectOutbound(int socket) {
+        if(!wanted.get()||protectionFailed.get())return false;
+        boolean protectedSocket;
+        try{protectedSocket=protect(socket);}catch(RuntimeException e){protectedSocket=false;}
+        if(!protectedSocket&&wanted.get()&&protectionFailed.compareAndSet(false,true)){
+            TestDiagnostics.event("VPN_PROTECT_FAILED");
+            try{worker.execute(this::holdAfterProtectionFailure);}catch(RejectedExecutionException ignored){}
+        }
+        return protectedSocket&&!protectionFailed.get();
+    }
+    // Xray owns a duplicate of the descriptor. Keep the Java TUN open if the
+    // outbound socket cannot be protected; otherwise closing it would restore
+    // physical routing. Only explicit stop/revoke releases this blocked tunnel.
+    private boolean holdAfterProtectionFailure(){
+        if(!protectionFailed.get()||!wanted.get()||closed.get()||tun==null)return false;
+        cancelManualHealth();
+        try{if(startedCore)invoke("stopXray",null);}catch(Throwable ignored){}
+        startedCore=false;
+        synchronized(stateLock){
+            if(!wanted.get()||closed.get()||tun==null)return false;
+            if(connectedAtElapsed<=0)connectedAtElapsed=SystemClock.elapsedRealtime();
+            autoSelected=-1;update("Ошибка защиты сокета · TUN заблокирован",false,true);
+            return true;
+        }
+    }
+    // Package-private native fixture only; no exported entry point.
+    static boolean invalidProtectForFixture(){TestVpnService s=owner.get();return s!=null&&!s.protectOutbound(-1);}
+    static boolean hasTunnelingPolicy(){TestVpnService s=owner.get();return busy||active||(s!=null&&s.wanted.get());}
+    static boolean matchesVpn(ConnectivityManager manager,Network network){
+        if(manager==null||network==null||!network.equals(manager.getActiveNetwork()))return false;
+        NetworkCapabilities caps=manager.getNetworkCapabilities(network);
+        LinkProperties links=manager.getLinkProperties(network);
+        if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||links==null)return false;
+        boolean ipv4=false,ipv6=false,route4=false,route6=false;
+        InetAddress local4,local6;
+        try{local4=InetAddress.getByName("10.78.0.2");local6=InetAddress.getByName("fd78::2");}catch(UnknownHostException impossible){return false;}
+        for(LinkAddress address:links.getLinkAddresses()){
+            ipv4|=local4.equals(address.getAddress())&&address.getPrefixLength()==30;
+            ipv6|=local6.equals(address.getAddress())&&address.getPrefixLength()==64;
+        }
+        for(RouteInfo route:links.getRoutes())if(route.isDefaultRoute()){
+            route4|=route.getDestination().getAddress() instanceof Inet4Address;
+            route6|=route.getDestination().getAddress() instanceof Inet6Address;
+        }
+        return ipv4&&ipv6&&route4&&route6;
+    }
+    static Network ownVpn(ConnectivityManager manager){
+        TestVpnService s=owner.get();
+        if(s==null||!s.wanted.get()||s.protectionFailed.get()||s.tun==null)return null;
+        Network n=s.vpnNetwork;
+        return matchesVpn(manager,n)?n:null;
     }
     private Network physicalNetwork() throws Exception {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
@@ -198,7 +255,7 @@ public final class TestVpnService extends VpnService {
                 .setMtu(1500).setBlocking(false).establish();
             if(descriptor==null)throw new IllegalStateException("No VPN descriptor");
             tun=descriptor;
-            if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
+            if(!wanted.get()||protectionFailed.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             int fd=descriptor.getFd();
             Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
             LibXray.setAndroidTunFd(fd);
@@ -208,12 +265,14 @@ public final class TestVpnService extends VpnService {
             result="Ошибка: запуск Xray";
             startedCore=true;
             invoke("runXray",payload);
+            if(protectionFailed.get())return null;
             if(!invoke("getXrayState",null).optBoolean("running"))throw new IllegalStateException("Core stopped");
             TestDiagnostics.elapsed("VPN_CORE_OK",step);phase="ROUTE";step=TestDiagnostics.now();
             if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             result="Ошибка: маршрут VPN не готов";
             Network vpn=awaitVpnReady(deadline);
-            if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
+            if(!wanted.get()||protectionFailed.get()||SystemClock.elapsedRealtime()>=deadline)return null;
+            vpnNetwork=vpn;
             TestDiagnostics.elapsed("VPN_ROUTE_OK",step);TestDiagnostics.elapsed("VPN_READY",started);
             return vpn;
         } catch(Throwable e) {
@@ -228,24 +287,16 @@ public final class TestVpnService extends VpnService {
     private Network awaitVpnReady(long budgetDeadline) throws Exception {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         long deadline=Math.min(budgetDeadline,SystemClock.elapsedRealtime()+10000);
-        while(wanted.get()&&SystemClock.elapsedRealtime()<deadline){
+        while(wanted.get()&&!protectionFailed.get()&&SystemClock.elapsedRealtime()<deadline){
             Network net=manager.getActiveNetwork();
-            NetworkCapabilities caps=net==null?null:manager.getNetworkCapabilities(net);
-            if(caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){
-                LinkProperties links=manager.getLinkProperties(net);
-                if(links!=null&&links.getRoutes().stream().anyMatch(r->r.isDefaultRoute()&&r.getDestination().getAddress() instanceof Inet4Address)
-                    &&links.getRoutes().stream().anyMatch(r->r.isDefaultRoute()&&r.getDestination().getAddress() instanceof Inet6Address)){
-                    SystemClock.sleep(750);
-                    if(net.equals(manager.getActiveNetwork()))return net;
-                }
-            }
-            SystemClock.sleep(100);
+            if(matchesVpn(manager,net))return net;
+            SystemClock.sleep(50);
         }
         throw new IllegalStateException("VPN route not ready");
     }
     private boolean publishConnected(String message,int selected,String label){
         synchronized(stateLock){
-            if(!wanted.get()||closed.get())return false;
+            if(!wanted.get()||closed.get()||protectionFailed.get())return false;
             String clean=label==null?"":label.replaceAll("[\\p{Cntrl}]"," ").trim();
             connectedName=clean.contains("://")?"":clean.substring(0,Math.min(clean.length(),120));
             connectedAtElapsed=SystemClock.elapsedRealtime();
@@ -256,8 +307,31 @@ public final class TestVpnService extends VpnService {
         boolean keep=false;
         try{
             Network vpn=attempt(raw,null,Long.MAX_VALUE);
-            keep=vpn!=null&&publishConnected("VPN запущен · проверьте интернет",-1,label);
+            keep=vpn!=null&&publishConnected("TUN запущен · интернет не проверен",-1,label);
+            if(keep)checkManualHealth(vpn);
+            else keep=holdAfterProtectionFailure();
         }finally{if(!keep)finishConnection(wanted.get()?lastError:"Отключено");}
+    }
+    private void checkManualHealth(Network vpn){
+        final long session=connectedAtElapsed;
+        manualHealthFuture=probes.submit(()->{
+            boolean ok=false;
+            try{ok=TestAuto.defaultProbe().verify(vpn,manualHealthConnection);}catch(Exception ignored){}
+            ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+            synchronized(stateLock){
+                // Verification belongs to the exact established own VPN, never
+                // accepts a different network or stops the manual TUN on failure.
+                if(!wanted.get()||closed.get()||protectionFailed.get()||!active||session!=connectedAtElapsed||!vpn.equals(ownVpn(cm)))return;
+                TestDiagnostics.event(ok?"VPN_BACKGROUND_HTTPS_OK":"VPN_BACKGROUND_HTTPS_FAILED");
+                update(ok?"TUN запущен · HTTPS доступен":"TUN запущен · интернет недоступен / не проверен",false,true);
+            }
+        });
+    }
+    private void cancelManualHealth(){
+        Future<?> f=manualHealthFuture;manualHealthFuture=null;
+        if(f!=null)f.cancel(true);
+        javax.net.ssl.HttpsURLConnection c=manualHealthConnection.getAndSet(null);
+        if(c!=null)try{closers.execute(c::disconnect);}catch(RejectedExecutionException ignored){}
     }
     private boolean restorePhysical(Network expected,long deadline){
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
@@ -281,7 +355,7 @@ public final class TestVpnService extends VpnService {
     private boolean verifyAuto(TestAuto.Request request,Network vpn,long deadline){
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
         NetworkCapabilities caps=cm.getNetworkCapabilities(vpn);
-        if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!vpn.equals(cm.getActiveNetwork())||!wanted.get())return false;
+        if(caps==null||!vpn.equals(ownVpn(cm))||!wanted.get())return false;
         long remaining=Math.min(9000,deadline-SystemClock.elapsedRealtime());
         if(remaining<=0)return false;
         AtomicReference<javax.net.ssl.HttpsURLConnection> conn=new AtomicReference<>();
@@ -290,7 +364,7 @@ public final class TestVpnService extends VpnService {
         if(!wanted.get())future.cancel(true);
         long start=TestDiagnostics.now();TestDiagnostics.event("AUTO_PROBE_START");
         try{
-            boolean ok=future.get(remaining,TimeUnit.MILLISECONDS)&&wanted.get()&&vpn.equals(cm.getActiveNetwork())&&physicalStillValid(request);
+            boolean ok=future.get(remaining,TimeUnit.MILLISECONDS)&&wanted.get()&&vpn.equals(ownVpn(cm))&&physicalStillValid(request);
             TestDiagnostics.elapsed(ok?"AUTO_PROBE_OK":"AUTO_PROBE_FAILED",start);return ok;
         }catch(Exception e){TestDiagnostics.elapsed("AUTO_PROBE_FAILED",start);return false;}
         finally{
@@ -315,6 +389,7 @@ public final class TestVpnService extends VpnService {
                         keep=true;TestDiagnostics.elapsed("AUTO_ACCEPT attempts="+attempts+" index="+candidate.index,start);return;
                     }
                 }
+                if(protectionFailed.get()){keep=holdAfterProtectionFailure();if(keep)return;break;}
                 releaseResources();
             }
             if(!wanted.get())outcome="AUTO отменён";
@@ -331,6 +406,7 @@ public final class TestVpnService extends VpnService {
         synchronized(stateLock){
             if(closed.get())return;
             wanted.set(false);
+            cancelManualHealth();
             Future<Boolean> future=autoProbeFuture;if(future!=null)future.cancel(true);
             TestDiagnostics.event("VPN_STOP_REQUEST");
             update("Отключение…",true,false);
@@ -344,6 +420,7 @@ public final class TestVpnService extends VpnService {
         catch(Throwable ignored){}
         finally{
             startedCore=false;
+            vpnNetwork=null;
             ParcelFileDescriptor fd=tun;tun=null;
             if(fd!=null)try{fd.close();}catch(Exception ignored){}
             owner.compareAndSet(this,null);
@@ -352,13 +429,13 @@ public final class TestVpnService extends VpnService {
     }
     private void finishConnection(String message) {
         if(!closed.compareAndSet(false,true))return;
-        wanted.set(false);releaseResources();autoSelected=-1;connectedAtElapsed=0;connectedName="";
+        wanted.set(false);cancelManualHealth();releaseResources();autoSelected=-1;connectedAtElapsed=0;connectedName="";
         stopForeground(true);stopSelf();
         update(message,false,false);
     }
     @Override public void onRevoke(){cancel();super.onRevoke();}
     @Override public void onDestroy(){
-        wanted.set(false);
+        wanted.set(false);cancelManualHealth();
         try {worker.execute(()->{if(tun!=null||startedCore)finishConnection("Отключено");});}catch(RejectedExecutionException ignored){}
         worker.shutdown();
         super.onDestroy();

@@ -76,7 +76,7 @@ final class TestSubscriptions {
                 TestProfiles.Result parsed=TestProfiles.parse(p.getJSONObject("outbound").toString());
                 if(parsed.profiles.size()!=1)throw new IOException("Unsupported saved profile");
                 TestProfiles.Profile validated=parsed.profiles.get(0);
-                accepted.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound,validated.dependencies,validated.group));
+                accepted.add(new TestProfiles.Profile(p.getString("name"),validated.description,validated.outbound,validated.dependencies,validated.group,p.optString("providerDescription",validated.providerDescription)));
             }
             JSONArray ordered=row.optJSONArray("rows");
             if(ordered==null){
@@ -94,7 +94,7 @@ final class TestSubscriptions {
                     }else{
                         String reason=entry.optString("reason","MALFORMED");
                         if(!reason.matches("[A-Z_0-9]{1,60}"))reason="MALFORMED";
-                        result.skip(entry.optString("protocol"),reason,entry.optString("name"));
+                        result.skip(entry.optString("protocol"),reason,entry.optString("name"),entry.optString("providerDescription",""));
                     }
                 }
                 if(consumed!=accepted.size())throw new IOException("Missing profile row");
@@ -118,11 +118,11 @@ final class TestSubscriptions {
         JSONArray a=new JSONArray();
         for(Group group:groups){
             JSONArray profiles=new JSONArray();
-            for(TestProfiles.Profile p:group.result.profiles)profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()));
+            for(TestProfiles.Profile p:group.result.profiles)profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()).put("providerDescription",p.providerDescription));
             JSONArray rows=new JSONArray();
             for(TestProfiles.Row entry:group.result.rows){
                 if(entry.profile!=null)rows.put(new JSONObject().put("accepted",true));
-                else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason));
+                else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason).put("providerDescription",entry.providerDescription));
             }
             a.put(new JSONObject().put("snapshotId",group.snapshotId).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
         }

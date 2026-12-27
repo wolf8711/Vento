@@ -9,7 +9,7 @@ import java.nio.charset.StandardCharsets;
 final class TestProfiles {
     static final int MAX_ROWS=6000, MAX_INPUT=4_000_000;
     static final class Profile {
-        final String name, description;
+        final String name, description, providerDescription;
         final JSONObject outbound;
         final JSONArray dependencies;
         final JSONObject group;
@@ -18,7 +18,16 @@ final class TestProfiles {
             this(name,description,outbound,dependencies,null);
         }
         Profile(String name,String description,JSONObject outbound,JSONArray dependencies,JSONObject group){
+            this(name,description,outbound,dependencies,group,"");
+        }
+        Profile(String name,String description,JSONObject outbound,JSONArray dependencies,JSONObject group,String providerDescription){
             this.name=name;this.description=description;this.outbound=outbound;this.dependencies=dependencies;this.group=group;
+            this.providerDescription=safeDescription(providerDescription);
+        }
+        Profile publication(String publishedName,String publisherDescription){
+            String safe=displayName(publishedName);
+            return new Profile(safe.isEmpty()?name:safe,description,outbound,dependencies,group,
+                publisherDescription.isEmpty()?providerDescription:publisherDescription);
         }
         JSONObject serialized()throws JSONException {
             if(group!=null)return group;
@@ -27,25 +36,51 @@ final class TestProfiles {
             for(int i=0;i<dependencies.length();i++)all.put(dependencies.getJSONObject(i));
             return new JSONObject().put("ventoChainVersion",1).put("entryTag",outbound.getString("tag")).put("remarks",name).put("outbounds",all);
         }
-        @Override public String toString(){ return name+"  ·  "+description; }
+        @Override public String toString(){ return name+"  ·  "+(providerDescription.isEmpty()?description:providerDescription+" · "+(group!=null?"JSON":description)); }
     }
     static final class Row {
         final Profile profile;
-        final String name,protocol,reason;
-        Row(Profile profile){this.profile=profile;name=profile.name;protocol=profile.group!=null?"GROUP":kind(profile.outbound.optString("protocol"));reason="";}
-        Row(String name,String protocol,String reason){this.profile=null;this.name=displayName(name);this.protocol=protocol;this.reason=reason;}
-        @Override public String toString(){return profile!=null?profile.toString():(name.isEmpty()?"Запись без названия":name)+"  ·  "+protocol+" · "+reasonLabel(reason);}
+        final String name,protocol,reason,providerDescription;
+        Row(Profile profile){this.profile=profile;name=profile.name;protocol=profile.group!=null?"GROUP":kind(profile.outbound.optString("protocol"));reason="";providerDescription=profile.providerDescription;}
+        Row(String name,String protocol,String reason){this(name,protocol,reason,"");}
+        Row(String name,String protocol,String reason,String publisherDescription){this.profile=null;this.name=displayName(name);this.protocol=protocol;this.reason=reason;this.providerDescription=safeDescription(publisherDescription);}
+        @Override public String toString(){return profile!=null?profile.toString():(name.isEmpty()?"Запись без названия":name)+"  ·  "+(providerDescription.isEmpty()?"":providerDescription+" · ")+protocol+" · "+reasonLabel(reason);}
     }
     private static String displayName(String name){
         if(name==null)return "";
         String safe=name.replaceAll("[\\p{Cntrl}]"," ").trim();
         if(safe.contains("://"))return "";
-        return safe.substring(0,Math.min(safe.length(),120));
+        return safe.substring(0,Math.min(safe.length(),512));
+    }
+    private static String safeDescription(String value){
+        if(value==null)return "";
+        String safe=value.replaceAll("[\\p{Cntrl}]"," ").trim().replaceAll("(?i)[a-z][a-z0-9+.-]*://\\S+","[ссылка]");
+        return safe.substring(0,Math.min(safe.length(),512));
+    }
+    private static String jsonDescription(JSONObject o){
+        if(o==null)return "";
+        for(String field:new String[]{"serverDescription","server_description","description","subtitle"}){
+            Object item=o.opt(field);if(!(item instanceof String))continue;
+            String value=(String)item;
+            if(!value.trim().isEmpty())return safeDescription(value);
+        }
+        return "";
+    }
+    private static String uriDescription(String line){
+        try{
+            Uri u=Uri.parse(line);
+            String raw=u.getEncodedFragment();
+            if(raw!=null){
+                java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)[?&]serverDescription=([^&]*)").matcher(raw);
+                if(m.find())return safeDescription(Uri.decode(m.group(1)));
+            }
+            return safeDescription(alias(u,"","serverDescription","server_description","description","subtitle"));
+        }catch(Exception e){return "";}
     }
     static String reasonLabel(String reason){
         switch(reason){
             case "PROTOCOL":return "Протокол пока не поддерживается";
-            case "JSON_SCHEMA":case "GROUP_BALANCER":return "Формат или группа пока не поддерживается";
+            case "JSON_SCHEMA":case "GROUP_BALANCER":case "ROUTING_UNSUPPORTED":return "Формат или группа пока не поддерживается";
             case "CLASH_GROUP":return "Группа пока не поддерживается";
             case "CLASH_EXTERNAL_PROVIDER":return "Внешний список не загружен";
             case "CLASH_EXTRA":return "Параметры Clash/Mihomo пока не поддерживаются";
@@ -79,15 +114,33 @@ final class TestProfiles {
         void accept(Profile profile){if(full())return;profiles.add(profile);rows.add(new Row(profile));}
         int namedRows(){int count=0;for(Row row:rows)if(!row.name.isEmpty())count++;return count;}
         boolean containsNamedRows(){return namedRows()>0;}
+        Map<String,Integer> logicalLabels(){
+            Map<String,Integer> names=new LinkedHashMap<>();
+            for(Row r:rows)if("GROUP".equals(r.protocol)&&!r.name.isEmpty())names.merge(r.name,1,Integer::sum);
+            return names;
+        }
+        boolean losesLogicalRows(Result previous){
+            Map<String,Integer> now=logicalLabels();
+            for(Map.Entry<String,Integer> entry:previous.logicalLabels().entrySet())
+                if(now.getOrDefault(entry.getKey(),0)<entry.getValue())return true;
+            return false;
+        }
+        boolean preferredOver(Result previous){
+            if(losesLogicalRows(previous))return false;
+            if(previous.losesLogicalRows(this)&&rows.size()>=previous.rows.size())return true;
+            return profiles.size()>previous.profiles.size()||
+                (profiles.size()==previous.profiles.size()&&rows.size()>previous.rows.size()&&namedRows()>previous.namedRows());
+        }
         int skipped, ignored;
         boolean capped;
         String format="TEXT";
         final TreeMap<String,Integer> rejected=new TreeMap<>();
         void skip(String protocol,String reason){skip(protocol,reason,"");}
-        void skip(String protocol,String reason,String name){
+        void skip(String protocol,String reason,String name){skip(protocol,reason,name,"");}
+        void skip(String protocol,String reason,String name,String description){
             if(full())return;
             skipped++;
-            rows.add(new Row(name,kind(protocol),reason));
+            rows.add(new Row(name,kind(protocol),reason,description));
             String key=kind(protocol)+"_"+reason;
             rejected.put(key,rejected.getOrDefault(key,0)+1);
         }
@@ -167,8 +220,8 @@ final class TestProfiles {
             line=line.trim();
             if(line.isEmpty()) continue;
             if(result.full())break;
-            try { result.accept(parseUri(line)); }
-            catch(Exception e){result.skip(scheme(line),reason(e),uriName(line));}
+            try { result.accept(parseUri(line).publication("",uriDescription(line))); }
+            catch(Exception e){result.skip(scheme(line),reason(e),uriName(line),uriDescription(line));}
         }
     }
     private static boolean looksLikeClash(String text){
@@ -227,7 +280,7 @@ final class TestProfiles {
                 JSONArray groups=obj.optJSONArray(key);require(groups!=null,"YAML_SCHEMA");
                 for(int i=0;i<groups.length()&&!result.full();i++){
                     JSONObject group=groups.optJSONObject(i);
-                    result.skip("group","CLASH_GROUP",jsonName(group));
+                    result.skip("group","CLASH_GROUP",jsonName(group),jsonDescription(group));
                 }
             }else if("proxy-providers".equals(key)){
                 JSONObject providers=obj.optJSONObject(key);require(providers!=null,"YAML_SCHEMA");
@@ -249,8 +302,8 @@ final class TestProfiles {
         }
     }
     private static void acceptClashRow(JSONObject row,Result result){
-        try{result.accept(fromClash(row));}
-        catch(Exception e){result.skip(row.optString("type"),reason(e),jsonName(row));}
+        try{result.accept(fromClash(row).publication("",jsonDescription(row)));}
+        catch(Exception e){result.skip(row.optString("type"),reason(e),jsonName(row),jsonDescription(row));}
     }
     private static boolean clashBool(JSONObject row,String key,boolean fallback){
         if(!row.has(key))return fallback;
@@ -271,7 +324,7 @@ final class TestProfiles {
         String type=clashString(row,"type",""),name=clashString(row,"name","");
         require(Arrays.asList("vless","vmess","trojan","ss","hysteria2").contains(type),"PROTOCOL");
         // A narrowly supported schema; do not silently discard traffic-affecting fields.
-        HashSet<String> allowed=new HashSet<>(Arrays.asList("name","type","server","port","udp","network","tls","servername","sni","skip-cert-verify","client-fingerprint","fingerprint","alpn","reality-opts","ws-opts","grpc-opts","xhttp-opts","httpupgrade-opts"));
+        HashSet<String> allowed=new HashSet<>(Arrays.asList("name","type","server","port","udp","network","description","serverDescription","server_description","subtitle","tls","servername","sni","skip-cert-verify","client-fingerprint","fingerprint","alpn","reality-opts","ws-opts","grpc-opts","xhttp-opts","httpupgrade-opts"));
         if("vless".equals(type))allowed.addAll(Arrays.asList("uuid","flow","encryption"));
         if("vmess".equals(type))allowed.addAll(Arrays.asList("uuid","alterId","cipher"));
         if("trojan".equals(type)||"ss".equals(type)||"hysteria2".equals(type))allowed.add("password");
@@ -355,7 +408,7 @@ final class TestProfiles {
         }
         if(raw instanceof String){
             String link=((String)raw).trim();
-            try{result.accept(parseUri(link));}catch(Exception e){result.skip(scheme(link),reason(e),uriName(link));}
+            try{result.accept(parseUri(link).publication("",uriDescription(link)));}catch(Exception e){result.skip(scheme(link),reason(e),uriName(link),uriDescription(link));}
             return;
         }
         if(!(raw instanceof JSONObject)){result.skip("","MALFORMED");return;}
@@ -365,7 +418,9 @@ final class TestProfiles {
         if(!obj.has("protocol")&&!obj.has("type")&&!obj.has("outbounds")){
             String link=obj.optString("link",obj.optString("url",""));
             if(!link.isEmpty()&&link.contains("://")&&!link.startsWith("https://")&&!link.startsWith("http://")){
-                parseJson(link,result,depth+1);return;
+                String published=jsonName(obj),subtitle=jsonDescription(obj);
+                try{result.accept(parseUri(link).publication(published,subtitle.isEmpty()?uriDescription(link):subtitle));}
+                catch(Exception e){result.skip(scheme(link),reason(e),published.isEmpty()?uriName(link):published,subtitle.isEmpty()?uriDescription(link):subtitle);}return;
             }
             boolean wrapped=false;
             // Only recognized containers; never interpret arbitrary metadata URLs as a server.
@@ -385,11 +440,30 @@ final class TestProfiles {
             JSONArray balancers=routing==null?null:routing.optJSONArray("balancers");
             JSONArray rules=routing==null?null:routing.optJSONArray("rules"); boolean usesBalancer=false;
             if(rules!=null)for(int i=0;i<rules.length();i++){JSONObject rule=rules.optJSONObject(i);if(rule!=null&&!rule.optString("balancerTag").isEmpty())usesBalancer=true;}
-            if(balancers!=null&&balancers.length()>0&&usesBalancer){
+            if(balancers!=null&&balancers.length()>0){
                 String name=title(obj);if(name.isEmpty()&&balancers.optJSONObject(0)!=null)name=balancers.optJSONObject(0).optString("tag");
-                try{result.accept(parseBalancerDocument(obj,outbounds,name));}
-                catch(Exception e){result.skip("selector",reason(e),name);}
+                try{require(usesBalancer,"GROUP_BALANCER");result.accept(parseBalancerDocument(obj,outbounds,name).publication(name,jsonDescription(obj)));}
+                catch(Exception e){result.skip("selector",reason(e),name,jsonDescription(obj));}
                 return;
+            }
+            // A complete sing-box document whose final route is a selector/urltest
+            // publishes one composite profile, not its private member outbounds.
+            JSONObject singRoute=obj.optJSONObject("route");
+            String finalTag=singRoute==null?"":singRoute.optString("final","");
+            if(!finalTag.isEmpty())for(int i=0;i<outbounds.length();i++){
+                JSONObject node=outbounds.optJSONObject(i);
+                if(node!=null&&finalTag.equals(node.optString("tag"))&&Arrays.asList("selector","urltest").contains(node.optString("type"))){
+                    String name=title(obj);if(name.isEmpty())name=jsonName(node);
+                    String subtitle=jsonDescription(obj);if(subtitle.isEmpty())subtitle=jsonDescription(node);
+                    result.skip("group","JSON_SCHEMA",name,subtitle);return;
+                }
+            }
+            // Do not turn a custom provider routing policy into independent
+            // connectable nodes or choose an unrelated first outbound. A single
+            // all-traffic rule to the sole proxy is the only trivial translation.
+            if(rules!=null&&rules.length()>0&&!trivialRoute(outbounds,rules)){
+                String name=title(obj);if(name.isEmpty())name=jsonName(outbounds.optJSONObject(0));
+                result.skip("group","ROUTING_UNSUPPORTED",name,jsonDescription(obj));return;
             }
             if(hasChain(outbounds)||obj.has("ventoChainVersion")){parseChainDocument(obj,outbounds,result);return;}
             String name=title(obj);
@@ -407,36 +481,54 @@ final class TestProfiles {
                     String type=o.optString("type");
                     if(Arrays.asList("freedom","direct","blackhole","block","dns").contains(protocol)||Arrays.asList("direct","block","dns").contains(type)){result.ignored++;continue;}
                     if(protocol.isEmpty()&&singBoxSupported(type)&&o.has("server")){
-                        try{result.accept(fromSingBox(o,supportedCount==1&&!name.isEmpty()?name:title(o)));}
-                        catch(Exception e){result.skip(type,reason(e),supportedCount==1&&!name.isEmpty()?name:jsonName(o));}
+                        try{result.accept(fromSingBox(o,supportedCount==1&&!name.isEmpty()?name:title(o)).publication("",supportedCount==1&&!jsonDescription(obj).isEmpty()?jsonDescription(obj):jsonDescription(o)));}
+                        catch(Exception e){result.skip(type,reason(e),supportedCount==1&&!name.isEmpty()?name:jsonName(o),supportedCount==1&&!jsonDescription(obj).isEmpty()?jsonDescription(obj):jsonDescription(o));}
                         continue;
                     }
-                    result.skip(protocol.isEmpty()?type:protocol,protocol.isEmpty()&&!type.isEmpty()?"JSON_SCHEMA":"PROTOCOL",jsonName(o));continue;
+                    result.skip(protocol.isEmpty()?type:protocol,protocol.isEmpty()&&!type.isEmpty()?"JSON_SCHEMA":"PROTOCOL",jsonName(o),jsonDescription(o));continue;
                 }
                 try {
                     // A true standalone publication retains its name. For multiple
                     // physical outbounds keep their own tags, not repeated document titles.
                     String own=title(o);
                     if(own.isEmpty())own=o.optString("tag");
-                    result.accept(validateOutbound(new JSONObject(o.toString()),supportedCount==1&&!name.isEmpty()?name:own));
+                    result.accept(validateOutbound(new JSONObject(o.toString()),supportedCount==1&&!name.isEmpty()?name:own).publication("",supportedCount==1&&!jsonDescription(obj).isEmpty()?jsonDescription(obj):jsonDescription(o)));
                 }
-                catch(Exception e){result.skip(protocol,reason(e),supportedCount==1&&!name.isEmpty()?name:jsonName(o));}
+                catch(Exception e){result.skip(protocol,reason(e),supportedCount==1&&!name.isEmpty()?name:jsonName(o),supportedCount==1&&!jsonDescription(obj).isEmpty()?jsonDescription(obj):jsonDescription(o));}
             }
         } else {
             String protocol=obj.optString("protocol"),type=obj.optString("type");
             if(protocol.isEmpty()&&!type.isEmpty()){
                 if(singBoxSupported(type)&&obj.has("server")){
-                    try{result.accept(fromSingBox(obj,title(obj)));}catch(Exception e){result.skip(type,reason(e),jsonName(obj));}
-                }else result.skip(type,"JSON_SCHEMA",jsonName(obj));
+                    try{result.accept(fromSingBox(obj,title(obj)).publication("",jsonDescription(obj)));}catch(Exception e){result.skip(type,reason(e),jsonName(obj),jsonDescription(obj));}
+                }else result.skip(type,"JSON_SCHEMA",jsonName(obj),jsonDescription(obj));
                 return;
             }
             if(protocol.isEmpty()&&type.isEmpty()&&obj.has("server")&&obj.has("server_port")&&obj.has("method")&&obj.has("password")){
                 try{JSONObject ss=new JSONObject(obj.toString()).put("type","shadowsocks");result.accept(fromSingBox(ss,title(obj)));}
                 catch(Exception e){result.skip("shadowsocks",reason(e),jsonName(obj));}return;
             }
-            try {result.accept(validateOutbound(new JSONObject(obj.toString()),title(obj)));}
-            catch(Exception e){result.skip(protocol,reason(e),jsonName(obj));}
+            try {result.accept(validateOutbound(new JSONObject(obj.toString()),title(obj)).publication("",jsonDescription(obj)));}
+            catch(Exception e){result.skip(protocol,reason(e),jsonName(obj),jsonDescription(obj));}
         }
+    }
+    private static boolean trivialRoute(JSONArray outbounds,JSONArray rules){
+        if(rules.length()!=1)return false;
+        JSONObject rule=rules.optJSONObject(0);
+        if(rule==null||!onlyKeys(rule,"type","network","outboundTag")||!"field".equals(rule.optString("type","field")))return false;
+        String network=rule.optString("network","");
+        if(!network.isEmpty()&&!"tcp,udp".equals(network)&&!"udp,tcp".equals(network))return false;
+        String target=rule.optString("outboundTag","");
+        if(target.isEmpty())return false;
+        int proxyCount=0;boolean matches=false;
+        for(int i=0;i<outbounds.length();i++){
+            JSONObject node=outbounds.optJSONObject(i);
+            if(node!=null&&supported(node.optString("protocol"))){proxyCount++;matches|=target.equals(node.optString("tag"));}
+        }
+        // Only a sole known proxy at the default position can be copied without
+        // changing complete routing semantics.
+        JSONObject first=outbounds.optJSONObject(0);
+        return proxyCount==1&&matches&&first!=null&&target.equals(first.optString("tag"))&&supported(first.optString("protocol"));
     }
     private static boolean onlyKeys(JSONObject object,String...allowed){
         if(object==null)return true;
@@ -630,7 +722,7 @@ final class TestProfiles {
                     }
                     ref=next;
                 }
-                result.accept(new Profile(base.name,base.description+" · Цепочка "+(dependencies.length()+1),base.outbound,dependencies));
+                result.accept(new Profile(base.name,base.description+" · Цепочка "+(dependencies.length()+1),base.outbound,dependencies).publication("",roots.size()==1&&!jsonDescription(obj).isEmpty()?jsonDescription(obj):jsonDescription(root)));
             }catch(Exception e){result.skip(protocol,reason(e),name);}
         }
     }
@@ -948,7 +1040,7 @@ final class TestProfiles {
         if(name==null||name.trim().isEmpty())name=o.optString("tag",host);
         if(name.isEmpty())name=host;
         String label="hysteria".equals(protocol)?"Hysteria2":"shadowsocks".equals(protocol)?"Shadowsocks":"trojan".equals(protocol)?"Trojan":"vmess".equals(protocol)?"VMess":"VLESS";
-        return new Profile(name.replaceAll("[\\r\\n]"," ").substring(0,Math.min(name.length(),120)),
+        return new Profile(displayName(name).isEmpty()?displayName(host):displayName(name),
             label+" / "+network.toUpperCase(Locale.ROOT)+" / "+security.toUpperCase(Locale.ROOT),o);
     }
 }

@@ -15,11 +15,12 @@ public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
     private String key,pin,certDer,transportOnly;
+    private boolean leakOnly;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -229,8 +230,48 @@ public final class UserAppInstrumentation extends Instrumentation {
             runOnMainSync(()->ui.autoProbeForTest=null);
         }
     }
+    private void independentProbe(String phase,int port)throws Exception{
+        Intent intent=new Intent().setComponent(new ComponentName("com.vento.leakprobe","com.vento.leakprobe.ProbeReceiver"))
+            .putExtra("phase",phase).putExtra("port",port).putExtra("duration",2500);
+        getTargetContext().sendBroadcast(intent);
+        SystemClock.sleep(4300);
+    }
+    private void leakFixture()throws Exception{
+        require(android.os.Build.FINGERPRINT.contains("generic")||android.os.Build.FINGERPRINT.contains("sdk_gphone"),"Fixture only on emulator");
+        ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        waitFor(()->importReady(),"Initial isolated store not ready");require(groups()==0,"Fixture requires empty store");
+        independentProbe("baseline",39100);
+        String[] links={vless(39081,"type=tcp&security=none","Local-VLESS"),"ss://"+b64("aes-128-gcm:qa-local-password")+"@10.0.2.2:39082#Local-SS",vless(39083,"type=tcp&security=none","Unreachable")};
+        String[] phases={"vless","shadowsocks","dead"};int[] ports={39109,39110,39103};
+        paste(String.join("\n",links));waitFor(()->groups()==1&&count()==3&&importReady(),"Leak fixture import");
+        for(int i=0;i<links.length;i++){
+            clickConnect(i);
+            try{
+                waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Manual TUN did not start");
+                long session=TestVpnService.connectedAtElapsed;
+                ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
+                require(TestVpnService.ownVpn(cm)!=null,"Not own dual-stack VPN");
+                runOnMainSync(()->{
+                    require(!ui.findViewById(TestActivity.AUTO_ID).isEnabled(),"Implicit AUTO can replace active TUN");
+                    require(!ui.findViewById(TestActivity.UPDATE_ID).isEnabled(),"Subscription update enabled during VPN");
+                    require(!ui.findViewById(TestActivity.PING_ID).isEnabled(),"Direct TCP ping enabled during VPN");
+                });
+                independentProbe(phases[i],ports[i]);
+                require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&TestVpnService.ownVpn(cm)!=null,"TUN dropped during independent traffic");
+                if(i==0){
+                    require(TestVpnService.invalidProtectForFixture(),"Invalid descriptor unexpectedly protected");
+                    waitFor(()->TestVpnService.active&&TestVpnService.status.contains("TUN заблокирован"),"Protection failure did not retain blocked TUN");
+                    require(TestVpnService.ownVpn(cm)==null&&TestVpnService.matchesVpn(cm,cm.getActiveNetwork()),"Blocked TUN is not retained or still treated as verified");
+                    independentProbe("protectfail",39111);
+                    require(TestVpnService.active&&TestVpnService.matchesVpn(cm,cm.getActiveNetwork()),"Protection failure released TUN");
+                }
+            }finally{stopped();}
+        }
+        independentProbe("off",39105);
+    }
     @Override public void onStart(){
         try{
+            if(leakOnly){check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);return;}
             if(!transportOnly.isEmpty()){
                 check("Actual "+transportOnly+" AUTO category and HTTPS through TUN",this::transportFixture);
                 return;
@@ -289,6 +330,28 @@ public final class UserAppInstrumentation extends Instrumentation {
                 TestProfiles.Result bounded=TestProfiles.parse(rejects.toString());
                 require(bounded.rows.size()==TestProfiles.MAX_ROWS&&bounded.capped&&bounded.skipped==TestProfiles.MAX_ROWS,"Logical row resource limit");
             });
+            check("Provider publication subtitles and logical-row retention",()->{
+                TestProfiles.Result alias=TestProfiles.parse(first().replace("#Test-TCP","#Same?serverDescription=Games")+
+                    "\n"+first().replace("#Test-TCP","#Other?serverDescription=Fast"));
+                require(alias.rows.size()==2&&alias.profiles.size()==2&&"Games".equals(alias.rows.get(0).providerDescription)&&"Fast".equals(alias.rows.get(1).providerDescription),"Provider alias or subtitle lost");
+                JSONObject node=TestProfiles.parse(first()).profiles.get(0).outbound.put("tag","member");
+                JSONObject group=new JSONObject().put("remarks","AUTO Games").put("description","Provider game plan").put("outbounds",new JSONArray().put(node))
+                    .put("routing",new JSONObject().put("balancers",new JSONArray().put(new JSONObject().put("tag","auto").put("selector",new JSONArray().put("member"))))
+                    .put("rules",new JSONArray().put(new JSONObject().put("type","field").put("network","tcp,udp").put("balancerTag","auto"))));
+                TestProfiles.Result logical=TestProfiles.parse(group.toString());
+                require(logical.rows.size()==1&&logical.profiles.size()==1&&"AUTO Games".equals(logical.rows.get(0).name)&&"Provider game plan".equals(logical.rows.get(0).providerDescription),"Logical metadata missing");
+                require(alias.losesLogicalRows(logical)&&!alias.preferredOver(logical),"Alternate flat format erased logical publication");
+                group.getJSONObject("routing").getJSONArray("rules").getJSONObject(0).remove("balancerTag");
+                group.getJSONObject("routing").getJSONArray("rules").getJSONObject(0).put("outboundTag","member");
+                TestProfiles.Result incompatible=TestProfiles.parse(group.toString());
+                require(incompatible.rows.size()==1&&incompatible.profiles.isEmpty()&&"AUTO Games".equals(incompatible.rows.get(0).name),"Unused balancer silently flattened");
+                JSONObject sing=new JSONObject().put("name","Published AUTO").put("description","Single logical row")
+                    .put("outbounds",new JSONArray().put(new JSONObject().put("type","selector").put("tag","entry").put("outbounds",new JSONArray().put("hidden")))
+                        .put(new JSONObject().put("type","vless").put("tag","hidden").put("server","10.0.2.2").put("server_port",18443).put("uuid",UUID)))
+                    .put("route",new JSONObject().put("final","entry"));
+                TestProfiles.Result unsupported=TestProfiles.parse(sing.toString());
+                require(unsupported.rows.size()==1&&unsupported.profiles.isEmpty()&&"Published AUTO".equals(unsupported.rows.get(0).name),"Hidden member published independently");
+            });
             check("Open real test application and import two profiles",()->{
                 Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ui=(TestActivity)startActivitySync(i);
@@ -332,6 +395,30 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());
                 } finally {stopped();}
             });
+            check("Dead valid manual profile starts TUN without verified internet and rejects lease",()->{
+                ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
+                Network physical=TestPing.physical(cm);require(physical!=null,"Missing physical network");
+                SubscriptionLease lease=new SubscriptionLease(cm,physical);
+                int before=groups();
+                try{
+                    paste(vless(18459,"type=tcp&security=none","Unavailable-TCP"));
+                    waitFor(()->groups()==before+1&&count()==1&&importReady(),"Dead profile missing");
+                    long start=SystemClock.elapsedRealtime();
+                    clickConnect(0);
+                    waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Manual dead TUN not ready");
+                    report.append("MANUAL_DEAD_READY_MS=").append(SystemClock.elapsedRealtime()-start).append('\n');
+                    require(TestVpnService.ownVpn(cm)!=null&&TestVpnService.status.startsWith("TUN запущен"),"Dead profile reported wrong state");
+                    boolean refused=false;try{lease.requireCurrent();}catch(IOException expected){refused=true;}
+                    require(refused,"Physical subscription lease survived VPN start");
+                    require(TestPing.physical(cm)==null,"Direct ping available while VPN active");
+                    long session=TestVpnService.connectedAtElapsed;
+                    SystemClock.sleep(250);
+                    require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Dead manual TUN stopped itself");
+                }finally{
+                    stopped();lease.close();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove dead fixture");}
+                    selectGroup(0,2);
+                }
+            });
             check("HTTPS result belongs to current VPN session and delayed old check cannot block or overwrite it",()->{
                 java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1);
                 java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
@@ -369,6 +456,18 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.findViewById(TestActivity.CONNECT_ID).performClick());stopped();
                     runOnMainSync(()->require(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().length()==0,"Old HTTPS result persisted after stop"));
                 }finally{release.countDown();stopped();runOnMainSync(()->ui.manualTaskForTest=null);}
+            });
+            check("Manual HTTPS HEAD via the exact VPN",()->{
+                javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                try{
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"HEAD fixture VPN");
+                    runOnMainSync(()->{
+                        ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust,"HEAD");
+                        ui.findViewById(TestActivity.PROBE_HEAD_ID).performClick();
+                    });
+                    AtomicReference<String> result=new AtomicReference<>("");
+                    waitFor(()->{runOnMainSync(()->result.set(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString()));return result.get().startsWith("HTTPS доступен через VPN:");},"HEAD response missing");
+                }finally{stopped();runOnMainSync(()->ui.manualTaskForTest=null);}
             });
             check("Import eleven extended protocol profiles in real Activity",()->{
                 require(ui!=null&&!pin.isEmpty(),"Missing Activity or certificate pin");

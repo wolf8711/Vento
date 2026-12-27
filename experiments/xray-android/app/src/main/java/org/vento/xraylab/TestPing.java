@@ -17,8 +17,11 @@ final class TestPing {
     private static final ExecutorService sockets=Executors.newFixedThreadPool(8,r->{
         Thread t=new Thread(r,"vento-tcp-check");t.setDaemon(true);return t;
     });
+    private static final ExecutorService resolver=Executors.newFixedThreadPool(4,r->{
+        Thread t=new Thread(r,"vento-tcp-resolver");t.setDaemon(true);return t;
+    });
     static Network physical(ConnectivityManager cm){
-        if(cm==null||TestVpnService.active||TestVpnService.busy)return null;
+        if(cm==null||TestVpnService.hasTunnelingPolicy())return null;
         Network n=cm.getActiveNetwork();
         NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
         return caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -72,18 +75,37 @@ final class TestPing {
         final Network network;
         final AtomicBoolean cancelled=new AtomicBoolean();
         final Set<Socket> open=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
+        final ConcurrentHashMap<String,FutureTask<InetAddress[]>> lookups=new ConcurrentHashMap<>();
         Check(ConnectivityManager cm,Network network){this.cm=cm;this.network=network;}
         void cancel(){
             cancelled.set(true);
+            for(FutureTask<InetAddress[]> task:lookups.values())task.cancel(true);
             for(Socket s:open)try{s.close();}catch(Exception ignored){}
         }
         private boolean valid(){return !cancelled.get()&&network.equals(physical(cm));}
+        private InetAddress[] resolve(String host,long deadline)throws Exception{
+            if(!valid())throw new CancellationException();
+            FutureTask<InetAddress[]> candidate=new FutureTask<>(()->{
+                if(!valid())throw new CancellationException();
+                return network.getAllByName(host);
+            });
+            FutureTask<InetAddress[]> shared=lookups.putIfAbsent(host,candidate);
+            if(shared==null){shared=candidate;resolver.execute(candidate);}
+            if(!valid()){shared.cancel(true);throw new CancellationException();}
+            long left=deadline-SystemClock.elapsedRealtime();
+            if(left<=0)throw new TimeoutException();
+            return shared.get(left,TimeUnit.MILLISECONDS);
+        }
         private Measurement measure(Endpoint ep,long deadline){
             if(!valid()||Thread.currentThread().isInterrupted()||SystemClock.elapsedRealtime()>=deadline)return null;
             long end=Math.min(deadline,SystemClock.elapsedRealtime()+PER_ENDPOINT_MS);
             try{
-                InetAddress[] addresses=network.getAllByName(ep.host);
-                for(InetAddress addr:addresses){
+                InetAddress[] addresses=resolve(ep.host,end).clone();
+                // One failed family/address must not occupy the entire endpoint budget.
+                // IPv4 is preferred; both families remain valid where available.
+                java.util.Arrays.sort(addresses,java.util.Comparator.comparingInt(a->a instanceof Inet4Address?0:1));
+                for(int index=0;index<Math.min(4,addresses.length);index++){
+                    InetAddress addr=addresses[index];
                     long left=end-SystemClock.elapsedRealtime();
                     if(left<=0||!valid()||Thread.currentThread().isInterrupted())break;
                     Socket socket=new Socket(Proxy.NO_PROXY);
@@ -92,7 +114,8 @@ final class TestPing {
                         if(!valid())return null;
                         network.bindSocket(socket);
                         long start=SystemClock.elapsedRealtime();
-                        socket.connect(new InetSocketAddress(addr,ep.port),(int)Math.min(left,PER_ENDPOINT_MS));
+                        long remainingAddresses=Math.min(4,addresses.length)-index;
+                        socket.connect(new InetSocketAddress(addr,ep.port),(int)Math.min(left,Math.max(250,left/remainingAddresses)));
                         if(!valid())return null;
                         return new Measurement((int)Math.max(1,SystemClock.elapsedRealtime()-start));
                     }catch(java.io.IOException e){/* try the next address within the shared deadline */}
@@ -125,7 +148,7 @@ final class TestPing {
                         submitted.add(completion.submit(()->new AbstractMap.SimpleImmutableEntry<>(ep,measure(ep,deadline))));
                     }
                     if(submitted.isEmpty())break;
-                    Future<Map.Entry<Endpoint,Measurement>> f=completion.poll(200,TimeUnit.MILLISECONDS);
+                    Future<Map.Entry<Endpoint,Measurement>> f=completion.poll(50,TimeUnit.MILLISECONDS);
                     if(f==null)continue;submitted.remove(f);
                     try{
                         Map.Entry<Endpoint,Measurement> value=f.get();

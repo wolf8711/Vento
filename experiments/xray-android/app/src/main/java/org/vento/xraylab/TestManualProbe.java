@@ -13,7 +13,8 @@ import javax.net.ssl.SSLSocketFactory;
 /** One explicit HTTPS request belongs to exactly one established VPN session. */
 final class TestManualProbe {
     interface Task { int run(Check check)throws Exception; }
-    static Task defaultTask(){return check->check.https(new URL("https://connectivitycheck.gstatic.com/generate_204"),null);}
+    static Task defaultTask(){return defaultTask("GET");}
+    static Task defaultTask(String method){return check->check.https(new URL("https://connectivitycheck.gstatic.com/generate_204"),null,method);}
     private static final ExecutorService closers=Executors.newFixedThreadPool(2,r->{
         Thread t=new Thread(r,"vento-manual-https-close");t.setDaemon(true);return t;
     });
@@ -26,7 +27,7 @@ final class TestManualProbe {
         Check(long session,Network network){this.session=session;this.network=network;}
         boolean current(ConnectivityManager manager){
             return !cancelled.get()&&TestVpnService.active&&session>0&&session==TestVpnService.connectedAtElapsed
-                &&network.equals(manager.getActiveNetwork());
+                &&network.equals(TestVpnService.ownVpn(manager));
         }
         void cancel(){
             cancelled.set(true);
@@ -35,12 +36,13 @@ final class TestManualProbe {
             HttpsURLConnection conn=connection.getAndSet(null);
             if(conn!=null)closers.execute(()->conn.disconnect());
         }
-        int https(URL url,SSLSocketFactory trust)throws Exception{
-            if(cancelled.get()||!"https".equals(url.getProtocol()))throw new IllegalStateException();
+        int https(URL url,SSLSocketFactory trust)throws Exception{return https(url,trust,"GET");}
+        int https(URL url,SSLSocketFactory trust,String method)throws Exception{
+            if(cancelled.get()||!"https".equals(url.getProtocol())||!("GET".equals(method)||"HEAD".equals(method)))throw new IllegalStateException();
             HttpsURLConnection conn=(HttpsURLConnection)network.openConnection(url,Proxy.NO_PROXY);
             if(trust!=null)conn.setSSLSocketFactory(trust); // synthetic local instrumented test only
             conn.setConnectTimeout(8000);conn.setReadTimeout(8000);conn.setUseCaches(false);
-            conn.setInstanceFollowRedirects(false);
+            conn.setInstanceFollowRedirects(false);conn.setRequestMethod(method);
             connection.set(conn);
             try{
                 if(cancelled.get()||Thread.currentThread().isInterrupted())throw new IllegalStateException();
@@ -51,7 +53,7 @@ final class TestManualProbe {
     static Check begin(ConnectivityManager manager){
         if(!TestVpnService.active||TestVpnService.connectedAtElapsed<=0)return null;
         long session=TestVpnService.connectedAtElapsed;
-        Network network=manager.getActiveNetwork();
+        Network network=TestVpnService.ownVpn(manager);
         NetworkCapabilities caps=network==null?null:manager.getNetworkCapabilities(network);
         if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return null;
         Check check=new Check(session,network);

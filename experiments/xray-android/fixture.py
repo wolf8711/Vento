@@ -112,6 +112,9 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     fallback_version=0
     registered_hwid=None
     lock=threading.Lock()
+    def do_HEAD(self):
+        if self.path!="/auto204": self.send_error(404);return
+        self.send_response(204);self.send_header("Content-Length","0");self.end_headers()
     def do_GET(self):
         from urllib.parse import urlsplit
         path=urlsplit(self.path)

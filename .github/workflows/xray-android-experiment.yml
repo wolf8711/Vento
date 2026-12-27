@@ -1,15 +1,15 @@
 name: Xray Android isolated experiment
 on:
   push:
-    branches: [experiment/xray-android]
+    branches: [experiment/xray-android-023-safety]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
   actions: read
 jobs:
-  emulator:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -87,51 +87,110 @@ jobs:
           readelf -h /tmp/xray-lab/arm64-libgojni.so | tee /tmp/xray-lab/arm64-elf.log
           grep -E 'Machine:.*AArch64' /tmp/xray-lab/arm64-elf.log
           sha256sum "$APK" > /tmp/xray-lab/apk-sha256.log
-      - name: Fetch exact verified 0.21 upgrade baseline (synthetic test only)
+      - name: Fetch exact verified 0.22 upgrade baseline (synthetic test only)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17817931945/zip" -o /tmp/xray-lab/upgrade-baseline.zip
-          echo '0b1a5a35e88879677fb35756617a92702e9b74b1583282249efbdc2a04baccbb  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17818946435/zip" -o /tmp/xray-lab/upgrade-baseline.zip
+          echo '6e11028c40e9b2fbddaf49be3d2d4718af8843a77bd645da259d8df140916eed  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
           unzip -p /tmp/xray-lab/upgrade-baseline.zip app-debug.apk > /tmp/xray-lab/upgrade-baseline.apk
           test -s /tmp/xray-lab/upgrade-baseline.apk
-      - name: Enable KVM
+      - name: Build independent probe app and stage one exact runtime artifact
         run: |
+          set -eux
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+          bash experiments/xray-android/qa/build-leakprobe.sh /tmp/xray-lab
+          mkdir -p /tmp/xray-lab/runtime-bundle/libxray-linux-x64
+          cp /tmp/xray-lab/libxray-linux-x64/xray /tmp/xray-lab/runtime-bundle/libxray-linux-x64/
+          cp /tmp/xray-lab/upgrade-baseline.apk /tmp/xray-lab/probe.apk /tmp/xray-lab/runtime-bundle/
+          cp experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk /tmp/xray-lab/runtime-bundle/
+          cd /tmp/xray-lab/runtime-bundle
+          sha256sum app-debug.apk upgrade-baseline.apk probe.apk libxray-linux-x64/xray > SHA256SUMS
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app-debug.apk > target-signer.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs probe.apk > probe-signer.txt
+          test "$(grep -F 'Signer #1 certificate SHA-256 digest:' target-signer.txt)" != "$(grep -F 'Signer #1 certificate SHA-256 digest:' probe-signer.txt)"
+      - name: Upload exact runtime bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab/runtime-bundle
+          if-no-files-found: error
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-lab-build-evidence
+          path: /tmp/xray-lab/*.log
+          if-no-files-found: warn
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 31, 32, 33, 34, 35, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          chmod +x libxray-linux-x64/xray
+          mkdir -p "$GITHUB_WORKSPACE/experiments/xray-android/app/build/outputs/apk/debug"
+          cp app-debug.apk "$GITHUB_WORKSPACE/experiments/xray-android/app/build/outputs/apk/debug/"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Android 13 native runtime and traffic
+      - name: Android native runtime, UX, upgrade and independent leak fixture
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 33
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash experiments/xray-android/run.sh
-      - name: Inventory actual Android dependency licenses
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -feature -WiFiPacketStream -dns-server 127.0.0.1 -tcpdump /tmp/xray-lab/physical.pcap
+          script: bash -c 'set +e; bash experiments/xray-android/run.sh; a=$?; bash experiments/xray-android/qa/run-leak.sh; b=$?; printf "native=%s leak=%s\\n" "$a" "$b" | tee /tmp/xray-lab/runtime-result.log; test "$a" = 0 && test "$b" = 0'
+      - name: Analyze independent direct and tunneled evidence
         if: always()
-        run: |
-          set -eux
-          test -s /tmp/xray-lab/arm64-libgojni.so
-          go version -m /tmp/xray-lab/arm64-libgojni.so 2>&1 | tee /tmp/xray-lab/arm64-buildinfo.log
-          cd /tmp/xray-lab/source
-          GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -deps -json . > /tmp/xray-lab/arm64-packages.log
-          python3 "$GITHUB_WORKSPACE/experiments/xray-android/license_inventory.py" /tmp/xray-lab
-      - name: Upload experiment evidence (not distributable APK)
+        run: python3 experiments/xray-android/qa/leak-analyze.py /tmp/xray-lab | tee /tmp/xray-lab/isolation-summary.log
+      - name: Upload Android evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xray-lab-evidence
+          name: xray-lab-api-${{ matrix.api }}-evidence
           path: |
             /tmp/xray-lab/*.log
             /tmp/xray-lab/*.png
+            /tmp/xray-lab/isolation-summary.json
+            /tmp/xray-lab/peer.jsonl
+            /tmp/xray-lab/logcat.txt
+            /tmp/xray-lab/SHA256SUMS
+            /tmp/xray-lab/*-signer.txt
           if-no-files-found: warn
-      - name: Upload verified private test APK
-        if: success()
-        uses: actions/upload-artifact@v4
+  verified-apk:
+    needs: [build, emulator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Check APK hash
+        run: cd /tmp/xray-lab && sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
         with:
           name: Vento-Xray-TEST-apk
-          path: experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk
+          path: /tmp/xray-lab/app-debug.apk
           if-no-files-found: error
