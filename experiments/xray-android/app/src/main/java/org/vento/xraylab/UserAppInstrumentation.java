@@ -221,11 +221,21 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(log.contains("AUTO_START eligible=1 mobile="+(mobile?1:0)+" fallback=0"),"AUTO eligibility did not match actual network");
             waitFor(()->TestDiagnostics.snapshot().contains("AUTO_ACCEPT attempts=1 index="+index),"AUTO did not verify selected category");
             http("198.18.0.1","10.78.0.2");
-            runOnMainSync(()->{
-                require(ui.selectedProfileIndex()==index,"Incorrect selected row");
-                String name=mobile?"LTE-fixture":"Ordinary";
-                require(((TextView)ui.findViewById(TestActivity.SESSION_ID)).getText().toString().startsWith(name+" · "),"Incorrect connected label");
-            });
+            // Service state and real peer acceptance precede the asynchronous Activity
+            // status broadcast. Wait for the actual selected row and rendered timer, rather
+            // than crashing the instrumented app's main thread before UI dispatch.
+            String name=mobile?"LTE-fixture":"Ordinary";
+            waitFor(()->{
+                AtomicBoolean ready=new AtomicBoolean();
+                runOnMainSync(()->{
+                    TextView session=ui.findViewById(TestActivity.SESSION_ID);
+                    ready.set(ui.selectedProfileIndex()==index&&session.getVisibility()==android.view.View.VISIBLE
+                        &&session.getText().toString().startsWith(name+" · "));
+                });
+                return ready.get();
+            },"Actual AUTO selected row or connected label not rendered");
+            report.append("TRANSPORT_UI_READY transport=").append(transportOnly)
+                .append(" eligible=1 selected=").append(index).append(" verifiedTLS204=1\n");
             captureFixture("auto-"+transportOnly+"-ui",TestActivity.AUTO_ID);
         }finally{
             stopped();
@@ -553,8 +563,16 @@ public final class UserAppInstrumentation extends Instrumentation {
                     long connected=TestVpnService.connectedAtElapsed;
                     require(connected>0&&"Test-TCP".equals(TestVpnService.connectedName),"Wrong actual connected name/timestamp");
                     AtomicReference<String> oldTimer=new AtomicReference<>("");
-                    runOnMainSync(()->oldTimer.set(((TextView)ui.findViewById(TestActivity.SESSION_ID)).getText().toString()));
-                    require(oldTimer.get().startsWith("Test-TCP · "),"Session name missing");
+                    waitFor(()->{
+                        AtomicBoolean ready=new AtomicBoolean();
+                        runOnMainSync(()->{
+                            TextView session=ui.findViewById(TestActivity.SESSION_ID);
+                            String text=session.getText().toString();
+                            ready.set(session.getVisibility()==android.view.View.VISIBLE&&text.startsWith("Test-TCP · "));
+                            if(ready.get())oldTimer.set(text);
+                        });
+                        return ready.get();
+                    },"Session name not rendered");
                     runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity did not close during VPN");
                     SystemClock.sleep(1200);
                     Intent reopened=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

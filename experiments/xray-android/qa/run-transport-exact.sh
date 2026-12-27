@@ -28,9 +28,36 @@ for transport in wifi cellular; do
     adb shell svc wifi enable
     adb shell svc data disable
   fi
-  for attempt in {1..12}; do if check_peer;then break;fi;sleep 1;done
-  if ! check_peer;then echo "PHYSICAL_PEER_UNAVAILABLE transport=$transport";exit 1;fi
+  # A first successful peer probe can still use the old Wi-Fi default while
+  # telephony is switching. Require the requested actual default network and two
+  # consecutive positive controls on the identical network ID.
+  active_transport_id(){
+    adb shell dumpsys connectivity | python3 -c '
+import re,sys
+text=sys.stdin.read()
+m=re.search(r"(?m)^\s*Active default network:\s*(\d+)",text)
+if not m: sys.exit(1)
+n=m.group(1)
+line=next((x for x in text.splitlines() if "NetworkAgentInfo{" in x and "network{"+n+"}" in x),"")
+wifi="Transports: WIFI" in line or "type: WIFI" in line or "ni{WIFI CONNECTED" in line
+cell="Transports: CELLULAR" in line or "type: MOBILE" in line or "ni{MOBILE CONNECTED" in line
+if sys.argv[1]=="wifi" and wifi and not cell or sys.argv[1]=="cellular" and cell and not wifi: print(n)
+else: sys.exit(1)
+' "$transport"
+  }
+  ready=0
+  for attempt in {1..30}; do
+    first=$(active_transport_id || true)
+    if [[ -n "$first" ]] && check_peer;then
+      sleep 1
+      second=$(active_transport_id || true)
+      if [[ "$first" == "$second" ]] && check_peer;then ready=1;break;fi
+    fi
+    sleep 1
+  done
   adb shell dumpsys connectivity > "$LAB/transport/$transport-before.log"
+  if [[ "$ready" != 1 ]];then echo "PHYSICAL_PEER_UNAVAILABLE transport=$transport";exit 1;fi
+  printf 'PHYSICAL_TRANSPORT_READY %s network=%s\n' "$transport" "$first" | tee -a "$LAB/transport/results.log"
   # Count receiver-side requests, not app labels. The RFC2544 target is routed
   # only by the controlled Xray peer to its private loopback TLS listener.
   before_get=$(grep -c '"GET /auto204 HTTP/.*" 204' "$LAB/http.log" || true)
@@ -45,6 +72,8 @@ for transport in wifi cellular; do
   test "$rc" = 0
   grep -Fx 'APP_FAILURES=0' "$LAB/transport/auto-$transport.log"
   grep -Fx "PASS Actual $transport AUTO category and HTTPS through TUN" "$LAB/transport/auto-$transport.log"
+  if [[ "$transport" == wifi ]]; then selected=0;else selected=1;fi
+  grep -Fx "TRANSPORT_UI_READY transport=$transport eligible=1 selected=$selected verifiedTLS204=1" "$LAB/transport/auto-$transport.log"
   adb exec-out run-as org.vento.xraylab.safety cat "files/auto-$transport-ui.png" > "$LAB/transport/auto-$transport-ui.png"
   after_get=$(grep -c '"GET /auto204 HTTP/.*" 204' "$LAB/http.log" || true)
   after_peer=$(grep -cF 'accepted tcp:198.18.0.1:18456 [https-fixture]' "$LAB/server.log" || true)
