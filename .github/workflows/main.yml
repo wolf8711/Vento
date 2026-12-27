@@ -412,7 +412,7 @@ jobs:
   discover-compatibility:
     name: Discover stable Android SDK emulator images
     # Full matrix for this compatibility repair and explicit future QA runs.
-    if: ${{ (github.event_name == 'pull_request' && github.head_ref == 'fix/provider-complete-catalog-20261226') || (github.event_name == 'workflow_dispatch' && inputs.compatibility) }}
+    if: ${{ (github.event_name == 'pull_request' && (github.head_ref == 'fix/provider-complete-catalog-20261226' || github.head_ref == 'fix/manual-connect-ping-subscriptions-20261227')) || (github.event_name == 'workflow_dispatch' && inputs.compatibility) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
