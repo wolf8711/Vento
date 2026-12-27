@@ -134,7 +134,8 @@ def notification_consent():
     if "Vento Xray TEST Safety" not in msg or "notifications" not in msg:return
     for n in nodes:
         if n.get("text")=="Allow" and "permissioncontroller" in n.get("package","") and n.get("clickable")=="true":
-            screenshot("notification-consent");click(n);time.sleep(1);return
+            screenshot("notification-consent");click(n);time.sleep(1);return True
+    return False
 def selection():
     s=state()
     return s.get("group")=="1" and s.get("row")=="1" and bool(s.get("snapshot"))
@@ -158,7 +159,25 @@ try:
         # API29's UIAutomator waits for an idle accessibility tree which the
         # running session timer can prevent. Inspect the real kernel route instead,
         # keep the rendered app evidence, and require the actual SystemUI label.
-        wait("Actual manual TUN for previously selected row",lambda: tun() and selection(),45)
+        consent_handled=False
+        def start_ready():
+            global consent_handled
+            if tun() and selection():return True
+            # target32 can receive the first notification prompt only on a later
+            # launch, even if the previous start/stop succeeded. Handle the actual
+            # displayed request during the wait, not just before opening the shade.
+            if not consent_handled and notification_consent():
+                consent_handled=True
+                until=time.monotonic()+5
+                while time.monotonic()<until:
+                    if tun() and selection():return True
+                    time.sleep(.5)
+                # The OS dialog interrupted the original Activity-resume command.
+                # This is a new explicit real user tap, only with exact OFF state.
+                if not tun():
+                    tile_click(f"tile-start-{i}-after-notification","Отключено")
+            return tun() and selection()
+        wait("Actual manual TUN for previously selected row",start_ready,60)
         time.sleep(3)
         assert tun() and selection()
         (out/f"connectivity-active-{i}.log").write_text(shell("dumpsys","connectivity"))

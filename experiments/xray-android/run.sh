@@ -63,6 +63,10 @@ grep -F "DNS b'vento-fixture.test' 1 answered True" "$LAB/http.log"
 adb shell am force-stop org.vento.xraylab.safety
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
+# Exact APK replay: let the previous native process/Activity and system queues settle.
+# The APK's original assertions remain unchanged; an asynchronous timer failure still fails.
+sleep 2
+timeout 5 adb shell dumpsys activity activities > "$LAB/before-user-app.log" || true
 set +e
 timeout 600 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
 rc=${PIPESTATUS[0]}
