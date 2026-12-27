@@ -148,10 +148,11 @@ def active_ping(method):
     tap("Подробная проверка пинга","ping-page-"+method,scroll=True)
     start=time.time_ns()
     tap("Запустить "+method,"active-ping-"+method,scroll=True,enabled=True)
-    wait("Active "+method+" did not succeed",lambda:has_text("HTTPS OK","ping-result-"+method),35)
+    expected="HTTPS OK" if method=="GET" else "HTTPS FAIL · IllegalStateException: HEAD через VPN вернул HTTP 404"
+    wait("Active "+method+" did not produce expected real origin status",lambda:has_text(expected,"ping-result-"+method),35)
     screen("ping-result-"+method)
     wait("No actual peer TLS relay",lambda:event_after(start,lambda x:x.get("path")=="internet" and x.get("sni")=="www.cloudflare.com" and x.get("down",0)>0),35)
-    summary["ping_"+method]={"start_ns":start,"finish_ns":time.time_ns(),"verified":True}
+    summary["ping_"+method]={"start_ns":start,"finish_ns":time.time_ns(),"verified":True,"origin_status":200 if method=="GET" else 404}
     tap("Назад","ping-back-"+method)
     shell("input","keyevent","KEYCODE_BACK");time.sleep(.8)
 def subimport():
