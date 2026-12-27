@@ -45,6 +45,14 @@
         <receiver
             android:name=".platform.VentoUpdateInstallReceiver"
             android:exported="false" />
+        <receiver android:name=".platform.VentoCompactWidget" android:label="@string/widget_compact_name" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/vento_widget_compact_info" />
+        </receiver>
+        <receiver android:name=".platform.VentoStatusWidget" android:label="@string/widget_status_name" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/vento_widget_status_info" />
+        </receiver>
         <service
             android:name=".platform.VentoVpnService"
             android:exported="false"

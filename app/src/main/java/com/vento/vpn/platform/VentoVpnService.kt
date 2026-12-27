@@ -51,6 +51,7 @@ class VentoVpnService : VpnService() {
         super.onCreate()
         synchronized(serviceProcessLock) { serviceLive = true; liveService = this }
         QuickTileCommands.lifecycle.changed()
+        WidgetCommands.refresh(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -688,6 +689,7 @@ class VentoVpnService : VpnService() {
             }
             reconcileOrphanedStatus(this)
             QuickTileCommands.lifecycle.changed()
+            WidgetCommands.refresh(this)
             super.onDestroy()
         }
     }

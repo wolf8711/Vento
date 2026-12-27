@@ -478,3 +478,31 @@ jobs:
           path: ${{ runner.temp }}/vento-compat-api-${{ matrix.api }}/**
           if-no-files-found: warn
           retention-days: 14
+
+  launcher-widget:
+    name: Launcher VPN widgets API ${{ matrix.api }}
+    needs: [release-smoke]
+    if: ${{ always() && needs.release-smoke.outputs.apks-ready != '' && github.event_name == 'pull_request' && github.head_ref == 'fix/native-launcher-widgets-20261227' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Pin both widgets on an actual launcher and tap each on/off
+        shell: bash
+        run: bash .github/scripts/test-widget-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - name: Preserve launcher evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: launcher-widget-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-widget-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
