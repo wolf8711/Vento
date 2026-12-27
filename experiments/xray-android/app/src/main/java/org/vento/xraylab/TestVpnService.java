@@ -53,8 +53,14 @@ public final class TestVpnService extends VpnService {
         if(intent==null||intent.getAction()==null||VpnService.SERVICE_INTERFACE.equals(intent.getAction())){
             // Android Always-on may start us without a selected profile. Keep the
             // system block if enabled, but never invent a profile or report ready.
-            if(!wanted.get()&&!closed.get()&&isAlwaysOn()){
-                String value=isLockdownEnabled()?"Блокировка Android · выберите сервер":"VPN ожидает выбора сервера";
+            // The public always-on/lockdown flags can be false before establish.
+            // Every foreground-service invocation must promote even while waiting.
+            if(closed.get()){
+                startForeground(9,notification("Отключено"));stopForeground(true);stopSelf();
+            }else if(wanted.get()){
+                startForeground(9,notification(status));
+            }else{
+                String value=lockdownConfirmed()?"Блокировка Android · выберите сервер":"VPN ожидает выбора сервера · блокировка не подтверждена";
                 startForeground(9,notification(value));update(value,false,false);
             }
             return START_NOT_STICKY;
