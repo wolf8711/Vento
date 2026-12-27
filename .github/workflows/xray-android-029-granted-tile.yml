@@ -1,0 +1,68 @@
+name: Xray 0.29 exact tile after notification permission
+on:
+  push:
+    branches: [qa/xray-029-tile-notification-granted]
+    paths: ['experiments/xray-android/**', '.github/workflows/xray-android-029-granted-tile.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch and verify exact runtime bundle, no new APK or signer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir -p /tmp/xray-lab/runtime-bundle
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17997569610/zip" -o /tmp/xray-lab/original.zip
+          echo '60f0d19f0dba0b6c722444247fa1f13a525b5cc57480004fb38b35fdf30098b2  /tmp/xray-lab/original.zip' | sha256sum -c
+          unzip -q /tmp/xray-lab/original.zip -d /tmp/xray-lab/runtime-bundle
+          cd /tmp/xray-lab/runtime-bundle
+          sha256sum -c SHA256SUMS
+          echo '54dd749c1251850848f4a26b0528ff936a9593a43dadf8ffd8873526b5e00f58  app-debug.apk' | sha256sum -c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab/runtime-bundle
+          if-no-files-found: error
+  quicktile:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real SystemUI tile lifecycle (disposable emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: VENTO_QA_NOTIFICATION_GRANTED=1 bash experiments/xray-android/qa/run-quicktile.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-029-granted-systemui-api-${{ matrix.api }}
+          path: /tmp/xray-lab/quicktile/
+          if-no-files-found: warn
+

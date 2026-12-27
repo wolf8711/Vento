@@ -124,10 +124,11 @@ def text_visible(expected):
 def forged():
     shell("am","start","--activity-single-top","--activity-clear-top","-n",activity,"-a","org.vento.xraylab.QUICK_TILE","--es","tileTicket","fake-ticket")
     time.sleep(2)
-def notification_consent():
-    if int(shell("getprop","ro.build.version.sdk"))<33:return
-    focus=" ".join(line for line in shell("dumpsys","window","windows").splitlines() if "mCurrentFocus" in line or "mFocusedApp" in line)
-    if "GrantPermissionsActivity" not in focus and "permissioncontroller" not in focus:return
+def notification_consent(observe=False):
+    if int(shell("getprop","ro.build.version.sdk"))<33:return False
+    if not observe:
+        focus=" ".join(line for line in shell("dumpsys","window").splitlines() if "mCurrentFocus" in line or "mFocusedApp" in line)
+        if "GrantPermissionsActivity" not in focus and "permissioncontroller" not in focus:return False
     h=hierarchy("notification-consent")
     nodes=list(h.iter("node"))
     msg=" ".join(" ".join(n.get("text","") for n in nodes).split())
@@ -166,7 +167,7 @@ try:
             # target32 can receive the first notification prompt only on a later
             # launch, even if the previous start/stop succeeded. Handle the actual
             # displayed request during the wait, not just before opening the shade.
-            if not consent_handled and notification_consent():
+            if not consent_handled and notification_consent(observe=True):
                 consent_handled=True
                 until=time.monotonic()+5
                 while time.monotonic()<until:
