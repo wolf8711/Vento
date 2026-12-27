@@ -3947,6 +3947,11 @@ fun SettingsHub(
             }
         }
         item {
+            SettingsGroup(title = "РАЗДАЧА VPN") {
+                LanSharingPanel()
+            }
+        }
+        item {
             SettingsGroup(title = "MUX И TLS") {
                 SettingsSwitchRow(
                     icon = Icons.Default.Hub,

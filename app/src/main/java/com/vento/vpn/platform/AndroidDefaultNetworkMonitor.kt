@@ -402,6 +402,7 @@ internal object AndroidDefaultNetworkMonitor {
     }
 
     private fun scheduleNetworkReset() {
+        LanSharing.stop("Физическая сеть изменилась · раздача выключена")
         resetTask?.cancel(false)
         resetTask = resetScheduler.schedule({
             runCatching { onNetworkSwitch?.invoke() }

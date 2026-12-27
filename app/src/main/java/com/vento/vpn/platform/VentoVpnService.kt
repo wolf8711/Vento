@@ -84,6 +84,7 @@ class VentoVpnService : VpnService() {
                     DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
                     return START_NOT_STICKY
                 }
+                LanSharing.stop("VPN меняется · раздача выключена")
                 if (stopProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
                     val editor = prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
@@ -625,6 +626,7 @@ class VentoVpnService : VpnService() {
     private fun isCurrentStart(generation: Long): Boolean = startGeneration.get() == generation
 
     private fun stopEngine() {
+        LanSharing.stop("VPN остановлен · раздача выключена")
         synchronized(lifecycleLock) {
             startGeneration.incrementAndGet()
             starting = false
@@ -651,6 +653,7 @@ class VentoVpnService : VpnService() {
     override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
 
     override fun onRevoke() {
+        LanSharing.stop("VPN отозван · раздача выключена")
         // Android has already deactivated the interface. Invalidate the current
         // generation immediately, then serialize flags with onStartCommand.
         userRequestedStop = true
@@ -677,6 +680,7 @@ class VentoVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        LanSharing.stop("VPN остановлен · раздача выключена")
         destroyed = true
         cancelReconnect()
         // Normal stop/revoke/reconnect workers have already released the engine;
@@ -807,6 +811,44 @@ class VentoVpnService : VpnService() {
                 .takeIf { it.isCurrent() }
         }
 
+
+        /** No diagnostics/updates fallback, even if app routing or server changes.
+         * LAN outbound sockets are created only by the exact verified live TUN.
+         * Protect is intentionally exposed solely for inbound LAN socket FDs. */
+        internal fun verifiedLanRoute(context:Context):VerifiedLanRoute? {
+            val service=liveService ?:return null
+            val candidate=service.engine ?:return null
+            val config=candidate.captureLanSharingConfig() ?:return null
+            val prefs=context.getSharedPreferences(STATUS_PREFS,Context.MODE_PRIVATE)
+            val activeId=prefs.getString(KEY_ACTIVE_PROFILE_ID,null) ?:return null
+            val generation=prefs.getLong(KEY_MANUAL_COMMAND_GENERATION,0L)
+            val lease=ownVpnRequestLease(context,expectedProfileId=activeId) ?:return null
+            fun current()=liveService===service && service.engine===candidate && service.serviceLiveInstance() &&
+                candidate.isLanSharingConfigCurrent(config) &&
+                prefs.getString(KEY_STATE,null)==STATUS_CONNECTED && prefs.getBoolean(KEY_DESIRED,false) &&
+                prefs.getLong(KEY_MANUAL_COMMAND_GENERATION,0L)==generation &&
+                !TransitionProtection.handoverInProgress(context) && lease.isCurrent()
+            if(!current())return null
+            return object:VerifiedLanRoute{
+                override fun isCurrent()=runCatching{current()}.getOrDefault(false)
+                override fun resolve(host:String):List<java.net.InetAddress>{
+                    check(isCurrent())
+                    val addresses=lease.network.getAllByName(host).toList()
+                    check(isCurrent());return addresses
+                }
+                override fun newSocket():java.net.Socket {
+                    check(isCurrent())
+                    val socket=lease.network.socketFactory.createSocket()
+                    if(!isCurrent()){socket.close();error("VPN changed")}
+                    return socket
+                }
+                override fun protectInbound(fd:java.io.FileDescriptor):Boolean=runCatching{
+                    if(!isCurrent())false else android.os.ParcelFileDescriptor.dup(fd).use{
+                        service.protect(it.fd) && isCurrent()
+                    }
+                }.getOrDefault(false)
+            }
+        }
 
         /**
          * Both the Activity and the VPN service live in the same process. Recover

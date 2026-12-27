@@ -153,6 +153,13 @@ internal class SingBoxEngine(
         }
     }
 
+    /** Capture only a generated full-route configuration with no direct route
+     * or ambiguous/custom resolver. A LAN lease may not use any other engine. */
+    internal fun captureLanSharingConfig():String? =
+        activeConfig?.takeIf{!stopping && !upstreamProtectFailed.get() && lanSharingConfigSafe(it)}
+    internal fun isLanSharingConfigCurrent(config:String):Boolean =
+        activeConfig==config && !stopping && !upstreamProtectFailed.get()
+
     /** Effective provider + user DNS policy, used for the full-route address race. */
     fun fullRouteDnsStrategy(): String? = activeConfig?.let { config ->
         JSONObject(config).optJSONObject("dns")?.optString("strategy")?.takeIf(String::isNotBlank)
