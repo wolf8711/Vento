@@ -1106,8 +1106,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                         runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
                         waitFor(()->count()==2,"Active VPN refresh did not receive distinct proxy response");
                         require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Refresh restarted active TUN");
-                        TestSubscriptions.Group updated=TestSubscriptions.load(getTargetContext()).get(5);
-                        require(updated.result.rows.size()==2&&updated.result.rows.get(0).name.equals("Active-refresh"),"Active proxy response not persisted");
+                        TestSubscriptions.Group activeUpdatedGroup=TestSubscriptions.load(getTargetContext()).get(5);
+                        require(activeUpdatedGroup.result.rows.size()==2&&activeUpdatedGroup.result.rows.get(0).name.equals("Active-refresh"),"Active proxy response not persisted");
                         require(TestDiagnostics.snapshot().contains("SUBSCRIPTION_ROUTE mode=VPN"),"Active VPN refresh mode not reported");
                         // The next proxy response deliberately stalls after the
                         // response headers. Stop before its body can be saved.
@@ -1135,7 +1135,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                             boolean refused=false;try{oldLease.requireCurrent();}catch(IOException expected){refused=true;}
                             require(refused,"Stopped VPN subscription lease remained current");
                             TestSubscriptions.Group after=TestSubscriptions.load(getTargetContext()).get(5);
-                            require(after.snapshotId.equals(updated.snapshotId)&&after.result.rows.size()==2&&count()==2,"Interrupted VPN refresh changed saved list");
+                            require(after.snapshotId.equals(activeUpdatedGroup.snapshotId)&&after.result.rows.size()==2&&count()==2,"Interrupted VPN refresh changed saved list");
                             report.append("ACTIVE_SUBSCRIPTION_VPN_ROUTE_PASS session-stable; disconnect cancelled; snapshot preserved\n");
                         }finally{oldLease.close();}
                     }finally{stopped();}
