@@ -67,7 +67,7 @@ private enum class VentoTab(val label: String) {
 }
 
 @Composable
-fun VentoApp() {
+fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, onTileHandled: () -> Unit = {}) {
     val context = LocalContext.current
     val uiLogScope = rememberCoroutineScope()
     fun logUiEvent(message: String) {
@@ -421,6 +421,23 @@ fun VentoApp() {
         }
         Unit
     })
+
+    LaunchedEffect(tileAction) {
+        val action = tileAction ?: return@LaunchedEffect
+        onTileHandled()
+        tab = VentoTab.HOME
+        showProfilesOverlay = false
+        // Recheck after the system unlock/activity launch and use the exact
+        // central button action. Never turn OFF into ON because state changed.
+        val current = com.vento.vpn.platform.QuickTileCommands.current(context).action
+        if (!autoConnectRunning && !autoConnectPending && action == current) {
+            when (action) {
+                com.vento.vpn.platform.QuickTileAction.START -> if (!connected) toggleVpn()
+                com.vento.vpn.platform.QuickTileAction.STOP -> if (connected) toggleVpn()
+                com.vento.vpn.platform.QuickTileAction.OPEN -> Unit
+            }
+        }
+    }
 
     fun goBack() {
         if (showProfilesOverlay) {
