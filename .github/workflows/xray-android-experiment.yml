@@ -1,7 +1,7 @@
-name: Xray TEST 0.27 direct guarded tile stop
+name: Xray TEST 0.28 home widgets
 on:
   push:
-    branches: [experiment/xray-android-027-tile-stop]
+    branches: [experiment/xray-android-028-home-widgets]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
@@ -205,6 +205,44 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-027-systemui-api-${{ matrix.api }}
+          name: xray-028-systemui-api-${{ matrix.api }}
           path: /tmp/xray-lab/quicktile/
+          if-no-files-found: warn
+
+  widgets:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real framework AppWidgetHost click lifecycle (disposable emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash experiments/xray-android/qa/run-widgets.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-028-widgets-api-${{ matrix.api }}
+          path: /tmp/xray-lab/widgets/
           if-no-files-found: warn

@@ -54,6 +54,14 @@ public final class XrayQuickTile extends TileService {
         if(c.revision!=expectedRevision||!c.current()||start&&!c.selectionKnown())return null;
         return pending=c;
     }
+    // A widget can only reach this helper through its private, immutable activity PendingIntent.
+    static Intent widgetStart(Context c,long expectedRevision){
+        Intent intent=new Intent(c,TestActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        Command command=issue(true,c.getSharedPreferences("ui-selection",MODE_PRIVATE),expectedRevision);
+        if(command!=null)intent.setAction(ACTION).putExtra(TOKEN,command.token);
+        return intent;
+    }
     static void signal(Context c){
         // The system can bind while the old service is shutting down. Request a refresh
         // both for lifecycle and state changes; update an already listening tile directly.
@@ -61,6 +69,7 @@ public final class XrayQuickTile extends TileService {
         synchronized(XrayQuickTile.class){observer=listening;}
         if(observer!=null)observer.main.post(observer::renderIfListening);
         Context app=c.getApplicationContext();
+        XrayHomeWidget.signal(app);
         new Handler(Looper.getMainLooper()).post(()->{
             try{TileService.requestListeningState(app,new ComponentName(app,XrayQuickTile.class));}
             catch(RuntimeException ignored){}

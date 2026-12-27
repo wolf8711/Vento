@@ -14,6 +14,16 @@
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
         </service>
+        <receiver android:name="org.vento.xraylab.XrayHomeWidget" android:label="Vento Xray · компактный" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/xray_widget_compact_info"/>
+        </receiver>
+        <receiver android:name="org.vento.xraylab.XrayStatusWidget" android:label="Vento Xray · панель" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/xray_widget_status_info"/>
+        </receiver>
+        <activity android:name="org.vento.xraylab.XrayWidgetActionActivity" android:exported="false" android:noHistory="true"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay"/>
         <!-- Native test harness is explicit-bind only. Android's system startup resolves only TestVpnService. -->
         <service android:name="org.vento.xraylab.LabVpn" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false"/>
     </application>

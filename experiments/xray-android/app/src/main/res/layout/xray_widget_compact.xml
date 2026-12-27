@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center" android:padding="4dp"
+    android:background="@drawable/xray_widget_bg">
+    <ImageView android:layout_width="25dp" android:layout_height="25dp" android:src="@drawable/xray_widget_power"/>
+    <TextView android:id="@+id/widget_state" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="…" android:textColor="#B5C3D6" android:textStyle="bold" android:textSize="10sp" android:maxLines="1"/>
+</LinearLayout>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:gravity="center_vertical" android:padding="8dp"
+    android:background="@drawable/xray_widget_bg">
+    <ImageView android:layout_width="28dp" android:layout_height="28dp" android:src="@drawable/xray_widget_power"/>
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:orientation="vertical" android:layout_marginStart="6dp">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Vento Xray"
+            android:textSize="12sp" android:textStyle="bold" android:maxLines="1" android:textColor="#F4F7FA"/>
+        <TextView android:id="@+id/widget_state" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="…" android:textColor="#B5C3D6" android:textSize="11sp" android:maxLines="2"/>
+    </LinearLayout>
+</LinearLayout>

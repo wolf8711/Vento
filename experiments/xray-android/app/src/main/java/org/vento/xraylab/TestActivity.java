@@ -248,8 +248,13 @@ public final class TestActivity extends Activity {
     }
     private void rememberSelection(){
         if(currentGroup<0||currentGroup>=groups.size()||imported!=groups.get(currentGroup).result)return;
-        getSharedPreferences("ui-selection",MODE_PRIVATE).edit().putInt("group",currentGroup).putInt("row",selectedProfile)
-            .putString("key",groupKey(groups.get(currentGroup))).putString("snapshot",groups.get(currentGroup).snapshotId).apply();
+        android.content.SharedPreferences prefs=getSharedPreferences("ui-selection",MODE_PRIVATE);
+        String key=groupKey(groups.get(currentGroup)), snapshot=groups.get(currentGroup).snapshotId;
+        if(prefs.getInt("group",-1)==currentGroup&&prefs.getInt("row",-1)==selectedProfile
+                &&key.equals(prefs.getString("key",""))&&snapshot.equals(prefs.getString("snapshot","")))return;
+        prefs.edit().putInt("group",currentGroup).putInt("row",selectedProfile)
+            .putString("key",key).putString("snapshot",snapshot).apply();
+        XrayHomeWidget.signal(this);
     }
     private void rememberRows(){
         if(serverAdapter!=null&&currentGroup>=0){
@@ -1065,10 +1070,10 @@ public final class TestActivity extends Activity {
     }
     private void showLicenses(){
         String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
-            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-027-tile-stop\n"
+            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-028-home-widgets\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"
-            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-027-tile-stop/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
+            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-028-home-widgets/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }

@@ -47,7 +47,7 @@ public final class TestVpnService extends VpnService {
     private static final java.util.concurrent.atomic.AtomicLong tileRevision=new java.util.concurrent.atomic.AtomicLong();
     static long tileRevision(){return tileRevision.get();}
     static boolean tileServiceLive(){return live.get()!=null;}
-    // Called only by the permission-protected SystemUI tile, in the same process.
+    // Called only by trusted same-process UI entry points (SystemUI tile or private widget Activity).
     // No action/extra is exposed to the exported Activity or any external caller.
     static boolean stopFromTile(long expectedRevision){
         TestVpnService s=live.get();
