@@ -99,7 +99,10 @@ class FullRouteTcpRaceTest {
     }
 
     @Test fun preCancelledFullRouteCheckCannotAcceptOrResolveAHost() {
-        val result = FullRouteConnectivityCheck.run { true }
+        val result = FullRouteConnectivityCheck.run(
+            resolve = { throw AssertionError("Cancelled probe resolved a host") },
+            openSocket = { throw AssertionError("Cancelled probe opened a socket") }
+        ) { true }
         assertFalse(result.passed)
         assertFalse(result.dnsPassed)
         assertEquals("CANCELLED", result.failedStage)

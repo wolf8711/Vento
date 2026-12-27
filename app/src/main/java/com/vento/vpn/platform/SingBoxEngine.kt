@@ -52,6 +52,7 @@ import org.json.JSONObject
  */
 internal class SingBoxEngine(
     private val vpnService: VpnService,
+    private val onProtectionFailed: (() -> Unit)? = null,
     private val onStopped: () -> Unit
 ) {
     private val diagnosticLog = DiagnosticsStore(vpnService)
@@ -120,6 +121,7 @@ internal class SingBoxEngine(
     ) {
         check(!started) { "sing-box уже запущен" }
         stopping = false
+        upstreamProtectFailed.set(false)
         check(VpnService.prepare(vpnService) == null) { "Android VPN permission is missing" }
         val detailed = diagnosticLog.detailedNativeLogs()
         val config = NativeLogPolicy.configure(vpnService.tunnelOptions().applyTo(
@@ -186,8 +188,10 @@ internal class SingBoxEngine(
      * libbox's callback has a void return type; propagate protect() failure
      * through a latch and fail closed after each real connectivity probe.
      */
+    fun hasUpstreamProtectionFailure(): Boolean = upstreamProtectFailed.get()
+
     fun assertUpstreamSocketsProtected() {
-        check(!upstreamProtectFailed.get()) {
+        check(!hasUpstreamProtectionFailure()) {
             "Android не смог исключить исходящий сокет sing-box из VPN (VpnService.protect вернул false)"
         }
     }
@@ -241,11 +245,15 @@ internal class SingBoxEngine(
             // physical network.
             val protected = runCatching { vpnService.protect(fd) }.getOrDefault(false)
             if (!protected) {
-                upstreamProtectFailed.set(true)
+                val firstFailure = upstreamProtectFailed.compareAndSet(false, true)
                 Log.e(TAG, "CRITICAL: VpnService.protect(fd=$fd) returned false; upstream socket must not be used")
                 runCatching {
                     DiagnosticsStore(vpnService).add("КРИТИЧЕСКАЯ ОШИБКА: protect() вернул false для upstream-сокета; подключение запрещено")
                 }
+                // A manual TUN may already be visible as active while verification runs.
+                // Notify the service immediately on the first failure; it releases the
+                // native engine on a worker, never from this JNI callback.
+                if (firstFailure) runCatching { onProtectionFailed?.invoke() }
             }
         }
         override fun openTun(options: TunOptions): Int = openTunTyped(options)

@@ -17,4 +17,11 @@ class NativeStopPolicyTest {
     @Test fun ordinaryUnexpectedStopCanReconnectAfterCleanup() {
         assertEquals(NativeStopNext.RECONNECT, nativeStopNext(false, false, false))
     }
+
+    @Test fun failedSocketProtectionNeverReconnectsAutomatically() {
+        assertEquals(NativeStopNext.PROTECTION_FAILED, nativeStopNext(false, false, false, true))
+        assertEquals(NativeStopNext.PROTECTION_FAILED, nativeStopNext(false, false, true, true))
+        assertEquals(NativeStopNext.STOP, nativeStopNext(true, false, false, true))
+        assertEquals(NativeStopNext.RESTART_MANUAL, nativeStopNext(false, true, false, true))
+    }
 }
