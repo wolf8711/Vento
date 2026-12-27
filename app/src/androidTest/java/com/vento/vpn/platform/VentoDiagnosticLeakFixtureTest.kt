@@ -88,7 +88,7 @@ class VentoDiagnosticLeakFixtureTest {
                         VentoVpnService.STATUS_PREFS, "vento_app_routing").forEach {
                         app.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
                     }
-                    pings.edit().clear().putBoolean("auto_ping_enabled", false).commit()
+                    pings.edit().clear().putBoolean("auto_ping_enabled", false).putString("ping_method", "tcp").commit()
                     diag.clear()
                     val store = VpnProfileStore(app)
                     store.select(store.save("socks5://127.0.0.1:${vpnPeer.localPort}#Active%20TUN"))
@@ -123,14 +123,29 @@ class VentoDiagnosticLeakFixtureTest {
                     device.pressBack()
                     assertTrue(device.wait(Until.hasObject(By.text("Добавить подписку")), 5000))
                     tap(By.text("Добавить"))
-                    await("Actual Home import completed") { diag.read().contains("HOME_IMPORT ui_applied") }
+                    val subscriptions = app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                    await("Actual Home import completed and saved published source") {
+                        diag.read().contains("HOME_IMPORT ui_applied") && subscriptions.getStringSet("urls", emptySet()).orEmpty().size == 1
+                    }
+                    val source = subscriptions.getStringSet("urls", emptySet()).orEmpty().single()
+                    val sourceKey = SubscriptionKey.key(subscriptions, source)
+                    assertEquals(2, subscriptions.getStringSet("profiles_$sourceKey", emptySet()).orEmpty().size)
+                    val target = store.profiles().first { it.port == pingPeer.localPort }
                     SystemClock.sleep(1500)
                     assertEquals("Auto import ping must not reach direct endpoint", 0, accepted.get())
                     assertEquals(VentoVpnService.STATUS_TUN_READY, status.getString(VentoVpnService.KEY_STATE, null))
-                    // Manual user click is intentionally a direct diagnostic.
-                    tap(By.desc("Проверить пинг этой подписки"))
-                    await("Explicit direct manual ping should reach owned peer") { accepted.get() > 0 }
+                    instrumentation.sendStatus(2, android.os.Bundle().apply {
+                        putString("stream", "\nactive_tun_lease=true import_saved=true automatic_direct_contacts=0\n")
+                    })
+                    // Open the actual management page; Home may keep active
+                    // standalone selection visible instead of the subscription toolbar.
+                    tap(By.text("Управление"))
+                    tap(By.desc("Проверить пинг подписки"))
+                    await("Explicit direct manual ping should reach owned peer and persist measurement") {
+                        accepted.get() > 0 && pings.getString(target.identity, "").orEmpty().endsWith(" мс · TCP")
+                    }
                     android.util.Log.i("VentoFixture", "import_auto_direct_contacts=0 explicit_direct_contacts=${accepted.get()} own_vpn_lease=true")
+                    startHome()
                     tap(By.desc("Отключить VPN"))
                     await("TUN stopped") { status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED }
                     assertTrue("Previous binding cannot be reused after VPN stop", runCatching { binding.requireCurrent() }.isFailure)
@@ -142,6 +157,9 @@ class VentoDiagnosticLeakFixtureTest {
                     assertNull("Excluded app must not discover any own VPN lease", VentoVpnService.ownVpnRequestLease(app))
                     assertTrue("Subscription refuses physical fallback when Vento excluded", runCatching { SubscriptionNetworkBinding.capture(app) }.isFailure)
                     android.util.Log.i("VentoFixture", "old_subscription_lease_rejected=true excluded_subscription_route_rejected=true")
+                    instrumentation.sendStatus(2, android.os.Bundle().apply {
+                        putString("stream", "\nexplicit_direct_contacts=${accepted.get()} old_subscription_lease_rejected=true excluded_subscription_route_rejected=true\n")
+                    })
                 } finally {
                     runCatching { app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)) }
                     routes.edit().clear().commit()
