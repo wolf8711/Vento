@@ -21,3 +21,7 @@ protection is intentionally separate from upstream pinned sockets.
 No guarantee is made about arbitrary third-party app traffic before Android
 system lockdown is established; this change prevents Vento's own route proof
 and protected requests from silently treating an ambiguous source as verified.
+
+## Active ping HTTP method
+
+A real HEAD request to the GET-only `/cdn-cgi/trace` can return HTTP 404 even when the pinned VPN is healthy. Active HEAD now uses `https://www.gstatic.com/generate_204`; GET retains the trace endpoint. The exact same source-bound DNS, native flow witness, lease checks and no-retry policy apply to both methods. A successful method-specific probe only proves the measured route, not every server or app.
