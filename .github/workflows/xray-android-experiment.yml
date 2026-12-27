@@ -1,7 +1,7 @@
-name: Xray TEST 0.26 Quick Settings on/off
+name: Xray TEST 0.27 direct guarded tile stop
 on:
   push:
-    branches: [experiment/xray-android-026-quicktile]
+    branches: [experiment/xray-android-027-tile-stop]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
@@ -205,6 +205,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xray-026-systemui-api-${{ matrix.api }}
+          name: xray-027-systemui-api-${{ matrix.api }}
           path: /tmp/xray-lab/quicktile/
           if-no-files-found: warn

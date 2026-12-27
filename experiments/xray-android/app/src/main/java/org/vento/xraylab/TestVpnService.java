@@ -47,6 +47,17 @@ public final class TestVpnService extends VpnService {
     private static final java.util.concurrent.atomic.AtomicLong tileRevision=new java.util.concurrent.atomic.AtomicLong();
     static long tileRevision(){return tileRevision.get();}
     static boolean tileServiceLive(){return live.get()!=null;}
+    // Called only by the permission-protected SystemUI tile, in the same process.
+    // No action/extra is exposed to the exported Activity or any external caller.
+    static boolean stopFromTile(long expectedRevision){
+        TestVpnService s=live.get();
+        if(s==null)return false;
+        synchronized(s.stateLock){
+            if(live.get()!=s||s.closed.get()||!active||busy||expectedRevision!=tileRevision())return false;
+            s.cancel();
+            return true;
+        }
+    }
     private void tileChanged(){tileRevision.incrementAndGet();XrayQuickTile.signal(this);}
     @Override public void onCreate(){super.onCreate();live.set(this);tileChanged();}
     static boolean lockdownConfirmed(){

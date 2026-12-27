@@ -21,6 +21,8 @@ public final class XrayQuickTile extends TileService {
     private static Command pending;
     private static XrayQuickTile listening;
     private final Handler main=new Handler(Looper.getMainLooper());
+    private long renderedRevision=-1;
+    private boolean renderedStart,renderedStop;
     static final class Command {
         final String token=UUID.randomUUID().toString();
         final boolean start;
@@ -46,10 +48,10 @@ public final class XrayQuickTile extends TileService {
         Command accepted=pending;pending=null;
         return accepted.current()?accepted:null;
     }
-    private static synchronized Command issue(boolean start,SharedPreferences p){
+    private static synchronized Command issue(boolean start,SharedPreferences p,long expectedRevision){
         pending=null;
         Command c=new Command(start,p);
-        if(!c.current()||start&&!c.selectionKnown())return null;
+        if(c.revision!=expectedRevision||!c.current()||start&&!c.selectionKnown())return null;
         return pending=c;
     }
     static void signal(Context c){
@@ -70,6 +72,7 @@ public final class XrayQuickTile extends TileService {
     private void renderIfListening(){
         synchronized(XrayQuickTile.class){if(listening!=this)return;}
         Tile tile=getQsTile();if(tile==null)return;
+        long revision=TestVpnService.tileRevision();
         String subtitle;
         if(TestVpnService.busy){subtitle="Открыть Vento";tile.setState(Tile.STATE_INACTIVE);}
         else if(TestVpnService.active){
@@ -80,6 +83,9 @@ public final class XrayQuickTile extends TileService {
         }else{
             subtitle=TestVpnService.tileServiceLive()?"Открыть Vento":"Отключено";tile.setState(Tile.STATE_INACTIVE);
         }
+        renderedStart=!TestVpnService.active&&!TestVpnService.busy&&!TestVpnService.tileServiceLive();
+        renderedStop=TestVpnService.active&&!TestVpnService.busy;
+        renderedRevision=revision==TestVpnService.tileRevision()?revision:-1;
         tile.setLabel("Vento Xray");tile.setSubtitle(subtitle);
         tile.setContentDescription("Vento Xray · "+subtitle);
         try{tile.updateTile();}catch(RuntimeException ignored){}
@@ -92,11 +98,17 @@ public final class XrayQuickTile extends TileService {
     private void launch(){
         Intent intent=new Intent(this,TestActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        Command c=null;
-        if(!TestVpnService.busy){
-            boolean start=!TestVpnService.active;
-            c=issue(start,getSharedPreferences("ui-selection",MODE_PRIVATE));
-        }else synchronized(XrayQuickTile.class){pending=null;}
+        // Never reverse the action on a stale tile. Stopping an existing service
+        // does not need an Activity or permission dialog; the system-authenticated tile
+        // can do so directly in the same process, without launching another service.
+        long revision=renderedRevision;
+        boolean same=revision==TestVpnService.tileRevision();
+        synchronized(XrayQuickTile.class){pending=null;}
+        if(same&&renderedStop&&TestVpnService.stopFromTile(revision)){
+            renderIfListening();
+            return;
+        }
+        Command c=same&&renderedStart?issue(true,getSharedPreferences("ui-selection",MODE_PRIVATE),revision):null;
         if(c!=null)intent.setAction(ACTION).putExtra(TOKEN,c.token);
         try{
             if(Build.VERSION.SDK_INT>=34){

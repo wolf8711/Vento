@@ -290,10 +290,7 @@ public final class TestActivity extends Activity {
         tileCommand=null;
         if(!command.current())return;
         refreshState();
-        if(!command.start){
-            if(TestVpnService.active&&!TestVpnService.busy&&command.current())toggle();
-            return;
-        }
+        if(!command.start)return;
         // Never start a fallback row when restored data differs from the tap's exact snapshot.
         if(storageError||importing||pingCheck!=null||pending!=null||pendingAuto!=null||!connect.isEnabled()
                 ||currentGroup!=command.group||selectedProfile!=command.row||currentGroup<0||currentGroup>=groups.size()
@@ -1068,10 +1065,10 @@ public final class TestActivity extends Activity {
     }
     private void showLicenses(){
         String text="GPL-3.0 Vento test source. libXray MIT, Xray / REALITY MPL-2.0, juju/ratelimit LGPL-3.0 с исключением, SnakeYAML 2.4 Apache-2.0 (лицензия в APK).\n\n"
-            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-026-quicktile\n"
+            +"Исходники: https://github.com/wolf8711/Vento/tree/experiment/xray-android-027-tile-stop\n"
             +"Xray: https://github.com/XTLS/Xray-core/tree/cb0b20ee851d\n"
             +"libXray: https://github.com/XTLS/libXray/tree/6088b4e52f1e65f3e708c4db1ab9998d23fe2d2e\n"
-            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-026-quicktile/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
+            +"Лицензии: https://github.com/wolf8711/Vento/blob/experiment/xray-android-027-tile-stop/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md";
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }
