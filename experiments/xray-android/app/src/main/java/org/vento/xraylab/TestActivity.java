@@ -309,6 +309,8 @@ public final class TestActivity extends Activity {
     }
     @Override protected void onStart(){
         super.onStart();visible=true;registerReceiver(receiver,new IntentFilter(TestVpnService.STATUS));
+        // Reconcile host after process recreation, even when persisted selection already matches.
+        XrayHomeWidget.signal(this);
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         networkCallback=new ConnectivityManager.NetworkCallback(){
             @Override public void onCapabilitiesChanged(Network n,android.net.NetworkCapabilities c){if(!isDestroyed()&&networkCallback==this)refreshState();}
