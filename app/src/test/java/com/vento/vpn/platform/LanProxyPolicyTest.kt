@@ -56,6 +56,15 @@ class LanProxyPolicyTest {
         assertNull(negotiate(socks(5,2,0,1,1,1,1,1,1,187)).first)
         assertNull(negotiate(socks(5,1,0,1,127,0,0,1,0,80)).first)
     }
+    @Test fun unsupportedCommandsConsumeCompleteBoundedRequest(){
+        for(cmd in listOf(2,3)){
+            val input=ByteArrayInputStream(socks(5,cmd,0,1,1,1,1,1,0,53))
+            val output=ByteArrayOutputStream()
+            assertNull(LanProxyProtocol.negotiate(input,output,auth))
+            assertEquals(0,input.available())
+            assertEquals(7,output.toByteArray()[5].toInt())
+        }
+    }
     @Test fun httpConnectOnlyWithBasicAndNoBody(){
         fun req(headers:String,authority:String="example.com:443")=negotiate(("CONNECT $authority HTTP/1.1\r\n$headers\r\n").toByteArray())
         assertTrue(String(req("").second).startsWith("HTTP/1.1 407"))

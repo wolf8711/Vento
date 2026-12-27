@@ -375,6 +375,7 @@ internal class SingBoxEngine(
 
     private inner class VentoCommandServerHandler : CommandServerHandler {
         override fun serviceReload() {
+            LanSharing.stop("Ядро VPN перезапускается · раздача выключена")
             val config = activeConfig ?: return
             runCatching { commandServer?.startOrReloadService(config, OverrideOptions()) }
                 .onFailure { Log.e(TAG, "libbox requested service reload failed", it) }
@@ -383,6 +384,7 @@ internal class SingBoxEngine(
             // This callback crosses the Go/JNI boundary: never let an app-side
             // exception unwind into libbox and abort the process.
             runCatching {
+                LanSharing.stop("Ядро VPN остановлено · раздача выключена")
                 DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку")
                 if (!stopping) {
                     onStopped()

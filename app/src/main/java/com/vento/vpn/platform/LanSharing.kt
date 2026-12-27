@@ -3,6 +3,7 @@ package com.vento.vpn.platform
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.system.ErrnoException
 import android.system.Os
@@ -136,8 +137,8 @@ internal object LanSharing {
             val caps=cm.getNetworkCapabilities(network)?:return@mapNotNull null
             if(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                 !(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))null
-            else cm.getLinkProperties(network)?.interfaceName
-        }.toSet()
+            else cm.getLinkProperties(network)?.interfaceName?.let{it to network.networkHandle}
+        }.toMap()
         // Android soft AP/tether interfaces may not be exposed as an Internet
         // Network. Recognize actual up WLAN/AP interfaces, never arbitrary rmnet or TUN.
         val hotspot=Regex("(?i)^(?:wlan|swlan|ap|softap|wifi|p2p)[0-9_\\-].*")
@@ -146,14 +147,22 @@ internal object LanSharing {
             else intf.interfaceAddresses.mapNotNull{entry->
                 val address=entry.address as? Inet4Address ?:return@mapNotNull null
                 val prefix=entry.networkPrefixLength.toInt()
-                if(!isLanPrivate(address)||prefix !in 8..30)null else LanBinding(intf.name,address,prefix)
+                if(!isLanPrivate(address)||prefix !in 8..30)null else LanBinding(intf.name,address,prefix,intf.index,physical[intf.name])
             }
         }.distinct().sortedWith(compareBy({it.interfaceName},{it.address.hostAddress}))
     }.getOrDefault(emptyList())
 
-    private fun stillBound(binding:LanBinding):Boolean = runCatching {
+    private fun stillBound(context:Context,binding:LanBinding):Boolean = runCatching {
+        binding.networkHandle?.let{handle->
+            val cm=context.getSystemService(ConnectivityManager::class.java)
+            val network=Network.fromNetworkHandle(handle)
+            val caps=cm.getNetworkCapabilities(network)?:return@runCatching false
+            if(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                !(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) ||
+                cm.getLinkProperties(network)?.interfaceName!=binding.interfaceName)return@runCatching false
+        }
         val intf=NetworkInterface.getByName(binding.interfaceName)?:return@runCatching false
-        intf.isUp && !intf.isLoopback && !intf.isPointToPoint &&
+        intf.index==binding.interfaceIndex && intf.isUp && !intf.isLoopback && !intf.isPointToPoint &&
             intf.interfaceAddresses.any{it.address==binding.address && it.networkPrefixLength.toInt()==binding.prefixLength}
     }.getOrDefault(false)
 
@@ -188,7 +197,7 @@ internal object LanSharing {
             check(binding in bindings(app))
             val lease=VentoVpnService.verifiedLanRoute(app) ?:error("Secure route unavailable")
             val route=object:VerifiedLanRoute{
-                override fun isCurrent()=stillBound(binding) && lease.isCurrent()
+                override fun isCurrent()=stillBound(app,binding) && lease.isCurrent()
                 override fun resolve(host:String)=lease.resolve(host)
                 override fun newSocket()=lease.newSocket()
                 override fun protectInbound(fd:FileDescriptor)=isCurrent() && lease.protectInbound(fd)

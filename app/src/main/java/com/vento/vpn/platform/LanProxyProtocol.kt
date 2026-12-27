@@ -12,7 +12,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** Scope the client to the selected private IPv4 LAN, never wildcard/loopback. */
-internal data class LanBinding(val interfaceName: String, val address: Inet4Address, val prefixLength: Int) {
+internal data class LanBinding(val interfaceName: String, val address: Inet4Address, val prefixLength: Int, val interfaceIndex: Int = 0, val networkHandle: Long? = null) {
     init { require(isLanPrivate(address) && prefixLength in 8..30) }
     fun accepts(local: InetAddress, remote: InetAddress): Boolean {
         if (local != address || remote !is Inet4Address || !isLanPrivate(remote)) return false
@@ -141,7 +141,6 @@ internal object LanProxyProtocol {
         if(readByte(input)!=5){reply(out,LanProxyKind.SOCKS5,LanReply.BAD);return null}
         val cmd=readByte(input)
         if(readByte(input)!=0){reply(out,LanProxyKind.SOCKS5,LanReply.BAD);return null}
-        if(cmd!=1){reply(out,LanProxyKind.SOCKS5,LanReply.UNSUPPORTED);return null}
         val host=when(readByte(input)){
             1->InetAddress.getByAddress(exact(input,4)).hostAddress
             4->InetAddress.getByAddress(exact(input,16)).takeIf{it.address.size==16}?.hostAddress
@@ -150,6 +149,10 @@ internal object LanProxyProtocol {
         }
         if(host==null){reply(out,LanProxyKind.SOCKS5,LanReply.BAD);return null}
         val port=(readByte(input) shl 8) or readByte(input)
+        // Consume the complete bounded request before denying unsupported
+        // BIND/UDP: otherwise unread fragmented TCP bytes can force an RST
+        // instead of the standards-compliant 0x07 response.
+        if(cmd!=1){reply(out,LanProxyKind.SOCKS5,LanReply.UNSUPPORTED);return null}
         val target=lanTarget(host,port)
         if(target==null){reply(out,LanProxyKind.SOCKS5,LanReply.DENIED);return null}
         return LanProxyRequest(LanProxyKind.SOCKS5,target)
