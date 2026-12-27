@@ -1,0 +1,45 @@
+name: Exact 2114 lifecycle UI regression and cold native URLTest
+on:
+  push:
+    branches: [qa/exact-2114-lifecycle-ui-regression]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-lifecycle-ui-2114-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lifecycle:
+    name: Exact actual UI lifecycle Android API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 31, 32, 33, 34, 35, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Confirm exact product source
+        run: |
+          set -euo pipefail
+          git diff --exit-code 5cfd580ed7a75dc33bf79c8b5d2c2f5915e4f44e HEAD -- app
+          git diff --name-only 5cfd580ed7a75dc33bf79c8b5d2c2f5915e4f44e HEAD | tee "$RUNNER_TEMP/qa-only-diff.txt"
+          test "$(wc -l < "$RUNNER_TEMP/qa-only-diff.txt")" -eq 5
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52177410753
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Real UI route exclusion and strict AUTO guard, cold first-failure checks
+        run: bash .github/scripts/test-2114-lifecycle-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-2114-lifecycle-ui-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-lifecycle-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
