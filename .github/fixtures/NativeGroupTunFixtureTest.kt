@@ -13,7 +13,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
-import com.vento.vpn.MainActivity
 import com.vento.vpn.core.profile.SimpleProxyProfile
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -125,31 +124,65 @@ class NativeGroupTunFixtureTest {
         }
     }
     private fun ensureConsent(){
+        if(VpnService.prepare(app)==null)return
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val d=UiDevice.getInstance(instrumentation)
-        val activity=instrumentation.startActivitySync(Intent(app,MainActivity::class.java)
+        // Minimal fixture activity; don't launch the full Compose home while
+        // measuring isolated group behavior or overload a booting emulator.
+        val activity=instrumentation.startActivitySync(Intent(app,NativeGroupConsentActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        d.waitForIdle()
-        VpnService.prepare(activity)?.let{ i ->
-            // The system confirmation uses its calling activity/package. A
-            // standalone NEW_TASK launch has no caller and may finish at once.
-            instrumentation.runOnMainSync { activity.startActivityForResult(i, 912) }
-            // Android CTS VpnTest supports both the legacy alert action and
-            // the new button_start_vpn action. Use the actual component package
-            // returned by VpnService.prepare, not an arbitrary foreground button.
-            val packageName=checkNotNull(i.component).packageName
-            val selector=androidx.test.uiautomator.UiSelector()
-                .className("android.widget.Button").packageName(packageName)
-                .resourceIdMatches("android:id/button1$|[^:]+:id/button_start_vpn$")
-            val allow=d.findObject(selector)
-            if(!allow.waitForExists(15000)){
-                val hierarchy=java.io.ByteArrayOutputStream().also(d::dumpWindowHierarchy)
-                fail("VPN dialog not found; requested=$packageName; current package=${d.currentPackageName}; hierarchy=${hierarchy.toString("UTF-8").take(50000)}")
+        try {
+            d.waitForIdle()
+            val consent=VpnService.prepare(activity) ?: return
+            val packageName=checkNotNull(consent.component).packageName
+            instrumentation.runOnMainSync { activity.startActivityForResult(consent, 912) }
+            val selector=By.pkg(packageName).clazz("android.widget.Button")
+                .res(java.util.regex.Pattern.compile("(android:id/button1|[^:]+:id/button_start_vpn)"))
+            val deadline=SystemClock.elapsedRealtime()+45_000
+            var askedToWait=false
+            var clicked=false
+            while(SystemClock.elapsedRealtime()<deadline){
+                if(VpnService.prepare(app)==null){
+                    Log.i("NativeGroupTun","GROUP_TUN_CONSENT_GRANTED clicked=$clicked")
+                    return
+                }
+                // API36 emulator may have a System UI ANR preventing the real
+                // dialog. One explicit Wait action only, never fake a grant.
+                val anr=d.findObject(By.pkg("android").res("android","alertTitle")
+                    .text("System UI isn't responding"))
+                if(anr!=null){
+                    if(!askedToWait){
+                        val wait=d.findObject(By.pkg("android").res("android","aerr_wait").clazz("android.widget.Button"))
+                        if(wait!=null && wait.isEnabled){
+                            wait.click()
+                            askedToWait=true
+                            Log.i("NativeGroupTun","GROUP_TUN_EMULATOR_SYSTEM_UI_WAIT")
+                        }
+                    }
+                    SystemClock.sleep(500)
+                    continue
+                }
+                if(!clicked){
+                    val allow=d.findObject(selector)
+                    if(allow!=null && allow.isEnabled){
+                        // UIAutomator's click acknowledgement can be false
+                        // when the dialog vanishes; VpnService.prepare is the
+                        // actual postcondition, not the click return boolean.
+                        try {
+                            allow.click()
+                            clicked=true
+                        } catch(stale: androidx.test.uiautomator.StaleObjectException) {
+                            Log.i("NativeGroupTun","GROUP_TUN_CONSENT_BUTTON_GONE")
+                        }
+                    }
+                }
+                SystemClock.sleep(250)
             }
-            assertTrue("VPN consent action not clicked", allow.click())
-            await("VPN consent not granted",10000){VpnService.prepare(app)==null}
+            val hierarchy=java.io.ByteArrayOutputStream().also(d::dumpWindowHierarchy)
+            fail("VPN consent not granted; requested=$packageName; clicked=$clicked; waited=$askedToWait; current=${d.currentPackageName}; hierarchy=${hierarchy.toString("UTF-8").take(50000)}")
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
         }
-        assertNull("VPN consent still required",VpnService.prepare(app))
     }
     private fun exercise(mode:NativeProviderGroupPlan.Mode){
         val name=mode.name

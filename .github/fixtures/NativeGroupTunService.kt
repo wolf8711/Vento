@@ -26,6 +26,9 @@ import io.nekohasekai.libbox.OutboundGroupItemIterator
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.StringIterator
 
+/** Minimal UI owner for real Android VPN permission, isolated fixture only. */
+class NativeGroupConsentActivity : android.app.Activity()
+
 /** Copied into the isolated x86_64 staging build ONLY. No production entry point. */
 class NativeGroupTunService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
