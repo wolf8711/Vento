@@ -1,0 +1,45 @@
+name: Exact 2118 provider rollback with Android lockdown
+on:
+  push:
+    branches: [qa/provider-rollback-exact-2118]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-provider-rollback-2118-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  policy:
+    name: Actual provider source and guarded transition API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git diff --exit-code cfc7acac3fe3e35a37b562f9cda043a1cbebc315 HEAD -- app
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52289196914
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Require exact optimized target and test hashes
+        run: |
+          cd "$RUNNER_TEMP/vento-compat-apks"
+          echo "4106f660530339f7cf060bdd6e0c818c96bf880ed04b1d267995001509e5d070  target.apk" | sha256sum -c
+          echo "cd4325e26e0534c2a5538b50abf6de92614d53a3af8033d1374177d1527a7721  test.apk" | sha256sum -c
+      - name: Real TUN, two conflicting policies, empty policy, AUTO, guard, ambiguity and DNS observer
+        run: bash .github/scripts/test-provider-rollback-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: provider-rollback-2118-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-pinned-proof-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
