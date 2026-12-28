@@ -1,0 +1,30 @@
+name: Isolated Windows WFP lifetime fixture
+on:
+  push:
+    branches: [qa/windows-wfp-scoped-lifetime]
+    paths:
+      - '.github/fixtures/windows-wfp-scoped/**'
+      - '.github/workflows/windows-wfp-scoped.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scoped-wfp:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Native Windows SDK compile and scoped WFP socket test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not found' }
+          $devshell = Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devshell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & .github/fixtures/windows-wfp-scoped/run-scoped-wfp.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-wfp-scoped-fixture
+          path: ${{ runner.temp }}/wfp-scoped-results/
