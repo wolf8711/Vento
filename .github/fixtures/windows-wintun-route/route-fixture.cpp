@@ -291,10 +291,18 @@ static unsigned presence(HANDLE h,const Scope& s,const FWP_BYTE_BLOB* app){
   FWPM_SUBLAYER0* l=nullptr;code=FwpmSubLayerGetByKey0(h,&s.layer,&l);
   if(!code){bool b=named(l->displayData)&&IsEqualGUID(l->subLayerKey,s.layer)&&l->providerKey&&IsEqualGUID(*l->providerKey,s.provider)&&
     l->flags==FWPM_SUBLAYER_FLAG_PERSISTENT&&l->weight==0x7fff;
+    if(!b)std::printf("SUBLAYER_MISMATCH name=%d key=%d provider=%d flags=0x%08lx expectedFlags=0x%08lx weight=%u expectedWeight=%u\n",
+      named(l->displayData),IsEqualGUID(l->subLayerKey,s.layer),l->providerKey&&IsEqualGUID(*l->providerKey,s.provider),l->flags,
+      (DWORD)FWPM_SUBLAYER_FLAG_PERSISTENT,l->weight,0x7fff);
     FwpmFreeMemory0(reinterpret_cast<void**>(&l));check(b,"persistent sublayer identity");present|=2;}
   else check(code==FWP_E_SUBLAYER_NOT_FOUND,"persistent sublayer query",code);
   FWPM_FILTER0* f=nullptr;code=FwpmFilterGetByKey0(h,&s.block,&f);
-  if(!code){bool b=exactRouteFilter(f,s,s.block,app,nullptr);FwpmFreeMemory0(reinterpret_cast<void**>(&f));check(b,"persistent block identity");present|=4;}
+  if(!code){bool b=exactRouteFilter(f,s,s.block,app,nullptr);
+    if(!b)std::printf("BLOCK_MISMATCH name=%d key=%d provider=%d sublayer=%d layer=%d flags=0x%08lx weightType=%u weight=%u conditions=%u action=0x%08lx\n",
+      named(f->displayData),IsEqualGUID(f->filterKey,s.block),f->providerKey&&IsEqualGUID(*f->providerKey,s.provider),
+      IsEqualGUID(f->subLayerKey,s.layer),IsEqualGUID(f->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4),f->flags,
+      (unsigned)f->weight.type,(unsigned)f->weight.uint8,f->numFilterConditions,(DWORD)f->action.type);
+    FwpmFreeMemory0(reinterpret_cast<void**>(&f));check(b,"persistent block identity");present|=4;}
   else check(code==FWP_E_FILTER_NOT_FOUND,"persistent filter query",code);
   return present;
 }
