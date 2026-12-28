@@ -105,15 +105,24 @@ class NativeGroupTunFixtureTest {
         }
     }
     private fun ensureConsent(){
-        val d=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val d=UiDevice.getInstance(instrumentation)
+        val activity=instrumentation.startActivitySync(Intent(app,MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         d.waitForIdle()
-        VpnService.prepare(app)?.let{ i ->
-            app.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            val allow=d.wait(Until.findObject(By.res("android","button1").pkg("com.android.vpndialogs")),10000)
-            assertNotNull("VPN dialog not found",allow);allow!!.click()
+        VpnService.prepare(activity)?.let{ i ->
+            // The system confirmation uses its calling activity/package. A
+            // standalone NEW_TASK launch has no caller and may finish at once.
+            instrumentation.runOnMainSync { activity.startActivityForResult(i, 912) }
+            val allow=d.wait(Until.findObject(By.res("android","button1").pkg("com.android.vpndialogs")),15000)
+            if(allow==null){
+                val hierarchy=java.io.ByteArrayOutputStream().also(d::dumpWindowHierarchy)
+                fail("VPN dialog not found; current package=${d.currentPackageName}; hierarchy=${hierarchy.toString("UTF-8").take(10000)}")
+            }
+            allow!!.click()
             await("VPN consent not granted",10000){VpnService.prepare(app)==null}
         }
+        assertNull("VPN consent still required",VpnService.prepare(app))
     }
     private fun exercise(mode:NativeProviderGroupPlan.Mode){
         val name=mode.name
