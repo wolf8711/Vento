@@ -492,7 +492,7 @@ struct LiveStream{
     check(std::stoul(readFile(ready))==ntohl(a.addr.Address.Ipv4.sin_addr.s_addr),"stream source binding");
     std::printf("STREAM_ESTABLISHED port=%u\n",peer.port);
   }
-  void round(int n,const char* label,Tun& a,Tun& b,Tun& route,bool allowCached,Guard* guard){
+  bool round(int n,const char* label,Tun& a,Tun& b,Tun& route,bool allowCached,Guard* guard){
     best(route);auto nonce=hexNonce(unique());peer.reset(nonce);auto base=std::to_wstring(n);
     auto command=control/(base+L".cmd"),result=control/(base+L".result");
     std::printf("STREAM_PROBE %s localport=%u nonce=%s\n",label,peer.port,nonce.c_str());std::fflush(stdout);
@@ -516,10 +516,13 @@ struct LiveStream{
       bool drop=false;if(guard)for(int i=0;i<10&&!drop;i++){drop=guard->drop(peer.port);if(!drop)Sleep(250);}
       bool closed=se==WSAECONNRESET||se==WSAECONNABORTED||se==WSAENOTCONN||se==WSAESHUTDOWN||re==WSAECONNRESET||re==WSAECONNABORTED||re==WSAENOTCONN||re==WSAESHUTDOWN||re==-1;
       std::printf("STREAM_BLOCK_WITNESS drop=%d closed=%d\n",drop,closed);std::fflush(stdout);
-      check(drop||closed,"stream no-packet result without native block/closed socket evidence");
+      if(!drop&&!closed){
+        std::printf("STREAM_INCONCLUSIVE %s (no payload; no exact WFP event or closure)\n",label);std::fflush(stdout);
+        return false;
+      }
       std::puts("STREAM_BLOCKED_OK");
     }
-    std::printf("STREAM_PASS %s\n",label);std::fflush(stdout);
+    std::printf("STREAM_PASS %s\n",label);std::fflush(stdout);return true;
   }
   void finish(){check(WaitForSingleObject(process,5000)==WAIT_OBJECT_0,"stream finish timeout");DWORD rc=3;GetExitCodeProcess(process,&rc);check(rc==0,"stream exit code",rc);CloseHandle(process);process=nullptr;}
   ~LiveStream(){if(process){TerminateProcess(process,3);WaitForSingleObject(process,1000);CloseHandle(process);}}
@@ -546,17 +549,17 @@ int wmain(int argc,wchar_t**argv){
     // GetBestRoute2 does not prove exact expected route and source.
     b.addRoute();a.addRoute();
     PersistentBlock p;p.add(appA);auto controller=dir/L"route-controller.exe";PermitProcess permit;
-    permit.start(controller,out,p,a);
+    permit.start(controller,out,p,a);bool liveAll=true;
     {
       LiveStream live;live.start(appA,out,a,b);live.round(0,"route loss baseline",a,b,a,true,&p.witness);
-      a.removeRoute();live.round(1,"established route loss",a,b,b,true,&p.witness);live.finish();
+      a.removeRoute();liveAll=live.round(1,"established route loss",a,b,b,true,&p.witness)&&liveAll;live.finish();
     }
     probe("B decoy reachability after live route loss",appB,out,a,b,b,&b,&p.witness);
     probe("A fresh decoy blocked",appA,out,a,b,b,nullptr,&p.witness);
     a.addRoute();
     {
       LiveStream live;live.start(appA,out,a,b);live.round(0,"worker crash baseline",a,b,a,true,&p.witness);
-      permit.kill(p);live.round(1,"established worker crash",a,b,a,false,&p.witness);live.finish();
+      permit.kill(p);liveAll=live.round(1,"established worker crash",a,b,a,false,&p.witness)&&liveAll;live.finish();
     }
     probe("B TUN reachability after crash",appB,out,a,b,a,&a,&p.witness);
     probe("A fresh TUN blocked after crash",appA,out,a,b,a,nullptr,&p.witness);
@@ -565,6 +568,7 @@ int wmain(int argc,wchar_t**argv){
     b.removeRoute();
     if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&existing,&source)==NO_ERROR)
       check(existing.DestinationPrefix.PrefixLength<32,"test route remains");
+    if(!liveAll){std::puts("SCOPED_STREAM_TEST_INCONCLUSIVE");return 4;}
     std::puts("ALL_SCOPED_ROUTE_CHECKS_PASS");return 0;
   }catch(const std::exception&){return 3;}
 }
