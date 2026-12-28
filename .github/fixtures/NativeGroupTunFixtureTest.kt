@@ -67,6 +67,8 @@ class NativeGroupTunFixtureTest {
                     network.bindSocket(raw)
                     raw.bind(InetSocketAddress(source,0))
                 }
+                if(source!=null)assertTrue("exact terminal tuple registration refused",
+                    service!!.expectTerminal(source,raw.localPort,host,38091))
                 val ticket=if(source!=null) service!!.witness(source,raw.localPort,host,38091) else null
                 ticket.use {
                     raw.connect(InetSocketAddress(host,38091),2000)
@@ -91,14 +93,15 @@ class NativeGroupTunFixtureTest {
                             // Close the exact TLS flow before accepting terminal core evidence.
                             // The host's independent nonce remains the oracle, never the core label.
                             s.close()
-                            val final=service.closedFlow(source,port)
+                            val final=service.closedFlow(source,port,host,38091)
                             val expected=if(leaf=="A")"vento-member-0" else "vento-member-1"
-                            val valid=final!=null&&final.outbound==expected&&
-                                final.chain==listOf(expected,"proxy")&&final.detour.isEmpty()&&
-                                final.inbound=="vento-tun"&&final.inboundType=="tun"&&final.network=="tcp"&&
-                                final.tx>0&&final.rx>0
-                            Log.i("NativeGroupTun","GROUP_LEAF_TERMINAL mode=$mode phase=$phase nonce=$nonce host=$leaf port=$port actual=${final?.outbound?:"MISSING"} chain=${final?.chain?.joinToString(",")?:"MISSING"} accepted=$valid")
-                            if(!valid)leafMismatches.add("$mode/$phase:$leaf->${final?.outbound?:"missing"}")
+                            val expectedIdentity=SimpleProxyProfile("socks","10.0.2.2",
+                                if(leaf=="A")38081 else 38082,if(leaf=="A")"peer-38081" else "peer-38082").identity
+                            val valid=final!=null&&final.memberTag==expected&&final.profileIdentity==expectedIdentity
+                            // Witness returns a Match only when the raw chain exactly equals
+                            // member,proxy and all terminal constraints hold.
+                            Log.i("NativeGroupTun","GROUP_LEAF_TERMINAL mode=$mode phase=$phase nonce=$nonce host=$leaf port=$port actual=${final?.memberTag?:"MISSING"} chain=${final?.memberTag?.let{"$it,proxy"}?:"MISSING"} accepted=$valid")
+                            if(!valid)leafMismatches.add("$mode/$phase:$leaf->${final?.memberTag?:"missing"}")
                         }
                         return leaf
                     }
@@ -199,7 +202,7 @@ class NativeGroupTunFixtureTest {
         if(mode==NativeProviderGroupPlan.Mode.FASTEST)group.put("tolerance",1)
         // Retain provider builder's TUN, DNS and route. Host peers permit only
         // the fixture health/TLS destination; do not allow external traffic.
-        NativeGroupTunService.reset()
+        NativeGroupTunService.reset(plan)
         val intent=Intent(app,NativeGroupTunService::class.java).putExtra("fixture-config",cfg.toString())
         app.startForegroundService(intent)
         var primary:Throwable?=null

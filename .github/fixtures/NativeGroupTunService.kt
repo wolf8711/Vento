@@ -12,7 +12,7 @@ import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import android.os.SystemClock
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
@@ -33,7 +33,7 @@ class NativeGroupConsentActivity : android.app.Activity()
 class NativeGroupTunService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
     private val finishing=AtomicBoolean(false)
-    private val telemetry=NativeGroupFixtureTelemetry()
+    private lateinit var telemetry: NativeGroupFixtureTelemetry
     private var telemetryClient:CommandClient?=null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val config = intent?.getStringExtra("fixture-config") ?: return START_NOT_STICKY
@@ -42,6 +42,9 @@ class NativeGroupTunService : VpnService() {
         startForeground(551, Notification.Builder(this,"fixture").setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle("Isolated TUN fixture").build())
         instance=this
+        val generation=fixtureGeneration
+        val plan=checkNotNull(fixturePlan)
+        telemetry=NativeGroupFixtureTelemetry(generation, NativeProviderGroupPlan.openTerminalWitness(plan,generation))
         Thread {
             try {
                 engine=SingBoxEngine(this, onProtectionFailed={error=IllegalStateException("protect failed")}, onStopped={})
@@ -64,8 +67,10 @@ class NativeGroupTunService : VpnService() {
     fun protectedControl(socket: Socket): Boolean = protect(socket)
     internal fun witness(source: InetAddress, port: Int, target: InetAddress, targetPort: Int): VpnFlowWitnesses.Ticket =
         checkNotNull(engine).fixtureWitness(source,port,target,targetPort)
-    internal fun closedFlow(source:InetAddress,port:Int):NativeGroupFixtureTelemetry.Final? =
-        telemetry.awaitClosed("${source.hostAddress}:$port")
+    internal fun expectTerminal(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):Boolean =
+        telemetry.expect(NativeGroupTerminalWitness.Tuple(source,port,target,targetPort))
+    internal fun closedFlow(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):NativeGroupTerminalWitness.Match? =
+        telemetry.awaitClosed(NativeGroupTerminalWitness.Tuple(source,port,target,targetPort))
     fun assertProtected(){ checkNotNull(engine).assertUpstreamSocketsProtected() }
     fun finishFixture() {
         if(!finishing.compareAndSet(false,true))return
@@ -74,7 +79,7 @@ class NativeGroupTunService : VpnService() {
         Thread({
             try {
                 Log.i("NativeGroupTun","GROUP_TUN_STOP_BEGIN")
-                telemetry.stopping=true
+                telemetry.stop()
                 runCatching { telemetryClient?.disconnect() }
                 telemetryClient=null
                 engine?.stop()
@@ -95,22 +100,40 @@ class NativeGroupTunService : VpnService() {
         @Volatile var stopError:Throwable?=null
         @Volatile var ready=CountDownLatch(1)
         @Volatile var stopped=CountDownLatch(1)
-        fun reset(){check(instance==null);error=null;stopError=null;ready=CountDownLatch(1);stopped=CountDownLatch(1)}
+        private val generations=AtomicLong()
+        @Volatile private var fixtureGeneration=0L
+        @Volatile private var fixturePlan:NativeProviderGroupPlan.Plan?=null
+        internal fun reset(plan:NativeProviderGroupPlan.Plan){
+            check(instance==null)
+            fixturePlan=plan
+            fixtureGeneration=generations.incrementAndGet()
+            error=null;stopError=null;ready=CountDownLatch(1);stopped=CountDownLatch(1)
+        }
     }
 }
 
-/** Independent observer: only CLOSED connection metadata from the pinned
- * command stream, exact fixture tuple. NEW events may report a guess before
- * the group has picked. This observer is deliberately not a production proof. */
-internal class NativeGroupFixtureTelemetry : CommandClientHandler {
-    data class Final(val id:String,val outbound:String,val chain:List<String>,val detour:List<String>,
-                     val inbound:String,val inboundType:String,val network:String,val tx:Long,val rx:Long)
+/** Isolated diagnostic bridge to the staged per-generation witness. A NEW event
+ * only correlates a native ID with a pre-registered exact tuple. It never
+ * authorizes payload. CLOSED is consumed after the independent TLS request. */
+internal class NativeGroupFixtureTelemetry(
+    private val generation:Long,
+    private val witness:NativeGroupTerminalWitness
+) : CommandClientHandler {
     val ready=CountDownLatch(1)
-    @Volatile var stopping=false
+    @Volatile private var stopping=false
     @Volatile var error:String?=null
-    private val closed=ConcurrentHashMap<String,MutableList<Final>>()
+        private set
+    private var initialSnapshot=false
     override fun connected(){}
-    override fun disconnected(message:String){if(!stopping){error="disconnected";ready.countDown()}}
+    override fun disconnected(message:String){if(!stopping)failStream("disconnected")}
+    private fun failStream(reason:String){
+        error=reason
+        witness.invalidate()
+        ready.countDown()
+    }
+    fun stop(){stopping=true;witness.invalidate()}
+    fun expect(tuple:NativeGroupTerminalWitness.Tuple)=
+        !stopping&&error==null&&ready.count==0L&&witness.expect(generation,tuple)
     override fun clearLogs(){}
     override fun setDefaultLogLevel(level:Int){}
     override fun initializeClashMode(modeList:StringIterator?,currentMode:String?){}
@@ -123,28 +146,55 @@ internal class NativeGroupFixtureTelemetry : CommandClientHandler {
     private fun strings(it:StringIterator?):List<String> = buildList {
         while(it!=null&&it.hasNext())add(it.next())
     }
-    override fun writeConnectionEvents(message:ConnectionEvents?){
-        if(message==null||stopping)return
+    // Only numeric host:port. This fixture registers just IPv4 TUN traffic;
+    // hostname or malformed metadata cannot be re-resolved into a match.
+    private fun endpoint(raw:String):Pair<InetAddress,Int>?{
+        val split=raw.lastIndexOf(':')
+        if(split<=0)return null
+        val address=numericVpnAddress(raw.substring(0,split))?:return null
+        val port=raw.substring(split+1).toIntOrNull()?.takeIf{it in 1..65535}?:return null
+        return address to port
+    }
+    @Synchronized override fun writeConnectionEvents(message:ConnectionEvents?){
+        if(message==null||stopping||error!=null)return
         try{
-            if(message.getReset())ready.countDown()
+            if(message.getReset()){
+                if(initialSnapshot){failStream("unexpected stream reset");return}
+                initialSnapshot=true
+                // Ignore all pre-registration snapshot events. A fresh request
+                // cannot depend on an already-open connection.
+                ready.countDown()
+                return
+            }
+            if(!initialSnapshot){failStream("missing initial reset");return}
             val events=message.iterator()
             while(events.hasNext()){
                 val e=events.next()
-                if(e.getType().toLong()!=Libbox.ConnectionEventClosed)continue
+                val type=e.getType().toLong()
+                if(type!=Libbox.ConnectionEventNew&&type!=Libbox.ConnectionEventClosed)continue
                 val c=e.getConnection()?:continue
                 if(c.getDestination()!="10.0.2.2:38091")continue
-                val v=Final(c.getID(),c.getOutbound(),strings(c.chain()),strings(c.detour()),
-                    c.getInbound(),c.getInboundType(),c.getNetwork(),c.getUplinkTotal(),c.getDownlinkTotal())
-                if(v.id.isBlank()||v.id!=e.getID()||c.getClosedAt()<=0)continue
-                closed.compute(c.getSource()){_,old -> (old?:mutableListOf()).apply{add(v)}}
+                val source=endpoint(c.getSource())?:continue
+                val target=endpoint(c.getDestination())?:continue
+                if(source.first.address.size!=target.first.address.size)continue
+                val tuple=NativeGroupTerminalWitness.Tuple(source.first,source.second,target.first,target.second)
+                if(c.getID()!=e.getID()){failStream("native event ID mismatch");return}
+                if(type==Libbox.ConnectionEventNew){
+                    witness.observeNew(generation,tuple,c.getID(),c.getInbound(),c.getInboundType(),c.getNetwork())
+                }else{
+                    witness.observeTerminal(generation,NativeGroupTerminalWitness.Terminal(
+                        c.getID(),tuple,c.getOutbound(),strings(c.chain()),strings(c.detour()),
+                        c.getInbound(),c.getInboundType(),c.getNetwork(),c.getUplinkTotal(),
+                        c.getDownlinkTotal(),c.getClosedAt()))
+                }
             }
-        }catch(t:Throwable){error=t.javaClass.simpleName;ready.countDown()}
+        }catch(t:Throwable){failStream(t.javaClass.simpleName)}
     }
-    fun awaitClosed(source:String):Final? {
+    fun awaitClosed(tuple:NativeGroupTerminalWitness.Tuple):NativeGroupTerminalWitness.Match? {
         val deadline=SystemClock.elapsedRealtime()+2500
         while(SystemClock.elapsedRealtime()<deadline){
             if(error!=null||stopping)return null
-            closed.remove(source)?.let{return it.singleOrNull()}
+            witness.consume(generation,tuple)?.let{return it}
             SystemClock.sleep(25)
         }
         return null

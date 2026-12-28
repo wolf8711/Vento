@@ -54,9 +54,17 @@ internal class NativeGroupTerminalWitness(
         if (!valid || generation != currentGeneration) return
         val candidate = records[tuple] ?: return
         if (candidate.consumed || candidate.invalid) return
-        if (candidate.id != null || id.isBlank() || inbound != "vento-tun" ||
-            inboundType != "tun" || network != "tcp") {
+        if (id.isBlank() || inbound != "vento-tun" ||
+            inboundType != "tun" || network != "tcp" || candidate.terminal != null) {
             candidate.invalid = true
+            return
+        }
+        // The pinned libbox stream re-announces NEW when SPEC 138 updates
+        // live metadata with the actual selected member. Only an identical
+        // tuple/native ID association is idempotent, before terminal closure.
+        // Never accept a different ID or a reused native ID on another tuple.
+        if (candidate.id != null) {
+            if (candidate.id != id || nativeIds[id] != tuple) candidate.invalid = true
             return
         }
         val previous = nativeIds[id]
@@ -100,3 +108,4 @@ internal class NativeGroupTerminalWitness(
         nativeIds.clear()
     }
 }
+

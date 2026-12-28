@@ -69,6 +69,24 @@ class NativeGroupTerminalWitnessTest {
         second.observeTerminal(gen,terminal(tuple(35402)))
         assertNull(second.consume(gen,tuple(35402)))
     }
+    @Test fun acceptsExactNativeNewRefreshButRejectsConflictingOrLateNew() {
+        val refreshed=session();start(refreshed)
+        refreshed.observeNew(gen,tuple(),"id1","vento-tun","tun","tcp")
+        refreshed.observeTerminal(gen,terminal())
+        assertNotNull(refreshed.consume(gen,tuple()))
+        val conflicting=session();start(conflicting)
+        conflicting.observeNew(gen,tuple(),"id2","vento-tun","tun","tcp")
+        conflicting.observeTerminal(gen,terminal())
+        assertNull(conflicting.consume(gen,tuple()))
+        val wrongInbound=session();start(wrongInbound)
+        wrongInbound.observeNew(gen,tuple(),"id1","local","mixed","tcp")
+        wrongInbound.observeTerminal(gen,terminal())
+        assertNull(wrongInbound.consume(gen,tuple()))
+        val late=session();start(late)
+        late.observeTerminal(gen,terminal())
+        late.observeNew(gen,tuple(),"id1","vento-tun","tun","tcp")
+        assertNull(late.consume(gen,tuple()))
+    }
     @Test fun rejectsDuplicateTerminalAndSessionReset() {
         val s = session()
         start(s); s.observeTerminal(gen,terminal()); s.observeTerminal(gen,terminal())
@@ -94,3 +112,4 @@ class NativeGroupTerminalWitnessTest {
         assertEquals(2,plan.membersByTag.size)
     }
 }
+

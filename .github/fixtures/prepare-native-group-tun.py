@@ -51,3 +51,7 @@ s=s.replace("</application>",'''<activity android:name=".platform.NativeGroupCon
 p.write_text(s)
 p=Path("app/proguard-runtime-smoke.pro")
 with p.open("a") as f:f.write("\n-keep class com.vento.vpn.platform.NativeGroupConsentActivity { *; }\n-keep class com.vento.vpn.platform.NativeGroupTunService { *; }\n-keep class com.vento.vpn.platform.NativeGroupTunService$* { *; }\n-keep class com.vento.vpn.platform.VpnFlowWitnesses$Ticket { *; }\n-keep class com.vento.vpn.platform.NativeGroupFixtureTelemetry { *; }\n-keep class com.vento.vpn.platform.NativeGroupFixtureTelemetry$* { *; }\n")
+
+# Preserve the Kotlin diagnostic witness types for the separate instrumentation APK.
+with p.open("a") as f:
+    f.write("\n-keep class com.vento.vpn.platform.NativeGroupTerminalWitness { *; }\n-keep class com.vento.vpn.platform.NativeGroupTerminalWitness$* { *; }\n")
