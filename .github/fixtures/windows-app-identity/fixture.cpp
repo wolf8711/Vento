@@ -12,7 +12,7 @@ namespace fs=std::filesystem;
 static void check(bool b,const char* label){if(!b)throw std::runtime_error(label);std::cout<<"PASS "<<label<<"\n";}
 struct Handle{
     HANDLE v=INVALID_HANDLE_VALUE;
-    explicit Handle(const fs::path& p):v(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+    explicit Handle(const fs::path& p,DWORD access=FILE_READ_ATTRIBUTES):v(CreateFileW(p.c_str(),access,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT,nullptr)){}
     ~Handle(){if(v!=INVALID_HANDLE_VALUE)CloseHandle(v);}
     Handle(const Handle&)=delete;Handle& operator=(const Handle&)=delete;
@@ -63,7 +63,30 @@ int wmain(int argc,wchar_t**argv){
             check(same(info(hw.v),info(hl.v)),"hardlink alias same file identity");
             check(appId(worker)!=appId(alias),"hardlink path-specific WFP app ID");
         }
-        fs::rename(a,old);fs::copy_file(self,a);
+        {
+            // Pin only our temporary executable copies. No WFP rules or
+            // network operations. Attribute-only handles may not participate
+            // in Windows share-access checks, so test actual GENERIC_READ.
+            Handle ha(a,GENERIC_READ),hw(worker,GENERIC_READ);
+            Handle hl(alias);
+            check(same(prior,info(ha.v))&&same(info(hw.v),info(hl.v)),"read lease pins selected and worker file");
+            const auto selectedId=appId(a);
+            check(selectedId!=appId(worker),"AppID readable while scope held");
+            const auto blockedOpen=[](const fs::path& p,DWORD access){
+                HANDLE h=CreateFileW(p.c_str(),access,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                    nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+                DWORD err=GetLastError();
+                if(h!=INVALID_HANDLE_VALUE){CloseHandle(h);return false;}
+                return err==ERROR_SHARING_VIOLATION;
+            };
+            check(blockedOpen(a,GENERIC_WRITE),"selected write-open denied by lease");
+            check(blockedOpen(worker,DELETE),"worker delete-open denied by lease");
+            check(blockedOpen(alias,GENERIC_WRITE),"worker hardlink write-open denied by lease");
+            check(!MoveFileExW(a.c_str(),old.c_str(),0)&&GetLastError()==ERROR_SHARING_VIOLATION,"selected rename denied by lease");
+            check(same(prior,info(ha.v))&&appId(a)==selectedId,"held identity remains accessible");
+        }
+        check(MoveFileExW(a.c_str(),old.c_str(),0)!=FALSE,"rename succeeds after lease release");
+        fs::copy_file(self,a);
         {
             Handle ha(a),ho(old);
             check(!same(prior,info(ha.v))&&same(prior,info(ho.v)),"replacement detected by file identity");
