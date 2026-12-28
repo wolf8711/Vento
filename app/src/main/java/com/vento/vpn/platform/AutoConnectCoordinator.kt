@@ -47,6 +47,7 @@ class AutoConnectCoordinator private constructor(
         Thread({
             VentoVpnService.reconcileOrphanedStatus(context)
             log("Запуск AUTO mode=$mode scope_count=${scope.identities.size}")
+            val policyStore = com.vento.vpn.core.profile.XrayRuntimePolicyStore(context)
             val initialState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
             val activeId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
             val original = runCatching {
@@ -54,6 +55,9 @@ class AutoConnectCoordinator private constructor(
                     store.profiles().firstOrNull { it.identity == activeId } ?: store.selected()
                 else store.selected()
             }.getOrNull()
+            val originalSourceKey = if (initialState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY))
+                statusPrefs.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) ?: policyStore.selectedSourceKey().orEmpty()
+            else policyStore.selectedSourceKey().orEmpty()
             var lastAttemptedIdentity: String? = null
             var switchedFromActive = false
             var ownsAttempt = false
@@ -203,6 +207,11 @@ class AutoConnectCoordinator private constructor(
                         // It must be closed before starting the real VPN service.
                         var runId: Long? = null
                         val result = try {
+                            val source = effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable)
+                            val policy = policyStore.forProfile(profile, source)
+                            // A headless outbound test cannot prove a document's full routing policy.
+                            // Defer policy-bearing candidates to the existing native TUN proof.
+                            if (policy != null) continue
                             val id = VentoProbeSession.start(context, profile)
                             runId = id
                             if (isCancelled()) null
@@ -287,6 +296,8 @@ class AutoConnectCoordinator private constructor(
                     context.startService(Intent(context, VentoVpnService::class.java)
                             .setAction(VentoVpnService.ACTION_START)
                             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, true)
+                            .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty())
+                            .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, profile.identity)
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                     val now = System.currentTimeMillis()
                     val proxyAt = pingPrefs.getLong("${profile.identity}:outbound_probe_checked_at", 0L)
@@ -299,7 +310,8 @@ class AutoConnectCoordinator private constructor(
                     val attemptTimeout = minOf(configuredTimeout, remainingBudget)
                     log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk; общий лимит=${AUTO_TOTAL_BUDGET_MS / 1000} с")
                     log("CONNECT_TIMING stage=auto_full_tun_request mode=$mode ms=${SystemClock.elapsedRealtime() - autoStarted} attempt=${index + 1}")
-                    val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart, profile.identity, upstream)
+                    val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart, profile.identity, upstream,
+                        expectedSourceKey = effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty())
                     if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
                     if (isCancelled()) {
@@ -359,9 +371,11 @@ class AutoConnectCoordinator private constructor(
                         context.startService(Intent(context, VentoVpnService::class.java)
                             .setAction(VentoVpnService.ACTION_START)
                             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, originalWasVerified)
+                            .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, originalSourceKey)
+                            .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, original?.identity)
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                         val rollback = awaitAttempt(UNVERIFIED_ATTEMPT_TIMEOUT_MS, stamp, original?.identity, upstream,
-                            allowUnverified = !originalWasVerified)
+                            allowUnverified = !originalWasVerified, expectedSourceKey = originalSourceKey)
                         if (!isCancelled() && rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
                             finish(false, if (rollback == VentoVpnService.STATUS_CONNECTED)
                                 "AUTO не нашёл рабочий сервер. Прежнее соединение восстановлено."
@@ -425,7 +439,7 @@ class AutoConnectCoordinator private constructor(
     }
 
     private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long, expectedIdentity: String?,
-                             expectedUpstream: AutoUpstream? = null, allowUnverified: Boolean = false): String {
+                             expectedUpstream: AutoUpstream? = null, allowUnverified: Boolean = false, expectedSourceKey: String): String {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         var nextNetworkCheck = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -444,7 +458,8 @@ class AutoConnectCoordinator private constructor(
             if (statusUpdatedAt > statusUpdatedAtBeforeStart &&
                 (state == VentoVpnService.STATUS_FAILED ||
                     ((state == VentoVpnService.STATUS_CONNECTED || (allowUnverified && state == VentoVpnService.STATUS_TUN_READY)) &&
-                        statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == expectedIdentity))
+                        statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == expectedIdentity &&
+                        statusPrefs.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty() == expectedSourceKey))
             ) return state
             SystemClock.sleep(POLL_MS)
         }

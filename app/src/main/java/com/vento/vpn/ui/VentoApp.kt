@@ -332,7 +332,8 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         val activeIdentity = currentStatus.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
         val actualState = currentStatus.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
         if (actualState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY, VentoVpnService.STATUS_CONNECTING, VentoVpnService.STATUS_STOPPING)) {
-            if (activeIdentity != profile.identity) {
+            val selectedSourceKey = XrayRuntimePolicyStore(context).selectedSourceKey().orEmpty()
+            if (activeIdentity != profile.identity || currentStatus.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty() != selectedSourceKey) {
                 // The service serializes STOP -> START; do not restart when this exact profile is already active.
                 TransitionProtection.beginHandover(context, TransitionProtection.MANUAL)
                 runCatching {
@@ -393,7 +394,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                             val profile = checkNotNull(VpnProfileStore(context).selected())
                             check(active != null && active == profile.identity)
                             val routing = AppRoutingStore(context).load()
-                            val policy = XrayRuntimePolicyStore(context).forProfile(profile)
+                            val policy = XrayRuntimePolicyStore(context).forProfile(profile, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty().ifBlank { null })
                             val config = ProtocolSingBoxConfig.create(profile, fullRoute = true, appRouting = routing, runtimePolicy = policy)
                             SingBoxConfigValidator.requireValid(context.tunnelOptions().applyTo(config))
                         }.isSuccess

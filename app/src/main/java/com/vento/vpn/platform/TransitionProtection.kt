@@ -65,8 +65,10 @@ internal object TransitionProtection {
             VentoVpnService.systemLockdownConfirmed())
     }
 
-    fun blocksProfileSelection(context: Context, identity: String): Boolean {
+    fun blocksProfileSelection(context: Context, identity: String,
+                               sourceKey: String = com.vento.vpn.core.profile.XrayRuntimePolicyStore(context).selectedSourceKey().orEmpty()): Boolean {
         val prefs = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != identity && blocksTransition(context)
+        return (prefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != identity ||
+            prefs.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty() != sourceKey) && blocksTransition(context)
     }
 }

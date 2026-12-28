@@ -142,11 +142,23 @@ class VentoVpnService : VpnService() {
                 if (requestedAction == ACTION_START && (engine == null || stopping))
                     TransitionProtection.ensureManualHandover(this, intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true)
                 val requestedProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
+                val routePrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                // Empty string means explicitly unscoped, not "read the last UI subscription".
+                val sourceKey = when {
+                    intent?.hasExtra(EXTRA_POLICY_SOURCE_KEY) == true ->
+                        intent.getStringExtra(EXTRA_POLICY_SOURCE_KEY).orEmpty()
+                    requestedProbeSessionId != null -> ""
+                    requestedAction == ACTION_RECONNECT && routePrefs.contains(KEY_DESIRED_SOURCE_KEY) ->
+                        routePrefs.getString(KEY_DESIRED_SOURCE_KEY, "").orEmpty()
+                    else -> com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).selectedSourceKey().orEmpty()
+                }
+                val expectedProfileId = intent?.getStringExtra(EXTRA_EXPECTED_PROFILE_ID)
                 if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
                     prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
                         prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L)
-                        .putBoolean(KEY_REQUIRE_VERIFIED, intent?.getBooleanExtra(EXTRA_REQUIRE_VERIFIED, false) == true).apply()
+                        .putBoolean(KEY_REQUIRE_VERIFIED, intent?.getBooleanExtra(EXTRA_REQUIRE_VERIFIED, false) == true)
+                        .putString(KEY_DESIRED_SOURCE_KEY, sourceKey).apply()
                 }
                 if (requestedAction == ACTION_START && requestedProbeSessionId != null) {
                     val requestedGeneration = intent?.getLongExtra(EXTRA_PROBE_COMMAND_GENERATION, -1L) ?: -1L
@@ -237,7 +249,7 @@ class VentoVpnService : VpnService() {
                                 handleUnexpectedEngineStop(requestGeneration, candidate, protectionFailed = true)
                                 return@post
                             }
-                            publishStatus(state, message, profile)
+                            publishStatus(state, message, profile, sourceKey)
                             runCatching { updateNotification(if (state == STATUS_CONNECTED) "VPN подключён · HTTPS проверен" else message) }
                             if (state == STATUS_CONNECTED) timing("connected")
                             if (state == STATUS_TUN_READY) starting = false
@@ -288,8 +300,11 @@ class VentoVpnService : VpnService() {
                         // selected() already performs the required schema migration under the store lock.
                         val selectedProfile = profileStore.selected()
                             ?: throw IllegalStateException("Не выбран профиль VPN")
+                        check(expectedProfileId == null || selectedProfile.identity == expectedProfileId) {
+                            "Выбранный сервер изменился до запуска."
+                        }
                         timing("profile_loaded")
-                        val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile)
+                        val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile, sourceKey.ifBlank { null })
                         if (!runtimePolicy.isNullOrBlank()) {
                             val warnings = runCatching {
                                 val array = org.json.JSONObject(runtimePolicy).optJSONArray("warnings")
@@ -554,6 +569,8 @@ class VentoVpnService : VpnService() {
     private fun restartStartIntent() = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
         .putExtra(EXTRA_REQUIRE_VERIFIED, getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
             .getBoolean(KEY_REQUIRE_VERIFIED, false))
+        .putExtra(EXTRA_POLICY_SOURCE_KEY, getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+            .getString(KEY_DESIRED_SOURCE_KEY, "").orEmpty())
 
     private fun cancelReconnect() {
         reconnectRunnable?.let(serviceHandler::removeCallbacks)
@@ -571,6 +588,15 @@ class VentoVpnService : VpnService() {
             val store = VpnProfileStore(this)
             if (store.selected()?.identity != activeId) store.profiles().firstOrNull { it.identity == activeId }?.let { store.select(it) }
         }
+        val activeSource = prefs.getString(KEY_ACTIVE_SOURCE_KEY, "").orEmpty()
+        val subscriptions = getSharedPreferences("vento_subscriptions", MODE_PRIVATE)
+        val activeUrl = subscriptions.getStringSet("urls", emptySet()).orEmpty()
+            .firstOrNull { SubscriptionKey.stable(it) == activeSource }
+        val selection = subscriptions.edit()
+        if (activeUrl != null) selection.putString("home_last_selected_subscription", activeUrl)
+        else selection.remove("home_last_selected_subscription")
+        selection.apply()
+        prefs.edit().putString(KEY_DESIRED_SOURCE_KEY, activeSource).apply()
         TransitionProtection.endHandover(this, TransitionProtection.MANUAL)
         prefs.edit().putString(KEY_MESSAGE, TransitionProtection.BLOCKED_MESSAGE)
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis()).apply()
@@ -579,7 +605,7 @@ class VentoVpnService : VpnService() {
             .putExtra(EXTRA_STATE,state).putExtra(EXTRA_MESSAGE,TransitionProtection.BLOCKED_MESSAGE))
     }
 
-    private fun publishStatus(state: String, message: String, activeProfile: VpnProfile? = null) {
+    private fun publishStatus(state: String, message: String, activeProfile: VpnProfile? = null, activeSourceKey: String = "") {
         val statusPrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
         val editor = statusPrefs.edit()
             .putString(KEY_STATE, state)
@@ -593,6 +619,7 @@ class VentoVpnService : VpnService() {
                 (activeProfile ?: VpnProfileStore(this).selected())?.let { profile ->
                     editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
                     editor.putString(KEY_ACTIVE_PROFILE_NAME, profile.name)
+                    editor.putString(KEY_ACTIVE_SOURCE_KEY, activeSourceKey)
                 }
                 // Keep the TUN activation timestamp across verification and UI navigation.
                 if (statusPrefs.getLong(KEY_CONNECTED_AT, 0L) <= 0L) {
@@ -607,6 +634,7 @@ class VentoVpnService : VpnService() {
                 editor.remove(KEY_CONNECTED_AT)
                 editor.remove(KEY_ACTIVE_PROFILE_ID)
                 editor.remove(KEY_ACTIVE_PROFILE_NAME)
+                editor.remove(KEY_ACTIVE_SOURCE_KEY)
             }
         }
         editor.apply()
@@ -762,6 +790,10 @@ class VentoVpnService : VpnService() {
         const val KEY_STATE = "state"
         const val KEY_MESSAGE = "message"
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
+        const val KEY_ACTIVE_SOURCE_KEY = "active_policy_source"
+        private const val KEY_DESIRED_SOURCE_KEY = "desired_policy_source"
+        const val EXTRA_POLICY_SOURCE_KEY = "policy_source_key"
+        const val EXTRA_EXPECTED_PROFILE_ID = "expected_profile_id"
         const val KEY_ACTIVE_PROBE_SESSION_ID = "active_probe_session_id"
         const val KEY_PROBE_CANCELLED_SESSION_ID = "probe_cancelled_session_id"
         const val KEY_MANUAL_COMMAND_GENERATION = "manual_command_generation"
@@ -870,7 +902,7 @@ class VentoVpnService : VpnService() {
                     editor.putString(KEY_STATE, recovered.state)
                         .putString(KEY_MESSAGE, "VPN остановлен · состояние восстановлено")
                         .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
-                        .remove(KEY_ACTIVE_PROFILE_ID).remove(KEY_ACTIVE_PROFILE_NAME)
+                        .remove(KEY_ACTIVE_PROFILE_ID).remove(KEY_ACTIVE_PROFILE_NAME).remove(KEY_ACTIVE_SOURCE_KEY)
                         .remove(KEY_ACTIVE_PROBE_SESSION_ID).remove(KEY_CONNECTED_AT)
                 }
                 editor.apply()

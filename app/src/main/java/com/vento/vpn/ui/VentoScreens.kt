@@ -854,7 +854,7 @@ internal fun HomeDashboard(
         if (pendingSelectionId != null) return
         // Do not change the stored selection, source, or running route when the
         // active handover guard cannot verify system lockdown.
-        if (TransitionProtection.blocksProfileSelection(context, profile.identity)) {
+        if (TransitionProtection.blocksProfileSelection(context, profile.identity, url?.let(com.vento.vpn.platform.SubscriptionKey::stable).orEmpty())) {
             pingStatus = TransitionProtection.BLOCKED_MESSAGE
             Toast.makeText(context, pingStatus, Toast.LENGTH_LONG).show()
             logHomeAction("UI_ACTION transition_guard_blocked")
@@ -867,13 +867,13 @@ internal fun HomeDashboard(
         subscriptionSelectionExecutor.execute {
             val previousSelection = store.selected()
             val saved = runCatching {
-                check(!TransitionProtection.blocksProfileSelection(context, profile.identity)) { TransitionProtection.BLOCKED_MESSAGE }
+                check(!TransitionProtection.blocksProfileSelection(context, profile.identity, url?.let(com.vento.vpn.platform.SubscriptionKey::stable).orEmpty())) { TransitionProtection.BLOCKED_MESSAGE }
                 store.select(profile)
             }
             Handler(Looper.getMainLooper()).post {
                 if (pendingSelectionId != profile.identity) return@post
                 saved.onSuccess {
-                    if (TransitionProtection.blocksProfileSelection(context, profile.identity)) {
+                    if (TransitionProtection.blocksProfileSelection(context, profile.identity, url?.let(com.vento.vpn.platform.SubscriptionKey::stable).orEmpty())) {
                         // Policy may have changed after the worker performed its check.
                         // Keep the live route and restore the old selected identity before UI/source changes.
                         previousSelection?.let { previous ->

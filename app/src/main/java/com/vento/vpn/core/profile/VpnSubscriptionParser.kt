@@ -496,6 +496,10 @@ object VpnSubscriptionParser {
         val skipped = linkedSetOf<String>()
         val groups = mutableListOf<SingBoxConfigImporter.Group>()
         val runtimePolicies = mutableListOf<String?>()
+        val documentPolicies = linkedMapOf<String, MutableSet<String?>>()
+        fun bindDocumentPolicy(profile: VpnProfile, policy: String?) {
+            documentPolicies.getOrPut(profile.identity) { linkedSetOf() }.add(policy?.takeIf(String::isNotBlank))
+        }
         val groupTags = mutableSetOf<String>()
         val independentIds = mutableSetOf<String>()
         val independentPublications = linkedMapOf<String, MutableList<VpnProfile>>()
@@ -561,6 +565,7 @@ object VpnSubscriptionParser {
                     if (link.startsWith("vpn://", ignoreCase = true)) AmneziaVpnLinkImporter.parseAll(link)
                     else listOf(link to VpnShareLinkParser.parse(link))
                 }.onSuccess { items -> items.forEach { entry ->
+                    bindDocumentPolicy(entry.second, null)
                     addIndependent(entry, input.title)?.let { addOrder(it) }
                 } }.onFailure {
                     skipped += "share-link:" + link.substringBefore("://", "unknown").lowercase()
@@ -583,6 +588,7 @@ object VpnSubscriptionParser {
                 .mapNotNull { group -> group.memberTags.singleOrNull()?.let { it to group.name } }.toMap()
             val independentTokens = hashMapOf<String, String>()
             imported.entries.forEachIndexed { index, entry ->
+                bindDocumentPolicy(entry.second, imported.runtimePolicy)
                 val independent = entry.second.identity !in groupOnly
                 if (independent) {
                     val label = if (imported.entries.size == 1) title else title?.let { "$it · ${index + 1}" }
@@ -618,7 +624,7 @@ object VpnSubscriptionParser {
                 val hidden = original.filterNot { it in independentIds && it !in aliasTags }
                 if (hidden == original) group else group.copy(memberOnlyTags = hidden)
             },
-            mergeRuntimePolicies(runtimePolicies), order
+            ProviderRuntimePolicy.attach(mergeRuntimePolicies(runtimePolicies), documentPolicies), order
         )
     }
     /**
