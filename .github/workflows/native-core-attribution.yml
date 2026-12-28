@@ -17,9 +17,20 @@ env:
 
 jobs:
   build-core:
-    name: Pinned GPL core patch, race regressions and isolated x86_64 AAR
+    name: Pinned GPL core attribution (${{ matrix.arch }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            abi: x86_64
+          - arch: arm64
+            abi: arm64-v8a
+    env:
+      CORE_ARCH: ${{ matrix.arch }}
+      CORE_ABI: ${{ matrix.abi }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,13 +67,14 @@ jobs:
           git diff --check
           git diff --stat
       - name: Group and tracker race regression (upstream CI feature flags)
+        if: matrix.arch == 'amd64'
         working-directory: core-lab
         shell: bash
         run: |
           set -euo pipefail
           TAGS='with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_openvpn,with_openconnect,with_tailscale,with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain'
           go test -race -count=1 -ldflags "-checklinkname=0" -tags "$TAGS" ./protocol/group/ ./common/trafficcontrol/ 2>&1 | tee "$RUNNER_TEMP/core-group-race.txt"
-      - name: Build experimental emulator AAR (not a release)
+      - name: Build experimental AAR (not a release)
         working-directory: core-lab
         shell: bash
         env:
@@ -72,19 +84,28 @@ jobs:
           git tag v1.14.7-lx.48 -f
           make lib_install
           export PATH="$PATH:$(go env GOPATH)/bin"
-          go run ./cmd/internal/build_libbox -target android -platform android/amd64 2>&1 | tee "$RUNNER_TEMP/core-build.txt"
+          go run ./cmd/internal/build_libbox -target android -platform "android/$CORE_ARCH" 2>&1 | tee "$RUNNER_TEMP/core-build.txt"
           mkdir -p ../core-evidence
-          cp libbox.aar ../core-evidence/libbox-experimental-amd64.aar
+          cp libbox.aar "../core-evidence/libbox-experimental-$CORE_ARCH.aar"
           cp LICENSE ../core-evidence/
           cp ../.github/fixtures/core-attribution.patch ../core-evidence/
+          # Capture patched tracked source (including recursively checked-out submodules),
+          # without .git, credentials, build output or private project code.
+          git ls-files --recurse-submodules -z | tar --null --no-recursion -T - -czf ../core-evidence/core-source.tar.gz
+          git submodule status --recursive > ../core-evidence/submodules.txt
+          go list -m -json all > ../core-evidence/modules.json
+          cp ../.github/workflows/native-core-attribution.yml ../core-evidence/build-recipe.yml
+          # Runner-provided full GPL-3 text, accompanying upstream copyright notice.
+          test -s /usr/share/common-licenses/GPL-3
+          cp /usr/share/common-licenses/GPL-3 ../core-evidence/GPL-3.txt
           cd ../core-evidence
-          python -c 'import zipfile; names=zipfile.ZipFile("libbox-experimental-amd64.aar").namelist(); assert any(n.startswith("jni/x86_64/") and n.endswith(".so") for n in names), names'
-          printf 'upstream=%s\npatch_sha256=%s\nplatform=android/amd64\nexperimental=true\n' "$CORE_COMMIT" "$(sha256sum core-attribution.patch | cut -d' ' -f1)" > provenance.txt
-          sha256sum libbox-experimental-amd64.aar LICENSE core-attribution.patch provenance.txt > SHA256SUMS
+          python -c 'import os,zipfile; names=zipfile.ZipFile("libbox-experimental-"+os.environ["CORE_ARCH"]+".aar").namelist(); expected=os.environ["CORE_ABI"]; abis={n.split("/")[1] for n in names if n.startswith("jni/") and n.endswith(".so")}; assert abis=={expected}, (abis,expected)'
+          printf 'upstream=%s\npatch_sha256=%s\nplatform=android/%s\nexperimental=true\n' "$CORE_COMMIT" "$(sha256sum core-attribution.patch | cut -d' ' -f1)" "$CORE_ARCH" > provenance.txt
+          sha256sum "libbox-experimental-$CORE_ARCH.aar" LICENSE GPL-3.txt core-attribution.patch provenance.txt core-source.tar.gz submodules.txt modules.json build-recipe.yml > SHA256SUMS
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: core-attribution-build-logs
+          name: core-attribution-build-logs-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/core-group-race.txt
             ${{ runner.temp }}/core-build.txt
@@ -92,18 +113,23 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: core-attribution-amd64-lab
+          name: core-attribution-${{ matrix.arch }}-lab
           path: core-evidence/*
           if-no-files-found: error
           retention-days: 14
 
   android-tun:
-    name: Patched core Android 13 TUN and independent TLS peers
+    name: Patched core Android API ${{ matrix.api }} TUN and independent TLS peers
     runs-on: ubuntu-latest
     needs: build-core
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
     env:
       VENTO_RUNTIME_SMOKE: "true"
+      FIXTURE_API: ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -138,6 +164,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Only mutate this job’s ephemeral checkout, not the product Gradle file.
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          api = os.environ["FIXTURE_API"]
+          assert api in {"29", "33", "36"}
+          p = Path("app/build.gradle.kts")
+          text = p.read_text()
+          assert text.count('create("smokeApi33")') == 1 and text.count("apiLevel = 33") == 1
+          p.write_text(text.replace('create("smokeApi33")',f'create("smokeApi{api}")').replace("apiLevel = 33",f"apiLevel = {api}"))
+          PYTHON
           python .github/fixtures/prepare-native-group-tun.py
           mkdir -p "$RUNNER_TEMP/native-group-tun"
           FIX="$RUNNER_TEMP/native-group-tun"
@@ -151,21 +188,21 @@ jobs:
           for i in {1..20}; do grep -q '^READY$' "$FIX/host.log" && break; sleep 1; done
           grep -q '^READY$' "$FIX/host.log"
           set +e
-          gradle --no-daemon :app:smokeApi33ReleaseAndroidTest \
+          gradle --no-daemon :app:smokeApi${FIXTURE_API}ReleaseAndroidTest \
             -Pandroid.testInstrumentationRunnerArguments.class=com.vento.vpn.platform.NativeGroupTunFixtureTest \
             -Pandroid.testInstrumentationRunnerArguments.fixtureCert="$CERT" \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect 2>&1 | tee "$FIX/gradle.txt"
           GRADLE_RESULT=${PIPESTATUS[0]}
-          python .github/fixtures/verify-native-group-tun.py "$FIX/peers.jsonl" app/build/outputs/androidTest-results/managedDevice/release/smokeApi33 | tee "$FIX/verification.txt"
+          python .github/fixtures/verify-native-group-tun.py "$FIX/peers.jsonl" app/build/outputs/androidTest-results/managedDevice/release/smokeApi${FIXTURE_API} | tee "$FIX/verification.txt"
           VERIFY_RESULT=${PIPESTATUS[0]}
           set -e
           test "$GRADLE_RESULT" -eq 0 && test "$VERIFY_RESULT" -eq 0
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: patched-core-group-tun-api33
+          name: patched-core-group-tun-api${{ matrix.api }}
           path: |
-            app/build/outputs/androidTest-results/managedDevice/release/smokeApi33/**
+            app/build/outputs/androidTest-results/managedDevice/release/smokeApi${{ matrix.api }}/**
             ${{ runner.temp }}/native-group-tun/*.jsonl
             ${{ runner.temp }}/native-group-tun/*.log
             ${{ runner.temp }}/native-group-tun/*.txt
