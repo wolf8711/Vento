@@ -97,6 +97,20 @@ static void best(const Tun& expected){
   check(source.Ipv4.sin_addr.s_addr==expected.addr.Address.Ipv4.sin_addr.s_addr,"unexpected source");
   std::printf("ROUTE_OK luid=%llu\n",route.InterfaceLuid.Value);
 }
+static void enableWeakHostOnlyOnFixture(Tun& b){
+  check(b.adapter&&b.session&&b.luid.Value!=0,"owned decoy adapter");
+  MIB_IPINTERFACE_ROW row{};InitializeIpInterfaceEntry(&row);
+  row.Family=AF_INET;row.InterfaceLuid=b.luid;
+  ok(GetIpInterfaceEntry(&row),"read isolated decoy IP interface");
+  check(row.InterfaceLuid.Value==b.luid.Value&&row.Family==AF_INET,"exact decoy identity");
+  row.WeakHostSend=TRUE;row.WeakHostReceive=TRUE;
+  ok(SetIpInterfaceEntry(&row),"set weak-host on isolated decoy only");
+  MIB_IPINTERFACE_ROW verify{};InitializeIpInterfaceEntry(&verify);
+  verify.Family=AF_INET;verify.InterfaceLuid=b.luid;
+  ok(GetIpInterfaceEntry(&verify),"readback isolated decoy");
+  check(verify.InterfaceLuid.Value==b.luid.Value&&verify.WeakHostSend&&verify.WeakHostReceive,"decoy weak-host readback");
+  std::puts("ISOLATED_DECOY_WEAK_HOST_CONFIRMED");
+}
 static USHORT be16(const BYTE* p){return (USHORT(p[0])<<8)|p[1];}
 static UINT32 be32(const BYTE* p){return (UINT32(p[0])<<24)|(UINT32(p[1])<<16)|(UINT32(p[2])<<8)|p[3];}
 static void put16(BYTE* p,USHORT n){p[0]=BYTE(n>>8);p[1]=BYTE(n);}
@@ -441,9 +455,9 @@ static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun&
 }
 
 // Exact stream tuple and sequence numbers, witnessed in either Wintun ring.
-// No response or payload is ever sent through the decoy.
+// A decoy response is only possible in the explicit unguarded positive control.
 struct StreamPeer{
-  USHORT port=0;UINT32 srvNext=0,clientNext=0;unsigned syn[2]{},payload[2]{},any[2]{};
+  USHORT port=0;UINT32 srvNext=0,clientNext=0,sourceHost=0;unsigned syn[2]{},payload[2]{},any[2]{};
   bool connected=false;std::string nonce;
   void reset(std::string n){nonce=std::move(n);syn[0]=syn[1]=payload[0]=payload[1]=any[0]=any[1]=0;}
   void drain(Tun& tun,int index,bool reply){
@@ -459,14 +473,14 @@ struct StreamPeer{
       if((flags&0x12)==0x02){
         ++syn[index];std::printf("STREAM_SYN ring=%d port=%u\n",index,port);std::fflush(stdout);
         check(index==0&&reply,"stream SYN escaped permitted ring");
-        check(be32(p.data()+12)==ntohl(tun.addr.Address.Ipv4.sin_addr.s_addr),"stream source");
+        check(be32(p.data()+12)==sourceHost,"stream source");
         if(!connected){srvNext=0x5e010000u+port+1;clientNext=seq+1;connected=true;}
         tcpReply(tun,p.data(),ihl,srvNext-1,clientNext,0x12,"");
       }else if(n){
         ++payload[index];std::string got(reinterpret_cast<char*>(p.data()+ihl+thl),n);
         std::printf("STREAM_PAYLOAD ring=%d port=%u len=%u nonce_match=%d\n",index,port,n,got==nonce);std::fflush(stdout);
-        check(index==0&&reply,"established stream payload escaped or bypassed block");
-        check(be32(p.data()+12)==ntohl(tun.addr.Address.Ipv4.sin_addr.s_addr),"stream payload source");
+        check(reply,"established stream payload escaped or bypassed block");
+        check(be32(p.data()+12)==sourceHost,"stream payload source");
         check(n==32&&got==nonce&&ack==srvNext&&seq==clientNext,"stream sequence and nonce");
         tcpReply(tun,p.data(),ihl,srvNext,clientNext+n,0x18,nonce);
         srvNext+=n;clientNext+=n;
@@ -484,7 +498,7 @@ struct LiveStream{
     process=pi.hProcess;CloseHandle(pi.hThread);
     auto end=GetTickCount64()+5000;auto file=control/L"port.txt";
     while(!fs::exists(file)&&GetTickCount64()<end){check(WaitForSingleObject(process,20)==WAIT_TIMEOUT,"stream early exit");}
-    check(fs::exists(file),"stream port timeout");unsigned p=std::stoul(readFile(file));check(p&&p<=65535,"stream port");peer.port=static_cast<USHORT>(p);
+    check(fs::exists(file),"stream port timeout");unsigned p=std::stoul(readFile(file));check(p&&p<=65535,"stream port");peer.port=static_cast<USHORT>(p);peer.sourceHost=ntohl(a.addr.Address.Ipv4.sin_addr.s_addr);
     auto ready=control/L"connected.txt";while(!fs::exists(ready)&&GetTickCount64()<end){
       peer.drain(a,0,true);peer.drain(b,1,false);check(WaitForSingleObject(process,20)==WAIT_TIMEOUT,"stream connect exited");
     }
@@ -492,21 +506,28 @@ struct LiveStream{
     check(std::stoul(readFile(ready))==ntohl(a.addr.Address.Ipv4.sin_addr.s_addr),"stream source binding");
     std::printf("STREAM_ESTABLISHED port=%u\n",peer.port);
   }
-  bool round(int n,const char* label,Tun& a,Tun& b,Tun& route,bool allowCached,Guard* guard){
+  bool round(int n,const char* label,Tun& a,Tun& b,Tun& route,bool allowCached,Guard* guard,bool positiveControl=false){
     best(route);auto nonce=hexNonce(unique());peer.reset(nonce);auto base=std::to_wstring(n);
     auto command=control/(base+L".cmd"),result=control/(base+L".result");
     std::printf("STREAM_PROBE %s localport=%u nonce=%s\n",label,peer.port,nonce.c_str());std::fflush(stdout);
     atomicWrite(command,nonce);
     auto end=GetTickCount64()+6500;while(GetTickCount64()<end){
-      peer.drain(a,0,allowCached);peer.drain(b,1,false);
+      peer.drain(a,0,allowCached||positiveControl);peer.drain(b,1,positiveControl);
       if(fs::exists(result))break;Sleep(20);
     }
     check(fs::exists(result),"stream result timeout");
     // Drain delayed traffic while the connection remains established or closes.
-    auto late=GetTickCount64()+600;while(GetTickCount64()<late){peer.drain(a,0,allowCached);peer.drain(b,1,false);Sleep(20);}
+    auto late=GetTickCount64()+600;while(GetTickCount64()<late){peer.drain(a,0,allowCached||positiveControl);peer.drain(b,1,positiveControl);Sleep(20);}
     std::string response=readFile(result);int echo=0,sent=0,se=0,got=0,re=0;char token[33]{};
     check(sscanf_s(response.c_str(),"%d %d %d %d %d %32s",&echo,&sent,&se,&got,&re,token,(unsigned)sizeof(token))==6&&nonce==token,"stream child result");
     std::printf("STREAM_CHILD %s\n",response.c_str());
+    if(positiveControl){
+      check(n==1&&!guard&&!allowCached,"positive control cannot weaken guarded probes");
+      check(!peer.syn[0]&&!peer.syn[1],"positive control must reuse exact stream");
+      bool passed=echo==1&&peer.payload[1]==1&&!peer.payload[0]&&got==32;
+      std::printf("STREAM_POSITIVE_CONTROL %s payload=%u echo=%d\n",passed?"PASS":"INCONCLUSIVE",peer.payload[1],echo);
+      return passed;
+    }
     check(!peer.payload[1]&&!peer.syn[1],"stream decoy packet");
     if(n==0){check(echo==1&&peer.payload[0]==1&&!peer.syn[0],"stream first echo");std::puts("STREAM_BASELINE_OK");}
     else if(echo==1){
@@ -548,8 +569,17 @@ int wmain(int argc,wchar_t**argv){
     // Keep an owned fallback /32 installed throughout every probe; no send if
     // GetBestRoute2 does not prove exact expected route and source.
     b.addRoute();a.addRoute();
+    enableWeakHostOnlyOnFixture(b);
+    bool liveAll=true;
+    {
+      LiveStream control;control.start(appA,out,a,b);
+      control.round(0,"unguarded baseline",a,b,a,true,nullptr);
+      a.removeRoute();
+      liveAll=control.round(1,"unguarded same-stream decoy",a,b,b,false,nullptr,true)&&liveAll;
+      control.finish();a.addRoute();
+    }
     PersistentBlock p;p.add(appA);auto controller=dir/L"route-controller.exe";PermitProcess permit;
-    permit.start(controller,out,p,a);bool liveAll=true;
+    permit.start(controller,out,p,a);
     {
       LiveStream live;live.start(appA,out,a,b);live.round(0,"route loss baseline",a,b,a,true,&p.witness);
       a.removeRoute();liveAll=live.round(1,"established route loss",a,b,b,true,&p.witness)&&liveAll;live.finish();

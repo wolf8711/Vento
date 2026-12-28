@@ -24,7 +24,7 @@ try {
   $rc=$LASTEXITCODE
   if($rc -ne 0){throw "native fixture failed rc=$rc"}
   $log=Get-Content (Join-Path $out 'results.txt') -Raw
-  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 6 -or ([regex]::Matches($log,'(?m)^STREAM_PASS ')).Count -ne 4 -or ([regex]::Matches($log,'(?m)^STREAM_BASELINE_OK')).Count -ne 2 -or ([regex]::Matches($log,'(?m)^PACKET ')).Count -ne 4 -or ([regex]::Matches($log,'(?m)^DROP_OK ')).Count -ne 2 -or $log -notmatch 'STREAM_BLOCKED_OK' -or ([regex]::Matches($log,'(?m)^PERMIT_CRASH_PERSISTENT_BLOCK_CONFIRMED')).Count -ne 2 -or $log -notmatch 'PERSISTENT_OFF_CONFIRMED' -or $log -notmatch 'ALL_SCOPED_ROUTE_CHECKS_PASS'){throw 'missing exact test evidence'}
+  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 6 -or ([regex]::Matches($log,'(?m)^STREAM_PASS ')).Count -ne 5 -or ([regex]::Matches($log,'(?m)^STREAM_BASELINE_OK')).Count -ne 3 -or ([regex]::Matches($log,'(?m)^PACKET ')).Count -ne 4 -or ([regex]::Matches($log,'(?m)^DROP_OK ')).Count -ne 2 -or $log -notmatch 'STREAM_POSITIVE_CONTROL PASS payload=1 echo=1' -or $log -notmatch 'STREAM_BLOCKED_OK' -or ([regex]::Matches($log,'(?m)^PERMIT_CRASH_PERSISTENT_BLOCK_CONFIRMED')).Count -ne 2 -or $log -notmatch 'PERSISTENT_OFF_CONFIRMED' -or $log -notmatch 'ALL_SCOPED_ROUTE_CHECKS_PASS'){throw 'missing exact test evidence'}
   if(([regex]::Matches($log,'(?m)^CLEAN address=0')).Count -ne 2){throw 'address cleanup not verified'}
 } finally {
   Pop-Location
