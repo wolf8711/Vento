@@ -4,6 +4,7 @@ on:
     branches: [experiment/native-provider-plan-2120]
     paths:
       - '.github/fixtures/core-attribution.patch'
+      - '.github/fixtures/NativeGroupTunFixtureTest.kt'
       - '.github/workflows/native-core-attribution.yml'
   workflow_dispatch:
 
@@ -28,6 +29,8 @@ jobs:
             abi: x86_64
           - arch: arm64
             abi: arm64-v8a
+          - arch: "386"
+            abi: x86
     env:
       CORE_ARCH: ${{ matrix.arch }}
       CORE_ABI: ${{ matrix.abi }}
@@ -122,14 +125,26 @@ jobs:
     name: Patched core Android API ${{ matrix.api }} TUN and independent TLS peers
     runs-on: ubuntu-latest
     needs: build-core
+    if: always() && !cancelled()
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 33, 36]
+        include:
+          - api: 29
+            arch: "386"
+            abi: x86
+          - api: 33
+            arch: amd64
+            abi: x86_64
+          - api: 36
+            arch: amd64
+            abi: x86_64
     env:
       VENTO_RUNTIME_SMOKE: "true"
       FIXTURE_API: ${{ matrix.api }}
+      CORE_ARCH: ${{ matrix.arch }}
+      CORE_ABI: ${{ matrix.abi }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -141,7 +156,7 @@ jobs:
           gradle-version: ${{ env.GRADLE_VERSION }}
       - uses: actions/download-artifact@v7
         with:
-          name: core-attribution-amd64-lab
+          name: core-attribution-${{ matrix.arch }}-lab
           path: core-evidence
       - name: Verify experimental core and prepare emulator
         shell: bash
@@ -151,7 +166,8 @@ jobs:
           grep -Fx 'upstream=6dfb895636cece10b961c2946b5987300a760daf' core-evidence/provenance.txt
           grep -Fx "patch_sha256=$(sha256sum .github/fixtures/core-attribution.patch | cut -d' ' -f1)" core-evidence/provenance.txt
           mkdir -p app/libs
-          cp core-evidence/libbox-experimental-amd64.aar app/libs/libbox-1.14.7-lx.48.aar
+          grep -Fx "platform=android/$CORE_ARCH" core-evidence/provenance.txt
+          cp "core-evidence/libbox-experimental-$CORE_ARCH.aar" app/libs/libbox-1.14.7-lx.48.aar
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
@@ -173,7 +189,15 @@ jobs:
           p = Path("app/build.gradle.kts")
           text = p.read_text()
           assert text.count('create("smokeApi33")') == 1 and text.count("apiLevel = 33") == 1
-          p.write_text(text.replace('create("smokeApi33")',f'create("smokeApi{api}")').replace("apiLevel = 33",f"apiLevel = {api}"))
+          abi = os.environ["CORE_ABI"]
+          assert abi in {"x86", "x86_64"}
+          assert text.count('testedAbi = "x86_64"') == 1
+          assert text.count('include(if (runtimeSmoke) "x86_64" else "arm64-v8a")') == 1
+          p.write_text(text.replace('create("smokeApi33")',f'create("smokeApi{api}")')
+              .replace("apiLevel = 33",f"apiLevel = {api}")
+              .replace('testedAbi = "x86_64"', f'testedAbi = "{abi}"')
+              .replace('include(if (runtimeSmoke) "x86_64" else "arm64-v8a")',
+                       f'include(if (runtimeSmoke) "{abi}" else "arm64-v8a")'))
           PYTHON
           python .github/fixtures/prepare-native-group-tun.py
           mkdir -p "$RUNNER_TEMP/native-group-tun"

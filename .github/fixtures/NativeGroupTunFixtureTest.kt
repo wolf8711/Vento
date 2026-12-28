@@ -134,12 +134,19 @@ class NativeGroupTunFixtureTest {
             // The system confirmation uses its calling activity/package. A
             // standalone NEW_TASK launch has no caller and may finish at once.
             instrumentation.runOnMainSync { activity.startActivityForResult(i, 912) }
-            val allow=d.wait(Until.findObject(By.res("android","button1").pkg("com.android.vpndialogs")),15000)
-            if(allow==null){
+            // Android CTS VpnTest supports both the legacy alert action and
+            // the new button_start_vpn action. Use the actual component package
+            // returned by VpnService.prepare, not an arbitrary foreground button.
+            val packageName=checkNotNull(i.component).packageName
+            val selector=androidx.test.uiautomator.UiSelector()
+                .className("android.widget.Button").packageName(packageName)
+                .resourceIdMatches("android:id/button1$|[^:]+:id/button_start_vpn$")
+            val allow=d.findObject(selector)
+            if(!allow.waitForExists(15000)){
                 val hierarchy=java.io.ByteArrayOutputStream().also(d::dumpWindowHierarchy)
-                fail("VPN dialog not found; current package=${d.currentPackageName}; hierarchy=${hierarchy.toString("UTF-8").take(10000)}")
+                fail("VPN dialog not found; requested=$packageName; current package=${d.currentPackageName}; hierarchy=${hierarchy.toString("UTF-8").take(50000)}")
             }
-            allow!!.click()
+            assertTrue("VPN consent action not clicked", allow.click())
             await("VPN consent not granted",10000){VpnService.prepare(app)==null}
         }
         assertNull("VPN consent still required",VpnService.prepare(app))
