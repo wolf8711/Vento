@@ -1,0 +1,148 @@
+--- a/protocol/group/conntest_actual_lx_test.go
++++ b/protocol/group/conntest_actual_lx_test.go
+@@ -10,7 +10,7 @@
+ )
+ 
+ // lx: SPEC 138 — a round_robin pick lands in the connection's cell, where the
+-// connection list reads it; least_test leaves the cell alone.
++// connection list reads it; fastest and ordered now also retain actual members.
+ 
+ func actualContext() (context.Context, *adapter.ActualOutboundLx) {
+ 	cell := new(adapter.ActualOutboundLx)
+@@ -44,9 +44,10 @@
+ 	g.balancedPicked(context.Background(), N.NetworkTCP, a)
+ }
+ 
+-func TestLeastTestDialLeavesActualCellEmpty_LX(t *testing.T) {
++func TestFastestDialRecordsActualNode_LX(t *testing.T) {
+ 	alive := &penaltyDialNode{tag: "alive", addr: "server"}
+-	g := newPenaltyTestGroup(t, []*penaltyDialNode{alive}, map[string]uint16{"alive": 10})
++	other := &penaltyDialNode{tag: "other", addr: "server"}
++	g := newPenaltyTestGroup(t, []*penaltyDialNode{alive, other}, map[string]uint16{"alive": 10, "other": 50})
+ 	g.groupTag = "auto"
+ 	s := &URLTest{outbound: g.outbound, group: g}
+ 	ctx, cell := actualContext()
+@@ -55,7 +56,66 @@
+ 		t.Fatal(err)
+ 	}
+ 	conn.Close()
+-	if cell.Load() != nil {
+-		t.Fatal("least_test must not write the cell: the list keeps Selected()")
++	if cell.Load().Picked("auto") != adapter.Outbound(alive) {
++		t.Fatal("fastest must record the member of this connection")
+ 	}
++	g.moveSelection(N.NetworkTCP, other)
++	ctx2, cell2 := actualContext()
++	conn2, err := s.DialContext(ctx2, N.NetworkTCP, M.ParseSocksaddrHostPort("example.org", 443))
++	if err != nil {
++		t.Fatal(err)
++	}
++	conn2.Close()
++	if cell.Load().Picked("auto") != adapter.Outbound(alive) || cell2.Load().Picked("auto") != adapter.Outbound(other) {
++		t.Fatal("changing the selection must not rewrite an older connection")
++	}
++}
++
++func TestFastestActualRetry_LX(t *testing.T) {
++	dead := &penaltyDialNode{tag: "dead", err: context.DeadlineExceeded}
++	alive := &penaltyDialNode{tag: "alive", addr: "server"}
++	g := newPenaltyTestGroup(t, []*penaltyDialNode{dead, alive}, map[string]uint16{"dead": 10, "alive": 50})
++	g.groupTag = "auto"
++	g.selectedOutboundTCP.Store(dead)
++	policy := &fastestPolicy{g: g}
++	ctx, cell := actualContext()
++	g.recordSinglePickLx(ctx, dead)
++	conn, ok := policy.dialFailed(ctx, N.NetworkTCP, M.Socksaddr{}, dead, context.DeadlineExceeded, rrPick{})
++	if !ok {
++		t.Fatal("fastest fallback failed")
++	}
++	conn.Close()
++	if cell.Load().Picked("auto") != adapter.Outbound(alive) {
++		t.Fatal("fastest successful retry must record its member")
++	}
++}
++
++func TestOrderedActualRetry_LX(t *testing.T) {
++	a := newFailoverNode("a", 0)
++	b := newFailoverNode("b", 0)
++	g, policy := newOrderedTestGroup(t, a, b)
++	g.groupTag = "ordered"
++	tick(t, g)
++	muteComplaints(g)
++	ctx, cell := actualContext()
++	g.recordSinglePickLx(ctx, a)
++	otherCtx, otherCell := actualContext()
++	g.recordSinglePickLx(otherCtx, a)
++	conn, ok := policy.dialFailed(ctx, N.NetworkTCP, M.Socksaddr{}, a, context.DeadlineExceeded, rrPick{})
++	if !ok {
++		t.Fatal("ordered fallback failed")
++	}
++	conn.Close()
++	if cell.Load().Picked("ordered") != adapter.Outbound(b) || otherCell.Load().Picked("ordered") != adapter.Outbound(a) {
++		t.Fatal("ordered successful retry must change only its own connection")
++	}
++	assertOrdered(t, g, a)
++	b.setErr(context.DeadlineExceeded)
++	if _, ok := policy.dialFailed(otherCtx, N.NetworkTCP, M.Socksaddr{}, a, context.DeadlineExceeded, rrPick{}); ok {
++		t.Fatal("failed fallback must not succeed")
++	}
++	if otherCell.Load().Picked("ordered") != adapter.Outbound(a) {
++		t.Fatal("a failed retry must not replace the first member")
++	}
++	assertOrdered(t, g, a)
+ }
+--- a/protocol/group/conntest_lx.go
++++ b/protocol/group/conntest_lx.go
+@@ -77,6 +77,16 @@
+ 	stage.End(nil)
+ }
+ 
++// recordSinglePickLx keeps a connection's actual member independent of the
++// group's current selection. Failover can successfully retry another member
++// without changing the selection, and a later probe can change the selection
++// of fastest while older connections remain open.
++func (g *URLTestGroup) recordSinglePickLx(ctx context.Context, selected adapter.Outbound) {
++	if g.balancer == nil && g.groupTag != "" && !lxtrace.IsProbe(ctx) {
++		adapter.RecordPickLx(ctx, g.groupTag, selected)
++	}
++}
++
+ // balancedPicked is the round_robin tail of selectBalanced: the pick goes into
+ // the connection's SPEC 138 cell, where the connection list reads it; then the
+ // `group` stage, then the Now() update, which a probe skips.
+--- a/protocol/group/urltest_hooks_lx.go
++++ b/protocol/group/urltest_hooks_lx.go
+@@ -141,6 +141,7 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
++	s.group.recordSinglePickLx(ctx, outbound)
+ 	return leaf, s.rrDialStart(leafCtx, leaf, picked), nil
+ }
+ 
+--- a/protocol/group/urltest_ordered_lx.go
++++ b/protocol/group/urltest_ordered_lx.go
+@@ -460,6 +460,7 @@
+ 		g.logger.Error("urltest failover: retry via ", next.Tag(), ": ", E.Cause(dialErr, "dial"))
+ 		return nil, false
+ 	}
++	g.recordSinglePickLx(ctx, next)
+ 	if p.s != nil {
+ 		p.s.logger.InfoContext(ctx, "urltest failover: connection retried via ", next.Tag())
+ 	}
+--- a/protocol/group/urltest_policy_lx.go
++++ b/protocol/group/urltest_policy_lx.go
+@@ -179,8 +179,11 @@
+ 		return nil, ok
+ 	}
+ 	conn, fallback, ok := p.g.penaltyFailoverDial(ctx, N.NetworkName(network), destination, outbound, err)
+-	if ok && p.s != nil {
+-		p.s.logger.InfoContext(ctx, "lx penalty: failover to ", fallback.Tag())
++	if ok {
++		p.g.recordSinglePickLx(ctx, fallback)
++		if p.s != nil {
++			p.s.logger.InfoContext(ctx, "lx penalty: failover to ", fallback.Tag())
++		}
+ 	}
+ 	return conn, ok
+ }

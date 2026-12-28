@@ -1,0 +1,173 @@
+name: Experimental native core attribution
+on:
+  push:
+    branches: [experiment/native-provider-plan-2120]
+    paths:
+      - '.github/fixtures/core-attribution.patch'
+      - '.github/workflows/native-core-attribution.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: "17"
+  GRADLE_VERSION: "8.13"
+  CORE_COMMIT: 6dfb895636cece10b961c2946b5987300a760daf
+
+jobs:
+  build-core:
+    name: Pinned GPL core patch, race regressions and isolated x86_64 AAR
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Leadaxe/sing-box-lx
+          ref: ${{ env.CORE_COMMIT }}
+          submodules: recursive
+          fetch-depth: 0
+          path: core-lab
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: core-lab/go.sum
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r28c
+      - name: Verify source and apply tracked attribution-only patch
+        working-directory: core-lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CORE_COMMIT"
+          test "$(cat go.version | tr -d '[:space:]')" = go1.26.11
+          git apply --check ../.github/fixtures/core-attribution.patch
+          git apply ../.github/fixtures/core-attribution.patch
+          git diff --check
+          git diff --stat
+      - name: Group and tracker race regression (upstream CI feature flags)
+        working-directory: core-lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAGS='with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_openvpn,with_openconnect,with_tailscale,with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain'
+          go test -race -count=1 -ldflags "-checklinkname=0" -tags "$TAGS" ./protocol/group/ ./common/trafficcontrol/ 2>&1 | tee "$RUNNER_TEMP/core-group-race.txt"
+      - name: Build experimental emulator AAR (not a release)
+        working-directory: core-lab
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          git tag v1.14.7-lx.48 -f
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target android -platform android/amd64 2>&1 | tee "$RUNNER_TEMP/core-build.txt"
+          mkdir -p ../core-evidence
+          cp libbox.aar ../core-evidence/libbox-experimental-amd64.aar
+          cp LICENSE ../core-evidence/
+          cp ../.github/fixtures/core-attribution.patch ../core-evidence/
+          cd ../core-evidence
+          python -c 'import zipfile; names=zipfile.ZipFile("libbox-experimental-amd64.aar").namelist(); assert any(n.startswith("jni/x86_64/") and n.endswith(".so") for n in names), names'
+          printf 'upstream=%s\npatch_sha256=%s\nplatform=android/amd64\nexperimental=true\n' "$CORE_COMMIT" "$(sha256sum core-attribution.patch | cut -d' ' -f1)" > provenance.txt
+          sha256sum libbox-experimental-amd64.aar LICENSE core-attribution.patch provenance.txt > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: core-attribution-build-logs
+          path: |
+            ${{ runner.temp }}/core-group-race.txt
+            ${{ runner.temp }}/core-build.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-attribution-amd64-lab
+          path: core-evidence/*
+          if-no-files-found: error
+          retention-days: 14
+
+  android-tun:
+    name: Patched core Android 13 TUN and independent TLS peers
+    runs-on: ubuntu-latest
+    needs: build-core
+    timeout-minutes: 50
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: core-attribution-amd64-lab
+          path: core-evidence
+      - name: Verify experimental core and prepare emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd core-evidence && sha256sum --check SHA256SUMS)
+          grep -Fx 'upstream=6dfb895636cece10b961c2946b5987300a760daf' core-evidence/provenance.txt
+          grep -Fx "patch_sha256=$(sha256sum .github/fixtures/core-attribution.patch | cut -d' ' -f1)" core-evidence/provenance.txt
+          mkdir -p app/libs
+          cp core-evidence/libbox-experimental-amd64.aar app/libs/libbox-1.14.7-lx.48.aar
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "emulator" "platforms;android-36" "build-tools;36.0.0"
+          printf '%s\n' "$SDK_ROOT/platform-tools" "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$SDK_ROOT/emulator/emulator" -accel-check
+      - name: Stage isolated service and controlled host peers
+        timeout-minutes: 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/fixtures/prepare-native-group-tun.py
+          mkdir -p "$RUNNER_TEMP/native-group-tun"
+          FIX="$RUNNER_TEMP/native-group-tun"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' \
+            -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout "$FIX/key.pem" -out "$FIX/cert.pem"
+          CERT="$(openssl x509 -in "$FIX/cert.pem" -outform DER | base64 -w0)"
+          python -u .github/fixtures/native-group-tun-host.py "$FIX/peers.jsonl" "$FIX/cert.pem" "$FIX/key.pem" >"$FIX/host.log" 2>&1 &
+          HOST_PID=$!
+          trap 'kill "$HOST_PID" 2>/dev/null || true; rm -f "$FIX/key.pem"' EXIT
+          for i in {1..20}; do grep -q '^READY$' "$FIX/host.log" && break; sleep 1; done
+          grep -q '^READY$' "$FIX/host.log"
+          set +e
+          gradle --no-daemon :app:smokeApi33ReleaseAndroidTest \
+            -Pandroid.testInstrumentationRunnerArguments.class=com.vento.vpn.platform.NativeGroupTunFixtureTest \
+            -Pandroid.testInstrumentationRunnerArguments.fixtureCert="$CERT" \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect 2>&1 | tee "$FIX/gradle.txt"
+          GRADLE_RESULT=${PIPESTATUS[0]}
+          python .github/fixtures/verify-native-group-tun.py "$FIX/peers.jsonl" app/build/outputs/androidTest-results/managedDevice/release/smokeApi33 | tee "$FIX/verification.txt"
+          VERIFY_RESULT=${PIPESTATUS[0]}
+          set -e
+          test "$GRADLE_RESULT" -eq 0 && test "$VERIFY_RESULT" -eq 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: patched-core-group-tun-api33
+          path: |
+            app/build/outputs/androidTest-results/managedDevice/release/smokeApi33/**
+            ${{ runner.temp }}/native-group-tun/*.jsonl
+            ${{ runner.temp }}/native-group-tun/*.log
+            ${{ runner.temp }}/native-group-tun/*.txt
+          if-no-files-found: warn
+          retention-days: 14
