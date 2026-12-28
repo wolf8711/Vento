@@ -116,3 +116,6 @@ try {
     }
   }
 }
+# The final query intentionally returns 1 (not found). Do not propagate that
+# expected native status to the CI shell after every assertion and cleanup passed.
+exit 0
