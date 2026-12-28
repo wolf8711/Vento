@@ -99,15 +99,69 @@ static void compareSDMetadata(PSECURITY_DESCRIPTOR expected,PSECURITY_DESCRIPTOR
     }else std::printf("ACE_META index=%lu type_expected=%u type_actual=%u\n",i,(unsigned)eh->AceType,(unsigned)ah->AceType);
   }
 }
-static bool verifyProtectedSD(HANDLE h,const GUID&k,SecFn get,const std::wstring& expected,PSECURITY_DESCRIPTOR intended){
+// Permit only BFE's documented 0x0400 normalization of an otherwise
+// identical protected explicit DACL. No observed ACL is rewritten.
+struct DescriptorFingerprint {
+  std::wstring raw,normalized;
+  SECURITY_DESCRIPTOR_CONTROL rawControl=0,normalizedControl=0;
+};
+static bool explicitProtected(PSECURITY_DESCRIPTOR sd,SECURITY_DESCRIPTOR_CONTROL &control) {
+  DWORD rev=0;BOOL def=FALSE,present=FALSE;PSID owner=nullptr,group=nullptr;PACL acl=nullptr;
+  const SECURITY_DESCRIPTOR_CONTROL required=SE_SELF_RELATIVE|SE_DACL_PROTECTED|SE_DACL_PRESENT;
+  if(!sd||!IsValidSecurityDescriptor(sd)||!GetSecurityDescriptorControl(sd,&control,&rev)||rev!=1||
+     (control!=required&&control!=(required|SE_DACL_AUTO_INHERITED)))return false;
+  if(!GetSecurityDescriptorOwner(sd,&owner,&def)||def||!owner||!IsValidSid(owner)||
+     !GetSecurityDescriptorGroup(sd,&group,&def)||def||!group||!IsValidSid(group)||
+     !GetSecurityDescriptorDacl(sd,&present,&acl,&def)||!present||def||!acl||!IsValidAcl(acl))return false;
+  ACL_SIZE_INFORMATION info{};
+  if(!GetAclInformation(acl,&info,sizeof(info),AclSizeInformation)||info.AceCount==0||info.AceCount>64)return false;
+  for(DWORD i=0;i<info.AceCount;++i){
+    void* ap=nullptr;if(!GetAce(acl,i,&ap)||!ap)return false;
+    auto* a=reinterpret_cast<ACE_HEADER*>(ap);
+    if(a->AceFlags!=0||(a->AceType!=ACCESS_ALLOWED_ACE_TYPE&&a->AceType!=ACCESS_DENIED_ACE_TYPE))return false;
+  }
+  return true;
+}
+static DescriptorFingerprint fingerprint(PSECURITY_DESCRIPTOR intended) {
+  DescriptorFingerprint f;
+  check(explicitProtected(intended,f.rawControl),"trusted explicit protected SD");
+  f.raw=canonicalSD(intended);
+  DWORD sdSize=0,daclSize=0,saclSize=0,ownerSize=0,groupSize=0;
+  check(!MakeAbsoluteSD(intended,nullptr,&sdSize,nullptr,&daclSize,nullptr,&saclSize,nullptr,&ownerSize,nullptr,&groupSize)
+    &&GetLastError()==ERROR_INSUFFICIENT_BUFFER,"absolute SD size");
+  std::vector<BYTE> abs(sdSize),da(daclSize),sa(saclSize),ow(ownerSize),gr(groupSize);
+  auto* absolute=reinterpret_cast<PSECURITY_DESCRIPTOR>(abs.data());
+  check(MakeAbsoluteSD(intended,absolute,&sdSize,reinterpret_cast<PACL>(da.data()),&daclSize,
+    reinterpret_cast<PACL>(sa.data()),&saclSize,ow.data(),&ownerSize,gr.data(),&groupSize),"absolute SD");
+  check(SetSecurityDescriptorControl(absolute,SE_DACL_AUTO_INHERITED,SE_DACL_AUTO_INHERITED),"normalize precisely one control flag",GetLastError());
+  DWORD relativeSize=0;
+  check(!MakeSelfRelativeSD(absolute,nullptr,&relativeSize)&&GetLastError()==ERROR_INSUFFICIENT_BUFFER,"relative SD size");
+  std::vector<BYTE> rel(relativeSize);auto* normalized=reinterpret_cast<PSECURITY_DESCRIPTOR>(rel.data());
+  check(MakeSelfRelativeSD(absolute,normalized,&relativeSize),"relative SD");
+  check(explicitProtected(normalized,f.normalizedControl)&&f.normalizedControl==(f.rawControl|SE_DACL_AUTO_INHERITED),
+    "exact normalized control");
+  f.normalized=canonicalSD(normalized);
+  return f;
+}
+static bool matchesFingerprint(PSECURITY_DESCRIPTOR sd,const DescriptorFingerprint& f){
+  SECURITY_DESCRIPTOR_CONTROL c=0;
+  if(!explicitProtected(sd,c))return false;
+  auto s=canonicalSD(sd);
+  return (c==f.rawControl&&s==f.raw)||(c==f.normalizedControl&&s==f.normalized);
+}
+static bool verifyProtectedSD(HANDLE h,const GUID&k,SecFn get,const DescriptorFingerprint& f,PSECURITY_DESCRIPTOR intended){
   Mem<void> sd;
   ok(get(h,&k,OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,nullptr,&sd.p),"get exact protected SD");
-  SECURITY_DESCRIPTOR_CONTROL control=0;DWORD revision=0;
-  check(sd.p&&IsValidSecurityDescriptor(sd.p)&&GetSecurityDescriptorControl(sd.p,&control,&revision)&&(control&SE_DACL_PROTECTED),"protected native DACL");
   compareSDMetadata(intended,sd.p);
-  const bool same=canonicalSD(sd.p)==expected;
+  const bool same=matchesFingerprint(sd.p,f);
   std::printf("SD_CANONICAL_MATCH=%d\n",same);
   return same;
+}
+static void verifySyntheticDescriptor(const std::wstring& spec,const DescriptorFingerprint& f,bool expect){
+  PSECURITY_DESCRIPTOR sd=nullptr;
+  check(ConvertStringSecurityDescriptorToSecurityDescriptorW(spec.c_str(),SDDL_REVISION_1,&sd,nullptr)!=0,"synthetic SD");
+  bool accepted=matchesFingerprint(sd,f);
+  LocalFree(sd);check(accepted==expect,"strict descriptor positive/negative comparison");
 }
 static std::wstring tokenSid(HANDLE token,TOKEN_INFORMATION_CLASS cls){
   DWORD n=0;GetTokenInformation(token,cls,nullptr,0,&n);
@@ -224,7 +278,15 @@ int wmain(){
     std::wstring spec=L"O:"+owner+L"G:"+group+L"D:P"+rule;
     PSECURITY_DESCRIPTOR sd=nullptr;
     check(ConvertStringSecurityDescriptorToSecurityDescriptorW(spec.c_str(),SDDL_REVISION_1,&sd,nullptr)!=0,"create protected SD",GetLastError());
-    std::wstring canonical=canonicalSD(sd);bool providerSD=false,layerSD=false;
+    auto canonical=fingerprint(sd);bool providerSD=false,layerSD=false;
+    const auto fixedPrefix=L"O:"+owner+L"G:"+group+L"D:";
+    verifySyntheticDescriptor(spec,canonical,true);
+    verifySyntheticDescriptor(fixedPrefix+L"PAI"+rule,canonical,true);
+    verifySyntheticDescriptor(fixedPrefix+L"AI"+rule,canonical,false);
+    verifySyntheticDescriptor(fixedPrefix+L"PAI(A;;0x1;;;"+owner+L")",canonical,false);
+    verifySyntheticDescriptor(fixedPrefix+L"PAI(A;ID;"+std::wstring(rights)+L";;;"+owner+L")",canonical,false);
+    verifySyntheticDescriptor(fixedPrefix+L"PAI"+rule+L"(A;;0x1;;;WD)",canonical,false);
+    std::puts("SD_EXACT_NORMALIZATION_NEGATIVES_PASS");
     {
       Engine writable(true);
       {Tx tx(writable.h,0);FWPM_PROVIDER0 sp{};sp.providerKey=secureProvider;sp.displayData.name=const_cast<wchar_t*>(name);sp.providerData=marker;
@@ -246,3 +308,4 @@ int wmain(){
     std::puts("ALL_READONLY_FIXTURE_CHECKS_PASS");return 0;
   }catch(const std::exception&){return 3;}
 }
+
