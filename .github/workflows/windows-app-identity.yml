@@ -1,0 +1,37 @@
+name: Isolated Windows app identity primitives
+on:
+  push:
+    branches: [qa/windows-wfp-scoped-lifetime]
+    paths:
+      - '.github/fixtures/windows-app-identity/**'
+      - '.github/workflows/windows-app-identity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  app-identity:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test native app IDs and file identity using isolated copies
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not found' }
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $out = Join-Path $env:RUNNER_TEMP 'app-identity-results'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Push-Location $out
+          try {
+            & cl.exe /nologo /W4 /EHsc /std:c++17 "$env:GITHUB_WORKSPACE\.github\fixtures\windows-app-identity\fixture.cpp" /Fe:fixture.exe fwpuclnt.lib
+            if ($LASTEXITCODE -ne 0) { throw 'Compile failed' }
+            & .\fixture.exe $out 2>&1 | Tee-Object -FilePath results.txt
+            if ($LASTEXITCODE -ne 0 -or !(Select-String -Quiet -SimpleMatch 'ALL_ISOLATED_APP_ID_CHECKS_PASS' results.txt)) { throw 'Native fixture failed' }
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: isolated-app-identity-results
+          path: ${{ runner.temp }}/app-identity-results/results.txt
