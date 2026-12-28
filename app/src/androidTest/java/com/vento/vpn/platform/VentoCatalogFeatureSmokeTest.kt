@@ -32,10 +32,17 @@ class VentoCatalogFeatureSmokeTest {
     private fun tap(selector: BySelector) {
         repeat(13) { step ->
             val item = device.wait(Until.findObject(selector), 500)
-            if (item != null && item.visibleBounds.height() > 0) {
-                item.click()
+            try {
+                if (item != null && item.visibleBounds.height() > 0) {
+                    item.click()
+                    device.waitForIdle()
+                    return
+                }
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                // Compose replaced this node between lookup and tap. Re-query,
+                // without scrolling away from the newly rendered control.
                 device.waitForIdle()
-                return
+                return@repeat
             }
             val top = device.displayHeight / 3
             val bottom = device.displayHeight * 4 / 5

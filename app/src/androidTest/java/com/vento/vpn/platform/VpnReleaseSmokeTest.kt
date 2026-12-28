@@ -517,10 +517,16 @@ class VpnReleaseSmokeTest {
             fail("Missing inline setting: $label; ${hierarchy.toString("UTF-8").take(15000)}")
         }
         revealSetting("Скорость на главной")
-        clickText("Скорость на главной")
-        assertFalse(layout.getBoolean("live_traffic", true))
-        clickText("Скорость на главной")
-        assertTrue(layout.getBoolean("live_traffic", false))
+        fun setLiveTraffic(expected: Boolean) {
+            // Wait for the persisted state rather than reading a Compose callback mid-frame.
+            clickText("Скорость на главной")
+            val deadline = SystemClock.elapsedRealtime() + 5000
+            while (layout.getBoolean("live_traffic", !expected) != expected &&
+                SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
+            assertEquals(expected, layout.getBoolean("live_traffic", !expected))
+        }
+        setLiveTraffic(false)
+        setLiveTraffic(true)
         listOf("Океан", "Изумруд", "Северное сияние", "Классика").forEachIndexed { index, name ->
             val option = "Стиль · $name"
             // Menu opening after recomposition is asynchronous on API 33.
@@ -542,8 +548,9 @@ class VpnReleaseSmokeTest {
         val connection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
         fun selectMtu(value: Int) {
             val selector = By.desc("MTU $value")
-            repeat(18) {
-                val bounds = device.findObject(selector)?.visibleBounds
+            repeat(32) { step ->
+                val bounds = try { device.findObject(selector)?.visibleBounds }
+                    catch (_: androidx.test.uiautomator.StaleObjectException) { null }
                 val height = device.displayHeight
                 if (bounds != null && bounds.centerY() in (height / 5)..(height * 4 / 5)) {
                     device.waitForIdle()
@@ -562,11 +569,17 @@ class VpnReleaseSmokeTest {
                     device.waitForIdle()
                     return
                 }
-                val delta = if (bounds != null && bounds.centerY() < height / 5) height / 4 else -height / 4
+                val delta = when {
+                    bounds != null && bounds.centerY() < height / 5 -> height / 4
+                    bounds != null && bounds.centerY() > height * 4 / 5 -> -height / 4
+                    step >= 16 -> height / 4
+                    else -> -height / 4
+                }
                 device.swipe(device.displayWidth / 3, height / 2, device.displayWidth / 3, height / 2 + delta, 40)
                 device.waitForIdle()
             }
-            fail("Missing visible MTU preset: $value")
+            val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+            fail("Missing visible MTU preset: $value; ${hierarchy.toString("UTF-8").take(15000)}")
         }
         selectMtu(1380)
         selectMtu(1500)

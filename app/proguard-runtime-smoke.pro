@@ -25,3 +25,8 @@
 -keep class com.vento.vpn.core.profile.VpnSubscriptionParser$ParsedSubscription { *; }
 -keep class com.vento.vpn.core.profile.SingBoxConfigImporter { *; }
 -keep class com.vento.vpn.core.profile.SingBoxConfigImporter$Group { *; }
+
+# The lifecycle fixture directly reads/writes app routing in the optimized target.
+-keep class com.vento.vpn.core.routing.AppRoutingStore { *; }
+-keep class com.vento.vpn.core.routing.AppRoutingSettings { *; }
+-keep enum com.vento.vpn.core.routing.AppRoutingMode { *; }

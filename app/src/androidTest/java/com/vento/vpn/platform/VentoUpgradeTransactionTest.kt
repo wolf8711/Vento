@@ -215,8 +215,10 @@ class VentoUpgradeTransactionTest {
         assertTrue("Actual JSON protocol caption missing", device.hasObject(By.text("HYSTERIA2 / QUIC / TLS / JSON")))
         assertFalse("Nested network tab unexpectedly shown", device.hasObject(By.text("Обычные")))
         // Capture the source header and several rows rather than the power button when possible.
-        val header = device.findObject(By.text("Provider · CI"))
-        if (header != null && header.visibleBounds.top > device.displayHeight / 3) {
+        // Optional framing only; actual logical-row and pixel assertions below remain mandatory.
+        val headerTop = try { device.findObject(By.text("Provider · CI"))?.visibleBounds?.top }
+            catch (_: androidx.test.uiautomator.StaleObjectException) { null }
+        if (headerTop != null && headerTop > device.displayHeight / 3) {
             device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
                 device.displayWidth / 2, device.displayHeight / 3, 25)
             device.waitForIdle()

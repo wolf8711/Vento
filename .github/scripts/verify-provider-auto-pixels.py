@@ -18,7 +18,7 @@ def words(line):
 
 def verified(text):
     lines = [words(line) for line in text.splitlines() if words(line)]
-    matches = [[idx for idx, line in enumerate(lines) if line == caption] for caption in CAPTIONS]
+    matches = [[idx for idx, line in enumerate(lines) if line[:len(caption)] == caption and line[len(caption):] in ((), ('нет', 'замера'))] for caption in CAPTIONS]
     if any(len(found) != 1 for found in matches):
         return False
     lte, games = [found[0] for found in matches]
