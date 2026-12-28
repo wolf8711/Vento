@@ -33,3 +33,21 @@ for mode in passes:
     assert {"initial","failover","recover"}<={m[1] for m in rows}
 assert {e["leaf"] for e in events if e["event"]=="health"}=={"A","B"}
 print("Exact Android TLS/TUN host fixture cross-check passed",len(matches),"requests")
+
+# New separate gate: require one terminal connection event for every independently
+# successful VPN TLS tuple, and compare the reported member to host-side oracle.
+leaf_rows=re.findall(r"GROUP_LEAF_TERMINAL mode=(\w+) phase=([\w-]+) nonce=([0-9a-f]+) host=(\w+) port=(\d+) actual=([\w-]+) chain=([\w,-]+) accepted=(true|false)",text)
+vpn_rows={m[3]:m for m in matches if m[1] not in ("before","after")}
+assert len(leaf_rows)==len(vpn_rows),("terminal row coverage",len(leaf_rows),len(vpn_rows))
+assert len({r[2] for r in leaf_rows})==len(leaf_rows),"duplicate terminal nonce"
+bad=[]
+for mode,phase,nonce,host,port,actual,chain,accepted in leaf_rows:
+    assert nonce in vpn_rows
+    row=vpn_rows[nonce]
+    assert (mode,phase,host,port)==(row[0],row[1],row[2],row[6])
+    expected={"A":"vento-member-0","B":"vento-member-1"}[host]
+    if accepted!="true" or actual!=expected or chain!=expected+",proxy":
+        bad.append((mode,phase,host,actual))
+print("Terminal native metadata independently checked",len(leaf_rows),"mismatches",len(bad),flush=True)
+assert not bad,bad
+assert set(re.findall(r"GROUP_LEAF_PASS mode=(\w+)",text))==passes

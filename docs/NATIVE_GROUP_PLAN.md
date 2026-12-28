@@ -18,3 +18,17 @@ before exposing a native mode in the UI. Next: prove actual per-flow leaf and
 source binding (including DNS and UDP), health failure/recovery, no-direct
 protection across native Android TUN, and only then wire it into app lifecycle.
 No APK from this staging step is a product release.
+
+## Android TUN evidence and next gate (28 December)
+[Run 52357026059](https://github.com/wolf8711/Vento/actions/runs/52357026059)
+passed the isolated Android 13 native TUN fixture for all three modes:
+51 exact TUN-bound TLS flows, six direct before/after controls, no direct
+canary accept during the test tunnels. The same Android VPN Network remained
+active through each mode's peer failure and recovery. No real LTE/provider,
+UDP/IPv6/DNS testing or app lifecycle group integration was established.
+The added terminal-connection gate compares the native command stream's exact
+closed-flow tuple, chain and picked member with the independent TLS host nonce.
+The pinned source records actual per-connection picks for round-robin, but
+least-test/failover may expose initial selection rather than the retry leaf.
+Do not use the reported leaf for a product security claim until the gate is
+verified, including fallback and recovery. Never weaken the single-member proof.

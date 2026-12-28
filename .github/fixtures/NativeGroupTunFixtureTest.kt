@@ -38,6 +38,7 @@ import javax.net.ssl.TrustManagerFactory
 class NativeGroupTunFixtureTest {
     private val app=InstrumentationRegistry.getInstrumentation().targetContext
     private val cm=app.getSystemService(ConnectivityManager::class.java)
+    private val leafMismatches=mutableListOf<String>()
     private val host=InetAddress.getByName("10.0.2.2")
     private val tls by lazy {
         val cert=CertificateFactory.getInstance("X.509").generateCertificate(
@@ -87,6 +88,19 @@ class NativeGroupTunFixtureTest {
                         if(service!=null){assertTrue("TLS direct canary reached",leaf=="A"||leaf=="B");service.assertProtected();assertEquals(network,service.network())}
                         else assertEquals("DIRECT",leaf)
                         Log.i("NativeGroupTun","GROUP_TUN_TLS mode=$mode phase=$phase leaf=$leaf nonce=$nonce net=${network?.networkHandle ?: 0} src=${source?.hostAddress ?: "direct"} sport=$port dst=10.0.2.2:38091")
+                        if(service!=null&&source!=null){
+                            // Close the exact TLS flow before accepting terminal core evidence.
+                            // The host's independent nonce remains the oracle, never the core label.
+                            s.close()
+                            val final=service.closedFlow(source,port)
+                            val expected=if(leaf=="A")"vento-member-0" else "vento-member-1"
+                            val valid=final!=null&&final.outbound==expected&&
+                                final.chain==listOf(expected,"proxy")&&final.detour.isEmpty()&&
+                                final.inbound=="vento-tun"&&final.inboundType=="tun"&&final.network=="tcp"&&
+                                final.tx>0&&final.rx>0
+                            Log.i("NativeGroupTun","GROUP_LEAF_TERMINAL mode=$mode phase=$phase nonce=$nonce host=$leaf port=$port actual=${final?.outbound?:"MISSING"} chain=${final?.chain?.joinToString(",")?:"MISSING"} accepted=$valid")
+                            if(!valid)leafMismatches.add("$mode/$phase:$leaf->${final?.outbound?:"missing"}")
+                        }
                         return leaf
                     }
                 }
@@ -189,6 +203,8 @@ class NativeGroupTunFixtureTest {
         }
         assertEquals("DIRECT",request(name,"after",null,null))
         Log.i("NativeGroupTun","GROUP_TUN_PASS mode=$name")
+        assertTrue("Terminal native leaf metadata differs from independent TLS peer: $leafMismatches",leafMismatches.isEmpty())
+        Log.i("NativeGroupTun","GROUP_LEAF_PASS mode=$name")
     }
     @Test fun fastest()=exercise(NativeProviderGroupPlan.Mode.FASTEST)
     @Test fun failover()=exercise(NativeProviderGroupPlan.Mode.FAILOVER)

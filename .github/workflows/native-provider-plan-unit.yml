@@ -217,11 +217,16 @@ jobs:
           trap 'kill "$HOST_PID" 2>/dev/null || true; rm -f "$FIX/key.pem"' EXIT
           for i in {1..20}; do grep -q '^READY$' "$FIX/host.log" && break; sleep 1; done
           grep -q '^READY$' "$FIX/host.log"
+          set +e
           gradle --no-daemon :app:smokeApi33ReleaseAndroidTest \
             -Pandroid.testInstrumentationRunnerArguments.class=com.vento.vpn.platform.NativeGroupTunFixtureTest \
             -Pandroid.testInstrumentationRunnerArguments.fixtureCert="$CERT" \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect 2>&1 | tee "$FIX/gradle.txt"
+          GRADLE_RESULT=${PIPESTATUS[0]}
           python .github/fixtures/verify-native-group-tun.py "$FIX/peers.jsonl" app/build/outputs/androidTest-results/managedDevice/release/smokeApi33 | tee "$FIX/verification.txt"
+          VERIFY_RESULT=${PIPESTATUS[0]}
+          set -e
+          test "$GRADLE_RESULT" -eq 0 && test "$VERIFY_RESULT" -eq 0
       - uses: actions/upload-artifact@v7
         if: always()
         with:
