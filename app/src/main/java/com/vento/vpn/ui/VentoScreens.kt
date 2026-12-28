@@ -1669,6 +1669,19 @@ internal fun HomeDashboard(
                     Text("Vento", fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
                 }
                 if (powerStyle == 3) autoControl()
+                val showStatusMessage = vpnMessage == TransitionProtection.BLOCKED_MESSAGE || isConnecting || isStopping || isUnverifiedTunnel || vpnState == VentoVpnService.STATUS_FAILED ||
+                    autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
+                    vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
+                    vpnMessage.startsWith("Автоподключение отменено") || vpnMessage.startsWith("AUTO не нашёл") ||
+                    vpnMessage.startsWith("Не удалось подключиться") || vpnMessage.startsWith("Быстрый AUTO") ||
+                    vpnMessage.startsWith("AUTO:") || vpnMessage.startsWith("Нет LTE-серверов") || vpnMessage.startsWith("Нет обычных серверов") ||
+                    vpnMessage.startsWith("Нет физической сети") || vpnMessage.startsWith("Сеть изменилась")
+                CompactHomeConnectionStatus(
+                    state = vpnState,
+                    message = vpnMessage.takeIf { showStatusMessage }.orEmpty(),
+                    autoRunning = autoConnectRunning,
+                    lockdownConfirmed = homeLockdownConfirmed
+                )
             Box {
                 FilledIconButton(
                     onClick = { addActionsExpanded = true },
@@ -1742,28 +1755,6 @@ internal fun HomeDashboard(
             ) {
                 EnergyPowerButton(waterStyle, powerStyle, isConnected, isConnecting, isStopping,
                     elapsed = { connectionElapsedSeconds }, onClick = onToggleVpn, auto = autoControl, verified = isVerified)
-                if (vpnMessage == TransitionProtection.BLOCKED_MESSAGE || isConnecting || isStopping || isUnverifiedTunnel || vpnState == VentoVpnService.STATUS_FAILED ||
-                    autoConnectRunning || vpnMessage.startsWith("Auto") || vpnMessage.startsWith("Откройте нужную подписку") || vpnMessage.startsWith("В выбранной подписке") || (vpnMessage.startsWith("Подключено:") && (!isConnected || selectedProfile == null)) ||
-                    vpnMessage.startsWith("Все ") || vpnMessage.startsWith("Нет подходящих серверов") || vpnMessage.startsWith("Нет серверов") || vpnMessage.startsWith("Первые TCP") || vpnMessage.startsWith("Ошибка Auto") || vpnMessage.startsWith("Для первичной HTTPS") ||
-                    vpnMessage.startsWith("Автоподключение отменено") || vpnMessage.startsWith("AUTO не нашёл") ||
-                    vpnMessage.startsWith("Не удалось подключиться") || vpnMessage.startsWith("Быстрый AUTO") ||
-                    vpnMessage.startsWith("AUTO:") || vpnMessage.startsWith("Нет LTE-серверов") || vpnMessage.startsWith("Нет обычных серверов") ||
-                    vpnMessage.startsWith("Нет физической сети") || vpnMessage.startsWith("Сеть изменилась")) {
-                    Text(vpnMessage.ifBlank { if (isUnverifiedTunnel) "Туннель активен · HTTPS не подтверждён" else "" },
-                        color = if (isUnverifiedTunnel || vpnMessage == TransitionProtection.BLOCKED_MESSAGE) Color(0xFFFFC247) else if (isVerified && vpnMessage.startsWith("Подключено:")) Color(0xFF62E0CF) else Muted,
-                        style = MaterialTheme.typography.labelSmall)
-                }
-                Text(
-                    if (homeLockdownConfirmed) "Android: системная блокировка VPN подтверждена"
-                    else "Android: блокировка без VPN не подтверждена · защита при запуске и разрыве не гарантирована",
-                    color = if (homeLockdownConfirmed) Color(0xFF62E0CF) else Color(0xFFFFC247),
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.clickable {
-                        runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
-                            .onFailure { Toast.makeText(context, "Откройте настройки VPN в Android", Toast.LENGTH_LONG).show() }
-                    }.padding(vertical = 2.dp)
-                )
                 selectedProfile?.let { profile ->
                     val lastSource = subscriptionPrefs.getString("home_last_selected_subscription", null)
                     val source = lastSource?.let { sourcePresentations[it] }

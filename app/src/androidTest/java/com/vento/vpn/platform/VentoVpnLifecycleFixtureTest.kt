@@ -111,6 +111,21 @@ class VentoVpnLifecycleFixtureTest {
                     await("Verification must use the current Android VPN Network", 5_000) {
                         journal.read().countOccurrences("stage=probe_network_bound") > boundBefore
                     }
+                    if (attempt == 0) {
+                        val info = device.wait(Until.findObject(By.descContains("Состояние VPN · HTTPS не подтверждён")), 6_000)
+                        assertNotNull("Unverified TUN status must remain available in the header", info)
+                        assertFalse(device.hasObject(By.text("Туннель активен · доступ в интернет не подтверждён")))
+                        assertFalse(device.hasObject(By.textContains("защита при запуске и разрыве не гарантирована")))
+                        info!!.click()
+                        assertTrue(device.wait(Until.hasObject(By.text("Состояние подключения")), 5_000))
+                        assertTrue(device.hasObject(By.text("Туннель активен · доступ в интернет не подтверждён")))
+                        assertTrue(device.hasObject(By.textContains("Android: блокировка без VPN не подтверждена")))
+                        assertTrue(device.hasObject(By.text("Настройки VPN")))
+                        device.findObject(By.text("Закрыть")).click()
+                        assertTrue(device.wait(Until.gone(By.text("Состояние подключения")), 5_000))
+                        assertTrue("Reading status must not stop the TUN", hasTun())
+                        android.util.Log.i("VentoFixture", "compact_home_status_real_tun_pass")
+                    }
                     val cancel = device.wait(Until.findObject(By.desc("Отключить VPN")), 6_000)
                     assertNotNull("Stop must remain responsive while HTTPS is pending", cancel)
                     cancel!!.click()
