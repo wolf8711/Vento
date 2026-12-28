@@ -24,7 +24,7 @@ try {
   $rc=$LASTEXITCODE
   if($rc -ne 0){throw "native fixture failed rc=$rc"}
   $log=Get-Content (Join-Path $out 'results.txt') -Raw
-  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 7 -or ([regex]::Matches($log,'(?m)^PACKET ')).Count -ne 6 -or $log -notmatch 'DROP_OK' -or $log -notmatch 'GUARD_OFF_CONFIRMED' -or $log -notmatch 'ALL_SCOPED_ROUTE_CHECKS_PASS'){throw 'missing exact test evidence'}
+  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 8 -or ([regex]::Matches($log,'(?m)^PACKET ')).Count -ne 9 -or ([regex]::Matches($log,'(?m)^LIVE_PASS ')).Count -ne 3 -or $log -notmatch 'LIVE_DROP_OK' -or $log -notmatch 'DROP_OK' -or $log -notmatch 'GUARD_OFF_CONFIRMED' -or $log -notmatch 'ALL_SCOPED_ROUTE_CHECKS_PASS'){throw 'missing exact test evidence'}
   if(([regex]::Matches($log,'(?m)^CLEAN address=0')).Count -ne 2){throw 'address cleanup not verified'}
 } finally {
   Pop-Location

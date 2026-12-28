@@ -30,6 +30,11 @@ static void check(bool b,const char* why,DWORD code=0){
   if(!b){std::printf("FAIL %s code=0x%08lx\n",why,code);std::fflush(stdout);throw std::runtime_error(why);}
 }
 static void ok(DWORD c,const char* why){check(c==ERROR_SUCCESS,why,c);}
+static std::string hexNonce(const std::wstring& w){
+  check(w.size()==32,"nonce size");std::string result;result.reserve(32);
+  for(auto c:w){check((c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f'),"invalid nonce");result.push_back(static_cast<char>(c));}
+  return result;
+}
 static SOCKADDR_INET ipv4(UINT32 ip){SOCKADDR_INET a{};a.Ipv4.sin_family=AF_INET;a.Ipv4.sin_addr.s_addr=htonl(ip);return a;}
 static std::wstring unique(){
   UUID id{};auto r=UuidCreate(&id);check(r==RPC_S_OK||r==RPC_S_UUID_LOCAL_ONLY,"UuidCreate",r);
@@ -121,7 +126,7 @@ static void drain(Tun& tun,const std::string& nonce,bool echo){
   }
 }
 static int client(const wchar_t* raw){
-  std::wstring w(raw);if(w.size()!=32)return 3;std::string nonce(w.begin(),w.end());
+  std::string nonce=hexNonce(raw);
   SOCKET s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);check(s!=INVALID_SOCKET,"socket",WSAGetLastError());
   DWORD timeout=1800;setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout));
   sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.s_addr=INADDR_ANY;
@@ -138,6 +143,43 @@ static int client(const wchar_t* raw){
   if(n==SOCKET_ERROR){std::printf("CLIENT_RECV_ERR %d\n",e);return e==WSAETIMEDOUT||e==WSAEACCES?2:3;}
   check(n==32&&std::string(reply,n)==nonce&&sender.sin_addr.s_addr==htonl(remoteHost)&&sender.sin_port==htons(remotePort),"echo mismatch");
   std::puts("CLIENT_ECHO_OK");return 0;
+}
+// Keep exactly one UDP socket and local port through route changes. Commands and
+// results are local files only, not a network control interface.
+static void atomicWrite(const fs::path& path,const std::string& value){
+  auto tmp=path;tmp+=L".tmp";
+  {std::ofstream f(tmp,std::ios::binary|std::ios::trunc);f<<value;check(f.good(),"control write");}
+  fs::rename(tmp,path);
+}
+static std::string readFile(const fs::path& path){
+  std::ifstream f(path,std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>());
+}
+static int sessionClient(const fs::path& control){
+  SOCKET s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);check(s!=INVALID_SOCKET,"session socket",WSAGetLastError());
+  DWORD timeout=1800;setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout));
+  sockaddr_in local{};local.sin_family=AF_INET;
+  check(bind(s,reinterpret_cast<sockaddr*>(&local),sizeof(local))==0,"session bind",WSAGetLastError());
+  int len=sizeof(local);check(getsockname(s,reinterpret_cast<sockaddr*>(&local),&len)==0,"session getsockname",WSAGetLastError());
+  unsigned port=ntohs(local.sin_port);atomicWrite(control/L"port.txt",std::to_string(port));
+  auto target=ipv4(remoteHost).Ipv4;target.sin_port=htons(remotePort);
+  for(int round=0;round<3;round++){
+    auto base=std::to_wstring(round);auto command=control/(base+L".cmd");
+    auto end=GetTickCount64()+15000;while(!fs::exists(command)&&GetTickCount64()<end)Sleep(25);
+    check(fs::exists(command),"session command timeout");auto nonce=readFile(command);
+    check(nonce.size()==32,"session nonce length");int rc=3;
+    int n=sendto(s,nonce.data(),32,0,reinterpret_cast<sockaddr*>(&target),sizeof(target));
+    if(n==SOCKET_ERROR){int e=WSAGetLastError();if(e==WSAEACCES)rc=2;}
+    else if(n==32){
+      char reply[64];sockaddr_in sender{};len=sizeof(sender);
+      n=recvfrom(s,reply,sizeof(reply),0,reinterpret_cast<sockaddr*>(&sender),&len);
+      if(n==SOCKET_ERROR){int e=WSAGetLastError();if(e==WSAETIMEDOUT||e==WSAEACCES)rc=2;}
+      else if(n==32&&std::string(reply,n)==nonce&&sender.sin_addr.s_addr==htonl(remoteHost)&&sender.sin_port==htons(remotePort))rc=0;
+    }
+    len=sizeof(local);check(getsockname(s,reinterpret_cast<sockaddr*>(&local),&len)==0&&ntohs(local.sin_port)==port,"session local port changed");
+    atomicWrite(control/(base+L".result"),std::to_string(rc)+" "+std::to_string(port)+" "+nonce);
+  }
+  closesocket(s);return 0;
 }
 struct Guard {
   HANDLE engine=nullptr;FWP_BYTE_BLOB* app=nullptr;
@@ -198,7 +240,7 @@ struct Guard {
   }
 };
 static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun& a,Tun& b,Tun& route,Tun* expected,Guard* guard){
-  best(route);a.seen=b.seen=0;std::wstring w=unique();std::string nonce(w.begin(),w.end());
+  best(route);a.seen=b.seen=0;std::wstring w=unique();std::string nonce=hexNonce(w);
   std::printf("PROBE %s nonce=%s\n",label,nonce.c_str());std::fflush(stdout);
   SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
   auto file=out/(w+L".txt");HANDLE log=CreateFileW(file.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -223,10 +265,48 @@ static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun&
   }
   std::printf("PASS %s\n",label);std::fflush(stdout);
 }
+struct LiveChild {
+  HANDLE process=nullptr;fs::path control;unsigned port=0;
+  void start(const fs::path& exe,const fs::path& out){
+    control=out/L"live-session";check(fs::create_directory(control),"create live-session directory");
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    std::wstring cmd=L"\""+exe.wstring()+L"\" session \""+control.wstring()+L"\"";
+    check(CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&si,&pi)!=0,"live CreateProcess",GetLastError());
+    process=pi.hProcess;CloseHandle(pi.hThread);
+    auto end=GetTickCount64()+5000;auto file=control/L"port.txt";
+    while(!fs::exists(file)&&GetTickCount64()<end){check(WaitForSingleObject(process,25)==WAIT_TIMEOUT,"live exited before ready");}
+    check(fs::exists(file),"live port timeout");port=std::stoul(readFile(file));check(port>0&&port<=65535,"live port invalid");
+    std::printf("LIVE_READY localport=%u\n",port);
+  }
+  void round(int n,const char* label,Tun& a,Tun& b,Tun& route,Tun* expected,Guard& guard){
+    best(route);a.seen=b.seen=0;auto nonce=hexNonce(unique());auto base=std::to_wstring(n);
+    auto command=control/(base+L".cmd"),result=control/(base+L".result");
+    std::printf("LIVE_PROBE %s localport=%u nonce=%s\n",label,port,nonce.c_str());std::fflush(stdout);
+    atomicWrite(command,nonce);
+    auto end=GetTickCount64()+6000;while(GetTickCount64()<end){
+      drain(a,nonce,&a==expected);drain(b,nonce,&b==expected);
+      if(fs::exists(result))break;Sleep(25);
+    }
+    check(fs::exists(result),"live result timeout");Sleep(100);drain(a,nonce,false);drain(b,nonce,false);
+    std::string response=readFile(result);std::printf("LIVE_CHILD %s\n",response.c_str());
+    const std::string wanted=std::to_string(expected?0:2)+" "+std::to_string(port)+" "+nonce;
+    if(expected)check(response==wanted&&expected->seen==1&&(&a==expected?b.seen:a.seen)==0,"live exact packet and echo");
+    else{
+      check(response==wanted&&!a.seen&&!b.seen,"live blocked packet evidence");
+      bool dropped=false;for(int i=0;i<10&&!dropped;i++){dropped=guard.drop(static_cast<USHORT>(port));if(!dropped)Sleep(250);}
+      check(dropped,"missing live exact WFP block event");std::printf("LIVE_DROP_OK localport=%u\n",port);
+    }
+    std::printf("LIVE_PASS %s\n",label);std::fflush(stdout);
+  }
+  void finish(){check(WaitForSingleObject(process,5000)==WAIT_OBJECT_0,"live child exit timeout");
+    DWORD rc=3;GetExitCodeProcess(process,&rc);check(rc==0,"live child exit code",rc);CloseHandle(process);process=nullptr;}
+  ~LiveChild(){if(process){TerminateProcess(process,3);WaitForSingleObject(process,1000);CloseHandle(process);}}
+};
 int wmain(int argc,wchar_t**argv){
   WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 3;
   try{
     if(argc==3&&std::wstring(argv[1])==L"client")return client(argv[2]);
+    if(argc==3&&std::wstring(argv[1])==L"session")return sessionClient(argv[2]);
     check(argc==2,"results directory");fs::path out=argv[1];fs::create_directories(out);
     auto dir=fs::absolute(argv[0]).parent_path();
     auto appA=dir/L"route-a.exe",appB=dir/L"route-b.exe";
@@ -250,6 +330,14 @@ int wmain(int argc,wchar_t**argv){
     probe("app B decoy unaffected",appB,out,a,b,b,&b,&g);
     a.addRoute();
     probe("guard recovers on exact TUN",appA,out,a,b,a,&a,&g);
+    LiveChild live;live.start(appA,out);
+    live.round(0,"existing socket on TUN",a,b,a,&a,g);
+    a.removeRoute();
+    live.round(1,"existing socket after route loss",a,b,b,nullptr,g);
+    probe("fresh app B decoy positive control",appB,out,a,b,b,&b,&g);
+    a.addRoute();
+    live.round(2,"existing socket after restore",a,b,a,&a,g);
+    live.finish();
     a.removeRoute();g.stop();
     probe("OFF permits decoy route",appA,out,a,b,b,&b,nullptr);
     b.removeRoute();
