@@ -56,8 +56,8 @@ def diagnostics():
     try:
         raw=adb("exec-out","cat","/data/user/0/com.vento.vpn/shared_prefs/vento_diagnostics.xml")
         s=raw.decode(errors="replace")
-        try:return "\n".join(n.text or "" for n in ET.fromstring(s) if n.get("name") in ("events","ui_action_events","import_events"))
-        except ET.ParseError:return "\n".join(html.unescape(m.group(1)) for m in re.finditer(r'<string name="(?:events|ui_action_events|import_events)">(.*?)</string>',s,re.S))
+        try:return "\n".join(n.text or "" for n in ET.fromstring(s) if n.get("name") in ("events",))
+        except ET.ParseError:return "\n".join(html.unescape(m.group(1)) for m in re.finditer(r'<string name="(?:events)">(.*?)</string>',s,re.S))
     except RuntimeError:return ""
 def prefs(name):
     root=ET.fromstring(adb("exec-out","cat","/data/user/0/com.vento.vpn/shared_prefs/"+name+".xml"))
