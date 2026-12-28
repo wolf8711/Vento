@@ -184,34 +184,43 @@ object SingBoxConfigImporter {
         }
         val byTag = groups.associateBy { it.tag }
         data class Expansion(val ids: List<String>, val visited: Set<String>, val incomplete: Boolean)
-        fun expand(tags: List<String>, preferDefault: Boolean = false): Expansion {
-            val pending = java.util.ArrayDeque<String>()
-            tags.asReversed().forEach { pending.push(it) }
+        fun expand(tags: List<String>, preferDefault: Boolean = false, ordered: Boolean = false): Expansion {
+            // Track the active path separately from visited tags: a repeated leaf is
+            // valid, but a cycle cannot represent the provider's selection policy.
+            data class Frame(val tag: String, val leave: Boolean = false)
+            val pending = java.util.ArrayDeque<Frame>()
+            tags.asReversed().forEach { pending.push(Frame(it)) }
             val visited = linkedSetOf<String>()
+            val active = hashSetOf<String>()
             val ids = linkedSetOf<String>()
             var incomplete = false
             while (pending.isNotEmpty()) {
-                val tag = pending.pop()
+                val (tag, leave) = pending.pop()
+                if (leave) { active.remove(tag); continue }
+                if (tag in active) { incomplete = true; continue }
                 if (!visited.add(tag)) continue
                 if (tag in unsupportedTags) incomplete = true
                 val direct = profileIdentitiesByTag[tag]
                 if (direct != null) {
+                    if (ordered && direct.distinct().size != 1) incomplete = true
                     ids.addAll(direct)
                     if (preferDefault) break
                     continue
                 }
                 val nested = byTag[tag]
                 if (nested == null) {
-                    if (tag !in serviceTags) incomplete = true
+                    if (ordered || tag !in serviceTags) incomplete = true
                     continue
                 }
-                if (nested.type == "clash-load-balance") incomplete = true
-                nested.memberTags.asReversed().forEach { pending.push(it) }
-                if (preferDefault) nested.defaultTag?.takeIf { it in nested.memberTags }?.let { pending.push(it) }
+                if (nested.type == "clash-load-balance" || (ordered && nested.type != "fallback")) incomplete = true
+                active.add(tag)
+                pending.push(Frame(tag, leave = true))
+                nested.memberTags.asReversed().forEach { pending.push(Frame(it)) }
+                if (preferDefault) nested.defaultTag?.takeIf { it in nested.memberTags }?.let { pending.push(Frame(it)) }
             }
             return Expansion(ids.toList(), visited, incomplete)
         }
-        val expansions = groups.associate { it.tag to expand(it.memberTags) }
+        val expansions = groups.associate { it.tag to expand(it.memberTags, ordered = it.type == "fallback") }
         val hiddenTags = expansions.values.flatMapTo(hashSetOf()) { it.visited }
         val independent = publications.filter { it.tag == null || it.tag !in hiddenTags }
         val independentIds = independent.mapTo(hashSetOf()) { it.entry.second.identity }
@@ -219,11 +228,19 @@ object SingBoxConfigImporter {
             val expanded = expansions.getValue(group.tag)
             val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance"
             if (missing) skipped += "proxy-group-unsupported"
-            group.copy(type = if (missing) "provider-unavailable" else group.type,
+            group.copy(type = when {
+                    missing -> "provider-unavailable"
+                    group.type == "fallback" -> "fallback:ordered"
+                    else -> group.type
+                },
                 memberTags = expanded.ids, memberOnlyTags = expanded.ids.filterNot { it in independentIds },
-                defaultTag = if (missing) null else group.defaultTag?.takeIf { it in group.memberTags }
-                    ?.let { expand(listOf(it), true).ids.firstOrNull() },
-                unavailableReason = if (missing) "Неполный состав группы" else null)
+                defaultTag = when {
+                    missing -> null
+                    group.type == "fallback" -> expanded.ids.firstOrNull()
+                    else -> group.defaultTag?.takeIf { it in group.memberTags }
+                        ?.let { expand(listOf(it), true).ids.firstOrNull() }
+                },
+                unavailableReason = if (missing) "Неполный или неподдерживаемый состав группы" else null)
         }.toMutableList()
         // A provider can publish two standalone labels for exactly the same
         // connection (including aliases beside a referenced group member).

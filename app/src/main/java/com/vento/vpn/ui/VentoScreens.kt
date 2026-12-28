@@ -121,7 +121,8 @@ import com.vento.vpn.core.profile.primaryMember
 import com.vento.vpn.core.profile.selectableSubscriptionProfiles
 import com.vento.vpn.core.profile.AutoCandidateScope
 import com.vento.vpn.core.profile.openedHomeAutoScope
-import com.vento.vpn.core.profile.subscriptionAutoScope
+import com.vento.vpn.core.profile.providerGroupAutoScope
+import com.vento.vpn.core.profile.PresentedSubscriptionGroup
 import com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
 import com.vento.vpn.core.profile.withDisplayName
 import com.vento.vpn.core.profile.providerSortMode
@@ -1895,7 +1896,7 @@ internal fun HomeDashboard(
                                 if (group.isAutomatic()) {
                                     logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} provider_auto_click count=${members.size}")
                                     Toast.makeText(context, "AUTO: проверяю серверы группы…", Toast.LENGTH_SHORT).show()
-                                    onAutoConnect(preferredAutoMode(context), subscriptionAutoScope(url, members.map { it.identity }.toSet(), group.name))
+                                    onAutoConnect(preferredAutoMode(context), providerGroupAutoScope(url, row.presented))
                                 } else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
                             }
                         ) {
@@ -2760,7 +2761,7 @@ private data class ImportResult(
 
 @Composable
 internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialAction: String,
-    library: LibrarySession, onAutoGroupSelected: (String, Set<String>, String) -> Unit
+    library: LibrarySession, onAutoGroupSelected: (String, PresentedSubscriptionGroup) -> Unit
 ) {
     val context = LocalContext.current
     val profileUiScope = rememberCoroutineScope()
@@ -3328,7 +3329,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                             marker = group.isHeader(), selected = highlighted, status = if (group.isUnavailable()) "Не поддерживается" else status,
                                                             enabled = !group.isHeader() && !group.isUnavailable() && primary != null,
                                                             onClick = {
-                                                                if (group.isAutomatic()) onAutoGroupSelected(url, members.map { it.identity }.toSet(), group.name)
+                                                                if (group.isAutomatic()) onAutoGroupSelected(url, row.presented)
                                                                 else primary?.let { library.select(url, it.withDisplayName(group.name)) }
                                                             }) {
                                                             if (group.isAutomatic() && !group.isUnavailable() && members.isNotEmpty()) {

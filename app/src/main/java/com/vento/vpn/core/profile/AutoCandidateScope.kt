@@ -22,7 +22,9 @@ data class AutoCandidateScope(
     val subscriptionUrl: String? = null,
     val ordinaryCandidates: Map<String, AutoCandidateChoice> = candidates,
     val cellularCandidates: Map<String, AutoCandidateChoice> = emptyMap(),
-    val filterByUpstream: Boolean = subscriptionUrl == null
+    val filterByUpstream: Boolean = subscriptionUrl == null,
+    /** Explicit provider fallback is sequential, not a ping ranking. */
+    val orderedFallback: Boolean = false
 ) {
     val identities: Set<String> get() = candidates.keys
 
@@ -190,6 +192,17 @@ internal fun globalAutoScope(
 
 internal fun subscriptionAutoScope(url: String, identities: Set<String>, title: String? = null): AutoCandidateScope =
     AutoCandidateScope(identities.associateWith { AutoCandidateChoice(url, title) }, subscriptionUrl = url)
+
+internal fun providerGroupAutoScope(url: String, group: PresentedSubscriptionGroup): AutoCandidateScope {
+    if (!group.group.isAutomatic()) return subscriptionAutoScope(url, emptySet(), group.group.name)
+    val ids = if (group.group.isOrderedFallback()) group.group.memberTags else group.members.map { it.identity }
+    val available = group.members.mapTo(hashSetOf()) { it.identity }
+    // Fail closed on a stale or ambiguous publication, rather than trying a subset.
+    if (!available.containsAll(ids) || (group.group.isOrderedFallback() && ids.toSet() != available))
+        return subscriptionAutoScope(url, emptySet(), group.group.name)
+    return subscriptionAutoScope(url, ids.toCollection(linkedSetOf()), group.group.name)
+        .copy(orderedFallback = group.group.isOrderedFallback())
+}
 
 /** The main button follows the currently opened subscription, never a previously selected source. */
 internal fun openedHomeAutoScope(

@@ -38,6 +38,11 @@ internal fun providerProtocolLine(profile: VpnProfile, group: SingBoxConfigImpor
 internal fun providerRowSubtitle(profile: VpnProfile?, group: SingBoxConfigImporter.Group?, description: String?): String {
     val caption = description?.takeIf { it.isNotBlank() && it != group?.name }
         ?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+    if (group?.type == "fallback") return "Обновите подписку · порядок резервных серверов"
+    if (group?.isOrderedFallback() == true) {
+        return listOfNotNull(caption, "Резерв при подключении · по порядку",
+            "JSON".takeIf { providerJsonSource(group) }).joinToString(" · ")
+    }
     if (group != null && !caption.isNullOrBlank()) {
         return caption + if (providerJsonSource(group)) " · JSON" else ""
     }

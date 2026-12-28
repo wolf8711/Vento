@@ -59,7 +59,8 @@ import com.vento.vpn.platform.VpnUiStatusObserver
 import com.vento.vpn.platform.AutoConnectCoordinator
 import com.vento.vpn.platform.AutoConnectMode
 import com.vento.vpn.core.profile.AutoCandidateScope
-import com.vento.vpn.core.profile.subscriptionAutoScope
+import com.vento.vpn.core.profile.providerGroupAutoScope
+import com.vento.vpn.core.profile.PresentedSubscriptionGroup
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PING("Пинг"),
@@ -452,15 +453,16 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         }
     }
     BackHandler(enabled = showProfilesOverlay || tab != VentoTab.HOME) { goBack() }
-    val startGroup: (String, Set<String>, String) -> Unit = { url, members, title ->
-        if (members.isNotEmpty()) {
+    val startGroup: (String, PresentedSubscriptionGroup) -> Unit = { url, group ->
+        val scope = providerGroupAutoScope(url, group)
+        if (scope.identities.isNotEmpty()) {
             context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE).edit()
                 .putString("home_expanded_subscription", url)
                 .putBoolean("home_all_subscriptions_collapsed", false).apply()
             showProfilesOverlay = false
             tab = VentoTab.HOME
             homeRefreshToken++
-            autoConnectAction(preferredAutoMode(context), subscriptionAutoScope(url, members, title))
+            autoConnectAction(preferredAutoMode(context), scope)
         }
     }
 

@@ -46,7 +46,7 @@ class AutoConnectCoordinator private constructor(
     fun run() {
         Thread({
             VentoVpnService.reconcileOrphanedStatus(context)
-            log("Запуск AUTO mode=$mode scope_count=${scope.identities.size}")
+            log("Запуск AUTO mode=$mode scope_count=${scope.identities.size} ordered_fallback=${scope.orderedFallback}")
             val policyStore = com.vento.vpn.core.profile.XrayRuntimePolicyStore(context)
             val initialState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
             val activeId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
@@ -153,6 +153,7 @@ class AutoConnectCoordinator private constructor(
                     AutoUpstream.UNAVAILABLE -> "Нет сети"
                 }
                 val poolLabel = when {
+                    scope.orderedFallback -> "резерв по порядку провайдера"
                     !scope.filterByUpstream -> "выбранная группа"
                     upstream == AutoUpstream.CELLULAR -> "LTE-серверы"
                     else -> "обычные серверы"
@@ -161,7 +162,8 @@ class AutoConnectCoordinator private constructor(
                 val freshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
                 onProgress("Auto: $networkLabel · $poolLabel · ${all.size}")
                 val scanStarted = SystemClock.elapsedRealtime()
-                val tcpLatencies = scanTcpCandidates(all.filterNot { isUdpAutoProtocol(it.protocol) }, scanNetwork)
+                val tcpLatencies = if (scope.orderedFallback) emptyMap()
+                    else scanTcpCandidates(all.filterNot { isUdpAutoProtocol(it.protocol) }, scanNetwork)
                 log("CONNECT_TIMING stage=auto_tcp_scan mode=$mode ms=${SystemClock.elapsedRealtime() - scanStarted} completed=${tcpLatencies.size}")
 
                 if (isCancelled()) {
@@ -197,7 +199,7 @@ class AutoConnectCoordinator private constructor(
                 val probeBudget = if (mode == AutoConnectMode.FAST) 12_000L else 22_000L
                 val probeDeadline = minOf(autoDeadline - UNVERIFIED_ATTEMPT_TIMEOUT_MS, SystemClock.elapsedRealtime() + probeBudget)
                 val shortlist = autoProbeShortlist(evidence, probeLimit)
-                if (sameUpstream()) {
+                if (!scope.orderedFallback && sameUpstream()) {
                     for ((index, candidate) in shortlist.withIndex()) {
                         if (isCancelled() || !sameUpstream() || SystemClock.elapsedRealtime() >= probeDeadline) break
                         val profile = byIdentity[candidate.identity] ?: continue
@@ -252,7 +254,8 @@ class AutoConnectCoordinator private constructor(
                 }
                 // Never truncate the profile pool by a fixed server count. The time budget
                 // still bounds the search; stop once a real connection succeeds.
-                val ranked = autoAttemptOrder(evidence, fresh).mapNotNull(byIdentity::get)
+                val ranked = if (scope.orderedFallback) all
+                    else autoAttemptOrder(evidence, fresh).mapNotNull(byIdentity::get)
 
                 log("AUTO: кандидатов=${all.size}; TCP-ответили=${tcpLatencies.size}; свежих прокси-проверок=${fresh.size}; успешных=${fresh.values.count { it != null }}; к подключению=${ranked.size}")
 
@@ -387,6 +390,7 @@ class AutoConnectCoordinator private constructor(
                     finish(false, if (isCancelled()) "Автоподключение отменено."
                         else if (networkChanged) "Сеть изменилась во время AUTO. Нажмите AUTO снова для новой сети."
                         else if (budgetExpired) "Быстрый AUTO завершил поиск за ${AUTO_TOTAL_BUDGET_MS / 60_000} мин. Рабочий сервер не найден. Последняя ошибка: $lastFailure"
+                        else if (scope.orderedFallback) "Не удалось подключиться к резервным серверам по порядку провайдера. Последняя ошибка: $lastFailure"
                         else "Не удалось подключиться к лучшим серверам по сохранённым результатам Ping. Последняя ошибка: $lastFailure")
                 }
             } catch (error: Throwable) {

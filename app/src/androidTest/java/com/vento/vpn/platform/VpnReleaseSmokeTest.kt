@@ -316,7 +316,7 @@ class VpnReleaseSmokeTest {
                 .putString("home_expanded_subscription", source)
                 .putBoolean("home_all_subscriptions_collapsed", false)
                 .putBoolean("auto_refresh_$key", false)
-                .putInt("presentation_schema_$key", 4).commit()
+                .putInt("presentation_schema_$key", com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA).commit()
             app.startActivity(Intent(app, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
             val label = By.desc("Проверить пинг этой подписки")
@@ -375,7 +375,7 @@ class VpnReleaseSmokeTest {
             .putString("home_expanded_subscription", source)
             .putBoolean("home_all_subscriptions_collapsed", false)
             .putBoolean("auto_refresh_$key", false)
-            .putInt("presentation_schema_$key", 4).commit()
+            .putInt("presentation_schema_$key", com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA).commit()
 
         app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         assertTrue(device.wait(Until.hasObject(By.desc("АВТО · ЭТА ПОДПИСКА")), 15_000))

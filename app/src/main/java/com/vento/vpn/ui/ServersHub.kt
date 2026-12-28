@@ -40,7 +40,7 @@ internal fun ServersHub(
     library: LibrarySession,
     onBack: () -> Unit,
     onManage: () -> Unit,
-    onAutoGroupSelected: (String, Set<String>, String) -> Unit
+    onAutoGroupSelected: (String, PresentedSubscriptionGroup) -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
@@ -185,7 +185,7 @@ internal fun ServersHub(
                     sourceLabel = if (filter == null) entry.sourceTitle else null,
                     onClick = {
                         if (entry.unavailable) Unit
-                        else if (entry.automatic) entry.sourceUrl?.let { onAutoGroupSelected(it, entry.probeIds, entry.title) }
+                        else if (entry.automatic) entry.sourceUrl?.let { entry.logicalGroup?.let { group -> onAutoGroupSelected(it, group) } }
                         else entry.profile?.let { library.select(entry.sourceUrl, it) }
                     }
                 ) {

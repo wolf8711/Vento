@@ -351,6 +351,7 @@ object ClashYamlImporter {
                 return listOf("@unresolved-cycle:$groupName")
             }
             val members = linkedSetOf<String>()
+            val ordered = group.str("type").equals("fallback", true)
             val includedTags = linkedSetOf<String>()
             (group["proxies"] as? List<*>).orEmpty().forEach { rawMember ->
                 val member = rawMember?.toString()?.trim().orEmpty()
@@ -360,9 +361,16 @@ object ClashYamlImporter {
                         val matchingTags = tagsByName.getValue(member)
                         members += matchingTags
                     }
-                    groupsByName.containsKey(member) -> members += resolveGroupMembers(member)
+                    groupsByName.containsKey(member) -> {
+                        if (ordered && groupsByName.getValue(member).str("type").lowercase() != "fallback")
+                            members += "@unresolved-strategy:$member"
+                        members += resolveGroupMembers(member)
+                    }
                     member.equals("DIRECT", true) || member.equals("REJECT", true) ||
-                        member.equals("GLOBAL", true) || member.equals("PASS", true) -> skipped += "proxy-group-member:$member"
+                        member.equals("GLOBAL", true) || member.equals("PASS", true) -> {
+                        skipped += "proxy-group-member:$member"
+                        if (ordered) members += "@unresolved-service:$member"
+                    }
                     else -> { skipped += "proxy-group-member-unresolved:$member"; members += "@unresolved-member:$member" }
                 }
             }
@@ -408,7 +416,8 @@ object ClashYamlImporter {
             // Exclude-filter applies to the final group membership, including explicit proxy entries.
             if (groupExcludeFilter.isNotBlank()) {
                 members.removeAll { tag ->
-                    matchesClashFilter(proxyNamesByTag[tag].orEmpty(), groupExcludeFilter)
+                    !(ordered && tag.startsWith("@unresolved-")) &&
+                        matchesClashFilter(proxyNamesByTag[tag].orEmpty(), groupExcludeFilter)
                 }
             }
 

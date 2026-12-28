@@ -69,7 +69,11 @@ internal fun subscriptionListPresentation(
     val presentedGroups = groups.distinctBy { it.tag }.map { group ->
         val ids = resolve(group.memberTags)
         memberIds.addAll(group.memberOnlyTags?.let(::resolve) ?: ids)
-        val memberPositions = ids.mapNotNull { positions[it] }.sorted()
+        // The provider declared fallback priority, unrelated to the order in
+        // which leaf outbounds were published. Keep it through every UI entry.
+        val memberPositions = ids.mapNotNull { positions[it] }.let {
+            if (group.isOrderedFallback()) it else it.sorted()
+        }
         val complete = memberPositions.size == group.memberTags.distinct().size
         val displayed = if (!complete && !group.isHeader() && !group.isUnavailable()) group.copy(
             type = "provider-unavailable", unavailableReason = "Часть серверов группы отсутствует") else group
@@ -135,7 +139,8 @@ internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lower
 internal fun SingBoxConfigImporter.Group.isHeader(): Boolean =
     type == "xray-config:header" || isSectionHeaderTitle(name)
 internal fun SingBoxConfigImporter.Group.isUnavailable(): Boolean =
-    type in setOf("xray-config:unsupported", "clash-load-balance", "provider-unavailable")
+    type in setOf("xray-config:unsupported", "clash-load-balance", "provider-unavailable", "fallback") // legacy flattened fallback requires refresh
+internal fun SingBoxConfigImporter.Group.isOrderedFallback(): Boolean = type == "fallback:ordered"
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
     !isHeader() && !isUnavailable() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single")
 
@@ -168,4 +173,4 @@ internal fun selectableSubscriptionProfiles(presentation: SubscriptionListPresen
         }
     }).distinctBy { it.identity }
 
-internal const val SUBSCRIPTION_PRESENTATION_SCHEMA = 4
+internal const val SUBSCRIPTION_PRESENTATION_SCHEMA = 5

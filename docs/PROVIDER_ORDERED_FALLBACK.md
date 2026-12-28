@@ -1,0 +1,9 @@
+# Provider ordered fallback at connection startup
+
+Previously `fallback` was flattened and ranked by ping just like a URL-test group. The priority of the published group was also lost in presentation: leaf publication order was used in place of its member order.
+
+This change recognizes a restricted fallback group in sing-box-like JSON and Clash/Mihomo YAML. For an explicit group selection, the three UI entry points (Home, Profiles and All Servers) take the same source-bound snapshot. Members are attempted in the original group order; nested ordered groups are flattened in that order. Candidate ranking TCP scans and headless URL tests are skipped for this selection. Every attempted member must pass the existing full native TUN/HTTPS route proof. Existing source-policy lookup, transition protection and rollback are unchanged. Individual members can still be measured independently; those pings never reorder explicit fallback startup.
+
+Unresolved members, cycles, direct/block service choices, multi-profile leaf ambiguity and nested incompatible strategies are not supported for ordered fallback. Legacy flattened fallback rows require subscription refresh; store version is bumped so the existing refresh path can obtain complete membership. Rows are not deleted. The general AUTO button is Vento's own search, not an execution of a provider policy graph.
+
+Limitations: this is **ordered initial connection fallback**, not native Mihomo continuous health monitoring, custom URL/status/interval semantics, active-session automatic failover, arbitrary selector graphs, or load balancing. The current native route proof is bound to the selected physical peer. Do not claim native multipath support or replace that proof with an unauthenticated health check. Unknown policies remain explicitly unavailable. Paid-provider, mobile LTE and device behavior need separate verification.
