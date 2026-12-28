@@ -1,0 +1,29 @@
+name: Isolated Wintun interface admission
+on:
+  push:
+    branches: [qa/windows-wfp-scoped-lifetime]
+    paths:
+      - '.github/fixtures/windows-wintun-route/**'
+      - '.github/workflows/windows-wintun-route.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-wintun-route:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Native Wintun route and scoped WFP admission
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not found' }
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & .github/fixtures/windows-wintun-route/run.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-wintun-route-fixture
+          path: ${{ runner.temp }}/wintun-route-results/

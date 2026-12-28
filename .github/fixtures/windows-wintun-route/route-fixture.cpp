@@ -1,0 +1,260 @@
+// Isolated Windows Server runner fixture: exact copied EXE, UDP, one reserved /32,
+// two temporary Wintun adapters. No default route, DNS, physical interface changes,
+// global firewall settings, or external network traffic.
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <initguid.h>
+#include <fwpmu.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
+#include <rpc.h>
+#include <wintun.h>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+#include <algorithm>
+#pragma comment(lib,"Ws2_32.lib")
+#pragma comment(lib,"Iphlpapi.lib")
+#pragma comment(lib,"Fwpuclnt.lib")
+#pragma comment(lib,"Rpcrt4.lib")
+namespace fs=std::filesystem;
+static constexpr UINT32 remoteHost=0xc612dd64; // 198.18.221.100
+static constexpr UINT16 remotePort=38921;
+static void check(bool b,const char* why,DWORD code=0){
+  if(!b){std::printf("FAIL %s code=0x%08lx\n",why,code);std::fflush(stdout);throw std::runtime_error(why);}
+}
+static void ok(DWORD c,const char* why){check(c==ERROR_SUCCESS,why,c);}
+static SOCKADDR_INET ipv4(UINT32 ip){SOCKADDR_INET a{};a.Ipv4.sin_family=AF_INET;a.Ipv4.sin_addr.s_addr=htonl(ip);return a;}
+static std::wstring unique(){
+  UUID id{};auto r=UuidCreate(&id);check(r==RPC_S_OK||r==RPC_S_UUID_LOCAL_ONLY,"UuidCreate",r);
+  RPC_WSTR raw=nullptr;ok(UuidToStringW(&id,&raw),"UuidToString");
+  std::wstring result(reinterpret_cast<wchar_t*>(raw));RpcStringFreeW(&raw);
+  result.erase(std::remove(result.begin(),result.end(),L'-'),result.end());return result;
+}
+struct Api {
+  HMODULE dll=nullptr;
+#define API(name,typ) typ* name=nullptr
+  API(create,WINTUN_CREATE_ADAPTER_FUNC);API(close,WINTUN_CLOSE_ADAPTER_FUNC);
+  API(luid,WINTUN_GET_ADAPTER_LUID_FUNC);API(start,WINTUN_START_SESSION_FUNC);
+  API(end,WINTUN_END_SESSION_FUNC);API(receive,WINTUN_RECEIVE_PACKET_FUNC);
+  API(release,WINTUN_RELEASE_RECEIVE_PACKET_FUNC);API(alloc,WINTUN_ALLOCATE_SEND_PACKET_FUNC);
+  API(send,WINTUN_SEND_PACKET_FUNC);
+#undef API
+  explicit Api(const fs::path& path){
+    dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+    check(dll!=nullptr,"LoadLibrary wintun",GetLastError());
+#define LOAD(name,api) name=reinterpret_cast<decltype(name)>(GetProcAddress(dll,api));check(name!=nullptr,api,GetLastError())
+    LOAD(create,"WintunCreateAdapter");LOAD(close,"WintunCloseAdapter");
+    LOAD(luid,"WintunGetAdapterLUID");LOAD(start,"WintunStartSession");LOAD(end,"WintunEndSession");
+    LOAD(receive,"WintunReceivePacket");LOAD(release,"WintunReleaseReceivePacket");
+    LOAD(alloc,"WintunAllocateSendPacket");LOAD(send,"WintunSendPacket");
+#undef LOAD
+  }
+  ~Api(){if(dll)FreeLibrary(dll);}
+};
+struct Tun {
+  Api& api;WINTUN_ADAPTER_HANDLE adapter=nullptr;WINTUN_SESSION_HANDLE session=nullptr;
+  NET_LUID luid{};MIB_UNICASTIPADDRESS_ROW addr{};MIB_IPFORWARD_ROW2 route{};
+  bool addrAdded=false,routeAdded=false;unsigned seen=0;
+  Tun(Api& a):api(a){}
+  void init(const std::wstring& name,UINT32 local,ULONG metric){
+    adapter=api.create(name.c_str(),L"VentoRouteQA",nullptr);check(adapter!=nullptr,"WintunCreateAdapter",GetLastError());
+    api.luid(adapter,&luid);check(luid.Value!=0,"adapter LUID");
+    session=api.start(adapter,0x400000);check(session!=nullptr,"WintunStartSession",GetLastError());
+    InitializeUnicastIpAddressEntry(&addr);addr.InterfaceLuid=luid;addr.Address=ipv4(local);
+    addr.OnLinkPrefixLength=32;addr.DadState=IpDadStatePreferred;
+    ok(CreateUnicastIpAddressEntry(&addr),"CreateUnicastIpAddressEntry");addrAdded=true;
+    bool preferred=false;
+    for(int i=0;i<80;i++){auto probe=addr;if(GetUnicastIpAddressEntry(&probe)==NO_ERROR&&probe.DadState==IpDadStatePreferred){preferred=true;break;}Sleep(100);}
+    check(preferred,"adapter address preferred");
+    InitializeIpForwardEntry(&route);route.InterfaceLuid=luid;route.DestinationPrefix.Prefix=ipv4(remoteHost);
+    route.DestinationPrefix.PrefixLength=32;route.NextHop=ipv4(0);route.Metric=metric;
+    route.Protocol=MIB_IPPROTO_NETMGMT;
+    std::printf("ADAPTER luid=%llu local=%08x metric=%lu\n",luid.Value,local,metric);
+  }
+  void addRoute(){check(!routeAdded,"duplicate route");ok(CreateIpForwardEntry2(&route),"CreateIpForwardEntry2");routeAdded=true;}
+  void removeRoute(){check(routeAdded,"missing route");ok(DeleteIpForwardEntry2(&route),"DeleteIpForwardEntry2");routeAdded=false;}
+  ~Tun(){if(routeAdded)std::printf("CLEAN route=%lu\n",DeleteIpForwardEntry2(&route));
+    if(addrAdded)std::printf("CLEAN address=%lu\n",DeleteUnicastIpAddressEntry(&addr));
+    if(session)api.end(session);if(adapter)api.close(adapter);}
+};
+static void best(const Tun& expected){
+  SOCKADDR_INET dest=ipv4(remoteHost),source{};MIB_IPFORWARD_ROW2 route{};
+  ok(GetBestRoute2(nullptr,0,nullptr,&dest,0,&route,&source),"GetBestRoute2");
+  check(route.InterfaceLuid.Value==expected.luid.Value&&route.DestinationPrefix.PrefixLength==32,
+    "route is not exact fixture /32 on expected adapter");
+  check(source.Ipv4.sin_addr.s_addr==expected.addr.Address.Ipv4.sin_addr.s_addr,"unexpected source");
+  std::printf("ROUTE_OK luid=%llu\n",route.InterfaceLuid.Value);
+}
+static USHORT be16(const BYTE* p){return (USHORT(p[0])<<8)|p[1];}
+static UINT32 be32(const BYTE* p){return (UINT32(p[0])<<24)|(UINT32(p[1])<<16)|(UINT32(p[2])<<8)|p[3];}
+static void put16(BYTE* p,USHORT n){p[0]=BYTE(n>>8);p[1]=BYTE(n);}
+static USHORT ipChecksum(const BYTE* p,size_t n){
+  UINT32 sum=0;for(size_t i=0;i<n;i+=2)sum+=be16(p+i);
+  while(sum>>16)sum=(sum&0xffff)+(sum>>16);return USHORT(~sum);
+}
+static void drain(Tun& tun,const std::string& nonce,bool echo){
+  for(;;){
+    DWORD size=0;BYTE* raw=tun.api.receive(tun.session,&size);
+    if(!raw){DWORD e=GetLastError();check(e==ERROR_NO_MORE_ITEMS,"WintunReceivePacket",e);return;}
+    std::vector<BYTE> p(raw,raw+size);tun.api.release(tun.session,raw);
+    if(size<60||p[0]!=0x45||p[9]!=IPPROTO_UDP||be32(p.data()+16)!=remoteHost||
+       be16(p.data()+22)!=remotePort||be16(p.data()+24)!=40||be16(p.data()+2)!=60)continue;
+    std::string payload(reinterpret_cast<char*>(p.data()+28),32);
+    check(payload==nonce,"unexpected fixture UDP payload");
+    check(be32(p.data()+12)==ntohl(tun.addr.Address.Ipv4.sin_addr.s_addr),"wrong source in packet");
+    ++tun.seen;std::printf("PACKET luid=%llu srcport=%u nonce=%s\n",tun.luid.Value,be16(p.data()+20),nonce.c_str());
+    if(!echo)continue;
+    // IPv4 UDP zero checksum is legal. Verify actual inbound echo using the
+    // kernel socket, not just receipt by the user-space TUN ring.
+    for(int i=0;i<4;i++)std::swap(p[12+i],p[16+i]);
+    std::swap(p[20],p[22]);std::swap(p[21],p[23]);p[8]=64;
+    p[10]=p[11]=p[26]=p[27]=0;put16(p.data()+10,ipChecksum(p.data(),20));
+    BYTE* out=tun.api.alloc(tun.session,60);check(out!=nullptr,"WintunAllocateSendPacket",GetLastError());
+    memcpy(out,p.data(),60);tun.api.send(tun.session,out);
+  }
+}
+static int client(const wchar_t* raw){
+  std::wstring w(raw);if(w.size()!=32)return 3;std::string nonce(w.begin(),w.end());
+  SOCKET s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);check(s!=INVALID_SOCKET,"socket",WSAGetLastError());
+  DWORD timeout=1800;setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout));
+  sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.s_addr=INADDR_ANY;
+  check(bind(s,reinterpret_cast<sockaddr*>(&local),sizeof(local))==0,"bind",WSAGetLastError());
+  int len=sizeof(local);check(getsockname(s,reinterpret_cast<sockaddr*>(&local),&len)==0,"getsockname",WSAGetLastError());
+  std::printf("CLIENT_PORT %u\n",ntohs(local.sin_port));std::fflush(stdout);
+  auto target=ipv4(remoteHost).Ipv4;target.sin_port=htons(remotePort);
+  int n=sendto(s,nonce.data(),32,0,reinterpret_cast<sockaddr*>(&target),sizeof(target));
+  if(n==SOCKET_ERROR){int e=WSAGetLastError();closesocket(s);std::printf("CLIENT_SEND_ERR %d\n",e);return e==WSAEACCES?2:3;}
+  check(n==32,"send length");
+  char reply[64];sockaddr_in sender{};len=sizeof(sender);
+  n=recvfrom(s,reply,sizeof(reply),0,reinterpret_cast<sockaddr*>(&sender),&len);
+  int e=WSAGetLastError();closesocket(s);
+  if(n==SOCKET_ERROR){std::printf("CLIENT_RECV_ERR %d\n",e);return e==WSAETIMEDOUT||e==WSAEACCES?2:3;}
+  check(n==32&&std::string(reply,n)==nonce&&sender.sin_addr.s_addr==htonl(remoteHost)&&sender.sin_port==htons(remotePort),"echo mismatch");
+  std::puts("CLIENT_ECHO_OK");return 0;
+}
+struct Guard {
+  HANDLE engine=nullptr;FWP_BYTE_BLOB* app=nullptr;
+  UINT64 blockId=0;GUID sub{},permitKey{},blockKey{};
+  void add(const fs::path& target,const Tun& allowed){
+    FWPM_SESSION0 session{};session.flags=FWPM_SESSION_FLAG_DYNAMIC;
+    ok(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&session,&engine),"WFP engine");
+    ok(FwpmGetAppIdFromFileName0(target.c_str(),&app),"WFP app");
+    UuidCreate(&sub);UuidCreate(&permitKey);UuidCreate(&blockKey);
+    FWPM_SUBLAYER0 sl{};sl.subLayerKey=sub;sl.displayData.name=const_cast<wchar_t*>(L"Vento isolated route QA");sl.weight=0x7fff;
+    ok(FwpmTransactionBegin0(engine,0),"WFP begin");
+    ok(FwpmSubLayerAdd0(engine,&sl,nullptr),"WFP sublayer");
+    FWPM_FILTER_CONDITION0 c[6]{};
+    for(auto& x:c)x.matchType=FWP_MATCH_EQUAL;
+    c[0].fieldKey=FWPM_CONDITION_ALE_APP_ID;c[0].conditionValue.type=FWP_BYTE_BLOB_TYPE;c[0].conditionValue.byteBlob=app;
+    c[1].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;c[1].conditionValue.type=FWP_UINT32;c[1].conditionValue.uint32=remoteHost;
+    c[2].fieldKey=FWPM_CONDITION_IP_REMOTE_PORT;c[2].conditionValue.type=FWP_UINT16;c[2].conditionValue.uint16=remotePort;
+    c[3].fieldKey=FWPM_CONDITION_IP_PROTOCOL;c[3].conditionValue.type=FWP_UINT8;c[3].conditionValue.uint8=IPPROTO_UDP;
+    UINT64 id=allowed.luid.Value;
+    c[4].fieldKey=FWPM_CONDITION_IP_LOCAL_INTERFACE;c[4].conditionValue.type=FWP_UINT64;c[4].conditionValue.uint64=&id;
+    c[5].fieldKey=FWPM_CONDITION_IP_NEXTHOP_INTERFACE;c[5].conditionValue.type=FWP_UINT64;c[5].conditionValue.uint64=&id;
+    FWPM_FILTER0 f{};f.displayData.name=const_cast<wchar_t*>(L"Vento isolated route QA");
+    f.layerKey=FWPM_LAYER_ALE_AUTH_CONNECT_V4;f.subLayerKey=sub;f.filterCondition=c;
+    f.filterKey=blockKey;f.weight.type=FWP_UINT8;f.weight.uint8=8;f.numFilterConditions=4;f.action.type=FWP_ACTION_BLOCK;
+    ok(FwpmFilterAdd0(engine,&f,nullptr,&blockId),"WFP block add");
+    f.filterKey=permitKey;f.weight.uint8=15;f.numFilterConditions=6;f.action.type=FWP_ACTION_PERMIT;
+    UINT64 pid=0;ok(FwpmFilterAdd0(engine,&f,nullptr,&pid),"WFP exact interface permit add");
+    ok(FwpmTransactionCommit0(engine),"WFP commit");
+    std::printf("GUARD_ON block=%llu permit=%llu\n",blockId,pid);
+  }
+  void stop(){
+    if(engine){ok(FwpmEngineClose0(engine),"WFP dynamic close");engine=nullptr;}
+    if(app){FwpmFreeMemory0(reinterpret_cast<void**>(&app));app=nullptr;}
+    HANDLE verify=nullptr;ok(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,nullptr,&verify),"WFP verify close");
+    FWPM_FILTER0* f=nullptr;DWORD p=FwpmFilterGetByKey0(verify,&permitKey,&f);FwpmFreeMemory0(reinterpret_cast<void**>(&f));
+    DWORD b=FwpmFilterGetByKey0(verify,&blockKey,&f);FwpmFreeMemory0(reinterpret_cast<void**>(&f));
+    FWPM_SUBLAYER0* layer=nullptr;DWORD l=FwpmSubLayerGetByKey0(verify,&sub,&layer);
+    FwpmFreeMemory0(reinterpret_cast<void**>(&layer));FwpmEngineClose0(verify);
+    check(p==FWP_E_FILTER_NOT_FOUND&&b==FWP_E_FILTER_NOT_FOUND&&l==FWP_E_SUBLAYER_NOT_FOUND,"dynamic WFP cleanup");
+    std::puts("GUARD_OFF_CONFIRMED");
+  }
+  ~Guard(){if(engine)FwpmEngineClose0(engine);if(app)FwpmFreeMemory0(reinterpret_cast<void**>(&app));}
+  bool drop(USHORT port){
+    FWPM_FILTER_CONDITION0 c[5]{};for(auto& x:c)x.matchType=FWP_MATCH_EQUAL;
+    c[0].fieldKey=FWPM_CONDITION_ALE_APP_ID;c[0].conditionValue.type=FWP_BYTE_BLOB_TYPE;c[0].conditionValue.byteBlob=app;
+    c[1].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;c[1].conditionValue.type=FWP_UINT32;c[1].conditionValue.uint32=remoteHost;
+    c[2].fieldKey=FWPM_CONDITION_IP_REMOTE_PORT;c[2].conditionValue.type=FWP_UINT16;c[2].conditionValue.uint16=remotePort;
+    c[3].fieldKey=FWPM_CONDITION_IP_PROTOCOL;c[3].conditionValue.type=FWP_UINT8;c[3].conditionValue.uint8=IPPROTO_UDP;
+    c[4].fieldKey=FWPM_CONDITION_IP_LOCAL_PORT;c[4].conditionValue.type=FWP_UINT16;c[4].conditionValue.uint16=port;
+    FWPM_NET_EVENT_ENUM_TEMPLATE0 q{};GetSystemTimeAsFileTime(&q.endTime);
+    ULARGE_INTEGER t{};t.LowPart=q.endTime.dwLowDateTime;t.HighPart=q.endTime.dwHighDateTime;t.QuadPart-=30ull*10000000ull;
+    q.startTime.dwLowDateTime=t.LowPart;q.startTime.dwHighDateTime=t.HighPart;q.numFilterConditions=5;q.filterCondition=c;
+    HANDLE h=nullptr;ok(FwpmNetEventCreateEnumHandle0(engine,&q,&h),"WFP event enum");bool found=false;DWORD rc=0;
+    for(;;){FWPM_NET_EVENT0** es=nullptr;UINT32 n=0;rc=FwpmNetEventEnum0(engine,h,128,&es,&n);
+      if(rc==0)for(UINT32 i=0;i<n;i++)if(es[i]&&es[i]->type==FWPM_NET_EVENT_TYPE_CLASSIFY_DROP&&es[i]->classifyDrop&&es[i]->classifyDrop->filterId==blockId)found=true;
+      FwpmFreeMemory0(reinterpret_cast<void**>(&es));if(rc||n<128)break;}
+    FwpmNetEventDestroyEnumHandle0(engine,h);ok(rc,"WFP event enum read");return found;
+  }
+};
+static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun& a,Tun& b,Tun& route,Tun* expected,Guard* guard){
+  best(route);a.seen=b.seen=0;std::wstring w=unique();std::string nonce(w.begin(),w.end());
+  std::printf("PROBE %s nonce=%s\n",label,nonce.c_str());std::fflush(stdout);
+  SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+  auto file=out/(w+L".txt");HANDLE log=CreateFileW(file.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+  check(log!=INVALID_HANDLE_VALUE,"create child log",GetLastError());
+  STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESTDHANDLES;si.hStdOutput=si.hStdError=log;si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION pi{};std::wstring cmd=L"\""+exe.wstring()+L"\" client "+w;
+  BOOL started=CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&si,&pi);
+  CloseHandle(log);check(started,"CreateProcess",GetLastError());CloseHandle(pi.hThread);
+  DWORD result=WAIT_TIMEOUT;auto end=GetTickCount64()+6000;
+  try{while(GetTickCount64()<end){drain(a,nonce,&a==expected);drain(b,nonce,&b==expected);
+      result=WaitForSingleObject(pi.hProcess,25);if(result!=WAIT_TIMEOUT)break;}
+    check(result==WAIT_OBJECT_0,"child timeout");Sleep(100);drain(a,nonce,false);drain(b,nonce,false);
+  }catch(...){TerminateProcess(pi.hProcess,3);WaitForSingleObject(pi.hProcess,1000);CloseHandle(pi.hProcess);throw;}
+  DWORD rc=3;GetExitCodeProcess(pi.hProcess,&rc);CloseHandle(pi.hProcess);
+  std::ifstream in(file);std::string line;unsigned port=0;while(std::getline(in,line)){std::printf("CHILD %s\n",line.c_str());sscanf_s(line.c_str(),"CLIENT_PORT %u",&port);}
+  if(expected){check(rc==0&&expected->seen==1&&(&a==expected?b.seen:a.seen)==0,"positive exact packet and echo");}
+  else{
+    check(rc==2&&!a.seen&&!b.seen&&guard&&port>0&&port<=65535,"blocked packet evidence");
+    bool dropped=false;for(int i=0;i<10&&!dropped;i++){dropped=guard->drop(static_cast<USHORT>(port));if(!dropped)Sleep(250);}
+    check(dropped,"missing exact WFP block event");
+    std::printf("DROP_OK filter=%llu localport=%u\n",guard->blockId,port);
+  }
+  std::printf("PASS %s\n",label);std::fflush(stdout);
+}
+int wmain(int argc,wchar_t**argv){
+  WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 3;
+  try{
+    if(argc==3&&std::wstring(argv[1])==L"client")return client(argv[2]);
+    check(argc==2,"results directory");fs::path out=argv[1];fs::create_directories(out);
+    auto dir=fs::absolute(argv[0]).parent_path();
+    auto appA=dir/L"route-a.exe",appB=dir/L"route-b.exe";
+    check(fs::is_regular_file(appA)&&fs::is_regular_file(appB),"fixture EXE copies");
+    // Confirm no pre-existing exact target route before installing our own.
+    auto dest=ipv4(remoteHost),source=SOCKADDR_INET{};MIB_IPFORWARD_ROW2 existing{};
+    if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&existing,&source)==NO_ERROR)
+      check(existing.DestinationPrefix.PrefixLength<32,"reserved target already has exact route");
+    Api api(dir/L"wintun.dll");Tun a(api),b(api);
+    auto suffix=unique().substr(0,8);a.init(L"VentoQA-A-"+suffix,0xc612dd01,1);
+    b.init(L"VentoQA-B-"+suffix,0xc612dd02,5000);
+    // Keep an owned fallback /32 installed throughout every probe; no send if
+    // GetBestRoute2 does not prove exact expected route and source.
+    b.addRoute();a.addRoute();
+    probe("baseline A through TUN",appA,out,a,b,a,&a,nullptr);
+    probe("baseline B through TUN",appB,out,a,b,a,&a,nullptr);
+    Guard g;g.add(appA,a);
+    probe("guard admits exact TUN",appA,out,a,b,a,&a,&g);
+    a.removeRoute();
+    probe("guard rejects decoy route",appA,out,a,b,b,nullptr,&g);
+    probe("app B decoy unaffected",appB,out,a,b,b,&b,&g);
+    a.addRoute();
+    probe("guard recovers on exact TUN",appA,out,a,b,a,&a,&g);
+    a.removeRoute();g.stop();
+    probe("OFF permits decoy route",appA,out,a,b,b,&b,nullptr);
+    b.removeRoute();
+    if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&existing,&source)==NO_ERROR)
+      check(existing.DestinationPrefix.PrefixLength<32,"test route remains");
+    std::puts("ALL_SCOPED_ROUTE_CHECKS_PASS");return 0;
+  }catch(const std::exception&){return 3;}
+}
