@@ -5,6 +5,11 @@ on:
     paths:
       - '.github/fixtures/core-attribution.patch'
       - '.github/fixtures/NativeGroupTunFixtureTest.kt'
+      - '.github/fixtures/NativeGroupTunService.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/NativeGroupDiagnostics.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/NativeGroupTerminalWitness.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/NativeProviderGroupPlan.kt'
+      - 'app/src/test/java/com/vento/vpn/platform/NativeGroup*Test.kt'
       - '.github/workflows/native-core-attribution.yml'
   workflow_dispatch:
 
