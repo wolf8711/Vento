@@ -77,12 +77,37 @@ static std::wstring canonicalSD(PSECURITY_DESCRIPTOR sd){
     OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&text,nullptr),"canonical SD",GetLastError());
   std::wstring result(text);LocalFree(text);return result;
 }
-static void verifyProtectedSD(HANDLE h,const GUID&k,SecFn get,const std::wstring& expected){
+static void compareSDMetadata(PSECURITY_DESCRIPTOR expected,PSECURITY_DESCRIPTOR actual){
+  PSID eOwner=nullptr,aOwner=nullptr,eGroup=nullptr,aGroup=nullptr;BOOL def=FALSE;
+  check(GetSecurityDescriptorOwner(expected,&eOwner,&def)&&GetSecurityDescriptorOwner(actual,&aOwner,&def),"owner metadata");
+  check(GetSecurityDescriptorGroup(expected,&eGroup,&def)&&GetSecurityDescriptorGroup(actual,&aGroup,&def),"group metadata");
+  SECURITY_DESCRIPTOR_CONTROL ec=0,ac=0;DWORD rev=0;
+  check(GetSecurityDescriptorControl(expected,&ec,&rev)&&GetSecurityDescriptorControl(actual,&ac,&rev),"control metadata");
+  PACL ea=nullptr,aa=nullptr;BOOL present=FALSE;
+  check(GetSecurityDescriptorDacl(expected,&present,&ea,&def)&&present&&ea&&GetSecurityDescriptorDacl(actual,&present,&aa,&def)&&present&&aa,"DACL metadata");
+  ACL_SIZE_INFORMATION ei{},ai{};
+  check(GetAclInformation(ea,&ei,sizeof(ei),AclSizeInformation)&&GetAclInformation(aa,&ai,sizeof(ai),AclSizeInformation),"ACL metadata");
+  std::printf("SD_META owner_equal=%d group_equal=%d control_expected=%04x control_actual=%04x ace_expected=%lu ace_actual=%lu\n",
+    EqualSid(eOwner,aOwner)!=0,EqualSid(eGroup,aGroup)!=0,(unsigned)ec,(unsigned)ac,ei.AceCount,ai.AceCount);
+  for(DWORD i=0;i<ei.AceCount&&i<ai.AceCount&&i<16;i++){
+    void* ep=nullptr;void* ap=nullptr;check(GetAce(ea,i,&ep)&&GetAce(aa,i,&ap),"ACE metadata");
+    auto* eh=reinterpret_cast<ACE_HEADER*>(ep);auto* ah=reinterpret_cast<ACE_HEADER*>(ap);
+    if(eh->AceType==ACCESS_ALLOWED_ACE_TYPE&&ah->AceType==ACCESS_ALLOWED_ACE_TYPE){
+      auto* ev=reinterpret_cast<ACCESS_ALLOWED_ACE*>(ep);auto* av=reinterpret_cast<ACCESS_ALLOWED_ACE*>(ap);
+      std::printf("ACE_META index=%lu flags_expected=%02x flags_actual=%02x mask_expected=%08lx mask_actual=%08lx sid_equal=%d\n",
+        i,(unsigned)eh->AceFlags,(unsigned)ah->AceFlags,ev->Mask,av->Mask,EqualSid(&ev->SidStart,&av->SidStart)!=0);
+    }else std::printf("ACE_META index=%lu type_expected=%u type_actual=%u\n",i,(unsigned)eh->AceType,(unsigned)ah->AceType);
+  }
+}
+static bool verifyProtectedSD(HANDLE h,const GUID&k,SecFn get,const std::wstring& expected,PSECURITY_DESCRIPTOR intended){
   Mem<void> sd;
   ok(get(h,&k,OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,nullptr,&sd.p),"get exact protected SD");
   SECURITY_DESCRIPTOR_CONTROL control=0;DWORD revision=0;
   check(sd.p&&IsValidSecurityDescriptor(sd.p)&&GetSecurityDescriptorControl(sd.p,&control,&revision)&&(control&SE_DACL_PROTECTED),"protected native DACL");
-  check(canonicalSD(sd.p)==expected,"canonical owner group DACL match");
+  compareSDMetadata(intended,sd.p);
+  const bool same=canonicalSD(sd.p)==expected;
+  std::printf("SD_CANONICAL_MATCH=%d\n",same);
+  return same;
 }
 static std::wstring tokenSid(HANDLE token,TOKEN_INFORMATION_CLASS cls){
   DWORD n=0;GetTokenInformation(token,cls,nullptr,0,&n);
@@ -199,7 +224,7 @@ int wmain(){
     std::wstring spec=L"O:"+owner+L"G:"+group+L"D:P"+rule;
     PSECURITY_DESCRIPTOR sd=nullptr;
     check(ConvertStringSecurityDescriptorToSecurityDescriptorW(spec.c_str(),SDDL_REVISION_1,&sd,nullptr)!=0,"create protected SD",GetLastError());
-    std::wstring canonical=canonicalSD(sd);
+    std::wstring canonical=canonicalSD(sd);bool providerSD=false,layerSD=false;
     {
       Engine writable(true);
       {Tx tx(writable.h,0);FWPM_PROVIDER0 sp{};sp.providerKey=secureProvider;sp.displayData.name=const_cast<wchar_t*>(name);sp.providerData=marker;
@@ -207,8 +232,8 @@ int wmain(){
         FWPM_SUBLAYER0 sl{};sl.subLayerKey=secureLayer;sl.displayData.name=const_cast<wchar_t*>(name);sl.providerKey=&secureProvider;sl.providerData=marker;sl.weight=0x7ffe;
         ok(FwpmSubLayerAdd0(writable.h,&sl,sd),"protected sublayer");tx.commit();}
       {Tx tx(observer.h,FWPM_TXN_READ_ONLY);
-        verifyProtectedSD(observer.h,secureProvider,FwpmProviderGetSecurityInfoByKey0,canonical);
-        verifyProtectedSD(observer.h,secureLayer,FwpmSubLayerGetSecurityInfoByKey0,canonical);
+        providerSD=verifyProtectedSD(observer.h,secureProvider,FwpmProviderGetSecurityInfoByKey0,canonical,sd);
+        layerSD=verifyProtectedSD(observer.h,secureLayer,FwpmSubLayerGetSecurityInfoByKey0,canonical,sd);
         tx.abort();}
       countScopeReferences(observer.h,secureProvider,secureLayer,0);
       {Tx tx(writable.h,0);FWPM_SUBLAYER0 sl{};sl.subLayerKey=sibling;sl.displayData.name=const_cast<wchar_t*>(name);sl.providerKey=&secureProvider;sl.providerData=marker;sl.weight=0x7ffd;
@@ -217,6 +242,7 @@ int wmain(){
     }
     LocalFree(sd);
     countScopeReferences(observer.h,secureProvider,secureLayer,0);
+    check(providerSD&&layerSD,"canonical owner group DACL match");
     std::puts("ALL_READONLY_FIXTURE_CHECKS_PASS");return 0;
   }catch(const std::exception&){return 3;}
 }
