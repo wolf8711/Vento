@@ -27,7 +27,8 @@ internal class NativeGroupTerminalWitness(
         val sent: Long, val received: Long, val closedAt: Long
     )
     internal data class Match(val memberTag: String, val profileIdentity: String)
-    private data class Pending(var id: String? = null, var terminal: Match? = null,
+    private data class Pending(var id: String? = null, var terminal: Match? = null, var terminalRecord: Terminal? = null,
+                               var duplicateTerminal: Boolean = false,
                                var invalid: Boolean = false, var consumed: Boolean = false)
     private val memberIds = members.toMap()
     private val records = mutableMapOf<Tuple, Pending>()
@@ -80,7 +81,18 @@ internal class NativeGroupTerminalWitness(
     @Synchronized fun observeTerminal(currentGeneration: Long, terminal: Terminal) {
         if (!valid || generation != currentGeneration) return
         val candidate = records[terminal.tuple] ?: return
-        if (candidate.consumed || candidate.invalid) return
+        if (candidate.invalid) return
+        // The native service can emit the same CLOSED metadata twice: the
+        // ticker sees the closed history before leave() publishes its event.
+        // Match every field, including ID, byte totals, timestamp and chain.
+        // Never reinterpret a conflicting replay as a successful flow.
+        val prior = candidate.terminalRecord
+        if (prior != null) {
+            if (prior != terminal) candidate.invalid = true
+            else candidate.duplicateTerminal = true
+            return
+        }
+        if (candidate.consumed) return
         val identity = memberIds[terminal.outbound]
         if (candidate.id == null || candidate.id != terminal.id ||
             candidate.terminal != null || identity == null ||
@@ -91,6 +103,7 @@ internal class NativeGroupTerminalWitness(
             candidate.invalid = true
             return
         }
+        candidate.terminalRecord = terminal.copy(chain = terminal.chain.toList(), detour = terminal.detour.toList())
         candidate.terminal = Match(terminal.outbound, identity)
     }
 
@@ -109,6 +122,7 @@ internal class NativeGroupTerminalWitness(
         val candidate = records[tuple] ?: return "unregistered"
         return when {
             candidate.invalid -> "invalid"
+            candidate.duplicateTerminal -> if (candidate.consumed) "consumed-identical-replay" else "terminal-identical-replay"
             candidate.consumed -> "consumed"
             candidate.terminal != null -> "terminal"
             candidate.id != null -> "new-only"

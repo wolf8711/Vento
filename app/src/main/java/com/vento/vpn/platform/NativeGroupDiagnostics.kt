@@ -100,6 +100,9 @@ internal class NativeGroupDiagnostics(
     override fun writeOutbounds(outbounds: OutboundGroupItemIterator?) {}
     override fun writeDNSQuery(query: DnsQuery?) {}
 
+    @Synchronized internal fun diagnosticState(tuple: NativeGroupTerminalWitness.Tuple): String =
+        if (stopped || error != null) "inactive" else witness.diagnosticState(generation, tuple)
+
     private fun strings(it: StringIterator?): List<String> = buildList {
         while (it != null && it.hasNext()) {
             require(size < 32) { "Oversized diagnostic chain" }
@@ -159,3 +162,4 @@ internal class NativeGroupDiagnostics(
         }
     }
 }
+

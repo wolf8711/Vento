@@ -60,7 +60,13 @@ class NativeGroupTunService : VpnService() {
     internal fun expectTerminal(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):Boolean =
         telemetry.expect(NativeGroupTerminalWitness.Tuple(source,port,target,targetPort))
     internal fun closedFlow(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):NativeGroupTerminalWitness.Match? =
-        telemetry.awaitClosed(NativeGroupTerminalWitness.Tuple(source,port,target,targetPort))
+        NativeGroupTerminalWitness.Tuple(source,port,target,targetPort).let { tuple ->
+            val result = telemetry.awaitClosed(tuple)
+            val state = telemetry.diagnosticState(tuple)
+            if (result == null || state.contains("replay"))
+                Log.i("NativeGroupTun","GROUP_LEAF_DIAG state=$state stream=${telemetry.error ?: "ok"}")
+            result
+        }
     fun assertProtected(){ checkNotNull(engine).assertUpstreamSocketsProtected() }
     fun finishFixture() {
         if(!finishing.compareAndSet(false,true))return
@@ -101,4 +107,5 @@ class NativeGroupTunService : VpnService() {
         }
     }
 }
+
 

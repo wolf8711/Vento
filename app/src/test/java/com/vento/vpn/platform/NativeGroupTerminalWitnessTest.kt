@@ -87,14 +87,42 @@ class NativeGroupTerminalWitnessTest {
         late.observeNew(gen,tuple(),"id1","vento-tun","tun","tcp")
         assertNull(late.consume(gen,tuple()))
     }
-    @Test fun rejectsDuplicateTerminalAndSessionReset() {
+    @Test fun identicalTerminalReplayIsIdempotentButNeverConsumedTwice() {
         val s = session()
-        start(s); s.observeTerminal(gen,terminal()); s.observeTerminal(gen,terminal())
-        assertNull(s.consume(gen,tuple()))
+        start(s)
+        val good = terminal()
+        s.observeTerminal(gen, good); s.observeTerminal(gen, good.copy())
+        assertEquals("terminal-identical-replay", s.diagnosticState(gen, tuple()))
+        assertNotNull(s.consume(gen, tuple()))
+        s.observeTerminal(gen, good)
+        assertEquals("consumed-identical-replay", s.diagnosticState(gen, tuple()))
+        assertNull(s.consume(gen, tuple()))
+    }
+    @Test fun rejectsConflictingTerminalReplayAndSessionReset() {
+        val good = terminal()
+        for (different in listOf(good.copy(id="other"),
+            good.copy(outbound="vento-member-0",chain=listOf("vento-member-0","proxy")),
+            good.copy(sent=11),good.copy(received=21),good.copy(closedAt=2),
+            good.copy(detour=listOf("direct")),good.copy(inbound="local"))) {
+            val s = session()
+            start(s); s.observeTerminal(gen, good); s.observeTerminal(gen, different)
+            assertEquals("invalid",s.diagnosticState(gen,tuple()))
+            assertNull(s.consume(gen,tuple()))
+        }
         val next = session()
         start(next); next.observeTerminal(gen,terminal()); next.invalidate()
         assertNull(next.consume(gen,tuple()))
         assertFalse(next.expect(gen,tuple(35402)))
+    }
+    @Test fun terminalFingerprintDoesNotAliasCallerLists() {
+        val s = session()
+        start(s)
+        val chain = mutableListOf("vento-member-1","proxy")
+        val t = terminal().copy(chain=chain)
+        s.observeTerminal(gen,t)
+        chain[0]="vento-member-0"
+        s.observeTerminal(gen,terminal())
+        assertNotNull(s.consume(gen,tuple()))
     }
     @Test fun refusesDirectDestinationAndBoundsPendingRecords() {
         val routed = NativeProviderGroupPlan.create("source", "AUTO",
