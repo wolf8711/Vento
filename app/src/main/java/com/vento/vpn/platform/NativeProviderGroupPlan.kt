@@ -6,6 +6,7 @@ import com.vento.vpn.core.protocol.TunnelOptions
 import com.vento.vpn.core.routing.AppRoutingSettings
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Collections
 
 /**
  * Staging-only builder for a flat provider group. Not a route proof and not
@@ -23,13 +24,34 @@ internal object NativeProviderGroupPlan {
         val runtimePolicy: String?
     )
 
-    data class Plan(
-        val source: String,
-        val groupTag: String,
-        val mode: Mode,
-        val membersByTag: Map<String, String>,
+    sealed interface Plan {
+        val source: String
+        val groupTag: String
+        val mode: Mode
+        val membersByTag: Map<String, String>
         val config: String
-    )
+    }
+
+    private class GeneratedPlan(
+        override val source: String,
+        override val groupTag: String,
+        override val mode: Mode,
+        tags: Map<String, String>,
+        override val config: String,
+        val memberPolicies: List<VpnProxyProofPolicy>
+    ) : Plan {
+        override val membersByTag: Map<String, String> =
+            Collections.unmodifiableMap(LinkedHashMap(tags))
+    }
+
+    // Only the private builder can supply the trusted plan. This witness is
+    // post-flow diagnostic evidence, not authority to send protected payloads.
+    fun openTerminalWitness(plan: Plan, generation: Long): NativeGroupTerminalWitness {
+        require(plan is GeneratedPlan) { "Untrusted native group plan" }
+        return NativeGroupTerminalWitness(generation, plan.membersByTag) { target ->
+            plan.memberPolicies.all { it.allows(target) }
+        }
+    }
 
     fun create(
         source: String,
@@ -50,6 +72,7 @@ internal object NativeProviderGroupPlan {
 
         val tags = linkedMapOf<String, String>()
         val concrete = JSONArray()
+        val policies = mutableListOf<VpnProxyProofPolicy>()
         var skeleton: String? = null
         var root: JSONObject? = null
         for ((index, member) in members.withIndex()) {
@@ -62,7 +85,7 @@ internal object NativeProviderGroupPlan {
             )
             // Current concrete-member policy rejects unknown detours, non-proxy
             // DNS finals, unknown routes, and group selectors. Do not weaken it.
-            require(vpnProxyProofPolicy(generated) != null) { "Unprovable group member" }
+            policies.add(requireNotNull(vpnProxyProofPolicy(generated)) { "Unprovable group member" })
             val config = JSONObject(generated)
             require((config.optJSONArray("endpoints")?.length() ?: 0) == 0) { "Endpoint groups not verified" }
             val outbounds = config.getJSONArray("outbounds")
@@ -106,6 +129,6 @@ internal object NativeProviderGroupPlan {
         // The existing single-member proof MUST still reject a dynamic group;
         // it cannot identify the per-flow leaf. This is intentionally staged.
         check(vpnProxyProofPolicy(target.toString()) == null)
-        return Plan(source, groupTag, mode, tags.toMap(), target.toString())
+        return GeneratedPlan(source, groupTag, mode, tags, target.toString(), policies.toList())
     }
 }

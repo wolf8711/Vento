@@ -1,0 +1,96 @@
+package com.vento.vpn.platform
+
+import com.vento.vpn.core.profile.SimpleProxyProfile
+import com.vento.vpn.core.routing.AppRoutingSettings
+import java.net.InetAddress
+import org.junit.Assert.*
+import org.junit.Test
+
+class NativeGroupTerminalWitnessTest {
+    private val members = listOf("192.0.2.1", "192.0.2.2").map {
+        NativeProviderGroupPlan.Member(SimpleProxyProfile("socks", it, 1080, it), "source", null)
+    }
+    private val plan = NativeProviderGroupPlan.create("source", "AUTO", NativeProviderGroupPlan.Mode.BALANCER, members)
+    private val gen = 17L
+    private fun tuple(port: Int = 35401, destination: String = "198.51.100.1") =
+        NativeGroupTerminalWitness.Tuple(InetAddress.getByName("198.18.47.1"), port,
+            InetAddress.getByName(destination), 443)
+    private fun session() = NativeProviderGroupPlan.openTerminalWitness(plan, gen)
+    private fun terminal(t: NativeGroupTerminalWitness.Tuple = tuple()) =
+        NativeGroupTerminalWitness.Terminal("id1", t, "vento-member-1",
+            listOf("vento-member-1", "proxy"), emptyList(), "vento-tun", "tun", "tcp", 10, 20, 1)
+    private fun start(s: NativeGroupTerminalWitness, t: NativeGroupTerminalWitness.Tuple = tuple(), id: String = "id1") {
+        assertTrue(s.expect(gen, t))
+        s.observeNew(gen, t, id, "vento-tun", "tun", "tcp")
+    }
+    @Test fun requiresExactTerminalAndConsumesOnce() {
+        val s = session()
+        start(s)
+        assertNull(s.consume(gen, tuple()))
+        s.observeTerminal(gen, terminal())
+        assertEquals(plan.membersByTag["vento-member-1"], s.consume(gen, tuple())?.profileIdentity)
+        assertNull(s.consume(gen, tuple()))
+        assertFalse(s.expect(gen, tuple()))
+    }
+    @Test fun rejectsWrongGenerationAndDestination() {
+        val s = session()
+        start(s)
+        s.observeTerminal(gen - 1, terminal())
+        s.observeTerminal(gen, terminal(tuple(destination = "198.51.100.2")))
+        assertNull(s.consume(gen, tuple()))
+        s.observeTerminal(gen, terminal())
+        assertNull(s.consume(gen + 1, tuple()))
+        assertNotNull(s.consume(gen, tuple()))
+    }
+    @Test fun rejectsUntrustedLeafChainAndMissingPayload() {
+        val good = terminal()
+        for (bad in listOf(good.copy(id="other"), good.copy(outbound="direct"),
+            good.copy(outbound="proxy"), good.copy(chain=listOf("vento-member-1")),
+            good.copy(chain=listOf("vento-member-0","proxy")), good.copy(detour=listOf("direct")),
+            good.copy(inbound="local"), good.copy(inboundType="mixed"), good.copy(network="udp"),
+            good.copy(sent=0), good.copy(received=0), good.copy(closedAt=0))) {
+            val s = session(); start(s)
+            s.observeTerminal(gen,bad)
+            s.observeTerminal(gen,good)
+            assertNull(s.consume(gen,tuple()))
+        }
+    }
+    @Test fun rejectsTerminalBeforeNewAndAmbiguousIds() {
+        val first = session()
+        assertTrue(first.expect(gen,tuple()))
+        first.observeTerminal(gen,terminal())
+        first.observeNew(gen,tuple(),"id1","vento-tun","tun","tcp")
+        assertNull(first.consume(gen,tuple()))
+        val second = session()
+        start(second)
+        start(second,tuple(35402))
+        second.observeTerminal(gen,terminal())
+        assertNull(second.consume(gen,tuple()))
+        second.observeTerminal(gen,terminal(tuple(35402)))
+        assertNull(second.consume(gen,tuple(35402)))
+    }
+    @Test fun rejectsDuplicateTerminalAndSessionReset() {
+        val s = session()
+        start(s); s.observeTerminal(gen,terminal()); s.observeTerminal(gen,terminal())
+        assertNull(s.consume(gen,tuple()))
+        val next = session()
+        start(next); next.observeTerminal(gen,terminal()); next.invalidate()
+        assertNull(next.consume(gen,tuple()))
+        assertFalse(next.expect(gen,tuple(35402)))
+    }
+    @Test fun refusesDirectDestinationAndBoundsPendingRecords() {
+        val routed = NativeProviderGroupPlan.create("source", "AUTO",
+            NativeProviderGroupPlan.Mode.BALANCER, members,
+            routing=AppRoutingSettings(directCidrs=listOf("198.51.100.0/24")))
+        val s = NativeProviderGroupPlan.openTerminalWitness(routed, gen)
+        assertFalse(s.expect(gen, tuple()))
+        assertTrue(s.expect(gen, tuple(destination="203.0.113.1")))
+        val bounded = session()
+        repeat(4096) { assertTrue(bounded.expect(gen, tuple(20000+it))) }
+        assertFalse(bounded.expect(gen, tuple(25000)))
+    }
+    @Test fun planMembersAreReadOnly() {
+        assertTrue(runCatching { (plan.membersByTag as MutableMap<String,String>).clear() }.isFailure)
+        assertEquals(2,plan.membersByTag.size)
+    }
+}
