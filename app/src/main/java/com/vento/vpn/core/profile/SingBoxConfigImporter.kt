@@ -186,7 +186,8 @@ object SingBoxConfigImporter {
         data class Expansion(val ids: List<String>, val visited: Set<String>, val incomplete: Boolean)
         fun expand(tags: List<String>, preferDefault: Boolean = false, ordered: Boolean = false): Expansion {
             // Track the active path separately from visited tags: a repeated leaf is
-            // valid, but a cycle cannot represent the provider's selection policy.
+            // valid. Legacy selector presentation still deduplicates cycles, but
+            // an ordered fallback cannot faithfully execute a cyclic policy.
             data class Frame(val tag: String, val leave: Boolean = false)
             val pending = java.util.ArrayDeque<Frame>()
             tags.asReversed().forEach { pending.push(Frame(it)) }
@@ -197,7 +198,7 @@ object SingBoxConfigImporter {
             while (pending.isNotEmpty()) {
                 val (tag, leave) = pending.pop()
                 if (leave) { active.remove(tag); continue }
-                if (tag in active) { incomplete = true; continue }
+                if (tag in active) { if (ordered) incomplete = true; continue }
                 if (!visited.add(tag)) continue
                 if (tag in unsupportedTags) incomplete = true
                 val direct = profileIdentitiesByTag[tag]
