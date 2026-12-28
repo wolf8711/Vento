@@ -6,13 +6,16 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.net.Network
 import android.net.VpnService
+import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 
 /** Copied into the isolated x86_64 staging build ONLY. No production entry point. */
 class NativeGroupTunService : VpnService() {
-    private var engine: SingBoxEngine? = null
+    @Volatile private var engine: SingBoxEngine? = null
+    private val finishing=AtomicBoolean(false)
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val config = intent?.getStringExtra("fixture-config") ?: return START_NOT_STICKY
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -34,14 +37,31 @@ class NativeGroupTunService : VpnService() {
     internal fun witness(source: InetAddress, port: Int, target: InetAddress, targetPort: Int): VpnFlowWitnesses.Ticket =
         checkNotNull(engine).fixtureWitness(source,port,target,targetPort)
     fun assertProtected(){ checkNotNull(engine).assertUpstreamSocketsProtected() }
+    fun finishFixture() {
+        if(!finishing.compareAndSet(false,true))return
+        // VPN system binding can keep the service alive after stopService.
+        // Match product stop order: close engine/TUN on a worker before stopSelf.
+        Thread({
+            try {
+                Log.i("NativeGroupTun","GROUP_TUN_STOP_BEGIN")
+                engine?.stop()
+                Log.i("NativeGroupTun","GROUP_TUN_ENGINE_STOPPED")
+            }catch(t:Throwable){stopError=t}
+            finally{engine=null;stopSelf()}
+        },"NativeGroupTun-stop").start()
+    }
     override fun onDestroy() {
-        engine?.stop();engine=null;instance=null;stopped.countDown();super.onDestroy()
+        try {
+            check(engine==null){"fixture destroyed before native stop"}
+        }catch(t:Throwable){stopError=t}
+        finally{instance=null;stopped.countDown();super.onDestroy()}
     }
     companion object {
         @Volatile var instance: NativeGroupTunService?=null
         @Volatile var error: Throwable?=null
+        @Volatile var stopError:Throwable?=null
         @Volatile var ready=CountDownLatch(1)
         @Volatile var stopped=CountDownLatch(1)
-        fun reset(){check(instance==null);error=null;ready=CountDownLatch(1);stopped=CountDownLatch(1)}
+        fun reset(){check(instance==null);error=null;stopError=null;ready=CountDownLatch(1);stopped=CountDownLatch(1)}
     }
 }

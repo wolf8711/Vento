@@ -96,12 +96,18 @@ class NativeGroupTunFixtureTest {
             return null
         }
     }
-    private fun control(service:NativeGroupTunService?, path:String){
+    private fun control(service:NativeGroupTunService?, path:String, physical:Network){
         Socket().use{ s ->
-            if(service!=null)assertTrue(service.protectedControl(s))
-            s.connect(InetSocketAddress(host,38089),1500);s.soTimeout=1500
+            // This is the isolated host test-control channel only. Traffic
+            // probes always use the VPN network + exact native witness.
+            val cap=checkNotNull(cm.getNetworkCapabilities(physical))
+            assertFalse(cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            physical.bindSocket(s)
+            if(service!=null)assertTrue("test control protect failed",service.protectedControl(s))
+            s.connect(InetSocketAddress(host,38089),1500);s.soTimeout=2500
             s.outputStream.write("GET $path HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
             assertTrue(s.inputStream.bufferedReader().use{it.readText()}.startsWith("HTTP/1.1 200"))
+            Log.i("NativeGroupTun","GROUP_TUN_CONTROL path=$path physical=${physical.networkHandle}")
         }
     }
     private fun ensureConsent(){
@@ -127,7 +133,9 @@ class NativeGroupTunFixtureTest {
     private fun exercise(mode:NativeProviderGroupPlan.Mode){
         val name=mode.name
         ensureConsent()
-        control(null,"/A/on");control(null,"/B/on")
+        val physical=checkNotNull(cm.activeNetwork)
+        assertFalse(checkNotNull(cm.getNetworkCapabilities(physical)).hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+        control(null,"/A/on",physical);control(null,"/B/on",physical)
         assertEquals("DIRECT",request(name,"before",null,null))
         val members=listOf(38081,38082).map{NativeProviderGroupPlan.Member(SimpleProxyProfile("socks","10.0.2.2",it,"peer-$it"),"fixture",null)}
         val plan=NativeProviderGroupPlan.create("fixture","AUTO",mode,members)
@@ -140,6 +148,7 @@ class NativeGroupTunFixtureTest {
         NativeGroupTunService.reset()
         val intent=Intent(app,NativeGroupTunService::class.java).putExtra("fixture-config",cfg.toString())
         app.startForegroundService(intent)
+        var primary:Throwable?=null
         try{
             assertTrue("service start timeout",NativeGroupTunService.ready.await(15,TimeUnit.SECONDS))
             NativeGroupTunService.error?.let{throw AssertionError("TUN startup",it)}
@@ -149,27 +158,34 @@ class NativeGroupTunFixtureTest {
             fun hit(phase:String)=request(name,phase,service,network)
             if(mode==NativeProviderGroupPlan.Mode.BALANCER){
                 await("initial balancer distribution"){(1..8).map{hit("initial")}.toSet()==setOf("A","B")}
-                control(service,"/A/off")
+                control(service,"/A/off",physical)
                 await("balancer failed peer removal"){(1..3).map{hit("failover")}.all{it=="B"}}
-                control(service,"/A/on")
+                control(service,"/A/on",physical)
                 await("balancer recovery"){(1..8).map{hit("recover")}.toSet()==setOf("A","B")}
             }else{
                 val preferred=if(mode==NativeProviderGroupPlan.Mode.FAILOVER)"A" else "B"
                 val reserve=if(preferred=="A")"B" else "A"
                 await("initial priority"){(1..3).map{hit("initial")}.all{it==preferred}}
-                control(service,"/$preferred/off")
+                control(service,"/$preferred/off",physical)
                 await("reserve after failure"){(1..3).map{hit("failover")}.all{it==reserve}}
-                control(service,"/$preferred/on")
+                control(service,"/$preferred/on",physical)
                 await("preferred recovery"){(1..3).map{hit("recover")}.all{it==preferred}}
             }
-            control(service,"/A/off");control(service,"/B/off")
+            control(service,"/A/off",physical);control(service,"/B/off",physical)
             await("all failed"){(1..3).map{hit("all-down")}.all{it==null}}
             service.assertProtected()
             assertEquals(network,service.network())
-        }finally{
-            app.stopService(intent)
-            assertTrue("fixture service stop timeout",NativeGroupTunService.stopped.await(10,TimeUnit.SECONDS))
-            await("VPN not removed",10000){cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}!=true}
+        }catch(t:Throwable){primary=t;throw t}
+        finally{
+            try{
+                val service=NativeGroupTunService.instance
+                if(service!=null)service.finishFixture() else app.stopService(intent)
+                assertTrue("fixture service stop timeout",NativeGroupTunService.stopped.await(20,TimeUnit.SECONDS))
+                NativeGroupTunService.stopError?.let{throw AssertionError("fixture engine stop",it)}
+                await("VPN not removed",12000){cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}!=true}
+            }catch(cleanup:Throwable){
+                if(primary!=null)primary.addSuppressed(cleanup) else throw cleanup
+            }
         }
         assertEquals("DIRECT",request(name,"after",null,null))
         Log.i("NativeGroupTun","GROUP_TUN_PASS mode=$name")
