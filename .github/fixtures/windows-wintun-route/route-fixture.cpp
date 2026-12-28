@@ -239,6 +239,146 @@ struct Guard {
     FwpmNetEventDestroyEnumHandle0(engine,h);ok(rc,"WFP event enum read");return found;
   }
 };
+// Persistent block and a separate process-scoped dynamic permit in the SAME
+// exact owned sublayer. No allow rule persists after worker death. This is
+// still an isolated app+reserved IP+UDP port test, not a global kill switch.
+static constexpr wchar_t persistentMarker[]=L"Vento isolated persistent route QA";
+struct Scope{GUID provider{},layer{},block{};};
+static std::wstring guidText(const GUID& guid){
+  RPC_WSTR raw=nullptr;GUID copy=guid;ok(UuidToStringW(&copy,&raw),"GUID text");
+  std::wstring t(reinterpret_cast<wchar_t*>(raw));RpcStringFreeW(&raw);return t;
+}
+static GUID parseGuid(const wchar_t* t){GUID g{};ok(UuidFromStringW(reinterpret_cast<RPC_WSTR>(const_cast<wchar_t*>(t)),&g),"GUID parse");return g;}
+static GUID newGuid(){GUID g{};auto c=UuidCreate(&g);check(c==RPC_S_OK||c==RPC_S_UUID_LOCAL_ONLY,"GUID create",c);return g;}
+static bool named(const FWPM_DISPLAY_DATA0& d){return d.name&&wcscmp(d.name,persistentMarker)==0;}
+static bool sameBlob(const FWP_BYTE_BLOB* a,const FWP_BYTE_BLOB* b){
+  return a&&b&&a->size&&a->size==b->size&&a->data&&b->data&&memcmp(a->data,b->data,a->size)==0;
+}
+static void routeConditions(FWPM_FILTER_CONDITION0* c,FWP_BYTE_BLOB* id,UINT64* luid){
+  for(int i=0;i<(luid?6:4);i++)c[i].matchType=FWP_MATCH_EQUAL;
+  c[0].fieldKey=FWPM_CONDITION_ALE_APP_ID;c[0].conditionValue.type=FWP_BYTE_BLOB_TYPE;c[0].conditionValue.byteBlob=id;
+  c[1].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;c[1].conditionValue.type=FWP_UINT32;c[1].conditionValue.uint32=remoteHost;
+  c[2].fieldKey=FWPM_CONDITION_IP_REMOTE_PORT;c[2].conditionValue.type=FWP_UINT16;c[2].conditionValue.uint16=remotePort;
+  c[3].fieldKey=FWPM_CONDITION_IP_PROTOCOL;c[3].conditionValue.type=FWP_UINT8;c[3].conditionValue.uint8=IPPROTO_UDP;
+  if(luid){c[4].fieldKey=FWPM_CONDITION_IP_LOCAL_INTERFACE;c[4].conditionValue.type=FWP_UINT64;c[4].conditionValue.uint64=luid;
+    c[5].fieldKey=FWPM_CONDITION_IP_NEXTHOP_INTERFACE;c[5].conditionValue.type=FWP_UINT64;c[5].conditionValue.uint64=luid;}
+}
+static bool exactRouteFilter(const FWPM_FILTER0* f,const Scope& s,const GUID& key,const FWP_BYTE_BLOB* app,UINT64* luid){
+  if(!f||!named(f->displayData)||!IsEqualGUID(f->filterKey,key)||!f->providerKey||!IsEqualGUID(*f->providerKey,s.provider)||
+     !IsEqualGUID(f->subLayerKey,s.layer)||!IsEqualGUID(f->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4)||
+     (f->flags&~static_cast<UINT32>(FWPM_FILTER_FLAG_INDEXED))!=(luid?0:FWPM_FILTER_FLAG_PERSISTENT)||
+     f->action.type!=(luid?FWP_ACTION_PERMIT:FWP_ACTION_BLOCK)||f->numFilterConditions!=(luid?6u:4u)||!f->filterCondition||
+     f->weight.type!=FWP_UINT8||f->weight.uint8!=(luid?15:8))return false;
+  unsigned seen=0;
+  for(UINT32 i=0;i<f->numFilterConditions;i++){
+    auto& c=f->filterCondition[i];auto& v=c.conditionValue;unsigned bit=0;
+    if(c.matchType!=FWP_MATCH_EQUAL)return false;
+    if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_ALE_APP_ID)&&v.type==FWP_BYTE_BLOB_TYPE&&sameBlob(v.byteBlob,app))bit=1;
+    else if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_REMOTE_ADDRESS)&&v.type==FWP_UINT32&&v.uint32==remoteHost)bit=2;
+    else if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_REMOTE_PORT)&&v.type==FWP_UINT16&&v.uint16==remotePort)bit=4;
+    else if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_PROTOCOL)&&v.type==FWP_UINT8&&v.uint8==IPPROTO_UDP)bit=8;
+    else if(luid&&IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_LOCAL_INTERFACE)&&v.type==FWP_UINT64&&v.uint64&&*v.uint64==*luid)bit=16;
+    else if(luid&&IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_NEXTHOP_INTERFACE)&&v.type==FWP_UINT64&&v.uint64&&*v.uint64==*luid)bit=32;
+    if(!bit||(seen&bit))return false;seen|=bit;
+  }return seen==(luid?63u:15u);
+}
+static unsigned presence(HANDLE h,const Scope& s,const FWP_BYTE_BLOB* app){
+  unsigned present=0;
+  FWPM_PROVIDER0* p=nullptr;DWORD code=FwpmProviderGetByKey0(h,&s.provider,&p);
+  if(!code){bool b=named(p->displayData)&&IsEqualGUID(p->providerKey,s.provider)&&p->flags==FWPM_PROVIDER_FLAG_PERSISTENT;
+    FwpmFreeMemory0(reinterpret_cast<void**>(&p));check(b,"persistent provider identity");present|=1;}
+  else check(code==FWP_E_PROVIDER_NOT_FOUND,"persistent provider query",code);
+  FWPM_SUBLAYER0* l=nullptr;code=FwpmSubLayerGetByKey0(h,&s.layer,&l);
+  if(!code){bool b=named(l->displayData)&&IsEqualGUID(l->subLayerKey,s.layer)&&l->providerKey&&IsEqualGUID(*l->providerKey,s.provider)&&
+    l->flags==FWPM_SUBLAYER_FLAG_PERSISTENT&&l->weight==0x7fff;
+    FwpmFreeMemory0(reinterpret_cast<void**>(&l));check(b,"persistent sublayer identity");present|=2;}
+  else check(code==FWP_E_SUBLAYER_NOT_FOUND,"persistent sublayer query",code);
+  FWPM_FILTER0* f=nullptr;code=FwpmFilterGetByKey0(h,&s.block,&f);
+  if(!code){bool b=exactRouteFilter(f,s,s.block,app,nullptr);FwpmFreeMemory0(reinterpret_cast<void**>(&f));check(b,"persistent block identity");present|=4;}
+  else check(code==FWP_E_FILTER_NOT_FOUND,"persistent filter query",code);
+  return present;
+}
+static UINT64 addPersistentFilter(HANDLE h,Scope& s,FWP_BYTE_BLOB* id,GUID key,UINT64* luid){
+  FWPM_FILTER_CONDITION0 c[6]{};routeConditions(c,id,luid);
+  FWPM_FILTER0 f{};f.displayData.name=const_cast<wchar_t*>(persistentMarker);f.filterKey=key;f.providerKey=&s.provider;
+  f.flags=luid?0:FWPM_FILTER_FLAG_PERSISTENT;f.layerKey=FWPM_LAYER_ALE_AUTH_CONNECT_V4;f.subLayerKey=s.layer;
+  f.weight.type=FWP_UINT8;f.weight.uint8=luid?15:8;f.numFilterConditions=luid?6:4;f.filterCondition=c;f.action.type=luid?FWP_ACTION_PERMIT:FWP_ACTION_BLOCK;
+  UINT64 filterId=0;ok(FwpmFilterAdd0(h,&f,nullptr,&filterId),"persistent-sublayer filter add");return filterId;
+}
+struct PersistentBlock {
+  Scope scope{};Guard witness;bool committed=false;
+  void add(const fs::path& target){
+    scope={newGuid(),newGuid(),newGuid()};
+    ok(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,nullptr,&witness.engine),"persistent engine");
+    ok(FwpmGetAppIdFromFileName0(target.c_str(),&witness.app),"persistent app");
+    ok(FwpmTransactionBegin0(witness.engine,0),"persistent begin");
+    try{
+      check(presence(witness.engine,scope,witness.app)==0,"persistent objects exist");
+      FWPM_PROVIDER0 p{};p.providerKey=scope.provider;p.displayData.name=const_cast<wchar_t*>(persistentMarker);p.flags=FWPM_PROVIDER_FLAG_PERSISTENT;
+      ok(FwpmProviderAdd0(witness.engine,&p,nullptr),"persistent provider add");
+      FWPM_SUBLAYER0 l{};l.subLayerKey=scope.layer;l.providerKey=&scope.provider;l.displayData.name=const_cast<wchar_t*>(persistentMarker);
+      l.flags=FWPM_SUBLAYER_FLAG_PERSISTENT;l.weight=0x7fff;ok(FwpmSubLayerAdd0(witness.engine,&l,nullptr),"persistent sublayer add");
+      witness.blockId=addPersistentFilter(witness.engine,scope,witness.app,scope.block,nullptr);
+      ok(FwpmTransactionCommit0(witness.engine),"persistent commit");committed=true;
+    }catch(...){FwpmTransactionAbort0(witness.engine);throw;}
+    verify();
+  }
+  void verify(){check(presence(witness.engine,scope,witness.app)==7,"persistent exact bundle");}
+  void off(){
+    ok(FwpmTransactionBegin0(witness.engine,0),"persistent OFF begin");
+    try{
+      check(presence(witness.engine,scope,witness.app)==7,"persistent OFF identity");
+      ok(FwpmFilterDeleteByKey0(witness.engine,&scope.block),"persistent filter delete");
+      ok(FwpmSubLayerDeleteByKey0(witness.engine,&scope.layer),"persistent sublayer delete");
+      ok(FwpmProviderDeleteByKey0(witness.engine,&scope.provider),"persistent provider delete");
+      ok(FwpmTransactionCommit0(witness.engine),"persistent OFF commit");committed=false;
+    }catch(...){FwpmTransactionAbort0(witness.engine);throw;}
+    check(presence(witness.engine,scope,witness.app)==0,"persistent OFF readback");std::puts("PERSISTENT_OFF_CONFIRMED");
+  }
+  ~PersistentBlock(){if(committed){try{off();}catch(...){std::puts("PERSISTENT_CLEANUP_FAILED isolated runner only");}}}
+};
+// The worker only accepts its own copied fixture path, exact persistent marker
+// and scope, and adds a bounded dynamic permit. It never removes persistent rules.
+static int permitWorker(int argc,wchar_t**argv){
+  check(argc==8,"permit worker arguments");
+  Scope scope{parseGuid(argv[2]),parseGuid(argv[3]),parseGuid(argv[4])};GUID permit=parseGuid(argv[5]);UINT64 luid=std::stoull(argv[6]);
+  check(luid!=0,"permit worker LUID");auto target=fs::absolute(argv[0]).parent_path()/L"route-a.exe";
+  FWPM_SESSION0 session{};session.flags=FWPM_SESSION_FLAG_DYNAMIC;HANDLE h=nullptr;FWP_BYTE_BLOB* app=nullptr;
+  ok(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&session,&h),"permit worker engine");
+  try{
+    ok(FwpmGetAppIdFromFileName0(target.c_str(),&app),"permit worker app");
+    ok(FwpmTransactionBegin0(h,0),"permit worker begin");
+    check(presence(h,scope,app)==7,"permit worker exact persistent block");
+    UINT64 filter=addPersistentFilter(h,scope,app,permit,&luid);
+    ok(FwpmTransactionCommit0(h),"permit worker commit");
+    atomicWrite(argv[7],std::to_string(filter));Sleep(INFINITE);
+  }catch(...){FwpmTransactionAbort0(h);FwpmFreeMemory0(reinterpret_cast<void**>(&app));FwpmEngineClose0(h);throw;}
+  return 3;
+}
+struct PermitProcess {
+  HANDLE process=nullptr;GUID permit{};
+  void start(const fs::path& controller,const fs::path& out,PersistentBlock& p,const Tun& tun){
+    p.verify();permit=newGuid();auto file=out/(L"permit-"+unique()+L".txt");
+    auto s=p.scope;std::wstring cmd=L"\""+controller.wstring()+L"\" permit-worker "+guidText(s.provider)+L" "+guidText(s.layer)+L" "+guidText(s.block)+L" "+guidText(permit)+L" "+std::to_wstring(tun.luid.Value)+L" \""+file.wstring()+L"\"";
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    check(CreateProcessW(controller.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,controller.parent_path().c_str(),&si,&pi)!=0,"permit worker start",GetLastError());
+    process=pi.hProcess;CloseHandle(pi.hThread);
+    auto end=GetTickCount64()+6000;while(!fs::exists(file)&&GetTickCount64()<end){check(WaitForSingleObject(process,25)==WAIT_TIMEOUT,"permit worker exited");}
+    check(fs::exists(file),"permit worker readiness");
+    UINT64 id=std::stoull(readFile(file)),luid=tun.luid.Value;FWPM_FILTER0* f=nullptr;
+    ok(FwpmFilterGetByKey0(p.witness.engine,&permit,&f),"permit exact readback");
+    bool valid=exactRouteFilter(f,p.scope,permit,p.witness.app,&luid)&&f->filterId==id;
+    FwpmFreeMemory0(reinterpret_cast<void**>(&f));check(valid,"permit exact identity");
+    std::printf("PERMIT_ON id=%llu luid=%llu\n",id,luid);
+  }
+  void kill(PersistentBlock& p){
+    check(process&&TerminateProcess(process,99),"kill permit worker",GetLastError());
+    check(WaitForSingleObject(process,5000)==WAIT_OBJECT_0,"permit worker death");CloseHandle(process);process=nullptr;
+    DWORD code=0;for(int i=0;i<40;i++){FWPM_FILTER0* f=nullptr;code=FwpmFilterGetByKey0(p.witness.engine,&permit,&f);FwpmFreeMemory0(reinterpret_cast<void**>(&f));if(code==FWP_E_FILTER_NOT_FOUND)break;Sleep(100);}
+    check(code==FWP_E_FILTER_NOT_FOUND,"dynamic permit remains",code);p.verify();std::puts("PERMIT_CRASH_PERSISTENT_BLOCK_CONFIRMED");
+  }
+  ~PermitProcess(){if(process){TerminateProcess(process,99);WaitForSingleObject(process,1000);CloseHandle(process);}}
+};
 static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun& a,Tun& b,Tun& route,Tun* expected,Guard* guard){
   best(route);a.seen=b.seen=0;std::wstring w=unique();std::string nonce=hexNonce(w);
   std::printf("PROBE %s nonce=%s\n",label,nonce.c_str());std::fflush(stdout);
@@ -307,6 +447,7 @@ int wmain(int argc,wchar_t**argv){
   try{
     if(argc==3&&std::wstring(argv[1])==L"client")return client(argv[2]);
     if(argc==3&&std::wstring(argv[1])==L"session")return sessionClient(argv[2]);
+    if(argc>1&&std::wstring(argv[1])==L"permit-worker")return permitWorker(argc,argv);
     check(argc==2,"results directory");fs::path out=argv[1];fs::create_directories(out);
     auto dir=fs::absolute(argv[0]).parent_path();
     auto appA=dir/L"route-a.exe",appB=dir/L"route-b.exe";
@@ -340,6 +481,24 @@ int wmain(int argc,wchar_t**argv){
     live.finish();
     a.removeRoute();g.stop();
     probe("OFF permits decoy route",appA,out,a,b,b,&b,nullptr);
+    PersistentBlock p;p.add(appA);auto controller=dir/L"route-controller.exe";
+    probe("persistent baseline blocks decoy",appA,out,a,b,b,nullptr,&p.witness);
+    probe("persistent baseline B unaffected",appB,out,a,b,b,&b,&p.witness);
+    a.addRoute();
+    probe("persistent without permit blocks TUN",appA,out,a,b,a,nullptr,&p.witness);
+    PermitProcess permit;permit.start(controller,out,p,a);
+    probe("persistent dynamic permit admits TUN",appA,out,a,b,a,&a,&p.witness);
+    a.removeRoute();
+    probe("persistent dynamic permit rejects decoy",appA,out,a,b,b,nullptr,&p.witness);
+    a.addRoute();permit.kill(p);
+    probe("persistent after worker crash blocks TUN",appA,out,a,b,a,nullptr,&p.witness);
+    probe("persistent after worker crash B unaffected",appB,out,a,b,a,&a,&p.witness);
+    a.removeRoute();
+    probe("persistent after worker crash blocks decoy",appA,out,a,b,b,nullptr,&p.witness);
+    a.addRoute();permit.start(controller,out,p,a);
+    probe("persistent worker restart restores TUN",appA,out,a,b,a,&a,&p.witness);
+    permit.kill(p);p.off();a.removeRoute();
+    probe("persistent OFF restores decoy",appA,out,a,b,b,&b,nullptr);
     b.removeRoute();
     if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&existing,&source)==NO_ERROR)
       check(existing.DestinationPrefix.PrefixLength<32,"test route remains");
