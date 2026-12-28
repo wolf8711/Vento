@@ -103,10 +103,19 @@ static int client(unsigned short port,const wchar_t* raw,int family,int protocol
   if(send(s,nonce.data(),static_cast<int>(nonce.size()),0)!=static_cast<int>(nonce.size())){
     e=WSAGetLastError();closesocket(s);return blockedOrError("send",e);
   }
+  unsigned short localPort=0;
+  if(udp){sockaddr_storage local{};int n=sizeof(local);
+    if(getsockname(s,reinterpret_cast<sockaddr*>(&local),&n)==SOCKET_ERROR){closesocket(s);return 3;}
+    localPort=family==AF_INET6?ntohs(reinterpret_cast<sockaddr_in6*>(&local)->sin6_port):ntohs(reinterpret_cast<sockaddr_in*>(&local)->sin_port);
+  }
   std::string reply;char b[64];
   while(reply.size()<nonce.size()){
     int r=recv(s,b,sizeof(b),0);
-    if(r<=0){e=WSAGetLastError();closesocket(s);return blockedOrError("recv",e);}
+    if(r<=0){e=WSAGetLastError();closesocket(s);
+      // Datagram rejection may be silent to the socket. The test MUST
+      // correlate this exact local port with an independent WFP drop event.
+      if(udp&&e==WSAETIMEDOUT&&localPort){std::printf("UDP_NO_ECHO localPort=%u\n",localPort);return 4;}
+      return blockedOrError("recv",e);}
     reply.append(b,r);if(udp)break;
   }
   closesocket(s);if(reply!=nonce)return 3;std::puts("ECHO_OK");return 0;
@@ -170,10 +179,64 @@ static int lookup(const GUID& id,bool remove){
   if(code!=ERROR_SUCCESS)return err("FwpmFilterDeleteByKey0",code);
   return 0;
 }
+static int dropWitness(UINT64 filterId,unsigned short port,unsigned short localPort,int family,int protocol){
+  wchar_t self[32768];DWORD n=GetModuleFileNameW(nullptr,self,32768);if(n==0||n>=32768)return 3;
+  fs::path target=fs::path(self).parent_path()/L"scope-a.exe";
+  HANDLE engine=nullptr;DWORD code=FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,nullptr,&engine);
+  if(code!=ERROR_SUCCESS)return err("FwpmEngineOpen0",code);
+  FWP_VALUE0* collect=nullptr;code=FwpmEngineGetOption0(engine,FWPM_ENGINE_COLLECT_NET_EVENTS,&collect);
+  if(code!=ERROR_SUCCESS||!collect||collect->type!=FWP_UINT32||!collect->uint32){
+    FwpmFreeMemory0(reinterpret_cast<void**>(&collect));FwpmEngineClose0(engine);
+    std::puts("WFP_NET_EVENTS_NOT_AVAILABLE");return 3;
+  }
+  FwpmFreeMemory0(reinterpret_cast<void**>(&collect));
+  FWP_BYTE_BLOB* appId=nullptr;code=FwpmGetAppIdFromFileName0(target.c_str(),&appId);
+  if(code!=ERROR_SUCCESS){FwpmEngineClose0(engine);return err("FwpmGetAppId",code);}
+  FWPM_FILTER_CONDITION0 conditions[5]{};
+  conditions[0].fieldKey=FWPM_CONDITION_ALE_APP_ID;conditions[0].matchType=FWP_MATCH_EQUAL;
+  conditions[0].conditionValue.type=FWP_BYTE_BLOB_TYPE;conditions[0].conditionValue.byteBlob=appId;
+  conditions[1].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;conditions[1].matchType=FWP_MATCH_EQUAL;
+  FWP_BYTE_ARRAY16 loop6{};
+  if(family==AF_INET6){loop6.byteArray16[15]=1;conditions[1].conditionValue.type=FWP_BYTE_ARRAY16_TYPE;conditions[1].conditionValue.byteArray16=&loop6;}
+  else{conditions[1].conditionValue.type=FWP_UINT32;conditions[1].conditionValue.uint32=INADDR_LOOPBACK;}
+  conditions[2].fieldKey=FWPM_CONDITION_IP_REMOTE_PORT;conditions[2].matchType=FWP_MATCH_EQUAL;
+  conditions[2].conditionValue.type=FWP_UINT16;conditions[2].conditionValue.uint16=port;
+  conditions[3].fieldKey=FWPM_CONDITION_IP_PROTOCOL;conditions[3].matchType=FWP_MATCH_EQUAL;
+  conditions[3].conditionValue.type=FWP_UINT8;conditions[3].conditionValue.uint8=static_cast<UINT8>(protocol);
+  conditions[4].fieldKey=FWPM_CONDITION_IP_LOCAL_PORT;conditions[4].matchType=FWP_MATCH_EQUAL;
+  conditions[4].conditionValue.type=FWP_UINT16;conditions[4].conditionValue.uint16=localPort;
+  FWPM_NET_EVENT_ENUM_TEMPLATE0 query{};GetSystemTimeAsFileTime(&query.endTime);
+  ULARGE_INTEGER t{};t.LowPart=query.endTime.dwLowDateTime;t.HighPart=query.endTime.dwHighDateTime;
+  t.QuadPart-=30ull*10000000ull;query.startTime.dwLowDateTime=t.LowPart;query.startTime.dwHighDateTime=t.HighPart;
+  query.numFilterConditions=5;query.filterCondition=conditions;
+  HANDLE handle=nullptr;code=FwpmNetEventCreateEnumHandle0(engine,&query,&handle);
+  unsigned matched=0;
+  if(code==ERROR_SUCCESS){
+    for(;;){
+      FWPM_NET_EVENT0** events=nullptr;UINT32 count=0;code=FwpmNetEventEnum0(engine,handle,128,&events,&count);
+      if(code!=ERROR_SUCCESS){FwpmFreeMemory0(reinterpret_cast<void**>(&events));break;}
+      for(UINT32 i=0;i<count;i++){
+        auto* e=events[i];
+        if(e&&e->type==FWPM_NET_EVENT_TYPE_CLASSIFY_DROP&&e->classifyDrop&&e->classifyDrop->filterId==filterId)matched++;
+      }
+      FwpmFreeMemory0(reinterpret_cast<void**>(&events));if(count<128)break;
+    }
+    FwpmNetEventDestroyEnumHandle0(engine,handle);
+  }
+  FwpmFreeMemory0(reinterpret_cast<void**>(&appId));FwpmEngineClose0(engine);
+  if(code!=ERROR_SUCCESS)return err("FwpmNetEventEnum",code);
+  if(!matched){std::puts("NO_EXACT_DROP_EVENT");return 1;}
+  std::printf("WFP_DROP_VERIFIED filterId=%llu localPort=%u count=%u\n",filterId,localPort,matched);return 0;
+}
 int wmain(int argc,wchar_t**argv){
   if(argc<2)return 3;std::wstring op=argv[1];
   if(op==L"server"&&argc==5){int f,p;if(!parseScope(argv[3],argv[4],f,p))return 3;WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w))return 3;return server(argv[2],f,p);}
   if(op==L"client"&&argc==6){unsigned short port;int f,p;if(!validPort(argv[2],port)||!parseScope(argv[4],argv[5],f,p))return 3;WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w))return 3;int r=client(port,argv[3],f,p);WSACleanup();return r;}
+  if(op==L"drop"&&argc==7){
+    wchar_t* end=nullptr;UINT64 filterId=wcstoull(argv[2],&end,10);unsigned short port,localPort;int family,protocol;
+    if(!filterId||*end||!validPort(argv[3],port)||!validPort(argv[4],localPort)||!parseScope(argv[5],argv[6],family,protocol))return 3;
+    return dropWitness(filterId,port,localPort,family,protocol);
+  }
   GUID id{};if(argc<3||!parseGuid(argv[2],id))return 3;
   if(op==L"query"&&argc==3)return lookup(id,false);
   if(op==L"cleanup"&&argc==3)return lookup(id,true);

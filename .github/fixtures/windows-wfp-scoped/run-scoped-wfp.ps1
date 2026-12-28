@@ -52,6 +52,20 @@ function Client([string]$client,[int]$port,[int]$expected,[string]$phase) {
   $nonce = [guid]::NewGuid().ToString('N')
   $msg = & $client client $port $nonce $family $protocol 2>&1
   $code = $LASTEXITCODE
+  if ($expected -eq 2 -and $protocol -eq 'udp' -and $code -eq 4 -and "$msg" -match 'UDP_NO_ECHO localPort=(\d+)') {
+    $lport = [int]$Matches[1]
+    $verified = $false
+    for ($retry=0; $retry -lt 8; $retry++) {
+      $proof = & $exe drop "$id" $port $lport $family $protocol 2>&1
+      $rc = $LASTEXITCODE
+      if ($rc -eq 0 -and "$proof" -match 'WFP_DROP_VERIFIED') { $verified = $true; break }
+      if ($rc -ne 1) { throw "exact WFP event query failed $rc $proof" }
+      Start-Sleep -Milliseconds 250
+    }
+    Assert $verified "$phase UDP timeout is not proof; exact WFP drop not observed"
+    Log "$phase $proof"
+    $msg = 'WFP_BLOCKED_BY_EXACT_EVENT'; $code = 2
+  }
   Assert ($code -eq $expected) "$phase expected $expected got $code $msg"
   if ($expected -eq 0) {
     Assert ("$msg" -match 'ECHO_OK') "$phase missing echo"
