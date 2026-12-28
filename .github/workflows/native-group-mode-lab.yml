@@ -7,6 +7,10 @@ permissions:
   contents: read
 jobs:
   native:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [failover, fastest, balancer]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -22,10 +26,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/group-lab"
-          python3 .github/scripts/native_group_lab.py "$RUNNER_TEMP/sing-box-1.14.7-lx.48-linux-amd64/sing-box" "$RUNNER_TEMP/group-lab"
+          python3 .github/scripts/native_group_lab.py "$RUNNER_TEMP/sing-box-1.14.7-lx.48-linux-amd64/sing-box" "$RUNNER_TEMP/group-lab" --mode "${{ matrix.mode }}"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: native-group-lab
+          name: native-group-lab-${{ matrix.mode }}
           path: ${{ runner.temp }}/group-lab/
           if-no-files-found: error

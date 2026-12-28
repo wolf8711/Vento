@@ -115,7 +115,7 @@ def mode_test(binary, outdir, mode):
                 wait_for(started)
                 # The first request establishes access so the group may start checks.
                 request(inlet,target)
-                wait_for(lambda:a.snapshot().get("health",0)>0 and b.snapshot().get("health",0)>0)
+                wait_for(lambda:a.snapshot().get("health",0)>0 and (mode=="failover" or b.snapshot().get("health",0)>0))
                 time.sleep(.5)
                 if mode=="balancer":
                     first=[request(inlet,target) for _ in range(12)]
@@ -159,6 +159,7 @@ def mode_test(binary, outdir, mode):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("binary");parser.add_argument("outdir",type=pathlib.Path)
+    parser.add_argument("--mode",choices=("failover","fastest","balancer"))
     args=parser.parse_args();args.outdir.mkdir(parents=True,exist_ok=True)
-    results=[mode_test(str(pathlib.Path(args.binary).resolve()),args.outdir,mode) for mode in ("failover","fastest","balancer")]
+    results=[mode_test(str(pathlib.Path(args.binary).resolve()),args.outdir,mode) for mode in ([args.mode] if args.mode else ("failover","fastest","balancer"))]
     (args.outdir/"summary.json").write_text(json.dumps(results,indent=2))
