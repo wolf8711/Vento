@@ -290,10 +290,10 @@ static unsigned presence(HANDLE h,const Scope& s,const FWP_BYTE_BLOB* app){
   else check(code==FWP_E_PROVIDER_NOT_FOUND,"persistent provider query",code);
   FWPM_SUBLAYER0* l=nullptr;code=FwpmSubLayerGetByKey0(h,&s.layer,&l);
   if(!code){bool b=named(l->displayData)&&IsEqualGUID(l->subLayerKey,s.layer)&&l->providerKey&&IsEqualGUID(*l->providerKey,s.provider)&&
-    l->flags==FWPM_SUBLAYER_FLAG_PERSISTENT&&l->weight==0x7fff;
+    l->flags==FWPM_SUBLAYER_FLAG_PERSISTENT&&l->weight==0x7ffe;
     if(!b)std::printf("SUBLAYER_MISMATCH name=%d key=%d provider=%d flags=0x%08lx expectedFlags=0x%08lx weight=%u expectedWeight=%u\n",
       named(l->displayData),IsEqualGUID(l->subLayerKey,s.layer),l->providerKey&&IsEqualGUID(*l->providerKey,s.provider),l->flags,
-      (DWORD)FWPM_SUBLAYER_FLAG_PERSISTENT,l->weight,0x7fff);
+      (DWORD)FWPM_SUBLAYER_FLAG_PERSISTENT,l->weight,0x7ffe);
     FwpmFreeMemory0(reinterpret_cast<void**>(&l));check(b,"persistent sublayer identity");present|=2;}
   else check(code==FWP_E_SUBLAYER_NOT_FOUND,"persistent sublayer query",code);
   FWPM_FILTER0* f=nullptr;code=FwpmFilterGetByKey0(h,&s.block,&f);
@@ -325,7 +325,7 @@ struct PersistentBlock {
       FWPM_PROVIDER0 p{};p.providerKey=scope.provider;p.displayData.name=const_cast<wchar_t*>(persistentMarker);p.flags=FWPM_PROVIDER_FLAG_PERSISTENT;
       ok(FwpmProviderAdd0(witness.engine,&p,nullptr),"persistent provider add");
       FWPM_SUBLAYER0 l{};l.subLayerKey=scope.layer;l.providerKey=&scope.provider;l.displayData.name=const_cast<wchar_t*>(persistentMarker);
-      l.flags=FWPM_SUBLAYER_FLAG_PERSISTENT;l.weight=0x7fff;ok(FwpmSubLayerAdd0(witness.engine,&l,nullptr),"persistent sublayer add");
+      l.flags=FWPM_SUBLAYER_FLAG_PERSISTENT;l.weight=0x7ffe;ok(FwpmSubLayerAdd0(witness.engine,&l,nullptr),"persistent sublayer add");
       witness.blockId=addPersistentFilter(witness.engine,scope,witness.app,scope.block,nullptr);
       ok(FwpmTransactionCommit0(witness.engine),"persistent commit");committed=true;
     }catch(...){FwpmTransactionAbort0(witness.engine);throw;}
