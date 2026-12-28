@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Exact already-built #2116 optimized x86_64 APK. All network peers and devices disposable.
+# Exact already-built #2118 optimized x86_64 APK. All network peers and devices disposable.
 set -euo pipefail
 api="${1:?API}";image="${2:?Image}";apk_dir="${3:?APK dir}"
 out="$RUNNER_TEMP/vento-lan-api-$api"
 mkdir -p "$out"
-printf '%s  %s\n' f0cefb7e392dbc1d59b2565dfa85e63d96fc591680c55b3a43199e6af3a221bb "$apk_dir/target.apk" d6959503cd1890e689e806ed0ece679393f04805c8a0677b3e14ec8f24a0dd69 "$apk_dir/test.apk" | sha256sum -c
+printf '%s  %s\n' 4106f660530339f7cf060bdd6e0c818c96bf880ed04b1d267995001509e5d070 "$apk_dir/target.apk" cd4325e26e0534c2a5538b50abf6de92614d53a3af8033d1374177d1527a7721 "$apk_dir/test.apk" | sha256sum -c
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing SDK}}"
 sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
 avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"

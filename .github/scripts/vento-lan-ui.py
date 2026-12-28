@@ -292,7 +292,7 @@ try:
             click(find(label,"walkthrough-"+label.replace(" ","-"),scroll=True,reverse=True,seconds=65));time.sleep(.7)
         screen("walkthrough-provider-management")
         summary["walkthrough_done"]=True
-        print("EXACT_2114_WALKTHROUGH_PASS",flush=True)
+        print("EXACT_2118_WALKTHROUGH_PASS",flush=True)
         sys.exit(0)
     shell("svc","wifi","enable");shell("svc","data","disable")
     time.sleep(6)

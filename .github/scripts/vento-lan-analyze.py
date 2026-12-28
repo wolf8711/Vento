@@ -3,7 +3,7 @@ out=pathlib.Path(sys.argv[1])
 s=json.loads((out/"lan-summary.json").read_text())
 if s.get("walkthrough_done"):
     assert s["mtu_1380_persisted"] and s["mtu_1500_persisted"] and s["ping_setting_visible"]
-    print("EXACT_2114_UI_WALKTHROUGH_PASS");sys.exit(0)
+    print("EXACT_2118_UI_WALKTHROUGH_PASS");sys.exit(0)
 assert s["credential_persisted"] is False
 assert s["exclusive_live_bind"]
 if not s.get("old_no_reuse_bind_eaddrinuse"):
