@@ -53,9 +53,9 @@ function SocketCheck([string]$app,[int]$port,[int]$want,[string]$phase){
   }
   Log "$phase port=$port code=$rc nonce=$nonce"
 }
-function Both([int]$a,[string]$phase){
+function Both([int]$expectedA,[string]$phase){
   foreach($port in $ports){
-    SocketCheck $A $port $a "$phase A"
+    SocketCheck $A $port $expectedA "$phase A"
     SocketCheck $B $port 0 "$phase B"
   }
 }
