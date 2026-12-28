@@ -188,8 +188,8 @@ def choice(selected,expanded):
     set_pref(root,"string","home_expanded_subscription",urls[expanded])
     set_pref(root,"boolean","home_all_subscriptions_collapsed",False)
     write_prefs(root)
-def settle(label,expected_source,expect_verified,started=False):
-    start=time.time_ns()
+def settle(label,expected_source,expect_verified,started=False,start_ns=None):
+    start=start_ns or time.time_ns()
     if not started:tap("Подключить VPN",label+"-start")
     vpn_consent()
     wait(label+" native TUN",lambda:tun() and state().get("active_policy_source")==keys[expected_source],35)
@@ -208,13 +208,14 @@ def stop(label):
 def auto(label,selected,expanded,verified):
     choice(selected,expanded)
     find("QA-Provider-"+expanded,label+"-provider",scroll=True,seconds=35)
-    click(find("АВТО · ЭТА ПОДПИСКА",label+"-button",scroll=True,reverse=True,seconds=35))
+    button=find("АВТО · ЭТА ПОДПИСКА",label+"-button",scroll=True,reverse=True,seconds=35)
+    start=time.time_ns();click(button)
     if verified:
-        settle(label,expanded,True,started=True)
+        settle(label,expanded,True,started=True,start_ns=start)
         wait(label+" AUTO success",lambda:"AUTO: Завершение success=true" in diagnostics().rsplit("AUTO: Запуск AUTO",1)[-1],20)
         stop(label)
     else:
-        start=time.time_ns();seen=False
+        seen=False
         deadline=time.monotonic()+120
         while time.monotonic()<deadline:
             st=state();seen|=st.get("state")=="connected"
@@ -233,7 +234,7 @@ try:
     # source publication metadata for the exact same saved endpoint.
     cycle("positive",False)
     identity=summary["positive"]["state"]["active_profile_id"]
-    assert re.fullmatch(r"[a-zA-Z0-9:_-]+",identity),identity
+    assert re.fullmatch(r"socks:10\.0\.2\.2:39080:[a-zA-Z0-9_-]+",identity),identity
     seed(identity)
     settle("manual-C-empty-policy","C",True)
     # While the live no-policy route is verified, selecting the same endpoint
