@@ -144,9 +144,13 @@ static DWORD fixtureAppId(FWP_BYTE_BLOB** value){
 // own fixture; a look-alike, wrong app, address, protocol or port is rejected.
 static bool exactFilter(const FWPM_FILTER0* f,const Scope& s,const GUID& key,unsigned short port,const FWP_BYTE_BLOB* app){
   if(!f)return false;
+  // BFE may add the documented INDEXED metadata bit on readback. It
+  // is an optimization, not a change of action, scope or persistence.
+  // Never ignore DISABLED, BOOTTIME or any other flag.
+  const UINT32 flags=f->flags & ~static_cast<UINT32>(FWPM_FILTER_FLAG_INDEXED);
   if(!named(f->displayData)||!IsEqualGUID(f->filterKey,key)||!f->providerKey||!IsEqualGUID(*f->providerKey,s.provider)||
      !IsEqualGUID(f->subLayerKey,s.layer)||!IsEqualGUID(f->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4)||
-     f->flags!=FWPM_FILTER_FLAG_PERSISTENT||f->action.type!=FWP_ACTION_BLOCK||f->numFilterConditions!=4||!f->filterCondition){
+     flags!=FWPM_FILTER_FLAG_PERSISTENT||f->action.type!=FWP_ACTION_BLOCK||f->numFilterConditions!=4||!f->filterCondition){
     std::printf("FILTER_METADATA_MISMATCH name=%d key=%d provider=%d sublayer=%d layer=%d flags=0x%08lx expected=0x%08lx action=0x%08lx conds=%u\n",
       named(f->displayData),IsEqualGUID(f->filterKey,key),f->providerKey&&IsEqualGUID(*f->providerKey,s.provider),
       IsEqualGUID(f->subLayerKey,s.layer),IsEqualGUID(f->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4),
