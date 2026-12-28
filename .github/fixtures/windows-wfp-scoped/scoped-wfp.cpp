@@ -1,6 +1,6 @@
 // Isolated WFP lifetime fixture. No global firewall, routes, network adapter,
 // DNS, or external traffic changes. Filters target one copied fixture EXE,
-// 127.0.0.1, TCP, and its own ephemeral echo-listener port.
+// 127.0.0.1 or ::1, TCP or UDP, and its own ephemeral echo-listener port.
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <cwchar>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -28,33 +29,64 @@ static bool validPort(const wchar_t* s,unsigned short& port){
 static bool ready(const wchar_t* name,const std::string& value){
   std::ofstream out{fs::path(name),std::ios::trunc};out<<value<<std::endl;return out.good();
 }
-static int server(const wchar_t* file){
-  SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+static sockaddr_storage endpoint(int family,unsigned short port){
+  sockaddr_storage addr{};
+  if(family==AF_INET6){
+    auto* a=reinterpret_cast<sockaddr_in6*>(&addr);a->sin6_family=AF_INET6;
+    a->sin6_addr=in6addr_loopback;a->sin6_port=htons(port);
+  }else{
+    auto* a=reinterpret_cast<sockaddr_in*>(&addr);a->sin_family=AF_INET;
+    a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=htons(port);
+  }
+  return addr;
+}
+static int addressSize(int family){return family==AF_INET6?sizeof(sockaddr_in6):sizeof(sockaddr_in);}
+static bool parseScope(const wchar_t* f,const wchar_t* p,int& family,int& protocol){
+  std::wstring fs=f,ps=p;
+  if(fs==L"4")family=AF_INET;else if(fs==L"6")family=AF_INET6;else return false;
+  if(ps==L"tcp")protocol=IPPROTO_TCP;else if(ps==L"udp")protocol=IPPROTO_UDP;else return false;
+  return true;
+}
+static int server(const wchar_t* file,int family,int protocol){
+  const bool udp=protocol==IPPROTO_UDP;
+  SOCKET s=socket(family,udp?SOCK_DGRAM:SOCK_STREAM,protocol);
   if(s==INVALID_SOCKET)return err("socket",WSAGetLastError());
-  sockaddr_in target{};target.sin_family=AF_INET;target.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-  if(bind(s,reinterpret_cast<sockaddr*>(&target),sizeof(target))==SOCKET_ERROR||
-    listen(s,8)==SOCKET_ERROR){int e=WSAGetLastError();closesocket(s);return err("listen",e);}
+  auto target=endpoint(family,0);
+  if(bind(s,reinterpret_cast<sockaddr*>(&target),addressSize(family))==SOCKET_ERROR||
+    (!udp&&listen(s,8)==SOCKET_ERROR)){int e=WSAGetLastError();closesocket(s);return err("listen",e);}
   int n=sizeof(target);if(getsockname(s,reinterpret_cast<sockaddr*>(&target),&n)==SOCKET_ERROR)return err("getsockname",WSAGetLastError());
-  if(!ready(file,std::to_string(ntohs(target.sin_port))))return 3;
+  unsigned short port=family==AF_INET6?ntohs(reinterpret_cast<sockaddr_in6*>(&target)->sin6_port):ntohs(reinterpret_cast<sockaddr_in*>(&target)->sin_port);
+  if(!ready(file,std::to_string(port)))return 3;
   while(true){
+    if(udp){
+      char b[64];sockaddr_storage peer{};int plen=sizeof(peer);
+      int r=recvfrom(s,b,sizeof(b),0,reinterpret_cast<sockaddr*>(&peer),&plen);
+      if(r==SOCKET_ERROR)return err("recvfrom",WSAGetLastError());
+      if(r==32){std::printf("ECHO %.*s\n",r,b);std::fflush(stdout);
+        if(sendto(s,b,r,0,reinterpret_cast<sockaddr*>(&peer),plen)!=r)return err("sendto",WSAGetLastError());}
+      continue;
+    }
     SOCKET c=accept(s,nullptr,nullptr);if(c==INVALID_SOCKET)return err("accept",WSAGetLastError());
     DWORD timeout=3000;setsockopt(c,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
     char b[32];int got=0;
     while(got<32){int r=recv(c,b+got,32-got,0);if(r<=0)break;got+=r;}
     if(got==32){std::printf("ECHO %.*s\n",got,b);std::fflush(stdout);
       int sent=0;while(sent<got){int r=send(c,b+sent,got-sent,0);if(r<=0)break;sent+=r;}}
-
     closesocket(c);
   }
 }
-static int client(unsigned short port,const wchar_t* raw){
+static int blockedOrError(const char* operation,int e){
+  if(e==WSAEACCES){std::puts("WFP_BLOCKED");return 2;}return err(operation,e);
+}
+static int client(unsigned short port,const wchar_t* raw,int family,int protocol){
   std::string nonce;
   for(const wchar_t* p=raw;*p;++p){if(!iswalnum(*p)||*p>127||nonce.size()>=48)return 3;nonce.push_back(static_cast<char>(*p));}
   if(nonce.size()!=32)return 3;
-  SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s==INVALID_SOCKET)return err("socket",WSAGetLastError());
+  const bool udp=protocol==IPPROTO_UDP;
+  SOCKET s=socket(family,udp?SOCK_DGRAM:SOCK_STREAM,protocol);if(s==INVALID_SOCKET)return err("socket",WSAGetLastError());
   u_long nonblock=1;ioctlsocket(s,FIONBIO,&nonblock);
-  sockaddr_in target{};target.sin_family=AF_INET;target.sin_addr.s_addr=htonl(INADDR_LOOPBACK);target.sin_port=htons(port);
-  int result=connect(s,reinterpret_cast<sockaddr*>(&target),sizeof(target)),e=0;
+  auto target=endpoint(family,port);
+  int result=connect(s,reinterpret_cast<sockaddr*>(&target),addressSize(family)),e=0;
   if(result==SOCKET_ERROR){
     e=WSAGetLastError();
     if(e==WSAEWOULDBLOCK){
@@ -64,19 +96,25 @@ static int client(unsigned short port,const wchar_t* raw){
       int size=sizeof(e);if(getsockopt(s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&e),&size)==SOCKET_ERROR)e=WSAGetLastError();
     }
   }
-  if(e){closesocket(s);if(e==WSAEACCES){std::puts("WFP_BLOCKED");return 2;}return err("connect",e);}
+  if(e){closesocket(s);return blockedOrError("connect",e);}
   nonblock=0;ioctlsocket(s,FIONBIO,&nonblock);
   DWORD timeout=3000;setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
   setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
-  if(send(s,nonce.data(),static_cast<int>(nonce.size()),0)!=static_cast<int>(nonce.size())){closesocket(s);return 3;}
+  if(send(s,nonce.data(),static_cast<int>(nonce.size()),0)!=static_cast<int>(nonce.size())){
+    e=WSAGetLastError();closesocket(s);return blockedOrError("send",e);
+  }
   std::string reply;char b[64];
-  while(reply.size()<nonce.size()){int r=recv(s,b,sizeof(b),0);if(r<=0){closesocket(s);return 3;}reply.append(b,r);}
+  while(reply.size()<nonce.size()){
+    int r=recv(s,b,sizeof(b),0);
+    if(r<=0){e=WSAGetLastError();closesocket(s);return blockedOrError("recv",e);}
+    reply.append(b,r);if(udp)break;
+  }
   closesocket(s);if(reply!=nonce)return 3;std::puts("ECHO_OK");return 0;
 }
 static bool parseGuid(const wchar_t* s,GUID& g){
   return UuidFromStringW(reinterpret_cast<RPC_WSTR>(const_cast<wchar_t*>(s)),&g)==RPC_S_OK;
 }
-static int addFilter(const GUID& id,unsigned short port,bool persistent,const wchar_t* readyFile){
+static int addFilter(const GUID& id,unsigned short port,bool persistent,const wchar_t* readyFile,int family,int protocol){
   // The target path is derived from this fixture's own directory, never
   // arbitrary input. The unique test copy cannot be a system executable.
   wchar_t self[32768];DWORD n=GetModuleFileNameW(nullptr,self,32768);if(n==0||n>=32768)return 3;
@@ -91,15 +129,19 @@ static int addFilter(const GUID& id,unsigned short port,bool persistent,const wc
   conditions[0].fieldKey=FWPM_CONDITION_ALE_APP_ID;conditions[0].matchType=FWP_MATCH_EQUAL;
   conditions[0].conditionValue.type=FWP_BYTE_BLOB_TYPE;conditions[0].conditionValue.byteBlob=appId;
   conditions[1].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;conditions[1].matchType=FWP_MATCH_EQUAL;
-  conditions[1].conditionValue.type=FWP_UINT32;conditions[1].conditionValue.uint32=INADDR_LOOPBACK;
+  FWP_BYTE_ARRAY16 loop6{};
+  if(family==AF_INET6){
+    loop6.byteArray16[15]=1;conditions[1].conditionValue.type=FWP_BYTE_ARRAY16_TYPE;
+    conditions[1].conditionValue.byteArray16=&loop6;
+  }else{conditions[1].conditionValue.type=FWP_UINT32;conditions[1].conditionValue.uint32=INADDR_LOOPBACK;}
   conditions[2].fieldKey=FWPM_CONDITION_IP_REMOTE_PORT;conditions[2].matchType=FWP_MATCH_EQUAL;
   conditions[2].conditionValue.type=FWP_UINT16;conditions[2].conditionValue.uint16=port;
   conditions[3].fieldKey=FWPM_CONDITION_IP_PROTOCOL;conditions[3].matchType=FWP_MATCH_EQUAL;
-  conditions[3].conditionValue.type=FWP_UINT8;conditions[3].conditionValue.uint8=IPPROTO_TCP;
+  conditions[3].conditionValue.type=FWP_UINT8;conditions[3].conditionValue.uint8=static_cast<UINT8>(protocol);
   FWPM_FILTER0 filter{};filter.filterKey=id;
   filter.displayData.name=const_cast<wchar_t*>(L"Scoped loopback QA fixture");
   filter.flags=persistent?FWPM_FILTER_FLAG_PERSISTENT:0;
-  filter.layerKey=FWPM_LAYER_ALE_AUTH_CONNECT_V4;filter.subLayerKey=FWPM_SUBLAYER_UNIVERSAL;
+  filter.layerKey=family==AF_INET6?FWPM_LAYER_ALE_AUTH_CONNECT_V6:FWPM_LAYER_ALE_AUTH_CONNECT_V4;filter.subLayerKey=FWPM_SUBLAYER_UNIVERSAL;
   filter.weight.type=FWP_UINT8;filter.weight.uint8=15;
   filter.numFilterConditions=4;filter.filterCondition=conditions;filter.action.type=FWP_ACTION_BLOCK;
   UINT64 filterId=0;code=FwpmFilterAdd0(engine,&filter,nullptr,&filterId);
@@ -119,7 +161,7 @@ static int lookup(const GUID& id,bool remove){
   // Cleanup only filters created by this fixture: exact GUID plus exact
   // marker and scope; never a supplied arbitrary system filter.
   bool scoped=filter->displayData.name&&wcscmp(filter->displayData.name,L"Scoped loopback QA fixture")==0
-    && IsEqualGUID(filter->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4)
+    && (IsEqualGUID(filter->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4)||IsEqualGUID(filter->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V6))
     && filter->numFilterConditions==4&&filter->action.type==FWP_ACTION_BLOCK;
   FwpmFreeMemory0(reinterpret_cast<void**>(&filter));
   if(!scoped){FwpmEngineClose0(engine);return 3;}
@@ -130,11 +172,11 @@ static int lookup(const GUID& id,bool remove){
 }
 int wmain(int argc,wchar_t**argv){
   if(argc<2)return 3;std::wstring op=argv[1];
-  if(op==L"server"&&argc==3){WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w))return 3;return server(argv[2]);}
-  if(op==L"client"&&argc==4){unsigned short port;if(!validPort(argv[2],port))return 3;WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w))return 3;int r=client(port,argv[3]);WSACleanup();return r;}
+  if(op==L"server"&&argc==5){int f,p;if(!parseScope(argv[3],argv[4],f,p))return 3;WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w))return 3;return server(argv[2],f,p);}
+  if(op==L"client"&&argc==6){unsigned short port;int f,p;if(!validPort(argv[2],port)||!parseScope(argv[4],argv[5],f,p))return 3;WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w))return 3;int r=client(port,argv[3],f,p);WSACleanup();return r;}
   GUID id{};if(argc<3||!parseGuid(argv[2],id))return 3;
   if(op==L"query"&&argc==3)return lookup(id,false);
   if(op==L"cleanup"&&argc==3)return lookup(id,true);
-  if(op==L"owner"&&argc==6){unsigned short port;if(!validPort(argv[3],port))return 3;std::wstring mode=argv[4];if(mode!=L"dynamic"&&mode!=L"persistent")return 3;return addFilter(id,port,mode==L"persistent",argv[5]);}
+  if(op==L"owner"&&argc==8){unsigned short port;int f,p;if(!validPort(argv[3],port)||!parseScope(argv[6],argv[7],f,p))return 3;std::wstring mode=argv[4];if(mode!=L"dynamic"&&mode!=L"persistent")return 3;return addFilter(id,port,mode==L"persistent",argv[5],f,p);}
   return 3;
 }

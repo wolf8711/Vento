@@ -9,7 +9,7 @@ $src = Join-Path $PSScriptRoot 'scoped-wfp.cpp'
 $exe = Join-Path $root 'scope-owner.exe'
 $A = Join-Path $root 'scope-a.exe'
 $B = Join-Path $root 'scope-b.exe'
-$keys = @([guid]::NewGuid().ToString(),[guid]::NewGuid().ToString())
+$keys = [System.Collections.Generic.List[string]]::new()
 $processes = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 $expectedEcho = [System.Collections.Generic.List[string]]::new()
 $blockedEcho = [System.Collections.Generic.List[string]]::new()
@@ -50,7 +50,7 @@ function FilterState([string]$key,[int]$expected) {
 }
 function Client([string]$client,[int]$port,[int]$expected,[string]$phase) {
   $nonce = [guid]::NewGuid().ToString('N')
-  $msg = & $client client $port $nonce 2>&1
+  $msg = & $client client $port $nonce $family $protocol 2>&1
   $code = $LASTEXITCODE
   Assert ($code -eq $expected) "$phase expected $expected got $code $msg"
   if ($expected -eq 0) {
@@ -60,49 +60,61 @@ function Client([string]$client,[int]$port,[int]$expected,[string]$phase) {
     Assert ("$msg" -match 'WFP_BLOCKED') "$phase missing WFP-specific WSAEACCES"
     $blockedEcho.Add($nonce)
   }
-  Log "$phase code=$code nonce=$nonce"
+  Log "IPv$family $protocol $phase code=$code nonce=$nonce"
 }
 try {
   & cl.exe /nologo /EHsc /std:c++17 /W4 /O2 "/Fe:$exe" "/Fo:$root\scoped-wfp.obj" $src /link ws2_32.lib fwpuclnt.lib rpcrt4.lib
   Assert ($LASTEXITCODE -eq 0) 'compile failed'
   Copy-Item $exe $A; Copy-Item $exe $B
-  $serverReady = Join-Path $root 'server.port'
-  $server = Run $exe @('server',('"{0}"' -f $serverReady)) 'server'
-  $port = [int](WaitReady $server $serverReady)
-  Assert ($port -ge 1024 -and $port -le 65535) 'invalid loopback port'
-  Client $A $port 0 'baseline A'; Client $B $port 0 'baseline B'
-  for ($i=0; $i -lt 2; $i++) {
-    $mode = @('dynamic','persistent')[$i]
-    $key = $keys[$i]
-    FilterState $key 1
-    $ready = Join-Path $root "$mode.ready"
-    $owner = Run $exe @('owner',$key,"$port",$mode,('"{0}"' -f $ready)) $mode
-    $id = WaitReady $owner $ready
-    FilterState $key 0
-    Log "$mode filterId=$id"
-    Client $A $port 2 "$mode live A"
-    Client $B $port 0 "$mode live B"
-    KillOwner $owner
-    if ($mode -eq 'dynamic') {
-      FilterState $key 1
-      Client $A $port 0 'dynamic owner killed A'
-      Client $B $port 0 'dynamic owner killed B'
-    } else {
-      FilterState $key 0
-      Client $A $port 2 'persistent owner killed A'
-      Client $B $port 0 'persistent owner killed B'
-      & $exe cleanup $key
-      Assert ($LASTEXITCODE -eq 0) 'explicit persistent filter removal failed'
-      FilterState $key 1
-      Client $A $port 0 'persistent removed A'
-      Client $B $port 0 'persistent removed B'
+  $totalPositive=0; $totalBlocked=0
+  foreach ($family in @('4','6')) {
+    foreach ($protocol in @('tcp','udp')) {
+      $case = "ipv$family-$protocol"
+      $expectedEcho.Clear(); $blockedEcho.Clear()
+      $caseKeys = @([guid]::NewGuid().ToString(),[guid]::NewGuid().ToString())
+      foreach($key in $caseKeys){ $keys.Add($key) }
+      $serverReady = Join-Path $root "$case-server.port"
+      $server = Run $exe @('server',('"{0}"' -f $serverReady),$family,$protocol) "$case-server"
+      $port = [int](WaitReady $server $serverReady)
+      Assert ($port -ge 1024 -and $port -le 65535) 'invalid loopback port'
+      Client $A $port 0 'baseline A'; Client $B $port 0 'baseline B'
+      for ($i=0; $i -lt 2; $i++) {
+        $mode = @('dynamic','persistent')[$i]
+        $key = $caseKeys[$i]
+        FilterState $key 1
+        $ready = Join-Path $root "$case-$mode.ready"
+        $owner = Run $exe @('owner',$key,"$port",$mode,('"{0}"' -f $ready),$family,$protocol) "$case-$mode"
+        $id = WaitReady $owner $ready
+        FilterState $key 0
+        Log "$case $mode filterId=$id"
+        Client $A $port 2 "$mode live A"
+        Client $B $port 0 "$mode live B"
+        KillOwner $owner
+        if ($mode -eq 'dynamic') {
+          FilterState $key 1
+          Client $A $port 0 'dynamic owner killed A'
+          Client $B $port 0 'dynamic owner killed B'
+        } else {
+          FilterState $key 0
+          Client $A $port 2 'persistent owner killed A'
+          Client $B $port 0 'persistent owner killed B'
+          & $exe cleanup $key
+          Assert ($LASTEXITCODE -eq 0) 'explicit persistent filter removal failed'
+          FilterState $key 1
+          Client $A $port 0 'persistent removed A'
+          Client $B $port 0 'persistent removed B'
+        }
+      }
+      $echo = Get-Content (Join-Path $out "$case-server.out")
+      foreach ($n in $expectedEcho) { Assert (@($echo | Where-Object {$_ -eq "ECHO $n"}).Count -eq 1) "missing/duplicate host echo $n" }
+      foreach ($n in $blockedEcho) { Assert (@($echo | Where-Object {$_ -eq "ECHO $n"}).Count -eq 0) "blocked nonce reached echo peer $n" }
+      Assert (@($echo | Where-Object {$_ -match '^ECHO '}).Count -eq $expectedEcho.Count) 'unexpected peer connections'
+      $totalPositive += $expectedEcho.Count; $totalBlocked += $blockedEcho.Count
+      Log "SCOPED_WFP_CASE_PASS $case positive=$($expectedEcho.Count) blocked=$($blockedEcho.Count)"
+      KillOwner $server
     }
   }
-  $echo = Get-Content (Join-Path $out 'server.out')
-  foreach ($n in $expectedEcho) { Assert (@($echo | Where-Object {$_ -eq "ECHO $n"}).Count -eq 1) "missing/duplicate host echo $n" }
-  foreach ($n in $blockedEcho) { Assert (@($echo | Where-Object {$_ -eq "ECHO $n"}).Count -eq 0) "blocked nonce reached echo peer $n" }
-  Assert (@($echo | Where-Object {$_ -match '^ECHO '}).Count -eq $expectedEcho.Count) 'unexpected peer connections'
-  Log "SCOPED_WFP_PASS positive=$($expectedEcho.Count) blocked=$($blockedEcho.Count)"
+  Log "SCOPED_WFP_MATRIX_PASS positive=$totalPositive blocked=$totalBlocked"
 } finally {
   # Only terminate this script's own processes and remove its exact GUIDs.
   foreach ($p in $processes) { if (!$p.HasExited) { Stop-Process -Id $p.Id -Force; $null = $p.WaitForExit(10000) } }
