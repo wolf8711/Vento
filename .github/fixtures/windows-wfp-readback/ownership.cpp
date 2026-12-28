@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstddef>
 #include <cstring>
+#include <cwchar>
 #include <stdexcept>
 #include <vector>
 #pragma comment(lib,"Fwpuclnt.lib")
@@ -70,6 +71,29 @@ static void addFilter(HANDLE h,GUID key,GUID layer,GUID* provider,FWP_BYTE_BLOB*
   ok(FwpmFilterAdd0(h,&f,nullptr,nullptr),"add fixture filter");
 }
 using SecFn=DWORD (WINAPI*)(HANDLE,const GUID*,SECURITY_INFORMATION,PSID*,PSID*,PACL*,PACL*,PSECURITY_DESCRIPTOR*);
+static std::wstring canonicalSD(PSECURITY_DESCRIPTOR sd){
+  LPWSTR text=nullptr;
+  check(ConvertSecurityDescriptorToStringSecurityDescriptorW(sd,SDDL_REVISION_1,
+    OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&text,nullptr),"canonical SD",GetLastError());
+  std::wstring result(text);LocalFree(text);return result;
+}
+static void verifyProtectedSD(HANDLE h,const GUID&k,SecFn get,const std::wstring& expected){
+  Mem<void> sd;
+  ok(get(h,&k,OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,nullptr,&sd.p),"get exact protected SD");
+  SECURITY_DESCRIPTOR_CONTROL control=0;DWORD revision=0;
+  check(sd.p&&IsValidSecurityDescriptor(sd.p)&&GetSecurityDescriptorControl(sd.p,&control,&revision)&&(control&SE_DACL_PROTECTED),"protected native DACL");
+  check(canonicalSD(sd.p)==expected,"canonical owner group DACL match");
+}
+static std::wstring tokenSid(HANDLE token,TOKEN_INFORMATION_CLASS cls){
+  DWORD n=0;GetTokenInformation(token,cls,nullptr,0,&n);
+  check(n>0&&n<65536,"token SID bounds");
+  std::vector<BYTE> bytes(n);
+  check(GetTokenInformation(token,cls,bytes.data(),n,&n)!=0,"token SID",GetLastError());
+  PSID sid=cls==TokenUser?reinterpret_cast<TOKEN_USER*>(bytes.data())->User.Sid:
+    reinterpret_cast<TOKEN_PRIMARY_GROUP*>(bytes.data())->PrimaryGroup;
+  LPWSTR text=nullptr;check(IsValidSid(sid)&&ConvertSidToStringSidW(sid,&text),"SID text",GetLastError());
+  std::wstring out(text);LocalFree(text);return out;
+}
 static void verifySD(HANDLE h,const GUID&k,SecFn get){
   Mem<void> sd;
   ok(get(h,&k,OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,nullptr,&sd.p),"get SD inside readonly transaction");
@@ -78,6 +102,39 @@ static void verifySD(HANDLE h,const GUID&k,SecFn get){
   check(GetSecurityDescriptorOwner(sd.p,&owner,&def)&&owner&&IsValidSid(owner),"SD owner");
   check(GetSecurityDescriptorGroup(sd.p,&group,&def)&&group&&IsValidSid(group),"SD group");
   check(GetSecurityDescriptorDacl(sd.p,&present,&acl,&def)&&present&&acl&&IsValidAcl(acl),"SD non-null DACL");
+}
+static unsigned countScopeReferences(HANDLE h,const GUID& provider,const GUID& expectedLayer,unsigned expectExtras) {
+  Tx tx(h,FWPM_TXN_READ_ONLY);
+  unsigned extra=0,total=0;
+  {
+    Enumeration en(h,FwpmSubLayerDestroyEnumHandle0);
+    ok(FwpmSubLayerCreateEnumHandle0(h,nullptr,&en.e),"sublayer enum");
+    for(;;){Mem<FWPM_SUBLAYER0*> rows;UINT32 n=0;ok(FwpmSubLayerEnum0(h,en.e,128,&rows.p,&n),"sublayer page");
+      total+=n;check(n<=128&&total<=131072,"sublayer bounds");
+      for(UINT32 i=0;i<n;i++){check(rows.p&&rows.p[i],"sublayer row");auto*p=rows.p[i];
+        if(p->providerKey&&eq(*p->providerKey,provider)&&!eq(p->subLayerKey,expectedLayer))extra++;}
+      if(n<128)break;}en.close();
+  }
+  {
+    Enumeration en(h,FwpmCalloutDestroyEnumHandle0);
+    ok(FwpmCalloutCreateEnumHandle0(h,nullptr,&en.e),"callout enum");
+    for(;;){Mem<FWPM_CALLOUT0*> rows;UINT32 n=0;ok(FwpmCalloutEnum0(h,en.e,128,&rows.p,&n),"callout page");
+      total+=n;check(n<=128&&total<=131072,"callout bounds");
+      for(UINT32 i=0;i<n;i++){check(rows.p&&rows.p[i],"callout row");auto*p=rows.p[i];if(p->providerKey&&eq(*p->providerKey,provider))extra++;}
+      if(n<128)break;}en.close();
+  }
+  {
+    Enumeration en(h,FwpmProviderContextDestroyEnumHandle0);
+    ok(FwpmProviderContextCreateEnumHandle0(h,nullptr,&en.e),"context enum");
+    for(;;){Mem<FWPM_PROVIDER_CONTEXT0*> rows;UINT32 n=0;ok(FwpmProviderContextEnum0(h,en.e,128,&rows.p,&n),"context page");
+      total+=n;check(n<=128&&total<=131072,"context bounds");
+      for(UINT32 i=0;i<n;i++){check(rows.p&&rows.p[i],"context row");auto*p=rows.p[i];if(p->providerKey&&eq(*p->providerKey,provider))extra++;}
+      if(n<128)break;}en.close();
+  }
+  check(extra==expectExtras,"non-filter reference discrimination");
+  tx.abort();
+  std::printf("OWNERSHIP_REFS extra=%u\n",extra);
+  return extra;
 }
 static unsigned readRefs(HANDLE h,GUID provider,GUID layer,const std::vector<GUID>&known,bool expectExtras){
   Tx tx(h,FWPM_TXN_READ_ONLY);
@@ -132,6 +189,34 @@ int wmain(){
     check(readRefs(observer.h,provider,layer,{},false)==0,"dynamic cleanup");
     Mem<FWPM_PROVIDER0> p;check(FwpmProviderGetByKey0(observer.h,&provider,&p.p)==FWP_E_PROVIDER_NOT_FOUND,"provider cleanup");
     Mem<FWPM_SUBLAYER0> s;check(FwpmSubLayerGetByKey0(observer.h,&layer,&s.p)==FWP_E_SUBLAYER_NOT_FOUND,"sublayer cleanup");
+    // Separate dynamic namespace to prove exact protected DACL readback.
+    GUID secureProvider=guid(),secureLayer=guid(),sibling=guid();
+    HANDLE token=nullptr;check(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)!=0,"current token",GetLastError());
+    auto owner=tokenSid(token,TokenUser),group=tokenSid(token,TokenPrimaryGroup);CloseHandle(token);
+    // FWPM_GENERIC_ALL is explicit WFP access (not a file ACL).
+    wchar_t rights[32]{};swprintf_s(rights,L"0x%08lx",(unsigned long)FWPM_GENERIC_ALL);
+    std::wstring rule=std::wstring(L"(A;;")+rights+L";;;"+owner+L")";
+    std::wstring spec=L"O:"+owner+L"G:"+group+L"D:P"+rule;
+    PSECURITY_DESCRIPTOR sd=nullptr;
+    check(ConvertStringSecurityDescriptorToSecurityDescriptorW(spec.c_str(),SDDL_REVISION_1,&sd,nullptr)!=0,"create protected SD",GetLastError());
+    std::wstring canonical=canonicalSD(sd);
+    {
+      Engine writable(true);
+      {Tx tx(writable.h,0);FWPM_PROVIDER0 sp{};sp.providerKey=secureProvider;sp.displayData.name=const_cast<wchar_t*>(name);sp.providerData=marker;
+        ok(FwpmProviderAdd0(writable.h,&sp,sd),"protected provider");
+        FWPM_SUBLAYER0 sl{};sl.subLayerKey=secureLayer;sl.displayData.name=const_cast<wchar_t*>(name);sl.providerKey=&secureProvider;sl.providerData=marker;sl.weight=0x7ffe;
+        ok(FwpmSubLayerAdd0(writable.h,&sl,sd),"protected sublayer");tx.commit();}
+      {Tx tx(observer.h,FWPM_TXN_READ_ONLY);
+        verifyProtectedSD(observer.h,secureProvider,FwpmProviderGetSecurityInfoByKey0,canonical);
+        verifyProtectedSD(observer.h,secureLayer,FwpmSubLayerGetSecurityInfoByKey0,canonical);
+        tx.abort();}
+      countScopeReferences(observer.h,secureProvider,secureLayer,0);
+      {Tx tx(writable.h,0);FWPM_SUBLAYER0 sl{};sl.subLayerKey=sibling;sl.displayData.name=const_cast<wchar_t*>(name);sl.providerKey=&secureProvider;sl.providerData=marker;sl.weight=0x7ffd;
+        ok(FwpmSubLayerAdd0(writable.h,&sl,sd),"protected sibling sublayer");tx.commit();}
+      countScopeReferences(observer.h,secureProvider,secureLayer,1);
+    }
+    LocalFree(sd);
+    countScopeReferences(observer.h,secureProvider,secureLayer,0);
     std::puts("ALL_READONLY_FIXTURE_CHECKS_PASS");return 0;
   }catch(const std::exception&){return 3;}
 }
