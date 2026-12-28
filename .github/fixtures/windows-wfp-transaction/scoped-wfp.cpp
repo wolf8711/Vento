@@ -143,9 +143,16 @@ static DWORD fixtureAppId(FWP_BYTE_BLOB** value){
 // Each of the four conditions must be present exactly once and equal to the
 // own fixture; a look-alike, wrong app, address, protocol or port is rejected.
 static bool exactFilter(const FWPM_FILTER0* f,const Scope& s,const GUID& key,unsigned short port,const FWP_BYTE_BLOB* app){
-  if(!f||!named(f->displayData)||!IsEqualGUID(f->filterKey,key)||!f->providerKey||!IsEqualGUID(*f->providerKey,s.provider)||
+  if(!f)return false;
+  if(!named(f->displayData)||!IsEqualGUID(f->filterKey,key)||!f->providerKey||!IsEqualGUID(*f->providerKey,s.provider)||
      !IsEqualGUID(f->subLayerKey,s.layer)||!IsEqualGUID(f->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4)||
-     f->flags!=FWPM_FILTER_FLAG_PERSISTENT||f->action.type!=FWP_ACTION_BLOCK||f->numFilterConditions!=4||!f->filterCondition)return false;
+     f->flags!=FWPM_FILTER_FLAG_PERSISTENT||f->action.type!=FWP_ACTION_BLOCK||f->numFilterConditions!=4||!f->filterCondition){
+    std::printf("FILTER_METADATA_MISMATCH name=%d key=%d provider=%d sublayer=%d layer=%d flags=0x%08lx expected=0x%08lx action=0x%08lx conds=%u\n",
+      named(f->displayData),IsEqualGUID(f->filterKey,key),f->providerKey&&IsEqualGUID(*f->providerKey,s.provider),
+      IsEqualGUID(f->subLayerKey,s.layer),IsEqualGUID(f->layerKey,FWPM_LAYER_ALE_AUTH_CONNECT_V4),
+      f->flags,(DWORD)FWPM_FILTER_FLAG_PERSISTENT,(DWORD)f->action.type,f->numFilterConditions);
+    return false;
+  }
   unsigned seen=0;
   for(UINT32 i=0;i<f->numFilterConditions;i++){
     auto& c=f->filterCondition[i];auto& v=c.conditionValue;unsigned bit=0;
@@ -154,7 +161,13 @@ static bool exactFilter(const FWPM_FILTER0* f,const Scope& s,const GUID& key,uns
     else if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_REMOTE_ADDRESS)&&v.type==FWP_UINT32&&v.uint32==INADDR_LOOPBACK)bit=2;
     else if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_REMOTE_PORT)&&v.type==FWP_UINT16&&v.uint16==port)bit=4;
     else if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_PROTOCOL)&&v.type==FWP_UINT8&&v.uint8==IPPROTO_TCP)bit=8;
-    if(!bit||(seen&bit))return false;seen|=bit;
+    if(!bit||(seen&bit)){
+      std::printf("FILTER_CONDITION_MISMATCH ordinal=%u type=%u match=%u expectedPort=%u appCondition=%d appMatches=%d addrCondition=%d portCondition=%d protocolCondition=%d\n",
+        i,(unsigned)v.type,(unsigned)c.matchType,port,IsEqualGUID(c.fieldKey,FWPM_CONDITION_ALE_APP_ID),
+        v.type==FWP_BYTE_BLOB_TYPE&&sameBlob(v.byteBlob,app),IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_REMOTE_ADDRESS),
+        IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_REMOTE_PORT),IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_PROTOCOL));
+      return false;
+    }seen|=bit;
   }
   return seen==15;
 }
@@ -164,12 +177,17 @@ static DWORD checkOwned(HANDLE h,const Scope& s,const FWP_BYTE_BLOB* app,Presenc
   if(code==ERROR_SUCCESS){
     p.provider=true;bool exact=named(provider->displayData)&&IsEqualGUID(provider->providerKey,s.provider)&&
       provider->flags==FWPM_PROVIDER_FLAG_PERSISTENT;
+    if(!exact)std::printf("PROVIDER_METADATA_MISMATCH name=%d key=%d flags=0x%08lx expected=0x%08lx\n",
+      named(provider->displayData),IsEqualGUID(provider->providerKey,s.provider),provider->flags,(DWORD)FWPM_PROVIDER_FLAG_PERSISTENT);
     FwpmFreeMemory0(reinterpret_cast<void**>(&provider));if(!exact)return ERROR_INVALID_DATA;
   }else if(code!=FWP_E_PROVIDER_NOT_FOUND)return code;
   FWPM_SUBLAYER0* layer=nullptr;code=FwpmSubLayerGetByKey0(h,&s.layer,&layer);
   if(code==ERROR_SUCCESS){
     p.layer=true;bool exact=named(layer->displayData)&&IsEqualGUID(layer->subLayerKey,s.layer)&&layer->providerKey&&
       IsEqualGUID(*layer->providerKey,s.provider)&&layer->flags==FWPM_SUBLAYER_FLAG_PERSISTENT;
+    if(!exact)std::printf("SUBLAYER_METADATA_MISMATCH name=%d key=%d provider=%d flags=0x%08lx expected=0x%08lx\n",
+      named(layer->displayData),IsEqualGUID(layer->subLayerKey,s.layer),layer->providerKey&&IsEqualGUID(*layer->providerKey,s.provider),
+      layer->flags,(DWORD)FWPM_SUBLAYER_FLAG_PERSISTENT);
     FwpmFreeMemory0(reinterpret_cast<void**>(&layer));if(!exact)return ERROR_INVALID_DATA;
   }else if(code!=FWP_E_SUBLAYER_NOT_FOUND)return code;
   for(int i=0;i<2;i++){
@@ -203,7 +221,7 @@ static DWORD insertOwned(HANDLE h,const Scope& s,FWP_BYTE_BLOB* app){
     f.subLayerKey=s.layer;f.layerKey=FWPM_LAYER_ALE_AUTH_CONNECT_V4;f.weight.type=FWP_UINT8;f.weight.uint8=15;
     f.numFilterConditions=4;f.filterCondition=conditions;f.action.type=FWP_ACTION_BLOCK;
     UINT64 id=0;c=FwpmFilterAdd0(h,&f,nullptr,&id);if(c!=ERROR_SUCCESS)return c;
-    std::printf("STAGED_FILTER %d id=%llu\n",i,id);
+    std::printf("STAGED_FILTER %d id=%llu\n",i,id);std::fflush(stdout);
   }
   return ERROR_SUCCESS;
 }

@@ -35,8 +35,8 @@ function KillFixture($p){
 function InvokeFixtureCommand([string[]]$arguments,[int]$expected,[string]$phase){
   $output=& $exe @arguments 2>&1
   $code=$LASTEXITCODE
-  Assert ($code -eq $expected) "$phase expected $expected got $code $output"
   Log "$phase code=$code $output"
+  Assert ($code -eq $expected) "$phase expected $expected got $code $output"
 }
 function SocketCheck([string]$app,[int]$port,[int]$want,[string]$phase){
   $nonce=[guid]::NewGuid().ToString('N')
