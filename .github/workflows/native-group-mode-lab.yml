@@ -1,0 +1,31 @@
+name: Native group mode isolated lab
+on:
+  push:
+    branches: [qa/native-group-mode-2120]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch and verify exact core release
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/sing-box-1.14.7-lx.48-linux-amd64.tar.gz -o "$RUNNER_TEMP/core.tgz"
+          echo "970058caee536ccf6203b4a9dcaede68908f831db481db1492e05bc0971667bf  $RUNNER_TEMP/core.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/core.tgz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/sing-box-1.14.7-lx.48-linux-amd64/sing-box" version
+      - name: Real native proxy selection, recovery and no direct fallback
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/group-lab"
+          python3 .github/scripts/native_group_lab.py "$RUNNER_TEMP/sing-box-1.14.7-lx.48-linux-amd64/sing-box" "$RUNNER_TEMP/group-lab"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-group-lab
+          path: ${{ runner.temp }}/group-lab/
+          if-no-files-found: error
