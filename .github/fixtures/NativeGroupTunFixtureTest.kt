@@ -1,0 +1,171 @@
+package com.vento.vpn.platform
+
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.vento.vpn.MainActivity
+import com.vento.vpn.core.profile.SimpleProxyProfile
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.io.IOException
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+
+/** Only staged into x86 test build. Independent TLS peer identity and exact
+ * source-bound native flow witness, never production app group proof. */
+@RunWith(AndroidJUnit4::class)
+class NativeGroupTunFixtureTest {
+    private val app=InstrumentationRegistry.getInstrumentation().targetContext
+    private val cm=app.getSystemService(ConnectivityManager::class.java)
+    private val host=InetAddress.getByName("10.0.2.2")
+    private val tls by lazy {
+        val cert=CertificateFactory.getInstance("X.509").generateCertificate(
+            Base64.decode(checkNotNull(InstrumentationRegistry.getArguments().getString("fixtureCert")),Base64.DEFAULT).inputStream())
+        val ks=KeyStore.getInstance(KeyStore.getDefaultType()).apply{load(null,null);setCertificateEntry("fixture",cert)}
+        SSLContext.getInstance("TLS").apply { init(null,TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply{init(ks)}.trustManagers,null) }
+    }
+    private fun await(label:String, ms:Long=40_000, predicate:()->Boolean){
+        val deadline=SystemClock.elapsedRealtime()+ms
+        while(SystemClock.elapsedRealtime()<deadline){
+            if(predicate())return
+            SystemClock.sleep(250)
+        }
+        fail(label)
+    }
+    private fun request(mode:String,phase:String, service:NativeGroupTunService?, network:Network?):String? {
+        val nonce=UUID.randomUUID().toString().replace("-","")
+        try {
+            Socket().use { raw ->
+                raw.soTimeout=2500
+                var source:InetAddress?=null
+                if(service!=null && network!=null){
+                    assertEquals(network,service.network())
+                    val lp=checkNotNull(cm.getLinkProperties(network))
+                    assertTrue(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true)
+                    source=lp.linkAddresses.map{it.address}.filterIsInstance<Inet4Address>().single()
+                    network.bindSocket(raw)
+                    raw.bind(InetSocketAddress(source,0))
+                }
+                val ticket=if(source!=null) service!!.witness(source,raw.localPort,host,38091) else null
+                ticket.use {
+                    raw.connect(InetSocketAddress(host,38091),2000)
+                    if(ticket!=null){
+                        assertTrue("unwitnessed native TUN tuple",ticket.await({service!!.network()==network},1500))
+                        assertEquals(source,raw.localAddress)
+                    }
+                    val port=raw.localPort
+                    (tls.socketFactory.createSocket(raw,"10.0.2.2",38091,true) as SSLSocket).use { s ->
+                        s.sslParameters=s.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+                        s.startHandshake()
+                        s.outputStream.write("GET /traffic/$nonce HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
+                        val response=s.inputStream.bufferedReader().use{it.readText()}
+                        assertTrue(response.startsWith("HTTP/1.1 200"))
+                        val parts=response.substringAfter("\r\n\r\n").trim().split(":")
+                        assertEquals(2,parts.size);assertEquals(nonce,parts[1])
+                        val leaf=parts[0]
+                        if(service!=null){assertTrue("TLS direct canary reached",leaf=="A"||leaf=="B");service.assertProtected();assertEquals(network,service.network())}
+                        else assertEquals("DIRECT",leaf)
+                        Log.i("NativeGroupTun","GROUP_TUN_TLS mode=$mode phase=$phase leaf=$leaf nonce=$nonce net=${network?.networkHandle ?: 0} src=${source?.hostAddress ?: "direct"} sport=$port dst=10.0.2.2:38091")
+                        return leaf
+                    }
+                }
+            }
+        } catch(e:IOException) {
+            Log.i("NativeGroupTun","GROUP_TUN_IO mode=$mode phase=$phase nonce=$nonce error=${e.javaClass.simpleName}")
+            return null
+        }
+    }
+    private fun control(service:NativeGroupTunService?, path:String){
+        Socket().use{ s ->
+            if(service!=null)assertTrue(service.protectedControl(s))
+            s.connect(InetSocketAddress(host,38089),1500);s.soTimeout=1500
+            s.outputStream.write("GET $path HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
+            assertTrue(s.inputStream.bufferedReader().use{it.readText()}.startsWith("HTTP/1.1 200"))
+        }
+    }
+    private fun ensureConsent(){
+        val d=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        d.waitForIdle()
+        VpnService.prepare(app)?.let{ i ->
+            app.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val allow=d.wait(Until.findObject(By.res("android","button1").pkg("com.android.vpndialogs")),10000)
+            assertNotNull("VPN dialog not found",allow);allow!!.click()
+            await("VPN consent not granted",10000){VpnService.prepare(app)==null}
+        }
+    }
+    private fun exercise(mode:NativeProviderGroupPlan.Mode){
+        val name=mode.name
+        ensureConsent()
+        control(null,"/A/on");control(null,"/B/on")
+        assertEquals("DIRECT",request(name,"before",null,null))
+        val members=listOf(38081,38082).map{NativeProviderGroupPlan.Member(SimpleProxyProfile("socks","10.0.2.2",it,"peer-$it"),"fixture",null)}
+        val plan=NativeProviderGroupPlan.create("fixture","AUTO",mode,members)
+        val cfg=JSONObject(plan.config)
+        val group=cfg.getJSONArray("outbounds").getJSONObject(0)
+        group.put("url","http://10.0.2.2:38090/health").put("interval","2s")
+        if(mode==NativeProviderGroupPlan.Mode.FASTEST)group.put("tolerance",1)
+        // Retain provider builder's TUN, DNS and route. Host peers permit only
+        // the fixture health/TLS destination; do not allow external traffic.
+        NativeGroupTunService.reset()
+        val intent=Intent(app,NativeGroupTunService::class.java).putExtra("fixture-config",cfg.toString())
+        app.startForegroundService(intent)
+        try{
+            assertTrue("service start timeout",NativeGroupTunService.ready.await(15,TimeUnit.SECONDS))
+            NativeGroupTunService.error?.let{throw AssertionError("TUN startup",it)}
+            val service=checkNotNull(NativeGroupTunService.instance)
+            await("exact active VPN network absent",12000){service.network()!=null}
+            val network=checkNotNull(service.network())
+            fun hit(phase:String)=request(name,phase,service,network)
+            if(mode==NativeProviderGroupPlan.Mode.BALANCER){
+                await("initial balancer distribution"){(1..8).map{hit("initial")}.toSet()==setOf("A","B")}
+                control(service,"/A/off")
+                await("balancer failed peer removal"){(1..3).map{hit("failover")}.all{it=="B"}}
+                control(service,"/A/on")
+                await("balancer recovery"){(1..8).map{hit("recover")}.toSet()==setOf("A","B")}
+            }else{
+                val preferred=if(mode==NativeProviderGroupPlan.Mode.FAILOVER)"A" else "B"
+                val reserve=if(preferred=="A")"B" else "A"
+                await("initial priority"){(1..3).map{hit("initial")}.all{it==preferred}}
+                control(service,"/$preferred/off")
+                await("reserve after failure"){(1..3).map{hit("failover")}.all{it==reserve}}
+                control(service,"/$preferred/on")
+                await("preferred recovery"){(1..3).map{hit("recover")}.all{it==preferred}}
+            }
+            control(service,"/A/off");control(service,"/B/off")
+            await("all failed"){(1..3).map{hit("all-down")}.all{it==null}}
+            service.assertProtected()
+            assertEquals(network,service.network())
+        }finally{
+            app.stopService(intent)
+            assertTrue("fixture service stop timeout",NativeGroupTunService.stopped.await(10,TimeUnit.SECONDS))
+            await("VPN not removed",10000){cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}!=true}
+        }
+        assertEquals("DIRECT",request(name,"after",null,null))
+        Log.i("NativeGroupTun","GROUP_TUN_PASS mode=$name")
+    }
+    @Test fun fastest()=exercise(NativeProviderGroupPlan.Mode.FASTEST)
+    @Test fun failover()=exercise(NativeProviderGroupPlan.Mode.FAILOVER)
+    @Test fun balancer()=exercise(NativeProviderGroupPlan.Mode.BALANCER)
+}

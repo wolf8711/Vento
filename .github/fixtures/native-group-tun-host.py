@@ -1,0 +1,89 @@
+"""Private host-only TLS/proxy fixture. No forwarding outside fixed local ports."""
+import json, socket, socketserver, ssl, threading, time, sys, select
+from pathlib import Path
+out, cert, key = sys.argv[1:]
+guard = threading.Lock()
+up = {"A": True, "B": True}
+def log(**fields):
+    with guard, open(out, "a") as f:
+        f.write(json.dumps(fields | {"time_ns":time.time_ns()})+"\n")
+class S(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True
+    daemon_threads=True
+def readn(s,n):
+    b=b""
+    while len(b)<n:
+        x=s.recv(n-len(b))
+        if not x: raise EOFError()
+        b+=x
+    return b
+def header(s):
+    buf=b""
+    while b"\r\n\r\n" not in buf and len(buf)<8192:
+        x=s.recv(1)
+        if not x: raise EOFError()
+        buf+=x
+    return buf.split(b"\r\n",1)[0].decode("ascii").split(" ")[1]
+def respond(s, code, body=b""):
+    s.sendall(f"HTTP/1.1 {code}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()+body)
+class Origin(socketserver.BaseRequestHandler):
+    def handle(self):
+        leaf=self.server.leaf
+        log(event="origin-accept",leaf=leaf,peer=list(self.client_address))
+        try:
+            self.request.settimeout(4)
+            with self.server.tls.wrap_socket(self.request,server_side=True) as s:
+                path=header(s)
+                if not path.startswith("/traffic/"): return
+                nonce=path[9:]
+                if not nonce.isalnum(): return
+                log(event="tls",leaf=leaf,nonce=nonce,peer=list(self.client_address))
+                respond(s,"200 OK",f"{leaf}:{nonce}".encode())
+        except (OSError, EOFError, ValueError): pass
+class Socks(socketserver.BaseRequestHandler):
+    def handle(self):
+        s=self.request; leaf=self.server.leaf
+        try:
+            s.settimeout(5)
+            if readn(s,1)!=b"\x05":return
+            readn(s,readn(s,1)[0])
+            s.sendall(b"\x05\x00")
+            if readn(s,4)!=b"\x05\x01\x00\x01":return
+            host=socket.inet_ntoa(readn(s,4));port=int.from_bytes(readn(s,2),"big")
+            if host!="10.0.2.2" or port not in (38090,38091) or not up[leaf]:
+                s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
+            s.sendall(b"\x05\x00\x00\x01"+b"\x00"*6)
+            if port==38090:
+                header(s);time.sleep(.18 if leaf=="A" else .015)
+                if up[leaf]:
+                    log(event="health",leaf=leaf)
+                    respond(s,"204 No Content")
+                return
+            with socket.create_connection(("127.0.0.1",38092 if leaf=="A" else 38093),timeout=2) as dst:
+                log(event="socks",leaf=leaf,peer=list(self.client_address),backend=list(dst.getsockname()))
+                s.settimeout(None);dst.settimeout(None)
+                while True:
+                    readable,_,_=select.select([s,dst],[],[],5)
+                    if not readable:return
+                    for src in readable:
+                        data=src.recv(65536)
+                        if not data:return
+                        (dst if src is s else s).sendall(data)
+        except (OSError, EOFError, ValueError): pass
+class Control(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            self.request.settimeout(3)
+            path=header(self.request)
+            if path in ("/A/on","/A/off","/B/on","/B/off"):
+                _,leaf,state=path.split("/")
+                up[leaf]=state=="on";log(event="control",leaf=leaf,up=up[leaf]);respond(self.request,"200 OK",b"OK")
+            else: respond(self.request,"404 Not Found")
+        except (OSError, EOFError, ValueError):pass
+tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key)
+servers=[]
+for port,handler,leaf in [(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38081,Socks,"A"),(38082,Socks,"B"),(38089,Control,"")]:
+    srv=S(("127.0.0.1",port),handler);srv.leaf=leaf;srv.tls=tls;servers.append(srv)
+    threading.Thread(target=srv.serve_forever,daemon=True).start()
+print("READY",flush=True)
+threading.Event().wait()

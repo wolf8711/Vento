@@ -163,3 +163,73 @@ jobs:
             ${{ runner.temp }}/native-group-jni.txt
           if-no-files-found: warn
           retention-days: 14
+
+  android-tun:
+    name: Actual Android 13 group TUN and independent TLS peers
+    runs-on: ubuntu-latest
+    needs: android-jni
+    timeout-minutes: 50
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: app/libs/libbox-1.14.7-lx.48.aar
+          key: libbox-${{ env.LIBBOX_AAR_SHA256 }}
+      - name: Pinned core and emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          if [ ! -f app/libs/libbox-1.14.7-lx.48.aar ]; then
+            curl --fail --location --retry 5 --retry-delay 5 "$LIBBOX_AAR_URL" -o app/libs/libbox-1.14.7-lx.48.aar
+          fi
+          echo "$LIBBOX_AAR_SHA256  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "emulator" "platforms;android-36" "build-tools;36.0.0"
+          printf '%s\n' "$SDK_ROOT/platform-tools" "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$SDK_ROOT/emulator/emulator" -accel-check
+      - name: Stage isolated service and controlled host peers
+        timeout-minutes: 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/fixtures/prepare-native-group-tun.py
+          mkdir -p "$RUNNER_TEMP/native-group-tun"
+          FIX="$RUNNER_TEMP/native-group-tun"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' \
+            -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout "$FIX/key.pem" -out "$FIX/cert.pem"
+          CERT="$(openssl x509 -in "$FIX/cert.pem" -outform DER | base64 -w0)"
+          python -u .github/fixtures/native-group-tun-host.py "$FIX/peers.jsonl" "$FIX/cert.pem" "$FIX/key.pem" >"$FIX/host.log" 2>&1 &
+          HOST_PID=$!
+          trap 'kill "$HOST_PID" 2>/dev/null || true; rm -f "$FIX/key.pem"' EXIT
+          for i in {1..20}; do grep -q '^READY$' "$FIX/host.log" && break; sleep 1; done
+          grep -q '^READY$' "$FIX/host.log"
+          gradle --no-daemon :app:smokeApi33ReleaseAndroidTest \
+            -Pandroid.testInstrumentationRunnerArguments.class=com.vento.vpn.platform.NativeGroupTunFixtureTest \
+            -Pandroid.testInstrumentationRunnerArguments.fixtureCert="$CERT" \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect 2>&1 | tee "$FIX/gradle.txt"
+          python .github/fixtures/verify-native-group-tun.py "$FIX/peers.jsonl" app/build/outputs/androidTest-results/managedDevice/release/smokeApi33 | tee "$FIX/verification.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-group-tun-api33
+          path: |
+            app/build/outputs/androidTest-results/managedDevice/release/smokeApi33/**
+            ${{ runner.temp }}/native-group-tun/*.jsonl
+            ${{ runner.temp }}/native-group-tun/*.log
+            ${{ runner.temp }}/native-group-tun/*.txt
+          if-no-files-found: warn
+          retention-days: 14

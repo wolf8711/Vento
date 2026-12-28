@@ -1,0 +1,52 @@
+"""Stage the isolated service into this CI checkout, never into product artifacts."""
+from pathlib import Path
+import shutil
+root=Path("app/src/main")
+platform=root/"java/com/vento/vpn/platform"
+shutil.copyfile(".github/fixtures/NativeGroupTunService.kt",platform/"NativeGroupTunService.kt")
+shutil.copyfile(".github/fixtures/NativeGroupTunFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/NativeGroupTunFixtureTest.kt"))
+p=platform/"SingBoxEngine.kt"
+s=p.read_text()
+needle="    /** Capture only a generated full-route configuration"
+assert s.count(needle)==1
+# Same production openTun, protect, network identification and native flow witness.
+s=s.replace(needle,'''    @Synchronized
+    internal fun startNativeGroupFixture(config: String) {
+        check(!started && VpnService.prepare(vpnService)==null)
+        stopping=false
+        upstreamProtectFailed.set(false)
+        setupLibbox()
+        val server=CommandServer(VentoCommandServerHandler(), VentoPlatformInterface())
+        try {
+            server.start()
+            commandServer=server
+            activeConfig=config
+            server.startOrReloadService(config, OverrideOptions())
+            started=true
+        } catch(error: Exception) {
+            commandServer=null
+            activeConfig=null
+            runCatching { server.close() }
+            runCatching { server.closeService() }
+            AndroidDefaultNetworkMonitor.stop(vpnService)
+            closeTun()
+            throw error
+        }
+    }
+
+    internal fun fixtureWitness(source: InetAddress, port: Int, target: InetAddress, targetPort: Int) =
+        vpnFlowWitnesses.expect(source,port,target,targetPort)
+
+'''+needle)
+p.write_text(s)
+p=root/"AndroidManifest.xml"
+s=p.read_text();assert s.count("</application>")==1
+s=s.replace("</application>",'''<service android:name=".platform.NativeGroupTunService" android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="specialUse">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Isolated TUN instrumentation fixture" />
+        </service>
+    </application>''')
+p.write_text(s)
+p=Path("app/proguard-runtime-smoke.pro")
+with p.open("a") as f:f.write("\n-keep class com.vento.vpn.platform.NativeGroupTunService { *; }\n-keep class com.vento.vpn.platform.NativeGroupTunService$* { *; }\n-keep class com.vento.vpn.platform.VpnFlowWitnesses$Ticket { *; }\n")
