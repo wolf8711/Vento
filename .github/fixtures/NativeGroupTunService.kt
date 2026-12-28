@@ -127,7 +127,7 @@ internal class NativeGroupFixtureTelemetry : CommandClientHandler {
             val events=message.iterator()
             while(events.hasNext()){
                 val e=events.next()
-                if(e.getType()!=Libbox.ConnectionEventClosed)continue
+                if(e.getType().toLong()!=Libbox.ConnectionEventClosed)continue
                 val c=e.getConnection()?:continue
                 if(c.getDestination()!="10.0.2.2:38091")continue
                 val v=Final(c.getID(),c.getOutbound(),strings(c.chain()),strings(c.detour()),
