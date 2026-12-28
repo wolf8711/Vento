@@ -25,3 +25,7 @@
 -keep class com.vento.vpn.core.profile.VpnSubscriptionParser$ParsedSubscription { *; }
 -keep class com.vento.vpn.core.profile.SingBoxConfigImporter { *; }
 -keep class com.vento.vpn.core.profile.SingBoxConfigImporter$Group { *; }
+
+# Staging JNI group plan, inaccessible from the production UI.
+-keep class com.vento.vpn.platform.NativeProviderGroupPlan { *; }
+-keep class com.vento.vpn.platform.NativeProviderGroupPlan$* { *; }
