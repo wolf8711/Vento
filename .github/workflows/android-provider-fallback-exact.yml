@@ -43,3 +43,27 @@ jobs:
           path: ${{ runner.temp }}/vento-pinned-proof-api-${{ matrix.api }}/**
           if-no-files-found: warn
           retention-days: 14
+  archived-visual:
+    name: Verify 2120 original upgrade and provider screenshot evidence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-runtime-smoke
+          run-id: 52301146131
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/exact-smoke
+      - name: Confirm upgrade and exact rendered caption pair
+        run: |
+          out="$RUNNER_TEMP/exact-smoke/_temp/vento-upgrade-results"
+          grep -F 'PASS: real upgrade over #2053, real in-app PackageInstaller confirmation, UID and subscription data preserved; no reboot during either upgrade.' "$out/PASS.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          mkdir -p "$RUNNER_TEMP/ocr"
+          cp "$(find /usr/share/tesseract-ocr -name eng.traineddata -type f | head -n 1)" "$RUNNER_TEMP/ocr/eng.traineddata"
+          curl --fail --location --retry 3 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/rus.traineddata' -o "$RUNNER_TEMP/ocr/rus.traineddata"
+          echo "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225  $RUNNER_TEMP/ocr/rus.traineddata" | sha256sum --check
+          python3 .github/scripts/verify-provider-auto-pixels.py "$out" "$RUNNER_TEMP/ocr"
+          python3 .github/scripts/verify-provider-unavailable-pixels.py "$out/provider-unavailable.png" "$RUNNER_TEMP/ocr"

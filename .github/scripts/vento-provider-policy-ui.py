@@ -15,13 +15,29 @@ def screen(name):
 def click(n):
     x,y,x2,y2=map(int,re.findall(r"\d+",n.get("bounds","")))
     assert x2>x and y2>y;shell("input","tap",str((x+x2)//2),str((y+y2)//2))
-def find(label,name,seconds=25,scroll=False,enabled=False,reverse=False):
+def find(label,name,seconds=25,scroll=False,enabled=False,reverse=False,provider_row=False):
     end=time.monotonic()+seconds;up=not reverse;last=None;same=0;steps=0
     while time.monotonic()<end:
         try:
             nodes=dump(name)
-            n=next((x for x in nodes if x.get("text")==label and (not enabled or x.get("enabled")=="true")),None)
-            if n is None:n=next((x for x in nodes if x.get("content-desc")==label and (not enabled or x.get("enabled")=="true")),None)
+            if provider_row:
+                # The Home hero duplicates the selected group name. Select only
+                # its actual enabled row containing the provider policy caption.
+                parents={child:parent for parent in nodes for child in parent}
+                n=None
+                for candidate in nodes:
+                    if candidate.get("text")!=label:continue
+                    parent=parents.get(candidate)
+                    while parent is not None and parent.get("scrollable")!="true":
+                        if parent.get("clickable")=="true" and parent.get("enabled")=="true":
+                            if any("Резерв при подключении · по порядку" in c.get("text","") for c in parent.iter("node")):
+                                n=candidate
+                            break
+                        parent=parents.get(parent)
+                    if n is not None:break
+            else:
+                n=next((x for x in nodes if x.get("text")==label and (not enabled or x.get("enabled")=="true")),None)
+                if n is None:n=next((x for x in nodes if x.get("content-desc")==label and (not enabled or x.get("enabled")=="true")),None)
             if n is not None:return n
             if any("Quickstep isn't responding" in x.get("text","") for x in nodes):
                 click(next(x for x in nodes if x.get("text")=="Close app"));time.sleep(2);shell("am","start","-W","-n",pkg+"/.MainActivity")
@@ -186,12 +202,12 @@ def seed_fallback(identities):
     write_prefs(root)
     return k
 def verify_group(label,group,expected_port,expected_names,identities,source,open_servers=False):
-    if open_servers:tap("Серверы",label+"-servers",scroll=False)
-    button=find(group,label+"-row",scroll=True,enabled=True,seconds=40)
+    if open_servers:tap("Все серверы",label+"-servers",scroll=True)
+    button=find(group,label+"-row",scroll=True,enabled=True,seconds=40,provider_row=True)
     before=diagnostics()
     marker="AUTO: Запуск AUTO"
     previous_start=next((line for line in reversed(before.splitlines()) if marker in line),None)
-    start=time.time_ns();click(button);vpn_consent()
+    start=time.time_ns();click(button)
     def fresh_result():
         log=diagnostics(); st=state()
         latest_start=next((line for line in reversed(log.splitlines()) if marker in line),None)
