@@ -1,0 +1,30 @@
+name: Isolated Windows WFP transaction and crash recovery
+on:
+  push:
+    branches: [qa/windows-wfp-scoped-lifetime]
+    paths:
+      - '.github/fixtures/windows-wfp-transaction/**'
+      - '.github/workflows/windows-wfp-transaction.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scoped-wfp-transaction:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Native WFP ownership, atomic persistence and scoped recovery
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not found' }
+          $devshell = Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devshell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & .github/fixtures/windows-wfp-transaction/run-scoped-wfp.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-wfp-transaction-fixture
+          path: ${{ runner.temp }}/wfp-transaction-results/
