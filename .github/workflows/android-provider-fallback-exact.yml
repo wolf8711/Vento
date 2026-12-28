@@ -1,0 +1,45 @@
+name: Exact 2120 ordered fallback route verification
+on:
+  push:
+    branches: [qa/provider-fallback-exact-2120]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-provider-fallback-2120-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fallback:
+    name: Actual ordered fallback API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git diff --exit-code 4616c935eddd611c99b4300827f326dfb1d720fe HEAD -- app
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-emulator-apks
+          run-id: 52301146131
+          repository: wolf8711/Vento
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/vento-compat-apks
+      - name: Require exact optimized target and test hashes
+        run: |
+          cd "$RUNNER_TEMP/vento-compat-apks"
+          echo "f05d365d2a75b8fa89031f7b88b6384d27bd710f9f0ab7b4418cd43a32306ad6  target.apk" | sha256sum -c
+          echo "9f7fc46a04839d6a28cdcaf7e2ed868703c2e82b8ef6a120e0eb4a46cf6aa0dd  test.apk" | sha256sum -c
+      - name: Ordered live priority, dead first then reserve and browser path
+        run: bash .github/scripts/test-provider-policy-exact.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-compat-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: provider-fallback-2120-api-${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-pinned-proof-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 14
