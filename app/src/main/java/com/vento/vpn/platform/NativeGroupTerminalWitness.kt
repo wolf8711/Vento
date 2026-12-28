@@ -102,6 +102,20 @@ internal class NativeGroupTerminalWitness(
         return candidate.terminal?.also { candidate.consumed = true }
     }
 
+    // Staging diagnostic reason for missing terminal evidence. Does not
+    // grant any access or expose profile identities, addresses or native IDs.
+    @Synchronized fun diagnosticState(currentGeneration: Long, tuple: Tuple): String {
+        if (!valid || generation != currentGeneration) return "inactive"
+        val candidate = records[tuple] ?: return "unregistered"
+        return when {
+            candidate.invalid -> "invalid"
+            candidate.consumed -> "consumed"
+            candidate.terminal != null -> "terminal"
+            candidate.id != null -> "new-only"
+            else -> "expected-only"
+        }
+    }
+
     @Synchronized fun invalidate() {
         valid = false
         records.clear()

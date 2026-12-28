@@ -127,13 +127,17 @@ internal class NativeGroupFixtureTelemetry(
     override fun connected(){}
     override fun disconnected(message:String){if(!stopping)failStream("disconnected")}
     private fun failStream(reason:String){
+        Log.w("NativeGroupTun","GROUP_LEAF_STREAM_ERROR gen=$generation reason=$reason")
         error=reason
         witness.invalidate()
         ready.countDown()
     }
     fun stop(){stopping=true;witness.invalidate()}
-    fun expect(tuple:NativeGroupTerminalWitness.Tuple)=
-        !stopping&&error==null&&ready.count==0L&&witness.expect(generation,tuple)
+    fun expect(tuple:NativeGroupTerminalWitness.Tuple):Boolean{
+        val accepted=!stopping&&error==null&&ready.count==0L&&witness.expect(generation,tuple)
+        Log.i("NativeGroupTun","GROUP_LEAF_EXPECT gen=$generation port=${tuple.sourcePort} accepted=$accepted")
+        return accepted
+    }
     override fun clearLogs(){}
     override fun setDefaultLogLevel(level:Int){}
     override fun initializeClashMode(modeList:StringIterator?,currentMode:String?){}
@@ -172,7 +176,11 @@ internal class NativeGroupFixtureTelemetry(
                 val e=events.next()
                 val type=e.getType().toLong()
                 if(type!=Libbox.ConnectionEventNew&&type!=Libbox.ConnectionEventClosed)continue
-                val c=e.getConnection()?:continue
+                val c=e.getConnection()
+                if(c==null){
+                    Log.i("NativeGroupTun","GROUP_LEAF_EVENT_NO_METADATA gen=$generation type=$type id=${e.getID()}")
+                    continue
+                }
                 if(c.getDestination()!="10.0.2.2:38091")continue
                 val source=endpoint(c.getSource())?:continue
                 val target=endpoint(c.getDestination())?:continue
@@ -181,11 +189,15 @@ internal class NativeGroupFixtureTelemetry(
                 if(c.getID()!=e.getID()){failStream("native event ID mismatch");return}
                 if(type==Libbox.ConnectionEventNew){
                     witness.observeNew(generation,tuple,c.getID(),c.getInbound(),c.getInboundType(),c.getNetwork())
+                    Log.i("NativeGroupTun","GROUP_LEAF_EVENT gen=$generation port=${tuple.sourcePort} type=NEW id=${c.getID()} inbound=${c.getInbound()} kind=${c.getInboundType()} network=${c.getNetwork()} state=${witness.diagnosticState(generation,tuple)}")
                 }else{
+                    val chain=strings(c.chain())
+                    val detour=strings(c.detour())
                     witness.observeTerminal(generation,NativeGroupTerminalWitness.Terminal(
-                        c.getID(),tuple,c.getOutbound(),strings(c.chain()),strings(c.detour()),
+                        c.getID(),tuple,c.getOutbound(),chain,detour,
                         c.getInbound(),c.getInboundType(),c.getNetwork(),c.getUplinkTotal(),
                         c.getDownlinkTotal(),c.getClosedAt()))
+                    Log.i("NativeGroupTun","GROUP_LEAF_EVENT gen=$generation port=${tuple.sourcePort} type=CLOSED id=${c.getID()} leaf=${c.getOutbound()} chain=${chain.joinToString(",")} detour=${detour.joinToString(",")} sent=${c.getUplinkTotal()} received=${c.getDownlinkTotal()} at=${c.getClosedAt()} state=${witness.diagnosticState(generation,tuple)}")
                 }
             }
         }catch(t:Throwable){failStream(t.javaClass.simpleName)}
@@ -197,6 +209,7 @@ internal class NativeGroupFixtureTelemetry(
             witness.consume(generation,tuple)?.let{return it}
             SystemClock.sleep(25)
         }
+        Log.w("NativeGroupTun","GROUP_LEAF_TIMEOUT gen=$generation port=${tuple.sourcePort} state=${witness.diagnosticState(generation,tuple)}")
         return null
     }
 }

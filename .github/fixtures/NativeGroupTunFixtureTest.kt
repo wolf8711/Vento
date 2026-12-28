@@ -190,6 +190,17 @@ class NativeGroupTunFixtureTest {
     private fun exercise(mode:NativeProviderGroupPlan.Mode){
         val name=mode.name
         ensureConsent()
+        // The freshly booted emulator may reconnect its Wi-Fi after the
+        // VPN consent activity. Wait for the real physical default network,
+        // never choose a guessed network ID or bypass the direct canary.
+        await("physical default network not available after consent", 30000) {
+            val current=cm.activeNetwork ?: return@await false
+            val caps=cm.getNetworkCapabilities(current) ?: return@await false
+            val link=cm.getLinkProperties(current) ?: return@await false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                link.linkAddresses.any{it.address is Inet4Address}
+        }
         val physical=checkNotNull(cm.activeNetwork)
         assertFalse(checkNotNull(cm.getNetworkCapabilities(physical)).hasTransport(NetworkCapabilities.TRANSPORT_VPN))
         control(null,"/A/on",physical);control(null,"/B/on",physical)
