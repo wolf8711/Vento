@@ -239,9 +239,30 @@ jobs:
           mapfile -t testApks < <(find app/build/outputs/apk/androidTest/release -name '*.apk')
           test "${#appApks[@]}" -eq 1
           test "${#testApks[@]}" -eq 1
-          adb install "${appApks[0]}"
-          adb install -t "${testApks[0]}"
-          adb install "$fixtures/consumer.apk"
+          # Android 10 can report boot_completed before package binder is stable.
+          # Require three consecutive successful package-service reads before install;
+          # use non-streaming install only on API 29. No retry of a failed traffic test.
+          : > "$fix/package-ready.txt"
+          ready=0
+          for i in {1..60}; do
+            if timeout 8s adb shell pm path android >> "$fix/package-ready.txt" 2>&1 &&
+               tail -1 "$fix/package-ready.txt" | grep -Eq '^package:.*\.apk[[:space:]]*$'; then
+              ready=$((ready+1))
+              if [ "$ready" -eq 3 ]; then break; fi
+            else
+              ready=0
+            fi
+            sleep 2
+          done
+          test "$ready" -eq 3
+          install_flags=()
+          if [ "$FIXTURE_API" = 29 ]; then install_flags=(--no-streaming); fi
+          adb install "${install_flags[@]}" "${appApks[0]}" | tee "$fix/install-app.txt"
+          adb install "${install_flags[@]}" -t "${testApks[0]}" | tee "$fix/install-test.txt"
+          adb install "${install_flags[@]}" "$fixtures/consumer.apk" | tee "$fix/install-consumer.txt"
+          grep -Fx Success "$fix/install-app.txt"
+          grep -Fx Success "$fix/install-test.txt"
+          grep -Fx Success "$fix/install-consumer.txt"
           adb shell cmd package list packages -U com.vento > "$fix/package-uids.txt"
           sleep 3
           adb logcat -c
@@ -250,10 +271,13 @@ jobs:
           rc=${PIPESTATUS[0]}
           adb logcat -d -s NativeGroupTun:I > "$fix/fixture-log.txt"
           PYTHONPATH="$fixtures" python "$fixtures/integration/verify-independent.py" "$fix/fixture-log.txt" "$fix/events.jsonl" "$fix/peers.jsonl" "$fix/package-uids.txt" | tee "$fix/verification.txt"
+          hostrc=${PIPESTATUS[0]}
           python "$fixtures/integration/verify-selection.py" "$fix/fixture-log.txt" | tee "$fix/selection-verification.txt"
           vrc=${PIPESTATUS[0]}
           set -e
-          test "$rc" -eq 0 && test "$vrc" -eq 0
+          test "$rc" -eq 0
+          test "$hostrc" -eq 0
+          test "$vrc" -eq 0
           grep -Fx 'OK (1 test)' "$fix/instrument.txt"
       - uses: actions/upload-artifact@v7
         if: always()
