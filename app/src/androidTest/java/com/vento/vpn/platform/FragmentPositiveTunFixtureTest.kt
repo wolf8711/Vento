@@ -1,0 +1,130 @@
+package com.vento.vpn.platform
+
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
+import com.vento.vpn.MainActivity
+import com.vento.vpn.core.profile.VpnProfileStore
+import java.net.InetSocketAddress
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.UUID
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Controlled peer, fresh emulator only; exact saved profile and production VPN service. */
+@RunWith(AndroidJUnit4::class)
+class FragmentPositiveTunFixtureTest {
+    private val instrumentation=InstrumentationRegistry.getInstrumentation()
+    private val app=instrumentation.targetContext
+    private val manager=app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val prefs=app.getSharedPreferences(VentoVpnService.STATUS_PREFS,Context.MODE_PRIVATE)
+    private val settings=app.getSharedPreferences("vento_connection_settings",Context.MODE_PRIVATE)
+    private val store=VpnProfileStore(app)
+    private fun await(label:String, ms:Long=20_000, yes:()->Boolean) {
+        val deadline=SystemClock.elapsedRealtime()+ms
+        while(SystemClock.elapsedRealtime()<deadline){ if(yes())return;SystemClock.sleep(100) }
+        fail("$label state=${prefs.getString(VentoVpnService.KEY_STATE,null)}")
+    }
+    private fun vpn(): Network? = manager.allNetworks.singleOrNull {
+        manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true
+    }
+    private fun link(protocol:String,port:Int,sni:String):String {
+        val uuid="123e4567-e89b-12d3-a456-426614174000"
+        return when(protocol) {
+            "VLESS" -> "vless://$uuid@10.0.2.2:$port?security=tls&sni=$sni#Fixture"
+            "VMess" -> "vmess://"+Base64.getEncoder().withoutPadding().encodeToString(JSONObject()
+                .put("v","2").put("ps","Fixture").put("add","10.0.2.2").put("port",port)
+                .put("id",uuid).put("aid","0").put("scy","auto").put("net","tcp")
+                .put("tls","tls").put("sni",sni).toString().toByteArray())
+            "Trojan" -> "trojan://synthetic-token@10.0.2.2:$port?security=tls&sni=$sni#Fixture"
+            "HTTPS" -> "https-proxy://synthetic:synthetic-token@10.0.2.2:$port?sni=$sni#Fixture"
+            else -> error("unknown")
+        }
+    }
+    private fun stop(){
+        app.startService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+        await("VPN teardown"){vpn()==null && prefs.getString(VentoVpnService.KEY_STATE,null)==VentoVpnService.STATUS_DISCONNECTED}
+    }
+    private fun start(profile:String,enabled:Boolean):Network {
+        assertTrue(settings.edit().putBoolean("tls_record_fragment_enabled",enabled).commit())
+        assertEquals(enabled,app.tunnelOptions().fragmentTls)
+        val saved=store.save(profile);store.select(saved)
+        assertEquals(saved.identity,store.selected()?.identity)
+        app.startForegroundService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
+            .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED,false))
+        await("Native TUN not ready"){vpn()!=null && prefs.getString(VentoVpnService.KEY_STATE,null) in
+            setOf(VentoVpnService.STATUS_TUN_READY,VentoVpnService.STATUS_CONNECTED)}
+        return checkNotNull(vpn())
+    }
+    private fun request(net:Network,nonce:String):String {
+        val addresses=checkNotNull(manager.getLinkProperties(net)).linkAddresses.map{it.address}
+        net.socketFactory.createSocket().use { socket ->
+            socket.soTimeout=10_000
+            socket.connect(InetSocketAddress("192.0.2.1",18080),10_000)
+            assertTrue("Unexpected source address",socket.localAddress in addresses)
+            assertEquals(net,vpn())
+            socket.getOutputStream().write("GET /fixture/$nonce HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".toByteArray())
+            socket.getOutputStream().flush()
+            return socket.getInputStream().bufferedReader().use{it.readText()}
+        }
+    }
+    @Test fun exactTlsPositiveAndWrongHostname() {
+        val args=InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("positiveFragmentFixture")=="true")
+        val expected=checkNotNull(args.getString("fixtureCaSha256")).lowercase()
+        val trust=KeyStore.getInstance("AndroidCAStore").apply{load(null)}
+        val sha=MessageDigest.getInstance("SHA-256")
+        val matching=java.util.Collections.list(trust.aliases()).filter { alias ->
+            val cert=trust.getCertificate(alias) ?: return@filter false
+            sha.digest(cert.encoded).joinToString(""){"%02x".format(it.toInt() and 255)}==expected
+        }
+        assertEquals("Fixture CA not present exactly once in AndroidCAStore",1,matching.size)
+        android.util.Log.i("VentoFixture","FRAGMENT_CA_PRESENT sha256=$expected")
+        assertNull("Disposable CI VPN consent not granted",VpnService.prepare(app))
+        assertNull("Unexpected existing VPN",vpn())
+        app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        assertTrue("App not foreground",UiDevice.getInstance(instrumentation).wait(Until.hasObject(By.pkg(app.packageName)),10_000))
+        val old=settings.all["tls_record_fragment_enabled"]
+        try {
+            for ((mode,enabled) in listOf(false,true).withIndex()){
+                for ((i,protocol) in listOf("VLESS","VMess","Trojan","HTTPS").withIndex()){
+                    val nonce=UUID.randomUUID().toString().replace("-","")
+                    val port=18464+mode*4+i
+                    val net=start(link(protocol,port,"fragment.fixture.test"),enabled)
+                    try {
+                        val response=request(net,nonce)
+                        assertTrue(response.startsWith("HTTP/1."))
+                        assertTrue(response.substringBefore("\r\n").contains(" 200 "))
+                        assertEquals("VENTO_TLS_TUN:$nonce",response.substringAfter("\r\n\r\n").trim())
+                        android.util.Log.i("VentoFixture","FRAGMENT_POSITIVE protocol=$protocol enabled=$enabled port=$port nonce=$nonce")
+                    } finally { stop() }
+                }
+            }
+            val nonce=UUID.randomUUID().toString().replace("-","")
+            val net=start(link("HTTPS",18471,"wrong.fixture.test"),true)
+            try {
+                var response:String?=null
+                try{ response=request(net,nonce) }catch(_:java.io.IOException){}
+                assertFalse(response?.contains("VENTO_TLS_TUN:$nonce")==true)
+                android.util.Log.i("VentoFixture","FRAGMENT_WRONG_HOST_BLOCKED nonce=$nonce")
+            }finally{stop()}
+        }finally{
+            if(vpn()!=null)stop()
+            settings.edit().apply{if(old is Boolean)putBoolean("tls_record_fragment_enabled",old) else remove("tls_record_fragment_enabled")}.commit()
+        }
+    }
+}
