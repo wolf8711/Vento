@@ -96,12 +96,9 @@ public final class CanaryInstrumentation extends Instrumentation {
             return dns?dnsResponse(q,r):dataResponse(r,nonce);
         }
     }
-    @Override public void onStart() {
+    private Bundle single(String type,String nonce,String host) {
         Bundle result=new Bundle();
         result.putInt("uid",Process.myUid());
-        String type=args==null?"":args.getString("type","");
-        String nonce=args==null?"":args.getString("nonce","");
-        String host=args==null?"":args.getString("host","");
         result.putString("nonce",nonce);
         result.putString("type",type);
         result.putString("host",host);
@@ -112,17 +109,35 @@ public final class CanaryInstrumentation extends Instrumentation {
                 throw new IllegalArgumentException("invalid isolated probe");
             result.putString("origin",probe(InetAddress.getByName(host),type,nonce,result));
             result.putString("status","OK");
-            finish(-1,result);
         } catch(IOException e) {
             result.putString("status","IO_FAILED");
             result.putString("error",e.getClass().getSimpleName());
             result.putString("message",String.valueOf(e.getMessage()));
-            finish(-1,result);
         } catch(RuntimeException e) {
             result.putString("status","FIXTURE_ERROR");
             result.putString("error",e.getClass().getSimpleName());
             result.putString("message",String.valueOf(e.getMessage()));
-            finish(0,result);
+        }
+        return result;
+    }
+    @Override public void onStart() {
+        String type=args==null?"":args.getString("type","");
+        String nonce=args==null?"":args.getString("nonce","");
+        String host=args==null?"":args.getString("host","");
+        if(type.equals("BATCH")) {
+            // One ordinary independent process, no per-probe UID restart.
+            // Every positive control is still independently validated on host.
+            Bundle batch=new Bundle();
+            batch.putInt("pid",Process.myPid());
+            batch.putInt("uid",Process.myUid());
+            for(String kind:new String[]{"TCP","UDP","DNS"}) {
+                Bundle row=single(kind,args.getString("nonce"+kind,""),host);
+                for(String k:row.keySet())batch.putString(kind+"_"+k,String.valueOf(row.get(k)));
+            }
+            finish(-1,batch);
+        } else {
+            Bundle result=single(type,nonce,host);
+            finish("FIXTURE_ERROR".equals(result.getString("status"))?0:-1,result);
         }
     }
 }

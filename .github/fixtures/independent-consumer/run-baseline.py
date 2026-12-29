@@ -1,6 +1,6 @@
 """Prove the independent APK really runs as its own UID and physically reaches
 all IPv4 canaries before any VPN is enabled. No lockdown test in this job."""
-import json,re,subprocess,sys,uuid
+import json,re,subprocess,sys,uuid,time
 from pathlib import Path
 from canary_host import start_origins
 
@@ -27,18 +27,24 @@ servers=start_origins(events)
     for s in servers],indent=2)+"\n")
 expected=set()
 failures=[]
+# Allow package install and UID policy publication to settle in this disposable emulator.
+time.sleep(3)
 try:
-    for kind in ["TCP","UDP","DNS"]:
-        nonce=uuid.uuid4().hex;expected.add((kind,nonce))
-        result=adb("shell","am","instrument","-w","-r","-e","host","10.0.2.2",
-                   "-e","nonce",nonce,"-e","type",kind,
-                   package+"/.CanaryInstrumentation",timeout=30)
-        (out/(kind+".txt")).write_text(result)
-        print(result,flush=True)
-        for k,v in {"uid":str(uid),"status":"OK","origin":"DIRECT","nonce":nonce,"type":kind,"host":"10.0.2.2"}.items():
-            if not re.search(r"^INSTRUMENTATION_RESULT: "+k+"="+re.escape(v)+r"\s*$",result,re.M):
+    kinds=["TCP","UDP","DNS"]
+    nonces={kind:uuid.uuid4().hex for kind in kinds}
+    expected=set(nonces.items())
+    args=[]
+    for kind in kinds:args.extend(["-e","nonce"+kind,nonces[kind]])
+    result=adb("shell","am","instrument","-w","-r","-e","host","10.0.2.2",
+               "-e","type","BATCH",*args,package+"/.CanaryInstrumentation",timeout=30)
+    (out/"BATCH.txt").write_text(result)
+    print(result,flush=True)
+    assert re.search(r"^INSTRUMENTATION_RESULT: pid=\d+\s*$",result,re.M),result
+    for kind in kinds:
+        for k,v in {"uid":str(uid),"status":"OK","origin":"DIRECT","nonce":nonces[kind],"type":kind,"host":"10.0.2.2"}.items():
+            if not re.search(r"^INSTRUMENTATION_RESULT: "+kind+"_"+k+"="+re.escape(v)+r"\s*$",result,re.M):
                 failures.append((kind,k,v))
-        if "INSTRUMENTATION_CODE: -1" not in result: failures.append((kind,"instrumentation-code"))
+    if "INSTRUMENTATION_CODE: -1" not in result: failures.append(("batch","instrumentation-code"))
 finally:
     for server in servers:
         server.shutdown();server.server_close()
