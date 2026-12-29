@@ -1,0 +1,59 @@
+name: Xray exact APK multi-Android regression
+on:
+  push:
+    branches: [qa/xray-fragment-exact-033]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cfa4d63199d3f7f200372062d5474edc5ffeb47d
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+          run-id: 52579137857
+          github-token: ${{ github.token }}
+      - name: Verify identical candidate and fixture inputs
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo '05294050e817503c4bb6fb5e507a9187fc4b16e950e3d71d3165c74f9a38e8cb  app-debug.apk' | sha256sum -c
+          chmod +x libxray-linux-x64/xray
+          mkdir -p "$GITHUB_WORKSPACE/experiments/xray-android/app/build/outputs/apk/debug/"
+          cp app-debug.apk "$GITHUB_WORKSPACE/experiments/xray-android/app/build/outputs/apk/debug/"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Full native runtime and exact TLS fragmentation witness
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          force-avd-creation: true
+          script: bash experiments/xray-android/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-exact-matrix-api-${{ matrix.api }}
+          path: |
+            /tmp/xray-lab/*.log
+            /tmp/xray-lab/*.png
+            /tmp/xray-lab/SHA256SUMS
