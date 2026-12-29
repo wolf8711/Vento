@@ -45,7 +45,12 @@ jobs:
           echo "$sdk/emulator" >> "$GITHUB_PATH"
           sudo chmod 666 /dev/kvm
           "$sdk/emulator/emulator" -accel-check
-          echo no | "$avdmanager" create avd --force --name independent-fixture --package "$image"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-independent-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$avdmanager" create avd --force --name independent-fixture --package "$image" --path "$ANDROID_AVD_HOME/independent-fixture.avd"
+          test -f "$ANDROID_AVD_HOME/independent-fixture.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx independent-fixture
       - name: Build separately signed consumer and test host oracle
         working-directory: .github/fixtures/independent-consumer
         run: |
@@ -58,10 +63,18 @@ jobs:
           set -euo pipefail
           fix="$RUNNER_TEMP/independent-consumer"
           mkdir -p "$fix"
+          test -f "$ANDROID_AVD_HOME/independent-fixture.ini"
+          emulator -list-avds | grep -Fx independent-fixture
+          adb start-server
           emulator -avd independent-fixture -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$fix/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          timeout 240 adb wait-for-device
+          for i in {1..120}; do
+            if ! kill -0 "$pid" 2>/dev/null; then cat "$fix/emulator.log"; exit 1; fi
+            if adb get-state 2>/dev/null | grep -Fxq device; then break; fi
+            sleep 2
+          done
+          test "$(adb get-state)" = device
           for i in {1..120}; do
             if [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; then break; fi
             sleep 2
