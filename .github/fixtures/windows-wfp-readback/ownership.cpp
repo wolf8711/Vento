@@ -325,6 +325,18 @@ int wmain(){
       {Mem<FWPM_SUBLAYER0> row;DWORD r=FwpmSubLayerGetByKey0(observer.h,&hiddenSibling,&row.p);
        std::printf("HIDDEN_KEY_LOOKUP code=%08lx\n",r);check(r==ERROR_ACCESS_DENIED,"hidden known key refused",r);}
       countScopeReferences(observer.h,hiddenProvider,hiddenLayer,0);
+      // The hidden dependency must block provider deletion even inside a
+      // write transaction whose enumeration cannot see it. Never touch that
+      // hidden key for deletion: the BFE dependency constraint is the oracle.
+      {Tx tx(writable.h,0);ok(FwpmSubLayerDeleteByKey0(writable.h,&hiddenLayer),"stage owned sublayer while dependency hidden");
+       DWORD r=FwpmProviderDeleteByKey0(writable.h,&hiddenProvider);
+       std::printf("HIDDEN_DEPENDENCY_DELETE code=%08lx\n",r);
+       check(r==FWP_E_IN_USE,"hidden reference blocks provider delete",r);tx.abort();}
+      {Mem<FWPM_SUBLAYER0> row;ok(FwpmSubLayerGetByKey0(observer.h,&hiddenLayer,&row.p),"aborted hidden-dependency delete restored");}
+      {Mem<FWPM_PROVIDER0> row;ok(FwpmProviderGetByKey0(observer.h,&hiddenProvider,&row.p),"aborted provider preserved");}
+      {Mem<FWPM_SUBLAYER0> row;check(FwpmSubLayerGetByKey0(observer.h,&hiddenSibling,&row.p)==ERROR_ACCESS_DENIED,"hidden ACL preserved on abort");}
+      countScopeReferences(observer.h,hiddenProvider,hiddenLayer,0);
+      std::puts("HIDDEN_DEPENDENCY_ROLLBACK_PASS");
       // The exact fixture owner has WRITE_DAC and can restore its own
       // sibling's original ACL. The now-visible committed reference proves the
       // earlier successful enumeration did not establish completeness.
