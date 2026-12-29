@@ -1,0 +1,111 @@
+name: Native provider catalog plan product gate
+
+on:
+  push:
+    branches: [experiment/native-provider-catalog-plan-2122]
+
+permissions:
+  contents: read
+
+env:
+  LIBBOX_AAR_URL: https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar
+  LIBBOX_AAR_SHA256: ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e
+  ANDROID_COMPILE_SDK: "36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+  GRADLE_VERSION: "8.13"
+  JAVA_VERSION: "17"
+
+jobs:
+  unit-test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT not set}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager was not found under $SDK_ROOT"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          # Default: write cache only from default branch; PRs/other refs are read-only.
+
+      - name: Cache libbox AAR
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libbox-1.14.7-lx.48.aar
+          key: libbox-${{ env.LIBBOX_AAR_SHA256 }}
+
+      - name: Download sing-box-lx Android core
+        if: steps.cache-libbox.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          curl --fail --location --retry 5 --retry-delay 5 \
+            "$LIBBOX_AAR_URL" \
+            -o app/libs/libbox-1.14.7-lx.48.aar
+          echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+
+      - name: Verify libbox AAR checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f app/libs/libbox-1.14.7-lx.48.aar
+          echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+
+      - name: Run unit tests (retry Maven rate limits)
+        shell: bash
+        run: |
+          set +e
+          for attempt in 1 2 3; do
+            echo "Gradle unit-test attempt $attempt/3"
+            gradle --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle-test.log"
+            status=${PIPESTATUS[0]}
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -Eq "status code 429|Too Many Requests" "$RUNNER_TEMP/gradle-test.log"; then
+              exit "$status"
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 45))
+              echo "Maven Central rate limited (HTTP 429); retrying in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          echo "Unit tests failed after three retries due to Maven Central HTTP 429."
+          exit 1
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-results
+          path: |
+            app/build/test-results/testDebugUnitTest/**
+            app/build/reports/tests/testDebugUnitTest/**
+          if-no-files-found: ignore
+

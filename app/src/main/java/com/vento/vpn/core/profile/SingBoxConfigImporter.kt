@@ -104,6 +104,11 @@ object SingBoxConfigImporter {
         val unavailable = mutableListOf<UnavailablePublication>()
         val groups = mutableListOf<Group>()
         val nativeUrlTestSources = linkedMapOf<String, JSONObject>()
+        val sourceOutboundsByTag = (0 until outbounds.length()).mapNotNull { i ->
+            outbounds.optJSONObject(i)?.let { obj ->
+                (obj.opt("tag") as? String)?.takeIf(String::isNotBlank)?.let { it to obj }
+            }
+        }.groupBy({ it.first }, { it.second })
         val sourceTagCounts = listOf(outbounds, endpoints).flatMap { array ->
             (0 until array.length()).mapNotNull { i ->
                 (array.optJSONObject(i)?.opt("tag") as? String)?.takeIf(String::isNotBlank)
@@ -238,6 +243,8 @@ object SingBoxConfigImporter {
         val independent = publications.filter { it.tag == null || it.tag !in hiddenTags }
         val independentIds = independent.mapTo(hashSetOf()) { it.entry.second.identity }
         val groupTagCounts = groups.groupingBy { it.tag }.eachCount()
+        val catalogOnly = NativeUrlTestLeafFidelity.catalogOnly(root)
+        val leafProofCache = hashMapOf<String, String?>()
         val resolvedGroups = groups.map { group ->
             val expanded = expansions.getValue(group.tag)
             val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance"
@@ -254,7 +261,20 @@ object SingBoxConfigImporter {
                         sourceTagCounts[it] != 1 || profileIdentitiesByTag[it]?.size != 1 }) null
                 else {
                     val ids = tags.map { profileIdentitiesByTag.getValue(it).single() }
-                    if (ids != expanded.ids) null else NativeUrlTestDeclaration.fromSource(source, ids)
+                    if (ids != expanded.ids) null else NativeUrlTestDeclaration.fromSource(source, ids)?.let { declaration ->
+                        // Root policy and all original leaf fields must be proven, not
+                        // inferred from a successfully parsed link or its label.
+                        val proofs = if (catalogOnly && ids.size in 2..32) tags.zip(ids).map { (tag, id) ->
+                            if (!leafProofCache.containsKey(tag)) {
+                                val leaf = sourceOutboundsByTag[tag]?.singleOrNull()
+                                val profile = entries[id]?.second
+                                leafProofCache[tag] = if (leaf != null && profile != null)
+                                    NativeUrlTestLeafFidelity.proveLeaf(leaf, profile) else null
+                            }
+                            leafProofCache[tag]
+                        }.takeIf { it.all { hash -> hash != null } }?.filterNotNull() else null
+                        declaration.withLeafProofs(proofs)
+                    }
                 }
             }
             group.copy(type = when {

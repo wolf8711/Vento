@@ -11,18 +11,34 @@ import java.net.URI
  */
 class NativeUrlTestDeclaration private constructor(
     private val canonicalOptions: String,
-    val memberIdentities: List<String>
+    val memberIdentities: List<String>,
+    private val leafProofs: List<String>? = null
 ) {
     internal fun encodeFor(members: List<String>): JSONObject? =
         if (members == memberIdentities) JSONObject()
             .put("version", 1)
             .put("members", JSONArray(memberIdentities))
             .put("options", JSONObject(canonicalOptions))
+            .apply { leafProofs?.let { put("leaf_proofs", JSONArray(it)) } }
         else null
 
+    internal fun withLeafProofs(proofs: List<String>?): NativeUrlTestDeclaration =
+        NativeUrlTestDeclaration(canonicalOptions, memberIdentities, proofs?.takeIf {
+            it.size == memberIdentities.size && it.all { hash -> hash.matches(Regex("[0-9a-f]{64}")) }
+        }?.toList())
+
+    internal fun stagedGroupFor(identities: List<String>, fingerprints: List<String>, tags: List<String>): JSONObject? {
+        if (identities != memberIdentities || leafProofs == null || fingerprints != leafProofs ||
+            tags.size != identities.size || tags.toSet().size != tags.size) return null
+        // Preserve the exact declared options, including absence and explicit false.
+        // This is an inert plan: no provider URL is executed here.
+        return JSONObject(canonicalOptions).put("type", "urltest").put("tag", "proxy")
+            .put("outbounds", JSONArray(tags))
+    }
+
     override fun equals(other: Any?) = other is NativeUrlTestDeclaration &&
-        canonicalOptions == other.canonicalOptions && memberIdentities == other.memberIdentities
-    override fun hashCode() = 31 * canonicalOptions.hashCode() + memberIdentities.hashCode()
+        canonicalOptions == other.canonicalOptions && memberIdentities == other.memberIdentities && leafProofs == other.leafProofs
+    override fun hashCode() = 31 * (31 * canonicalOptions.hashCode() + memberIdentities.hashCode()) + (leafProofs?.hashCode() ?: 0)
     override fun toString() = "NativeUrlTestDeclaration(memberCount=${memberIdentities.size})"
 
     companion object {
@@ -47,9 +63,10 @@ class NativeUrlTestDeclaration private constructor(
             runCatching {
                 requireNotNull(source)
                 require(source.opt("version") == 1)
-                require(source.keys().asSequence().all { it in setOf("version", "members", "options") })
+                require(source.keys().asSequence().all { it in setOf("version", "members", "options", "leaf_proofs") })
                 require(strictStrings(source.getJSONArray("members")) == identities)
-                validated(source.getJSONObject("options"), identities)
+                validated(source.getJSONObject("options"), identities).withLeafProofs(
+                    source.optJSONArray("leaf_proofs")?.let(::strictStrings))
             }.getOrNull()
 
         private fun strictStrings(array: JSONArray): List<String> {
