@@ -252,7 +252,9 @@ class VentoVpnService : VpnService() {
                             publishStatus(state, message, profile, sourceKey)
                             runCatching { updateNotification(if (state == STATUS_CONNECTED) "VPN подключён · HTTPS проверен" else message) }
                             if (state == STATUS_CONNECTED) timing("connected")
-                            if (state == STATUS_TUN_READY) starting = false
+                            // The start flag belongs to the service command thread.
+                            // An older worker must not clear a newer generation's flag.
+                            starting = false
                         }
                     }
                     fun tunnelStarted(candidate: SingBoxEngine, profile: VpnProfile) {
@@ -358,15 +360,14 @@ class VentoVpnService : VpnService() {
                                 "${selectedProfile.protocol} полный TUN: DNS=${fullProbe.dnsPassed}, TCP=${fullProbe.tcpPassed}, TLS=${fullProbe.tlsPassed}, HTTPS=${fullProbe.httpStatus ?: "нет ответа"}"
                             )
                             if (!acceptStartedTun(requireVerified, fullProbe.passed)) {
-                                stopEngine()
-                                publishStatus(STATUS_FAILED, "Ошибка: ${selectedProfile.protocol} не передаёт трафик через TUN")
-                                removeForegroundNotification()
-                                stopSelf(startId)
+                                serviceHandler.post {
+                                    handleStartupFailure(requestGeneration,
+                                        "Ошибка: ${selectedProfile.protocol} не передаёт трафик через TUN")
+                                }
                             } else {
                                 diagnostics.add("${selectedProfile.protocol}: проверка TUN passed=${fullProbe.passed} stage=${fullProbe.failedStage}")
                                 reportVerification(fullEngine, selectedProfile, fullProbe)
                             }
-                            if (isCurrentStart(requestGeneration)) starting = false
                             return@Thread
                         }
                         val profile = selectedProfile.value
@@ -469,7 +470,6 @@ class VentoVpnService : VpnService() {
                                     "RX=${tunCounters.receivedBytes}, TX=${tunCounters.transmittedBytes}"
                             )
                         }
-                        if (isCurrentStart(requestGeneration)) starting = false
                     } catch (error: Exception) {
                         if (!isCurrentStart(requestGeneration)) {
                             DiagnosticsStore(this).add("VPN: подключение отменено пользователем; поздняя ошибка запуска проигнорирована")
@@ -479,11 +479,10 @@ class VentoVpnService : VpnService() {
                         DiagnosticsStore(this).add(
                             "sing-box: ошибка запуска ${error.javaClass.simpleName}: ${error.message ?: "без описания"}"
                         )
-                        stopEngine()
-                        publishStatus(STATUS_FAILED, "Ошибка запуска VPN: ${error.message ?: error.javaClass.simpleName}")
-                        removeForegroundNotification()
-                        stopSelf(startId)
-                        if (isCurrentStart(requestGeneration)) starting = false
+                        serviceHandler.post {
+                            handleStartupFailure(requestGeneration,
+                                "Ошибка запуска VPN: ${error.message ?: error.javaClass.simpleName}")
+                        }
                     }
                 }, "Vento-sing-box-start").start()
             }
@@ -514,10 +513,31 @@ class VentoVpnService : VpnService() {
         }, "Vento-unexpected-stop").start()
     }
 
-    private fun finishUnexpectedCleanup(wasProbe: Boolean, revoked: Boolean, protectionFailed: Boolean = false) {
+    /** Claim a failed startup on Main, before cleanup is allowed to invalidate
+     * an engine. A late worker cannot tear down a later OFF/ON generation. */
+    private fun handleStartupFailure(generation: Long, message: String) {
+        if (destroyed || userRequestedStop || stopping || !isCurrentStart(generation)) return
+        val wasProbe = activeProbeSessionId != null
+        startGeneration.incrementAndGet()
+        starting = false
+        stopping = true
+        restartAfterStop = false
+        cancelReconnect()
+        publishStatus(STATUS_STOPPING, "Ошибка запуска · освобождаю туннель…")
+        Thread({
+            stopEngine()
+            serviceHandler.post {
+                finishUnexpectedCleanup(wasProbe, revoked = false, startupFailure = message)
+            }
+        }, "Vento-startup-failed-stop").start()
+    }
+
+    private fun finishUnexpectedCleanup(wasProbe: Boolean, revoked: Boolean,
+                                        protectionFailed: Boolean = false, startupFailure: String? = null) {
         if (destroyed) return
         stopping = false
-        val next = nativeStopNext(userRequestedStop, restartAfterStop, wasProbe || revoked, protectionFailed)
+        val next = nativeStopNext(userRequestedStop, restartAfterStop, wasProbe || revoked,
+            protectionFailed, startupFailed = startupFailure != null)
         restartAfterStop = false
         when (next) {
             NativeStopNext.STOP -> {
@@ -538,6 +558,12 @@ class VentoVpnService : VpnService() {
                 activeProbeSessionId = null
                 DiagnosticsStore(this).add("VPN: ошибка protect(); переподключение без команды пользователя запрещено")
                 publishStatus(STATUS_FAILED, "Android не защитил исходящий сокет VPN")
+                removeForegroundNotification()
+                stopSelf()
+            }
+            NativeStopNext.STARTUP_FAILED -> {
+                activeProbeSessionId = null
+                publishStatus(STATUS_FAILED, checkNotNull(startupFailure))
                 removeForegroundNotification()
                 stopSelf()
             }

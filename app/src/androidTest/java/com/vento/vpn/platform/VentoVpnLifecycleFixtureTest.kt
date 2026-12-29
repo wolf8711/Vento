@@ -172,6 +172,51 @@ class VentoVpnLifecycleFixtureTest {
                     assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
                     assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
                     android.util.Log.i("VentoFixture", "manual_unverified_retained=true strict_unverified_rejected=true")
+                    // Strict failure must finish owned cleanup, and a fresh manual
+                    // command must win over the old failure. The STOPPING broadcast
+                    // is produced by the real service on its Main thread, not a mock.
+                    await("Strict failure must release TUN", 12_000) { !hasTun() }
+                    val restartIssued = AtomicBoolean(false)
+                    val receiver = object : android.content.BroadcastReceiver() {
+                        override fun onReceive(context: Context, intent: Intent) {
+                            if (intent.getStringExtra(VentoVpnService.EXTRA_STATE) ==
+                                VentoVpnService.STATUS_STOPPING &&
+                                intent.getStringExtra(VentoVpnService.EXTRA_MESSAGE)
+                                    .orEmpty().startsWith("Ошибка запуска ·") &&
+                                restartIssued.compareAndSet(false, true)) {
+                                android.util.Log.i("VentoFixture",
+                                    "startup_failure_restart_dispatch_state=${status.getString(VentoVpnService.KEY_STATE, null)}")
+                                start(false)
+                            }
+                        }
+                    }
+                    val filter = android.content.IntentFilter(VentoVpnService.ACTION_STATUS)
+                    @Suppress("DEPRECATION")
+                    if (android.os.Build.VERSION.SDK_INT >= 33)
+                        app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                    else app.registerReceiver(receiver, filter)
+                    try {
+                        start(true)
+                        await("Manual restart was not dispatched during failure cleanup", 12_000) {
+                            restartIssued.get()
+                        }
+                        await("Late strict failure erased the next manual TUN", 15_000) {
+                            status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                                status.getBoolean(VentoVpnService.KEY_DESIRED, false) && hasTun()
+                        }
+                        SystemClock.sleep(800)
+                        assertTrue(hasTun())
+                        assertEquals(VentoVpnService.STATUS_TUN_READY, status.getString(VentoVpnService.KEY_STATE, null))
+                        assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                        assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
+                        android.util.Log.i("VentoFixture", "startup_failure_manual_restart_retained=true")
+                    } finally {
+                        app.unregisterReceiver(receiver)
+                        app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                        await("Manual restart cleanup must release TUN", 12_000) { !hasTun() &&
+                            status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED }
+                    }
+
                 } finally {
                     routingStore.save(previousRouting)
                 }

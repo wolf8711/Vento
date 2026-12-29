@@ -24,4 +24,13 @@ class NativeStopPolicyTest {
         assertEquals(NativeStopNext.STOP, nativeStopNext(true, false, false, true))
         assertEquals(NativeStopNext.RESTART_MANUAL, nativeStopNext(false, true, false, true))
     }
+    @Test fun startupFailureDoesNotReconnectAndHonorsExplicitCommands() {
+        for (probe in listOf(false, true)) {
+            assertEquals(NativeStopNext.STARTUP_FAILED, nativeStopNext(false, false, probe, startupFailed = true))
+            assertEquals(NativeStopNext.STOP, nativeStopNext(true, true, probe, startupFailed = true))
+            assertEquals(NativeStopNext.RESTART_MANUAL, nativeStopNext(false, true, probe, startupFailed = true))
+        }
+        assertEquals(NativeStopNext.PROTECTION_FAILED,
+            nativeStopNext(false, false, false, protectionFailed = true, startupFailed = true))
+    }
 }
