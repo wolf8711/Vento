@@ -1,6 +1,10 @@
 package com.vento.vpn.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.os.PersistableBundle
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -147,6 +151,7 @@ internal fun ProviderSubscriptionInfo(source: HomePreparedSource) {
     val expireNotice = source.boolean("sub_expire") && remaining != null && remaining <= 3L * 86400L
     val subInfo = source.string("sub_info_text")?.takeIf { it.isNotBlank() && it != "0" }
     val announcement = source.string("description")?.takeIf { it.isNotBlank() && it != subInfo }
+    val announceUrl = source.string("announce_url")
     val deviceNotice = source.string("device_limit_message")?.takeIf { it.isNotBlank() }
     val infoColor = when (source.string("sub_info_color")) {
         "red" -> Color(0xFFFF9C9C)
@@ -176,7 +181,7 @@ internal fun ProviderSubscriptionInfo(source: HomePreparedSource) {
             if (support != null) SubscriptionToolbarIcon(Icons.Default.Link, "Ссылка провайдера", onClick = { open(support) })
         }
     }
-    if (expireNotice || subInfo != null || announcement != null || deviceNotice != null) {
+    if (expireNotice || subInfo != null || announcement != null || announceUrl != null || deviceNotice != null) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF17243A))
             .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -193,6 +198,19 @@ internal fun ProviderSubscriptionInfo(source: HomePreparedSource) {
             }
             announcement?.let { Text(it, color = Color.White, style = MaterialTheme.typography.labelSmall,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) }
+            announceUrl?.let { url ->
+                TextButton(onClick = {
+                    val clip = ClipData.newPlainText("Объявление провайдера", url)
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    }
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(clip)
+                        Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
+                    }
+                }, contentPadding = PaddingValues(4.dp)) { Text("Скопировать ссылку объявления") }
+            }
             deviceNotice?.let { Text(it, color = Color(0xFFFF9C9C), style = MaterialTheme.typography.labelSmall,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) }
         }

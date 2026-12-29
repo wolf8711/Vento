@@ -23,7 +23,7 @@ object SubscriptionKey {
 
     private val prefixes = setOf(
         "profiles", "profile_names", "provider_order", "provider_sort", "presentation_schema", "presentation_attempt", "client_counts", "client_winner", "client_mode", "groups", "runtime_policy", "updated", "upload", "download", "total", "expire",
-        "title", "description", "support", "webpage", "renew", "sub_expire", "sub_expire_link",
+        "title", "description", "support", "announce_url", "webpage", "renew", "sub_expire", "sub_expire_link",
         "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link",
         "device_limit_message", "provider_interval_hours", "interval_hours", "auto_refresh",
         "custom_interval_hours", "local_group", "initial_ping_pending", "custom_title",
@@ -223,6 +223,7 @@ class SubscriptionRefreshWorker(
             fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
             fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
             fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+            fetched.announceUrl?.let { editor.putString("announce_url_$key", it) } ?: editor.remove("announce_url_$key")
             fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
             fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
             fetched.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")

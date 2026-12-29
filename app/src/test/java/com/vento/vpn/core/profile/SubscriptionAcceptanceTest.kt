@@ -54,6 +54,43 @@ class SubscriptionAcceptanceTest {
         assertEquals(1790951622L, client.parseUserInfo("expire=1790951622")["expire"])
     }
 
+    @Test fun incyTitleEnvelopeAndAnnouncementLinkKeepOriginalMetadataWithoutAddingServers() {
+        val client = VlessSubscriptionClient()
+        fun encoded(value: String) = "base64:" + java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(value.toByteArray(Charsets.UTF_8))
+        val inline = "#profile-title: ${encoded("⚡ Провайдер\nПервая строка\nВторая строка")}\n" +
+            "#announce-url: https://news.example.invalid/status\n" +
+            "vless://$uuid@one.example:443?security=tls#Original"
+        val bodyVariants = listOf(inline, java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(inline.toByteArray(Charsets.UTF_8)))
+        for (body in bodyVariants) {
+            val metadata = client.extractPayloadMetadata(body)
+            val actual = client.providerDisplayMetadata(okhttp3.Headers.Builder().build(), metadata)
+            assertEquals("⚡ Провайдер", actual.title)
+            assertEquals("Первая строка\nВторая строка", actual.description)
+            assertEquals("https://news.example.invalid/status", actual.announceUrl)
+            assertEquals(listOf("Original"), VpnSubscriptionParser.parseDetailed(body).entries.map { it.second.name })
+
+            val header = okhttp3.Headers.Builder().add("profile-title", encoded("Header name\nHeader subtitle"))
+                .add("profile-description", "Explicit description")
+                .add("announce-url", "https://header.example.invalid/news?a=1%2B2").build()
+            val overridden = client.providerDisplayMetadata(header, metadata)
+            assertEquals("Header name", overridden.title)
+            assertEquals("Explicit description", overridden.description)
+            assertEquals("https://header.example.invalid/news?a=1%2B2", overridden.announceUrl)
+
+            val invalid = okhttp3.Headers.Builder().add("announce-url", "javascript:alert(1)").build()
+            assertNull(client.providerDisplayMetadata(invalid, metadata).announceUrl)
+        }
+        val fallback = client.providerDisplayMetadata(okhttp3.Headers.Builder()
+            .add("content-disposition", "attachment; filename=Source.txt").build(), emptyMap())
+        assertEquals("Source", fallback.title)
+        assertNull(fallback.description)
+        assertNull(fallback.announceUrl)
+        assertNull(client.safeWebUrl("https://host.example.invalid:65536/news"))
+        assertNull(client.safeWebUrl("https://host.example.invalid:0/news"))
+    }
+
     @Test fun importUpgradeAndPresentationPreserveCountsNamesOrderAndAuto() {
         val sourceA = VpnSubscriptionParser.parseDetailed("""
             {"outbounds":[

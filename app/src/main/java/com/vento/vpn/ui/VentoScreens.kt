@@ -653,7 +653,7 @@ internal fun HomeDashboard(
                 key.startsWith("updated_") || key.startsWith("upload_") || key.startsWith("download_") ||
                 key.startsWith("total_") || key.startsWith("expire_") || key.startsWith("title_") ||
                 key.startsWith("description_") || key.startsWith("device_limit_message_") || key.startsWith("custom_title_") ||
-                key.startsWith("support_") || key.startsWith("webpage_") || key.startsWith("renew_") || key.startsWith("sub_expire_") ||
+                key.startsWith("support_") || key.startsWith("announce_url_") || key.startsWith("webpage_") || key.startsWith("renew_") || key.startsWith("sub_expire_") ||
                 key.startsWith("auto_refresh_") || key.startsWith("interval_hours_") || key.startsWith("sub_info_")
             ) {
                 handler.removeCallbacks(pendingReload)
@@ -1499,6 +1499,7 @@ internal fun HomeDashboard(
                         fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
                         fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                         fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                        fetched.announceUrl?.let { editor.putString("announce_url_$key", it) } ?: editor.remove("announce_url_$key")
                         fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
                         fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
                         fetched.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
@@ -2325,6 +2326,7 @@ internal fun HomeDashboard(
                                                                 fetched?.title?.let { editor.putString("title_$key", it) }
                                                                 fetched?.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                                                                 fetched?.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                                fetched?.announceUrl?.let { editor.putString("announce_url_$key", it) } ?: editor.remove("announce_url_$key")
                                                                 fetched?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
                                                                 fetched?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
                                                                 fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
@@ -2565,7 +2567,7 @@ internal fun HomeDashboard(
                                 .putStringSet("urls", nextUrls.toSet())
                             listOf(
                                 "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
-                                "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
+                                "total_", "expire_", "title_", "description_", "support_", "announce_url_", "webpage_", "renew_",
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                 "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
@@ -3099,6 +3101,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                         if (fetched?.title != null) editor.putString("title_$storedKey", fetched.title) else if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
                                         fetched?.description?.let { editor.putString("description_$storedKey", it) } ?: editor.remove("description_$storedKey")
                                         fetched?.supportUrl?.let { editor.putString("support_$storedKey", it) } ?: editor.remove("support_$storedKey")
+                                        fetched?.announceUrl?.let { editor.putString("announce_url_$storedKey", it) } ?: editor.remove("announce_url_$storedKey")
                                         fetched?.webPageUrl?.let { editor.putString("webpage_$storedKey", it) } ?: editor.remove("webpage_$storedKey")
                                         fetched?.renewUrl?.let { editor.putString("renew_$storedKey", it) } ?: editor.remove("renew_$storedKey")
                                         fetched?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$storedKey", it) } ?: editor.remove("sub_expire_$storedKey")
@@ -3455,7 +3458,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
                                     "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
-                                    "total_", "expire_", "title_", "description_", "support_", "webpage_", "renew_",
+                                    "total_", "expire_", "title_", "description_", "support_", "announce_url_", "webpage_", "renew_",
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                     "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",

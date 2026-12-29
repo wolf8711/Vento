@@ -121,7 +121,8 @@ data class SubscriptionFetchResult(
     val detectedUriSchemes: Map<String, Int> = emptyMap(),
     val fetchedAtEpochMillis: Long = System.currentTimeMillis(),
     val effectiveUrl: String? = null,
-    val providerSortMode: Int? = null
+    val providerSortMode: Int? = null,
+    val announceUrl: String? = null
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
 }
@@ -261,6 +262,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
                             ?: ByteArray(0)
                         val payload = String(bytes, Charsets.UTF_8)
                         val metadata = extractPayloadMetadata(payload)
+                        val display = providerDisplayMetadata(response.headers, metadata)
                         val headerUserInfo = response.header("subscription-userinfo")
                         val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
                         route.requireCurrent()
@@ -270,11 +272,9 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
                             downloadBytes = info["download"],
                             totalBytes = info["total"],
                             expiresAtEpochSeconds = info["expire"],
-                            title = firstHeader(response.headers, "profile-title", "subscription-name", "x-subscription-name")
-                                ?.let { cleanMetadataValue(it) } ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"]
-                                ?: contentDispositionName(firstHeader(response.headers, "content-disposition")),
-                            description = firstHeader(response.headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
-                                ?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
+                            title = display.title,
+                            description = display.description,
+                            announceUrl = display.announceUrl,
                             supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
                             webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url", "homepage") ?: metadata["profile-web-page-url"] ?: metadata["homepage"]),
                             renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
@@ -368,6 +368,32 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         return VpnSubscriptionParser.countUriSchemes(decoded)
     }
 
+    internal data class ProviderDisplayMetadata(val title: String?, val description: String?, val announceUrl: String?)
+
+    /** Split the provider title envelope once; never treat its description as a server name. */
+    internal fun providerDisplayMetadata(headers: Headers, metadata: Map<String, String>): ProviderDisplayMetadata {
+        fun splitTitle(value: String?): Pair<String, String?>? {
+            val lines = value?.lineSequence()?.toList() ?: return null
+            val name = lines.firstOrNull()?.trim()?.takeIf {
+                it.isNotBlank() && !it.contains("://") && !it.startsWith("base64:", true) &&
+                    it.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
+            } ?: return null
+            return name to lines.drop(1).joinToString("\n").trim().takeIf(String::isNotBlank)
+        }
+        val title = splitTitle(firstHeader(headers, "profile-title", "subscription-name", "x-subscription-name")
+            ?.let { cleanMetadataValue(it, multiline = true) }) ?: splitTitle(
+            metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"])
+        val description = firstHeader(headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
+            ?.let { cleanMetadataValue(it, multiline = true) }
+            ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"]
+            ?: title?.second
+        return ProviderDisplayMetadata(
+            title?.first ?: contentDispositionName(firstHeader(headers, "content-disposition")),
+            description,
+            safeWebUrl(firstHeader(headers, "announce-url") ?: metadata["announce-url"])
+        )
+    }
+
     private fun cleanMetadataValue(raw: String, multiline: Boolean = false): String? {
         val value = raw.trim().removePrefix("\uFEFF").trim()
         if (value.isBlank() || value.length > 8192) return null
@@ -396,7 +422,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         }
         val allowed = setOf(
             "profile-title", "profile-name", "subscription-name", "announce",
-            "profile-description", "subscription-description", "support-url",
+            "profile-description", "subscription-description", "support-url", "announce-url",
             "profile-web-page-url", "homepage", "subscription-userinfo", "profile-update-interval",
             "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
             "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
@@ -406,7 +432,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         fun clean(key: String, rawValue: String): String? =
             if (key.endsWith("-url") || key.endsWith("-link") || key == "homepage") {
                 safeWebUrl(rawValue)
-            } else cleanMetadataValue(rawValue, multiline = key in setOf("announce", "profile-description", "subscription-description", "sub-info-text"))
+            } else cleanMetadataValue(rawValue, multiline = key in setOf("profile-title", "profile-name", "subscription-name", "announce", "profile-description", "subscription-description", "sub-info-text"))
         VpnSubscriptionParser.subscriptionMetadata(payload).forEach { (key, rawValue) ->
             if (key in allowed) clean(key, rawValue)?.let { result[key] = it }
         }
@@ -451,7 +477,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         if (value.any { it.isISOControl() || it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() || it == '\\' }) return null
         val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
         if (uri.scheme?.lowercase() !in setOf("https", "http") || uri.host.isNullOrBlank() ||
-            uri.rawUserInfo != null || uri.isOpaque) return null
+            uri.rawUserInfo != null || uri.isOpaque || (uri.port != -1 && uri.port !in 1..65535)) return null
         return value
     }
 
