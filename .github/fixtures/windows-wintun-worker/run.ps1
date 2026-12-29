@@ -24,7 +24,7 @@ try {
   $rc=$LASTEXITCODE
   if($rc -ne 0){throw "native fixture failed rc=$rc"}
   $log=Get-Content (Join-Path $out 'results.txt') -Raw
-  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 6 -or ([regex]::Matches($log,'(?m)^WORKER_PROBE_PASS ')).Count -ne 3 -or ([regex]::Matches($log,'(?m)^DROP_OK ')).Count -ne 2 -or $log -notmatch 'HELD_STOP_REFUSED' -or $log -notmatch 'STALE_GENERATION_REFUSED' -or $log -notmatch 'ORDERLY_WORKER_PERMIT_REVOKED' -or $log -notmatch 'CRASH_WORKER_PERMIT_REVOKED' -or $log -notmatch 'PERSISTENT_OFF_CONFIRMED' -or $log -notmatch 'ALL_WORKER_LIFETIME_CHECKS_PASS'){throw 'missing exact test evidence'}
+  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 6 -or ([regex]::Matches($log,'(?m)^WORKER_PROBE_PASS ')).Count -ne 3 -or ([regex]::Matches($log,'(?m)^DROP_OK ')).Count -ne 2 -or ([regex]::Matches($log,'(?m)^WORKER_STREAM_BASELINE ')).Count -ne 1 -or ([regex]::Matches($log,'(?m)^WORKER_STREAM_POST_CRASH ')).Count -ne 1 -or $log -notmatch 'WORKER_ESTABLISHED_CRASH_PASS' -or $log -notmatch 'HELD_STOP_REFUSED' -or $log -notmatch 'STALE_GENERATION_REFUSED' -or $log -notmatch 'ORDERLY_WORKER_PERMIT_REVOKED' -or $log -notmatch 'CRASH_WORKER_PERMIT_REVOKED' -or $log -notmatch 'PERSISTENT_OFF_CONFIRMED' -or $log -notmatch 'ALL_WORKER_LIFETIME_CHECKS_PASS'){throw 'missing exact test evidence'}
 } finally {
   Pop-Location
   # Read-only adapter inventory for evidence; no manipulation outside the fixture.

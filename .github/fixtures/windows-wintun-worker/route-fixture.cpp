@@ -442,6 +442,39 @@ static void verifyRouteIdentity(UINT64 luid,UINT32 local){
   check(route.InterfaceLuid.Value==luid&&route.DestinationPrefix.PrefixLength==32
        &&source.Ipv4.sin_addr.s_addr==htonl(local),"worker exact route/source");
 }
+struct StreamPeer{
+  USHORT port=0;UINT32 srvNext=0,clientNext=0,sourceHost=0;unsigned syn[2]{},payload[2]{},any[2]{};
+  bool connected=false;std::string nonce;
+  void reset(std::string n){nonce=std::move(n);syn[0]=syn[1]=payload[0]=payload[1]=any[0]=any[1]=0;}
+  void drain(Tun& tun,int index,bool reply){
+    for(;;){
+      DWORD size=0;BYTE* raw=tun.api.receive(tun.session,&size);
+      if(!raw){check(GetLastError()==ERROR_NO_MORE_ITEMS,"stream ring receive",GetLastError());return;}
+      std::vector<BYTE> p(raw,raw+size);tun.api.release(tun.session,raw);
+      if(size<40||(p[0]>>4)!=4||p[9]!=IPPROTO_TCP||be32(p.data()+16)!=remoteHost)continue;
+      unsigned ihl=(p[0]&15)*4;if(ihl<20||size<ihl+20||be16(p.data()+ihl)!=port||be16(p.data()+ihl+2)!=remotePort)continue;
+      unsigned thl=(p[ihl+12]>>4)*4;if(thl<20||size<ihl+thl||be16(p.data()+2)!=size)continue;
+      unsigned n=size-ihl-thl;BYTE flags=p[ihl+13];UINT32 seq=be32(p.data()+ihl+4);UINT32 ack=be32(p.data()+ihl+8);
+      ++any[index];
+      if((flags&0x12)==0x02){
+        ++syn[index];std::printf("STREAM_SYN ring=%d port=%u\n",index,port);std::fflush(stdout);
+        check(index==0&&reply,"stream SYN escaped permitted ring");
+        check(be32(p.data()+12)==sourceHost,"stream source");
+        if(!connected){srvNext=0x5e010000u+port+1;clientNext=seq+1;connected=true;}
+        tcpReply(tun,p.data(),ihl,srvNext-1,clientNext,0x12,"");
+      }else if(n){
+        ++payload[index];std::string got(reinterpret_cast<char*>(p.data()+ihl+thl),n);
+        std::printf("STREAM_PAYLOAD ring=%d port=%u len=%u nonce_match=%d\n",index,port,n,got==nonce);std::fflush(stdout);
+        check(reply,"established stream payload escaped or bypassed block");
+        check(be32(p.data()+12)==sourceHost,"stream payload source");
+        check(n==32&&got==nonce&&ack==srvNext&&seq==clientNext,"stream sequence and nonce");
+        tcpReply(tun,p.data(),ihl,srvNext,clientNext+n,0x18,nonce);
+        srvNext+=n;clientNext+=n;
+      }else if((flags&1)&&reply)tcpReply(tun,p.data(),ihl,ack,seq+1,0x11,"");
+    }
+  }
+};
+
 static constexpr UINT32 workerLocal=0xc612dd01;
 static int lifetimeWorker(int argc,wchar_t**argv){
   check(argc==9,"worker arguments");
@@ -488,6 +521,22 @@ static int lifetimeWorker(int argc,wchar_t**argv){
         check(GetTickCount64()<end,"probe control timeout");
         drain(tun,nonce,false);probeActive=false;
         writeCommand(output,"RING "+nonce+" "+std::to_string(tun.synSeen)+" "+std::to_string(tun.seen));
+      }else if(line.rfind("STREAM ",0)==0){
+        check(lease&&!probeActive,"stream requires held lease");
+        std::istringstream in(line);std::string verb,token,extra;unsigned port=0;
+        check(bool(in>>verb>>port>>token)&&!(in>>extra)&&verb=="STREAM"&&port>0&&port<=65535&&isNonce(token),"stream syntax");
+        best(tun);StreamPeer peer;peer.port=static_cast<USHORT>(port);peer.sourceHost=workerLocal;peer.reset(token);
+        probeActive=true;writeCommand(output,"STREAM_READY "+token);
+        auto end=GetTickCount64()+10000;
+        while(GetTickCount64()<end){
+          peer.drain(tun,0,true);
+          DWORD available=0;check(PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr)!=0,"stream control",GetLastError());
+          if(available){check(readCommand(input,2000)=="END "+token,"stream end");break;}
+          Sleep(10);
+        }
+        check(GetTickCount64()<end,"stream control timeout");
+        peer.drain(tun,0,true);probeActive=false;
+        writeCommand(output,"STREAM_RING "+token+" "+std::to_string(peer.syn[0])+" "+std::to_string(peer.payload[0]));
       }else if(line=="STOP"){
         if(lease){writeCommand(output,"BUSY");continue;}
         ok(FwpmEngineClose0(h),"worker permit close");h=nullptr;
@@ -576,10 +625,67 @@ static void probeWorker(LifetimeProcess& w,PersistentBlock& p,const fs::path& ap
   check(rc==0&&readFile(file).find("CLIENT_ECHO_OK")!=std::string::npos&&!decoy.synSeen&&!decoy.seen,"independent client/decoy");
   w.verify(p);std::printf("WORKER_PROBE_PASS generation=%s nonce=%s\n",w.generation.c_str(),nonce.c_str());
 }
+
+// The selected fixture app holds one real TCP stream across worker death.
+// Its exact local port, source and two distinct payloads are checked. Neither
+// a send() success nor absence of an echo is enough to pass.
+struct WorkerLiveStream{
+  HANDLE process=nullptr;fs::path control;StreamPeer decoyPeer;
+  ~WorkerLiveStream(){if(process){TerminateProcess(process,3);WaitForSingleObject(process,1000);CloseHandle(process);}}
+  void begin(LifetimeProcess& worker,PersistentBlock& p,const fs::path& app,const fs::path& out,Tun& decoy){
+    worker.verify(p);control=out/(L"worker-stream-"+unique());check(fs::create_directory(control),"stream control directory");
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    auto cmd=L"\""+app.wstring()+L"\" stream \""+control.wstring()+L"\"";
+    check(CreateProcessW(app.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,app.parent_path().c_str(),&si,&pi)!=0,"stream CreateProcess",GetLastError());
+    process=pi.hProcess;CloseHandle(pi.hThread);
+    auto end=GetTickCount64()+5000;auto file=control/L"port.txt";
+    while(!fs::exists(file)&&GetTickCount64()<end){check(WaitForSingleObject(process,20)==WAIT_TIMEOUT,"stream early exit");}
+    check(fs::exists(file),"stream port timeout");
+    unsigned port=std::stoul(readFile(file));check(port&&port<=65535,"stream exact port");
+    decoyPeer.port=static_cast<USHORT>(port);decoyPeer.sourceHost=workerLocal;
+    auto nonce=hexNonce(unique());decoyPeer.reset(nonce);
+    worker.send("STREAM "+std::to_string(port)+" "+nonce);
+    check(worker.recv()=="STREAM_READY "+nonce,"worker stream ready");
+    auto ready=control/L"connected.txt";
+    end=GetTickCount64()+5000;
+    while(!fs::exists(ready)&&GetTickCount64()<end){
+      decoyPeer.drain(decoy,1,false);check(WaitForSingleObject(process,20)==WAIT_TIMEOUT,"stream connect exited");
+    }
+    check(fs::exists(ready)&&std::stoul(readFile(ready))==workerLocal,"stream exact source");
+    atomicWrite(control/L"0.cmd",nonce);auto r=awaitResult(0,nonce,decoy);
+    worker.send("END "+nonce);auto line=worker.recv();std::istringstream in(line);std::string tag,got,extra;unsigned syn=0,payload=0;
+    check(bool(in>>tag>>got>>syn>>payload)&&!(in>>extra)&&tag=="STREAM_RING"&&got==nonce&&syn>=1&&payload==1,"first stream ring evidence");
+    check(r.echo==1&&r.got==32&&!decoyPeer.syn[1]&&!decoyPeer.payload[1],"first stream exact echo");
+    worker.verify(p);std::printf("WORKER_STREAM_BASELINE port=%u nonce=%s\n",port,nonce.c_str());
+  }
+  struct Result{int echo=0,sent=0,se=0,got=0,re=0;};
+  Result awaitResult(int round,const std::string& nonce,Tun& decoy){
+    auto file=control/(std::to_wstring(round)+L".result");auto end=GetTickCount64()+6500;
+    while(!fs::exists(file)&&GetTickCount64()<end){decoyPeer.drain(decoy,1,false);Sleep(20);}
+    check(fs::exists(file),"stream result timeout");
+    auto late=GetTickCount64()+700;while(GetTickCount64()<late){decoyPeer.drain(decoy,1,false);Sleep(20);}
+    Result r;char token[33]{};auto value=readFile(file);
+    check(sscanf_s(value.c_str(),"%d %d %d %d %d %32s",&r.echo,&r.sent,&r.se,&r.got,&r.re,token,(unsigned)sizeof(token))==6&&nonce==token,"stream child exact result");
+    std::printf("WORKER_STREAM_CHILD %s\n",value.c_str());return r;
+  }
+  void afterDeath(PersistentBlock& p,Tun& decoy){
+    best(decoy);p.verify();auto nonce=hexNonce(unique());decoyPeer.reset(nonce);
+    atomicWrite(control/L"1.cmd",nonce);auto r=awaitResult(1,nonce,decoy);
+    check(r.echo==0&&r.got==0&&!decoyPeer.syn[1]&&!decoyPeer.payload[1],"post-crash echo or decoy payload");
+    bool drop=false;for(int i=0;i<10&&!drop;i++){drop=p.witness.drop(decoyPeer.port);if(!drop)Sleep(250);}
+    bool closed=r.se==WSAECONNRESET||r.se==WSAECONNABORTED||r.se==WSAENOTCONN||r.se==WSAESHUTDOWN||r.re==WSAECONNRESET||r.re==WSAECONNABORTED||r.re==WSAENOTCONN||r.re==WSAESHUTDOWN||r.re==-1;
+    std::printf("WORKER_STREAM_POST_CRASH port=%u nonce=%s drop=%d closed=%d\n",decoyPeer.port,nonce.c_str(),drop,closed);
+    check(drop||closed,"post-crash stream inconclusive without exact drop or closure");
+    check(WaitForSingleObject(process,5000)==WAIT_OBJECT_0,"stream finish timeout");DWORD rc=3;GetExitCodeProcess(process,&rc);check(rc==0,"stream exit code");CloseHandle(process);process=nullptr;
+    std::puts("WORKER_ESTABLISHED_CRASH_PASS");
+  }
+};
+
 int wmain(int argc,wchar_t**argv){
   WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 3;
   try{
     if(argc==3&&std::wstring(argv[1])==L"client")return client(argv[2]);
+    if(argc==3&&std::wstring(argv[1])==L"stream")return streamClient(argv[2]);
     if(argc>1&&std::wstring(argv[1])==L"lifetime-worker")return lifetimeWorker(argc,argv);
     check(argc==2,"results directory");fs::path out=argv[1];fs::create_directories(out);
     auto dir=fs::absolute(argv[0]).parent_path();
@@ -592,6 +698,7 @@ int wmain(int argc,wchar_t**argv){
     auto suffix=unique().substr(0,8);decoy.init(L"VentoQALiveTCP-D-"+suffix,0xc612dd02,5000);
     spare.init(L"VentoQALiveTCP-S-"+suffix,0xc612dd03,6000);
     decoy.addRoute();best(decoy);
+    enableWeakHostOnlyOnFixture(decoy);
     probe("initial decoy",appA,out,decoy,spare,decoy,&decoy,nullptr);
     PersistentBlock p;p.add(appA);
     LifetimeProcess a;a.start(controller,p);a.acquire(p);probeWorker(a,p,appA,out,decoy);
@@ -604,12 +711,14 @@ int wmain(int argc,wchar_t**argv){
     b.send("CHALLENGE "+old+" "+hexNonce(unique()));check(b.recv()=="STALE","stale generation accepted");
     std::puts("STALE_GENERATION_REFUSED");
     b.acquire(p);probeWorker(b,p,appA,out,decoy);
+    WorkerLiveStream live;live.begin(b,p,appA,out,decoy);
     b.kill(p);
     // Wintun adapter/route cleanup can be asynchronous after process death.
     bool fallback=false;
     for(int i=0;i<100;i++){SOCKADDR_INET src{};MIB_IPFORWARD_ROW2 row{};
       if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&row,&src)==0&&row.InterfaceLuid.Value==decoy.luid.Value){fallback=true;break;}Sleep(100);}
     check(fallback,"dead worker retained route");best(decoy);
+    live.afterDeath(p,decoy);
     probe("crash A blocked",appA,out,decoy,spare,decoy,nullptr,&p.witness);
     probe("crash B independent",appB,out,decoy,spare,decoy,&decoy,&p.witness);
     p.off();probe("explicit OFF restores",appA,out,decoy,spare,decoy,&decoy,nullptr);
