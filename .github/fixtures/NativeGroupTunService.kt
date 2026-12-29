@@ -39,6 +39,8 @@ class NativeGroupTunService : VpnService() {
     }
     internal fun noGroupAuthority(): Boolean = engine?.fixtureNoGroupAuthority() == true
     fun network(): Network? = engine?.currentVpnProbeNetwork()
+    fun probeNetworkPublished(network: Network, target: InetAddress): Boolean =
+        engine?.stagedGroupNetworkPublished(network,target) == true
     fun protectedControl(socket: Socket): Boolean = protect(socket)
     internal fun openProbe(network: Network, target: InetAddress, port: Int): SingBoxEngine.StagedGroupProbe =
         checkNotNull(engine).openStagedGroupProbe(network,target,port)

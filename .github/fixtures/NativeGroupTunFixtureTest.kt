@@ -222,6 +222,8 @@ class NativeGroupTunFixtureTest {
                 catch (_:IOException) {}
             }
             Log.i("NativeGroupTun","GROUP_PROBE_NEGATIVE_PASS mode=$name")
+            await("VPN route publication not validated",12000){service.probeNetworkPublished(network,host)}
+            Log.i("NativeGroupTun","GROUP_PROBE_ROUTE_PUBLISHED mode=$name")
             fun hit(phase:String)=request(name,phase,service,network)
             if(mode==NativeProviderGroupPlan.Mode.BALANCER){
                 await("initial balancer distribution"){(1..8).map{hit("initial")}.toSet()==setOf("A","B")}

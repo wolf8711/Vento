@@ -114,6 +114,27 @@ internal class SingBoxEngine(
         override fun close() = release()
     }
 
+    /** Additional staging-only admission fence for Android's asynchronous
+     * route publication. A Network ID and assigned source alone are insufficient:
+     * a baseline emulator observed a payload-free direct TCP accept before the
+     * VPN became the default validated network. Validation is not a permanent
+     * route or lockdown guarantee; the native prepayload witness is still mandatory.
+     */
+    internal fun stagedGroupNetworkPublished(network: Network, target: InetAddress): Boolean {
+        val cm = vpnService.getSystemService(ConnectivityManager::class.java)
+        return runCatching {
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            val links = cm.getLinkProperties(network) ?: return@runCatching false
+            val iface = links.interfaceName ?: return@runCatching false
+            val route = links.routes.filter { it.destination.contains(target) }
+                .maxByOrNull { it.destination.prefixLength } ?: return@runCatching false
+            currentVpnProbeNetwork() == network &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                route.`interface` == iface
+        }.getOrDefault(false)
+    }
+
     internal fun openStagedGroupProbe(network: Network, target: InetAddress, port: Int): StagedGroupProbe {
         val session = groupDiagnosticSession ?: throw IOException("No group generation")
         val sources = tunProbeAddresses
@@ -125,7 +146,7 @@ internal class SingBoxEngine(
         fun valid(): Boolean = session.current() && groupDiagnosticSession === session &&
             stagedGroupActive && !stopping && !upstreamProtectFailed.get() &&
             session.telemetry.isCurrent() && activeConfig == session.plan.config &&
-            tunProbeAddresses == sources && currentVpnProbeNetwork() == network &&
+            tunProbeAddresses == sources && stagedGroupNetworkPublished(network, target) &&
             cm.getLinkProperties(network)?.interfaceName == interfaceName
         // Every member was generated and validated against the same routing
         // policy. Explicit direct CIDRs and virtual DNS never admit a probe.

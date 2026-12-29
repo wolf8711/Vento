@@ -60,5 +60,6 @@ assert len(prepayload)==len(set(prepayload)), "duplicate prepayload markers"
 assert {(m[0],m[1],m[3]) for m in vpn_rows.values()} <= set(prepayload), "missing prepayload admission"
 assert not ({m[3] for m in matches if m[1] in ("before","after")} & {r[2] for r in prepayload})
 assert set(re.findall(r"GROUP_PROBE_NEGATIVE_PASS mode=(\w+)",text))==passes
+assert set(re.findall(r"GROUP_PROBE_ROUTE_PUBLISHED mode=(\w+)",text))==passes
 assert set(re.findall(r"GROUP_PROBE_REVOKED mode=(\w+)",text))==passes
 print("Engine-owned source-pinned prepayload admissions",len(prepayload),"negative modes",len(passes))
