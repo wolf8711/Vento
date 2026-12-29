@@ -302,6 +302,57 @@ int wmain(){
         ok(FwpmSubLayerAdd0(writable.h,&sl,sd),"protected sibling sublayer");tx.commit();}
       countScopeReferences(observer.h,secureProvider,secureLayer,1);
     }
+    // A native WFP enumeration is access-filtered. Deliberately create a
+    // sibling with read access denied to THIS fixture identity, then restore
+    // exact access and observe it reappear. Dynamic objects only; no traffic,
+    // service, system ACL or unrelated filter is modified.
+    GUID hiddenProvider=guid(),hiddenLayer=guid(),hiddenSibling=guid();
+    const auto hideRule=std::wstring(L"(D;;")+[] {
+        wchar_t value[32]{};swprintf_s(value,L"0x%08lx",(unsigned long)FWPM_ACTRL_READ);
+        return std::wstring(value);
+    }()+L";;;"+owner+L")";
+    PSECURITY_DESCRIPTOR hiddenSD=nullptr;
+    auto hideSpec=fixedPrefix+L"P"+hideRule+rule;
+    check(ConvertStringSecurityDescriptorToSecurityDescriptorW(hideSpec.c_str(),SDDL_REVISION_1,&hiddenSD,nullptr)!=0,"hidden sibling descriptor",GetLastError());
+    {
+      Engine writable(true);
+      {Tx tx(writable.h,0);FWPM_PROVIDER0 p{};p.providerKey=hiddenProvider;p.displayData.name=const_cast<wchar_t*>(name);p.providerData=marker;
+       ok(FwpmProviderAdd0(writable.h,&p,sd),"visibility provider");
+       addLayer(writable.h,hiddenLayer,&hiddenProvider);
+       FWPM_SUBLAYER0 sub{};sub.subLayerKey=hiddenSibling;sub.displayData.name=const_cast<wchar_t*>(name);sub.providerKey=&hiddenProvider;sub.providerData=marker;sub.weight=0x7ffd;
+       ok(FwpmSubLayerAdd0(writable.h,&sub,hiddenSD),"hidden sibling added");tx.commit();}
+      // Direct lookup versus successful enum: both are access-controlled.
+      {Mem<FWPM_SUBLAYER0> row;DWORD r=FwpmSubLayerGetByKey0(observer.h,&hiddenSibling,&row.p);
+       std::printf("HIDDEN_KEY_LOOKUP code=%08lx\n",r);check(r==ERROR_ACCESS_DENIED,"hidden known key refused",r);}
+      countScopeReferences(observer.h,hiddenProvider,hiddenLayer,0);
+      // The exact fixture owner has WRITE_DAC and can restore its own
+      // sibling's original ACL. The now-visible committed reference proves the
+      // earlier successful enumeration did not establish completeness.
+      BOOL present=FALSE,defaulted=FALSE;PACL acl=nullptr;
+      check(GetSecurityDescriptorDacl(sd,&present,&acl,&defaulted)&&present&&acl,"restore sibling DACL");
+      ok(FwpmSubLayerSetSecurityInfoByKey0(writable.h,&hiddenSibling,DACL_SECURITY_INFORMATION,nullptr,nullptr,acl,nullptr),"restore exact sibling read access");
+      countScopeReferences(observer.h,hiddenProvider,hiddenLayer,1);
+      std::puts("ACL_HIDDEN_REFERENCE_PROVED");
+      // A late failure after a successful deletion must abort all changes.
+      {Tx tx(writable.h,0);ok(FwpmSubLayerDeleteByKey0(writable.h,&hiddenLayer),"stage owned sublayer delete");
+       DWORD r=FwpmProviderDeleteByKey0(writable.h,&hiddenProvider);
+       check(r==FWP_E_IN_USE,"provider still referenced",r);tx.abort();}
+      {Mem<FWPM_SUBLAYER0> row;ok(FwpmSubLayerGetByKey0(observer.h,&hiddenLayer,&row.p),"aborted delete restored");}
+      countScopeReferences(observer.h,hiddenProvider,hiddenLayer,1);
+      // An insertion collision after a new provider is added cannot leave
+      // that provider or damage the existing sibling.
+      GUID candidate=guid();
+      {Tx tx(writable.h,0);FWPM_PROVIDER0 p{};p.providerKey=candidate;p.displayData.name=const_cast<wchar_t*>(name);p.providerData=marker;
+       ok(FwpmProviderAdd0(writable.h,&p,sd),"staged new provider");
+       FWPM_SUBLAYER0 sub{};sub.subLayerKey=hiddenSibling;sub.displayData.name=const_cast<wchar_t*>(name);sub.providerKey=&candidate;sub.providerData=marker;sub.weight=0x7ffd;
+       DWORD r=FwpmSubLayerAdd0(writable.h,&sub,sd);
+       check(r==FWP_E_ALREADY_EXISTS,"late key collision",r);tx.abort();}
+      {Mem<FWPM_PROVIDER0> row;check(FwpmProviderGetByKey0(observer.h,&candidate,&row.p)==FWP_E_PROVIDER_NOT_FOUND,"aborted candidate absent");}
+      countScopeReferences(observer.h,hiddenProvider,hiddenLayer,1);
+      std::puts("ATOMIC_LATE_FAILURE_ROLLBACK_PASS");
+    }
+    LocalFree(hiddenSD);
+    countScopeReferences(observer.h,hiddenProvider,hiddenLayer,0);
     LocalFree(sd);
     countScopeReferences(observer.h,secureProvider,secureLayer,0);
     check(providerSD&&layerSD,"canonical owner group DACL match");
