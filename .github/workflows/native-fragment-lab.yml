@@ -1,0 +1,33 @@
+name: Native TLS record compatibility lab
+on:
+  push:
+    branches: [qa/native-tls-record-compatibility]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch and verify exact core release
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/sing-box-1.14.7-lx.48-linux-amd64.tar.gz -o "$RUNNER_TEMP/core.tgz"
+          echo "970058caee536ccf6203b4a9dcaede68908f831db481db1492e05bc0971667bf  $RUNNER_TEMP/core.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/core.tgz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/sing-box-1.14.7-lx.48-linux-amd64/sing-box" version
+      - name: Loopback TLS protocol compatibility and HTTP payload
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fragment-lab"
+          python3 .github/scripts/native_fragment_lab.py "$RUNNER_TEMP/sing-box-1.14.7-lx.48-linux-amd64/sing-box" "$RUNNER_TEMP/fragment-lab" | tee "$RUNNER_TEMP/fragment-lab/results.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-fragment-lab
+          path: |
+            ${{ runner.temp }}/fragment-lab/*.log
+            ${{ runner.temp }}/fragment-lab/results.txt
+          if-no-files-found: error

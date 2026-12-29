@@ -1,0 +1,81 @@
+import json, socket, socketserver, threading, subprocess, time, pathlib, http.server, sys
+if len(sys.argv) != 3: raise SystemExit('usage: script verified-core output-directory')
+CORE=pathlib.Path(sys.argv[1]).resolve(); P=pathlib.Path(sys.argv[2]).resolve(); P.mkdir(parents=True,exist_ok=True)
+UUID='123e4567-e89b-12d3-a456-426614174000'; HOST='fragment.fixture.test'; PASS='fixture-only-password'
+def free():
+ with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
+class Origin(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  self.send_response(200);self.end_headers();self.wfile.write(b'vento-fixture-ok')
+ def log_message(self,*a):pass
+class S(socketserver.ThreadingTCPServer):allow_reuse_address=True;daemon_threads=True
+
+def start(s):threading.Thread(target=s.serve_forever,daemon=True).start();return s.server_address[1]
+def count(buf):
+ i=0;hs=b'';n=0
+ while i+5<=len(buf):
+  l=int.from_bytes(buf[i+3:i+5],'big');end=i+5+l
+  if end>len(buf):return None
+  if buf[i]!=22:return None
+  hs+=buf[i+5:end];n+=1;i=end
+  if len(hs)>=4 and len(hs)>=int.from_bytes(hs[1:4],'big')+4:return n if hs[0]==1 else None
+ return None
+
+def pipe(a,b,collect=None):
+ try:
+  while True:
+   data=a.recv(65536)
+   if not data:break
+   if collect is not None and collect['count'] is None:
+    collect['data']+=data;collect['count']=count(collect['data'])
+   b.sendall(data)
+ except OSError:pass
+ finally:
+  try:b.shutdown(socket.SHUT_WR)
+  except OSError:pass
+
+def run(proto,enabled,origin):
+ peer,local=free(),free();observations=[]
+ class Relay(socketserver.BaseRequestHandler):
+  def handle(self):
+   with socket.create_connection(('127.0.0.1',peer),timeout=4) as upstream:
+    upstream.settimeout(4);self.request.settimeout(4)
+    o={'data':b'','count':None};observations.append(o)
+    t=threading.Thread(target=pipe,args=(upstream,self.request),daemon=True);t.start();pipe(self.request,upstream,o);t.join(timeout=5)
+ relay=S(('127.0.0.1',0),Relay);rp=start(relay)
+ inb={'type':proto,'tag':'in','listen':'127.0.0.1','listen_port':peer,'tls':{'enabled':True,'certificate_path':str(P/'cert.pem'),'key_path':str(P/'key.pem')}}
+ out={'type':proto,'tag':'proxy','server':'127.0.0.1','server_port':rp,'tls':{'enabled':True,'server_name':HOST,'certificate_path':str(P/'cert.pem'),'record_fragment':enabled}}
+ if proto in ('vmess','vless'):inb['users']=[{'uuid':UUID}];out['uuid']=UUID
+ if proto=='vmess':out['security']='auto'
+ if proto=='trojan':inb['users']=[{'password':PASS}];out['password']=PASS
+ if proto=='http':inb['users']=[{'username':'fixture','password':PASS}];out.update(username='fixture',password=PASS)
+ server={'log':{'level':'warn'},'inbounds':[inb],'outbounds':[{'type':'direct','tag':'direct'}],'route':{'final':'direct'}}
+ client={'log':{'level':'warn'},'inbounds':[{'type':'mixed','tag':'local','listen':'127.0.0.1','listen_port':local}],'outbounds':[out],'route':{'final':'proxy'}}
+ label=f'{proto}-{enabled}';process=[]
+ try:
+  for role,c,p in [('peer',server,peer),('client',client,local)]:
+   fn=P/f'{label}-{role}.json';fn.write_text(json.dumps(c));check=subprocess.run([CORE,'check','-c',fn],capture_output=True,text=True);assert check.returncode==0,check.stderr
+   log=open(P/f'{label}-{role}.log','w');proc=subprocess.Popen([CORE,'run','-c',fn],stdout=log,stderr=log);process.append((proc,log));
+   for _ in range(50):
+    if proc.poll() is not None:raise RuntimeError('core exited')
+    try:
+     with socket.create_connection(('127.0.0.1',p),timeout=.1):break
+    except OSError:time.sleep(.05)
+   else:raise RuntimeError('not ready')
+  t=time.monotonic();result=subprocess.run(['curl','-fsS','--noproxy','','--proxy',f'http://127.0.0.1:{local}','--max-time','5',f'http://127.0.0.1:{origin}/'],capture_output=True,text=True);ms=round((time.monotonic()-t)*1000)
+  counts=[o['count'] for o in observations if o['count'] is not None];assert result.returncode==0 and result.stdout=='vento-fixture-ok',result.stderr;assert len(counts)==1,counts;assert (counts[0]>1 if enabled else counts[0]==1),counts
+  print(label, 'HTTP 200', 'TLS records', counts[0], 'ms',ms,flush=True)
+ finally:
+  for proc,log in reversed(process):proc.terminate();proc.wait(timeout=5);log.close()
+  relay.shutdown();relay.server_close()
+if __name__=='__main__':
+ subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj',f'/CN={HOST}','-addext',f'subjectAltName=DNS:{HOST}','-keyout',str(P/'key.pem'),'-out',str(P/'cert.pem')],check=True,capture_output=True)
+ origin=http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin);port=start(origin); failures=[]
+ for proto in ('http','vless','vmess','trojan'):
+  for enabled in (False,True):
+   try:run(proto,enabled,port)
+   except Exception as e: failures.append((proto,enabled)); print(proto,enabled,'FAIL',repr(e),flush=True)
+ origin.shutdown(); origin.server_close()
+ (P/'key.pem').unlink(missing_ok=True)
+ if failures: raise SystemExit(f'{len(failures)} of 8 cases failed')
+ print('8/8 real native proxy payload and record-count checks passed',flush=True)
