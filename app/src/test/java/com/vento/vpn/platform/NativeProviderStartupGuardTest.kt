@@ -118,4 +118,69 @@ class NativeProviderStartupGuardTest {
         assertFalse(first.isAlive)
         assertNull(firstFailure.get())
     }
+
+    @Test fun publicationRequiresActualSuccessfulProvisionalOpenAndIsOneShot() {
+        val gate=guard()
+        assertFalse(gate.publishSourceBoundOnce { fail("Published before open") })
+        gate.startProvisional({ "TUN" }, { fail("Unexpected dispose") })
+        var published=0
+        assertTrue(gate.publishSourceBoundOnce {
+            assertTrue(Thread.holdsLock(SubscriptionMutationLock.lock))
+            published++
+        })
+        assertFalse(gate.publishSourceBoundOnce { fail("Duplicate publication") })
+        assertEquals(1,published)
+    }
+
+    @Test fun publicationAfterExactSourceOrLifecycleInvalidationCannotPublish() {
+        for (invalidate in listOf<() -> Unit>({ current=snapshot(revision=2) },
+            { current=snapshot(other) }, { current=null }, { generation++ }, { cancelled=true })) {
+            generation=11L; cancelled=false; current=initial
+            val gate=guard()
+            gate.startProvisional({ "TUN" }, { fail("Unexpected dispose") })
+            invalidate()
+            assertFalse(gate.publishSourceBoundOnce { fail("Stale publication") })
+            generation=11L; cancelled=false; current=initial
+            assertFalse(gate.publishSourceBoundOnce { fail("Reused rejected publication") })
+        }
+    }
+
+    @Test fun publicationCannotRaceSourceRefreshWithinSharedMutationLock() {
+        val gate=guard {
+            // The final recapture must observe the same serialization lock as
+            // profile/subscription mutations, not only a later status read.
+            current
+        }
+        gate.startProvisional({ "TUN" }, { fail("Unexpected dispose") })
+        val started=CountDownLatch(1)
+        val finished=CountDownLatch(1)
+        lateinit var refresh: Thread
+        assertTrue(gate.publishSourceBoundOnce {
+            refresh=thread {
+                started.countDown()
+                synchronized(SubscriptionMutationLock.lock) {
+                    current=snapshot(revision=2)
+                }
+                finished.countDown()
+            }
+            assertTrue(started.await(4,TimeUnit.SECONDS))
+            assertEquals(1L,finished.count)
+            assertTrue(gate.isCurrent())
+        })
+        refresh.join(5000)
+        assertFalse(refresh.isAlive)
+        assertEquals(0L,finished.count)
+        assertFalse(gate.isCurrent())
+    }
+
+    @Test fun failedPublicationCannotBeRetried() {
+        val gate=guard()
+        gate.startProvisional({ "TUN" }, { fail("Unexpected dispose") })
+        val error=IllegalStateException("publication")
+        assertSame(error,rejected { gate.publishSourceBoundOnce { throw error } })
+        assertFalse(gate.publishSourceBoundOnce { fail("Retried failed publication") })
+        val failed=guard()
+        rejected { failed.startProvisional({ throw error }, {}) }
+        assertFalse(failed.publishSourceBoundOnce { fail("Published failed startup") })
+    }
 }

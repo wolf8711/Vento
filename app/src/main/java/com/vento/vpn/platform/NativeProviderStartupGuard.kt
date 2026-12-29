@@ -21,6 +21,8 @@ internal class NativeProviderStartupGuard(
     private val recapture: () -> NativeProviderSourceSnapshot.Staged?
 ) {
     private val used = AtomicBoolean(false)
+    private val opened = AtomicBoolean(false)
+    private val publicationClaimed = AtomicBoolean(false)
 
     init { require(generation > 0) }
 
@@ -46,6 +48,7 @@ internal class NativeProviderStartupGuard(
         try {
             val result = open(request.plan)
             check(isCurrent()) { "Provider selection changed during start" }
+            opened.set(true)
             return result
         } catch (failure: Throwable) {
             try {
@@ -54,6 +57,29 @@ internal class NativeProviderStartupGuard(
                 if (cleanup !== failure) failure.addSuppressed(cleanup)
             }
             throw failure
+        }
+    }
+
+    /**
+     * Final SOURCE-ONLY publication fence. A successful provisional start is
+     * necessary but never sufficient for reporting a verified connection.
+     *
+     * Run on the lifecycle owner's serialized command/publication path, with
+     * the owner's separate current transport and lockdown checks already
+     * satisfied. The short callback may publish state, never open a socket,
+     * start/stop an engine, wait for a worker or obtain another lifecycle lock.
+     * Source/profile mutations cannot interleave with this final recapture and
+     * status update. A callback failure consumes the claim: caller rolls back
+     * the provisional owner, not a second start or publication retry.
+     */
+    fun publishSourceBoundOnce(publish: () -> Unit): Boolean {
+        if (!opened.get() || !publicationClaimed.compareAndSet(false, true)) return false
+        return synchronized(SubscriptionMutationLock.lock) {
+            if (!isCurrent()) false
+            else {
+                publish()
+                true
+            }
         }
     }
 }
