@@ -83,10 +83,16 @@ t=once(t,'''                NativeGroupTunService.instance?.finishFixture() ?: a
                         val locked=running.isLockdownEnabled
                         Log.i("NativeGroupTun","LOCKDOWN_PARK_SERVICE always=$always locked=$locked")
                         try { policy("READ") } finally { independentBatch("locked-after",null) }
+                        // AOSP API29/33/36 caller queries require a running VPN
+                        // network. Detached false/false is not the global policy.
+                        // Keep strict active-TUN flags; require independent DPM
+                        // readback both before and after the blocked probes.
+                        assertFalse("VPN unexpectedly re-established after park",cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}==true)
+                        assertNull(running.network())
+                        policy("READ")
                         Log.i("NativeGroupTun","LOCKDOWN_PARK_OBSERVED")
-                        // Retain original strict gate until the discrepancy
-                        // between service and DPM readback is understood.
-                        assertTrue("lockdown disappeared with TUN",always && locked)
+                        assertFalse("detached VPN unexpectedly reports a running always-on owner",always)
+                        assertFalse("detached VPN unexpectedly reports a running lockdown owner",locked)
                         Log.i("NativeGroupTun","LOCKDOWN_PARK_CONFIRMED")
                     }
                 } finally {

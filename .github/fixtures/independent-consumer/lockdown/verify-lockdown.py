@@ -42,10 +42,11 @@ def check(log,events,peers,packages):
         'INDEPENDENT_CANARY phase=active-b kind=TCP',
         'INDEPENDENT_CANARY phase=all-down kind=DNS',
         'LOCKDOWN_TUN_PARKED',
-        'LOCKDOWN_PARK_SERVICE always=true locked=true',
+        'LOCKDOWN_PARK_SERVICE always=false locked=false',
         'LOCKDOWN_POLICY mode=READ owner=true vpn=com.vento.vpn lockdown=true allowlist=0',
         'INDEPENDENT_CANARY phase=locked-after kind=TCP',
         'INDEPENDENT_CANARY phase=locked-after kind=DNS',
+        'LOCKDOWN_POLICY mode=READ owner=true vpn=com.vento.vpn lockdown=true allowlist=0',
         'LOCKDOWN_PARK_OBSERVED',
         'LOCKDOWN_PARK_CONFIRMED',
         'LOCKDOWN_POLICY mode=OFF owner=true vpn=NONE lockdown=false',
@@ -59,7 +60,7 @@ def check(log,events,peers,packages):
         cursor=where+len(marker)
     assert log.count('LOCKDOWN_POLICY mode=ON ')==1
     assert log.count('LOCKDOWN_POLICY mode=OFF ')==1
-    assert log.count('LOCKDOWN_POLICY mode=READ ')==3
+    assert log.count('LOCKDOWN_POLICY mode=READ ')==4
     assert log.count('LOCKDOWN_SERVICE_CONFIRMED')==1
     assert log.count('LOCKDOWN_TUN_PARKED')==1
     assert log.count('LOCKDOWN_PARK_CONFIRMED')==1
