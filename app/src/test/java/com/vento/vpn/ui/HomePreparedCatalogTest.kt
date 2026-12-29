@@ -8,6 +8,19 @@ class HomePreparedCatalogTest {
     private fun profile(host: String, title: String): VpnProfile =
         VlessVpnProfile(VlessUriParser.parse("vless://123e4567-e89b-12d3-a456-426614174000@$host:443?security=tls#$title"))
 
+    @Test fun providerSortIsDefaultButEveryExplicitLocalChoiceWins() {
+        assertEquals(0, effectiveHomeSubscriptionSort(null, null))
+        assertEquals(1, effectiveHomeSubscriptionSort(null, 1))
+        assertEquals(2, effectiveHomeSubscriptionSort(null, 2))
+        assertEquals(0, effectiveHomeSubscriptionSort(null, 0))
+        assertEquals(0, effectiveHomeSubscriptionSort(null, 3))
+        assertEquals(0, effectiveHomeSubscriptionSort(null, "2"))
+        for (local in 0..3) for (provider in 0..2) {
+            assertEquals(local, effectiveHomeSubscriptionSort(local, provider))
+        }
+        assertEquals(2, effectiveHomeSubscriptionSort(-1, 2))
+    }
+
     @Test fun trafficUsesProviderZeroAsUnlimitedAndDoesNotInventMissingUsage() {
         assertEquals("нет данных провайдера", providerTrafficLabel(null, null, null))
         assertEquals("лимит: ∞", providerTrafficLabel(null, null, 0L))
