@@ -1,0 +1,113 @@
+name: Fragment preference actual Android gate
+
+on:
+  push:
+    branches: [experiment/native-provider-catalog-plan-2122]
+    paths:
+      - 'app/src/androidTest/java/com/vento/vpn/platform/FragmentPreferenceFixtureTest.kt'
+      - '.github/scripts/test-fragment-preference.sh'
+      - '.github/workflows/fragment-preference-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIBBOX_AAR_URL: https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar
+  LIBBOX_AAR_SHA256: ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e
+  ANDROID_COMPILE_SDK: "36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+  GRADLE_VERSION: "8.13"
+  JAVA_VERSION: "17"
+
+jobs:
+  build:
+    name: Build exact optimized emulator APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Cache libbox AAR
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libbox-1.14.7-lx.48.aar
+          key: libbox-${{ env.LIBBOX_AAR_SHA256 }}
+
+      - name: Restore and verify native core
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          if [ ! -f app/libs/libbox-1.14.7-lx.48.aar ]; then
+            curl --fail --location --retry 5 --retry-delay 5 "$LIBBOX_AAR_URL" -o app/libs/libbox-1.14.7-lx.48.aar
+          fi
+          echo "${LIBBOX_AAR_SHA256}  app/libs/libbox-1.14.7-lx.48.aar" | sha256sum --check
+
+      - name: Install Android SDK build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-${ANDROID_COMPILE_SDK}" "build-tools;${ANDROID_BUILD_TOOLS}"
+
+      - name: Compile optimized test and target APKs
+        shell: bash
+        run: gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
+
+      - name: Preserve exact pair
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vento-fragment-apks"
+          cp app/build/outputs/apk/release/*.apk "$RUNNER_TEMP/vento-fragment-apks/target.apk"
+          cp app/build/outputs/apk/androidTest/release/*.apk "$RUNNER_TEMP/vento-fragment-apks/test.apk"
+          sha256sum "$RUNNER_TEMP/vento-fragment-apks/"*.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fragment-preference-emulator-apks
+          path: ${{ runner.temp }}/vento-fragment-apks/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  runtime:
+    name: Actual fragment preference API ${{ matrix.api }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: fragment-preference-emulator-apks
+          path: ${{ runner.temp }}/vento-fragment-apks
+      - name: Run targeted exact APK fixture on explicit x86_64 image
+        shell: bash
+        run: bash .github/scripts/test-fragment-preference.sh "${{ matrix.api }}" "system-images;android-${{ matrix.api }};default;x86_64" "$RUNNER_TEMP/vento-fragment-apks"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fragment-preference-runtime-api${{ matrix.api }}
+          path: ${{ runner.temp }}/vento-fragment-api-${{ matrix.api }}/**
+          if-no-files-found: warn
+          retention-days: 7
