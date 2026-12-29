@@ -62,7 +62,7 @@ internal class HomePreparedCatalog(
 
 private val homeMetadataFields = listOf(
     "custom_title", "title", "description", "device_limit_message", "sub_expire", "sub_expire_link",
-    "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link", "support", "announce_url", "renew",
+    "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link", "support", "support_email", "announce_url", "renew",
     "webpage", "updated", "upload", "download", "total", "expire", "interval_hours", "auto_refresh"
 )
 

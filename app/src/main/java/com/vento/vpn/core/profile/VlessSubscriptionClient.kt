@@ -122,7 +122,8 @@ data class SubscriptionFetchResult(
     val fetchedAtEpochMillis: Long = System.currentTimeMillis(),
     val effectiveUrl: String? = null,
     val providerSortMode: Int? = null,
-    val announceUrl: String? = null
+    val announceUrl: String? = null,
+    val supportEmail: String? = null
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
 }
@@ -296,6 +297,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
             title = display.title,
             description = display.description,
             announceUrl = display.announceUrl,
+            supportEmail = safeProviderSupportEmail(firstHeader(headers, "support-email") ?: metadata["support-email"]),
             supportUrl = safeWebUrl(firstHeader(headers, "support-url") ?: metadata["support-url"]),
             webPageUrl = safeWebUrl(firstHeader(headers, "profile-web-page-url", "web-page-url", "homepage") ?: metadata["profile-web-page-url"] ?: metadata["homepage"]),
             renewUrl = safeWebUrl(firstHeader(headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
@@ -435,7 +437,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         }
         val allowed = setOf(
             "profile-title", "profile-name", "subscription-name", "announce",
-            "profile-description", "subscription-description", "support-url", "announce-url",
+            "profile-description", "subscription-description", "support-url", "support-email", "announce-url",
             "profile-web-page-url", "homepage", "subscription-userinfo", "profile-update-interval",
             "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
             "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
@@ -443,7 +445,9 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         )
         val result = linkedMapOf<String, String>()
         fun clean(key: String, rawValue: String): String? =
-            if (key.endsWith("-url") || key.endsWith("-link") || key == "homepage") {
+            if (key == "support-email") {
+                safeProviderSupportEmail(rawValue)
+            } else if (key.endsWith("-url") || key.endsWith("-link") || key == "homepage") {
                 safeWebUrl(rawValue)
             } else cleanMetadataValue(rawValue, multiline = key in setOf("profile-title", "profile-name", "subscription-name", "announce", "profile-description", "subscription-description", "sub-info-text"))
         VpnSubscriptionParser.subscriptionMetadata(payload).forEach { (key, rawValue) ->
@@ -529,4 +533,20 @@ internal fun safeHeadersAfterRedirect(
     sameOrigin: Boolean
 ): Map<String, String> = if (sameOrigin) headers else headers.filterKeys {
     it.equals("User-Agent", ignoreCase = true) || it.equals("Accept", ignoreCase = true)
+}
+
+/** Provider contact is inert display/copy data, never a URL or mail command. */
+internal fun safeProviderSupportEmail(raw: String?): String? {
+    val value = raw?.trim(' ')?.takeIf { it.length in 3..254 } ?: return null
+    if (value.any { it.code !in 33..126 } || value.count { it == '@' } != 1) return null
+    val local = value.substringBefore('@')
+    val domain = value.substringAfter('@')
+    if (local.length !in 1..64 || local.startsWith('.') || local.endsWith('.') || ".." in local) return null
+    if (local.any { it !in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.!#$%&'*+-/=?^_`{|}~" }) return null
+    val labels = domain.split('.')
+    if (labels.size < 2 || labels.any { label ->
+            label.length !in 1..63 || label.startsWith('-') || label.endsWith('-') ||
+                label.any { it !in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-" }
+        }) return null
+    return value
 }

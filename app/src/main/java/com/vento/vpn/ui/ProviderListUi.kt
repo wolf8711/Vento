@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -159,8 +160,9 @@ internal fun ProviderSubscriptionInfo(source: HomePreparedSource) {
         else -> Color.White
     }
     val support = source.string("support") ?: source.string("webpage")
+    val supportEmail = safeProviderSupportEmail(source.string("support_email"))
     val renewal = source.string("sub_expire_link") ?: source.string("renew") ?: source.string("webpage")
-    if (hasTraffic || expiry != null || support != null) {
+    if (hasTraffic || expiry != null || support != null || supportEmail != null) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (hasTraffic) {
@@ -178,6 +180,19 @@ internal fun ProviderSubscriptionInfo(source: HomePreparedSource) {
             } else Spacer(Modifier.weight(1f))
             expiry?.let { Text("До: ${source.expiryLabel}", color = if (remaining != null && remaining <= 0L) Color(0xFFFF9C9C) else ProviderMuted,
                 fontSize = 10.sp, maxLines = 1) }
+            supportEmail?.let { email ->
+                SubscriptionToolbarIcon(Icons.Default.Email, "Скопировать email поддержки: $email", onClick = {
+                    val clip = ClipData.newPlainText("Email поддержки", email)
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    }
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(clip)
+                        Toast.makeText(context, "Email поддержки скопирован", Toast.LENGTH_SHORT).show()
+                    }
+                })
+            }
             if (support != null) SubscriptionToolbarIcon(Icons.Default.Link, "Ссылка провайдера", onClick = { open(support) })
         }
     }

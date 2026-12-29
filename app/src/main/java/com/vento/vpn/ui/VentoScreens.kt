@@ -1500,6 +1500,7 @@ internal fun HomeDashboard(
                         fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
                         fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                         fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                        fetched.supportEmail?.let { editor.putString("support_email_$key", it) } ?: editor.remove("support_email_$key")
                         fetched.announceUrl?.let { editor.putString("announce_url_$key", it) } ?: editor.remove("announce_url_$key")
                         fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
                         fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
@@ -2330,6 +2331,7 @@ internal fun HomeDashboard(
                                                                 sourceMetadata?.title?.let { editor.putString("title_$key", it) }
                                                                 sourceMetadata?.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
                                                                 sourceMetadata?.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
+                                                                sourceMetadata?.supportEmail?.let { editor.putString("support_email_$key", it) } ?: editor.remove("support_email_$key")
                                                                 sourceMetadata?.announceUrl?.let { editor.putString("announce_url_$key", it) } ?: editor.remove("announce_url_$key")
                                                                 sourceMetadata?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
                                                                 sourceMetadata?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
@@ -2571,7 +2573,7 @@ internal fun HomeDashboard(
                                 .putStringSet("urls", nextUrls.toSet())
                             listOf(
                                 "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
-                                "total_", "expire_", "title_", "description_", "support_", "announce_url_", "webpage_", "renew_",
+                                "total_", "expire_", "title_", "description_", "support_", "support_email_", "announce_url_", "webpage_", "renew_",
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                 "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
@@ -3108,6 +3110,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                         if (sourceMetadata?.title != null) editor.putString("title_$storedKey", sourceMetadata.title) else if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
                                         sourceMetadata?.description?.let { editor.putString("description_$storedKey", it) } ?: editor.remove("description_$storedKey")
                                         sourceMetadata?.supportUrl?.let { editor.putString("support_$storedKey", it) } ?: editor.remove("support_$storedKey")
+                                        sourceMetadata?.supportEmail?.let { editor.putString("support_email_$storedKey", it) } ?: editor.remove("support_email_$storedKey")
                                         sourceMetadata?.announceUrl?.let { editor.putString("announce_url_$storedKey", it) } ?: editor.remove("announce_url_$storedKey")
                                         sourceMetadata?.webPageUrl?.let { editor.putString("webpage_$storedKey", it) } ?: editor.remove("webpage_$storedKey")
                                         sourceMetadata?.renewUrl?.let { editor.putString("renew_$storedKey", it) } ?: editor.remove("renew_$storedKey")
@@ -3465,7 +3468,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
                                     "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
-                                    "total_", "expire_", "title_", "description_", "support_", "announce_url_", "webpage_", "renew_",
+                                    "total_", "expire_", "title_", "description_", "support_", "support_email_", "announce_url_", "webpage_", "renew_",
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                     "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
