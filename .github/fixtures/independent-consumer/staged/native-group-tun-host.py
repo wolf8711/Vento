@@ -51,11 +51,17 @@ class Socks(socketserver.BaseRequestHandler):
             readn(s,readn(s,1)[0])
             s.sendall(b"\x05\x00")
             request=readn(s,4)
-            if request not in (b"\x05\x01\x00\x01",b"\x05\x03\x00\x01"):return
-            host=socket.inet_ntoa(readn(s,4));port=int.from_bytes(readn(s,2),"big")
+            if request not in (b"\x05\x01\x00\x01",b"\x05\x03\x00\x01",b"\x05\x03\x00\x04"):return
+            family=socket.AF_INET6 if request[3]==4 else socket.AF_INET
+            host=socket.inet_ntop(family,readn(s,16 if family==socket.AF_INET6 else 4));port=int.from_bytes(readn(s,2),"big")
             if request[1]==3:
-                # SOCKS UDP-associate hint is limited to the unspecified address.
-                if host!="0.0.0.0" or port!=0 or not up[leaf]:
+                # Pinned sing fdbcdfd4788f ClientHandshake5 encodes a private IPv4
+                # destination as IPv6 loopback hint ::1:0. This is a control
+                # hint, NOT a forwarding destination. UDP relay remains IPv4
+                # loopback-bound and accepts only exact fixture datagrams.
+                accepted=host in ("0.0.0.0","::1") and port==0 and up[leaf]
+                log(event="udp-associate",leaf=leaf,hint=host,port=port,accepted=accepted)
+                if not accepted:
                     s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
                 associate(s,leaf,up.get);return
             if host!="10.0.2.2" or port not in (38090,38091,38101) or not up[leaf]:
