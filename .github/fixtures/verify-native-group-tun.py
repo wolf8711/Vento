@@ -51,3 +51,14 @@ for mode,phase,nonce,host,port,actual,chain,accepted in leaf_rows:
 print("Terminal native metadata independently checked",len(leaf_rows),"mismatches",len(bad),flush=True)
 assert not bad,bad
 assert set(re.findall(r"GROUP_LEAF_PASS mode=(\w+)",text))==passes
+
+# A successful VPN TLS request must have passed the engine-owned admission
+# before the test invoked the first TLS handshake. Failed attempts may have
+# acquired admission before upstream TLS failed, but never direct controls.
+prepayload=re.findall(r"GROUP_PROBE_PREPAYLOAD mode=(\w+) phase=([\w-]+) nonce=([0-9a-f]+)",text)
+assert len(prepayload)==len(set(prepayload)), "duplicate prepayload markers"
+assert {(m[0],m[1],m[3]) for m in vpn_rows.values()} <= set(prepayload), "missing prepayload admission"
+assert not ({m[3] for m in matches if m[1] in ("before","after")} & {r[2] for r in prepayload})
+assert set(re.findall(r"GROUP_PROBE_NEGATIVE_PASS mode=(\w+)",text))==passes
+assert set(re.findall(r"GROUP_PROBE_REVOKED mode=(\w+)",text))==passes
+print("Engine-owned source-pinned prepayload admissions",len(prepayload),"negative modes",len(passes))

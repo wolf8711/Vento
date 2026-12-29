@@ -53,6 +53,11 @@ internal object NativeProviderGroupPlan {
         }
     }
 
+    /** Only static destination eligibility for the isolated, source-pinned
+     * TCP probe. Actual member attribution remains a post-flow observation. */
+    internal fun allowsStagedProbeTarget(plan: Plan, target: java.net.InetAddress): Boolean =
+        plan is GeneratedPlan && plan.memberPolicies.all { it.allows(target) }
+
     fun create(
         source: String,
         groupTag: String,
@@ -132,3 +137,4 @@ internal object NativeProviderGroupPlan {
         return GeneratedPlan(source, groupTag, mode, tags, target.toString(), policies.toList())
     }
 }
+

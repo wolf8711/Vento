@@ -40,10 +40,8 @@ class NativeGroupTunService : VpnService() {
     internal fun noGroupAuthority(): Boolean = engine?.fixtureNoGroupAuthority() == true
     fun network(): Network? = engine?.currentVpnProbeNetwork()
     fun protectedControl(socket: Socket): Boolean = protect(socket)
-    internal fun witness(source: InetAddress, port: Int, target: InetAddress, targetPort: Int): VpnFlowWitnesses.Ticket =
-        checkNotNull(engine).fixtureWitness(source,port,target,targetPort)
-    internal fun expectTerminal(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):Boolean =
-        telemetry.expect(NativeGroupTerminalWitness.Tuple(source,port,target,targetPort))
+    internal fun openProbe(network: Network, target: InetAddress, port: Int): SingBoxEngine.StagedGroupProbe =
+        checkNotNull(engine).openStagedGroupProbe(network,target,port)
     internal fun closedFlow(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):NativeGroupTerminalWitness.Match? =
         NativeGroupTerminalWitness.Tuple(source,port,target,targetPort).let { tuple ->
             val result = telemetry.awaitClosed(tuple)

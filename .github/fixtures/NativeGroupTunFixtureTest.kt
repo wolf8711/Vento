@@ -55,30 +55,26 @@ class NativeGroupTunFixtureTest {
     private fun request(mode:String,phase:String, service:NativeGroupTunService?, network:Network?):String? {
         val nonce=UUID.randomUUID().toString().replace("-","")
         try {
-            Socket().use { raw ->
-                raw.soTimeout=2500
-                var source:InetAddress?=null
-                if(service!=null && network!=null){
-                    assertEquals(network,service.network())
-                    val lp=checkNotNull(cm.getLinkProperties(network))
-                    assertTrue(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true)
-                    source=lp.linkAddresses.map{it.address}.filterIsInstance<Inet4Address>().single()
-                    network.bindSocket(raw)
-                    raw.bind(InetSocketAddress(source,0))
-                }
-                if(source!=null)assertTrue("exact terminal tuple registration refused",
-                    service!!.expectTerminal(source,raw.localPort,host,38091))
-                val ticket=if(source!=null) service!!.witness(source,raw.localPort,host,38091) else null
-                ticket.use {
-                    raw.connect(InetSocketAddress(host,38091),2000)
-                    if(ticket!=null){
-                        assertTrue("unwitnessed native TUN tuple",ticket.await({service!!.network()==network},1500))
+            check((service==null)==(network==null)) { "Partial VPN probe context" }
+            val probe=if(service!=null) service.openProbe(checkNotNull(network),host,38091) else null
+            probe.use {
+                val raw=probe?.socket ?: Socket()
+                raw.use {
+                    raw.soTimeout=2500
+                    val source=probe?.tuple?.source
+                    if(probe==null) raw.connect(InetSocketAddress(host,38091),2000)
+                    else {
+                        probe.requireCurrent()
                         assertEquals(source,raw.localAddress)
+                        assertEquals(network,service!!.network())
+                        Log.i("NativeGroupTun","GROUP_PROBE_PREPAYLOAD mode=$mode phase=$phase nonce=$nonce")
                     }
                     val port=raw.localPort
                     (tls.socketFactory.createSocket(raw,"10.0.2.2",38091,true) as SSLSocket).use { s ->
                         s.sslParameters=s.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+                        probe?.requireCurrent()
                         s.startHandshake()
+                        probe?.requireCurrent()
                         s.outputStream.write("GET /traffic/$nonce HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
                         val response=s.inputStream.bufferedReader().use{it.readText()}
                         assertTrue(response.startsWith("HTTP/1.1 200"))
@@ -212,6 +208,7 @@ class NativeGroupTunFixtureTest {
         val intent=Intent(app,NativeGroupTunService::class.java).setAction("vento.fixture.GROUP")
         app.startForegroundService(intent)
         var primary:Throwable?=null
+        var heldProbe:SingBoxEngine.StagedGroupProbe?=null
         try{
             assertTrue("service start timeout",NativeGroupTunService.ready.await(15,TimeUnit.SECONDS))
             NativeGroupTunService.error?.let{throw AssertionError("TUN startup",it)}
@@ -219,6 +216,12 @@ class NativeGroupTunFixtureTest {
             await("exact active VPN network absent",12000){service.network()!=null}
             val network=checkNotNull(service.network())
             assertTrue("unverified group acquired production transport or LAN authority", service.noGroupAuthority())
+            // No TCP connection is attempted with a physical Network or DNS endpoint.
+            for ((candidate,port) in listOf(physical to 38091, network to 53)) {
+                try { service.openProbe(candidate,host,port).close();fail("unadmitted probe accepted") }
+                catch (_:IOException) {}
+            }
+            Log.i("NativeGroupTun","GROUP_PROBE_NEGATIVE_PASS mode=$name")
             fun hit(phase:String)=request(name,phase,service,network)
             if(mode==NativeProviderGroupPlan.Mode.BALANCER){
                 await("initial balancer distribution"){(1..8).map{hit("initial")}.toSet()==setOf("A","B")}
@@ -235,6 +238,10 @@ class NativeGroupTunFixtureTest {
                 control(service,"/$preferred/on",physical)
                 await("preferred recovery"){(1..3).map{hit("recover")}.all{it==preferred}}
             }
+            // Leave an admitted, payload-free socket open across engine stop.
+            // Its capability and actual Java socket must both be revoked.
+            heldProbe=service.openProbe(network,host,38091)
+            heldProbe.requireCurrent()
             control(service,"/A/off",physical);control(service,"/B/off",physical)
             await("all failed"){(1..3).map{hit("all-down")}.all{it==null}}
             service.assertProtected()
@@ -246,10 +253,16 @@ class NativeGroupTunFixtureTest {
                 if(service!=null)service.finishFixture() else app.stopService(intent)
                 assertTrue("fixture service stop timeout",NativeGroupTunService.stopped.await(20,TimeUnit.SECONDS))
                 NativeGroupTunService.stopError?.let{throw AssertionError("fixture engine stop",it)}
+                heldProbe?.let { probe ->
+                    assertTrue("engine retained an admitted socket after stop",probe.socket.isClosed)
+                    try { probe.requireCurrent();fail("stopped probe retained authority") }
+                    catch (_:IOException) {}
+                    Log.i("NativeGroupTun","GROUP_PROBE_REVOKED mode=$name")
+                }
                 await("VPN not removed",12000){cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}!=true}
             }catch(cleanup:Throwable){
                 if(primary!=null)primary.addSuppressed(cleanup) else throw cleanup
-            }
+            }finally{heldProbe?.close()}
         }
         assertEquals("DIRECT",request(name,"after",null,null))
         Log.i("NativeGroupTun","GROUP_TUN_PASS mode=$name")

@@ -42,6 +42,11 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.net.InetAddress
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
@@ -68,10 +73,87 @@ internal class SingBoxEngine(
     private val vpnFlowWitnesses = VpnFlowWitnesses()
     // Staged post-flow diagnostics only. No production group start entry point.
     // The isolated fixture starts the exact sealed plan, then attaches this owner.
-    private data class GroupDiagnosticSession(
+    private class GroupDiagnosticSession(
+        val plan: NativeProviderGroupPlan.Plan,
         val telemetry: NativeGroupDiagnostics,
         val client: CommandClient
-    )
+    ) {
+        private val closed = AtomicBoolean(false)
+        private val probes = ConcurrentHashMap.newKeySet<Socket>()
+        fun current() = !closed.get()
+        fun register(socket: Socket): Boolean {
+            if (closed.get() || !probes.add(socket)) return false
+            if (closed.get()) {
+                release(socket)
+                return false
+            }
+            return true
+        }
+        fun release(socket: Socket) {
+            probes.remove(socket)
+            runCatching { socket.close() }
+        }
+        fun closeProbes() {
+            closed.set(true)
+            probes.toList().forEach(::release)
+        }
+    }
+
+    /** Staging TCP probe only. No provider update, DNS, LAN or production
+     * transport authority is returned. Closing a generation closes all probes. */
+    internal class StagedGroupProbe internal constructor(
+        val socket: Socket,
+        val tuple: NativeGroupTerminalWitness.Tuple,
+        private val valid: () -> Boolean,
+        private val release: () -> Unit
+    ) : java.io.Closeable {
+        fun requireCurrent() {
+            if (!valid() || socket.isClosed || Thread.currentThread().isInterrupted)
+                throw IOException("Staged group generation changed")
+        }
+        override fun close() = release()
+    }
+
+    internal fun openStagedGroupProbe(network: Network, target: InetAddress, port: Int): StagedGroupProbe {
+        val session = groupDiagnosticSession ?: throw IOException("No group generation")
+        val sources = tunProbeAddresses
+        val source = sources.filterIsInstance<Inet4Address>().singleOrNull()
+            ?: throw IOException("No unique IPv4 TUN source")
+        val cm = vpnService.getSystemService(ConnectivityManager::class.java)
+        val interfaceName = cm.getLinkProperties(network)?.interfaceName
+            ?: throw IOException("No exact TUN interface")
+        fun valid(): Boolean = session.current() && groupDiagnosticSession === session &&
+            stagedGroupActive && !stopping && !upstreamProtectFailed.get() &&
+            session.telemetry.isCurrent() && activeConfig == session.plan.config &&
+            tunProbeAddresses == sources && currentVpnProbeNetwork() == network &&
+            cm.getLinkProperties(network)?.interfaceName == interfaceName
+        // Every member was generated and validated against the same routing
+        // policy. Explicit direct CIDRs and virtual DNS never admit a probe.
+        if (target !is Inet4Address || port !in 1..65535 || port == 53 ||
+            target in tunProbeDns || target in sources ||
+            !NativeProviderGroupPlan.allowsStagedProbeTarget(session.plan, target) || !valid())
+            throw IOException("Group probe route is not admitted")
+        val raw = Socket()
+        val probe = try {
+            if (!session.register(raw)) throw IOException("Group generation stopped")
+            network.bindSocket(raw)
+            raw.bind(InetSocketAddress(source, 0))
+            if (!valid() || raw.localAddress != source) throw IOException("TUN source changed")
+            val tuple = NativeGroupTerminalWitness.Tuple(source, raw.localPort, target, port)
+            if (!session.telemetry.expect(tuple)) throw IOException("Tuple registration rejected")
+            vpnFlowWitnesses.expect(source, raw.localPort, target, port).use { ticket ->
+                if (!valid()) throw IOException("Group generation stopped")
+                raw.connect(InetSocketAddress(target, port), 2000)
+                if (raw.localAddress != source || !ticket.await(::valid, 1500) || !valid())
+                    throw IOException("Native TUN did not observe the group probe")
+            }
+            StagedGroupProbe(raw, tuple, ::valid) { session.release(raw) }.also { it.requireCurrent() }
+        } catch (error: Exception) {
+            session.release(raw)
+            throw error
+        }
+        return probe
+    }
     @Volatile private var groupDiagnosticSession: GroupDiagnosticSession? = null
     @Volatile private var stagedGroupActive = false
 
@@ -89,7 +171,7 @@ internal class SingBoxEngine(
             setStatusInterval(250_000_000L)
         }
         val client = CommandClient(telemetry, options)
-        groupDiagnosticSession = GroupDiagnosticSession(telemetry, client)
+        groupDiagnosticSession = GroupDiagnosticSession(plan, telemetry, client)
         try {
             client.connect()
             check(telemetry.awaitReady(5000) && telemetry.error == null &&
@@ -106,6 +188,7 @@ internal class SingBoxEngine(
     /** Invalidate first; disconnect outside the native service callback. */
     private fun closeGroupDiagnostics() {
         val session = groupDiagnosticSession ?: return
+        session.closeProbes()
         session.telemetry.stop()
         groupDiagnosticSession = null
         runCatching { session.client.disconnect() }

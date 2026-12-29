@@ -57,6 +57,8 @@ internal class NativeGroupDiagnostics(
         return synchronized(this) { initialSnapshot && !stopped && error == null }
     }
 
+    @Synchronized fun isCurrent(): Boolean = initialSnapshot && !stopped && error == null
+
     @Synchronized fun expect(tuple: NativeGroupTerminalWitness.Tuple): Boolean =
         initialSnapshot && !stopped && error == null && tuple.source.address.size == 4 &&
             tuple.target.address.size == 4 && witness.expect(generation, tuple)
@@ -162,4 +164,5 @@ internal class NativeGroupDiagnostics(
         }
     }
 }
+
 
