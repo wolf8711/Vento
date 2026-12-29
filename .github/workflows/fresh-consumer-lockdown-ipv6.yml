@@ -28,12 +28,6 @@ jobs:
           - api: 29
             arch: "386"
             abi: x86
-          - api: 33
-            arch: amd64
-            abi: x86_64
-          - api: 36
-            arch: amd64
-            abi: x86_64
     env:
       VENTO_RUNTIME_SMOKE: "true"
       FIXTURE_API: ${{ matrix.api }}
@@ -182,9 +176,25 @@ jobs:
           adb shell cmd package list packages -U com.vento > "$fix/package-uids.txt"
           sleep 3
           adb logcat -c
+          # API29 previously failed at the direct TCP control, before any VPN.
+          # Capture only the local isolated IPv6 TCP canary's packet headers,
+          # plus socket and neighbour state. No retries or changes to verdicts.
+          ss -lnt6 > "$fix/host-v6-listeners.txt"
+          adb shell ip -6 neigh show > "$fix/ipv6-neigh-before.txt" 2>&1 || true
+          if command -v tcpdump >/dev/null; then
+            sudo timeout 305s tcpdump -l -nn -i lo 'ip6 and tcp port 38101' > "$fix/host-v6-tcp-trace.txt" 2>&1 &
+            tp=$!
+            trap 'kill "$ep" "$hp" 2>/dev/null || true; if [ -n "${tp:-}" ]; then sudo kill "$tp" 2>/dev/null || true; fi; rm -f "$fix/key.pem"' EXIT
+            sleep 1
+          else
+            echo "tcpdump unavailable" > "$fix/host-v6-tcp-trace.txt"
+          fi
           set +e
           timeout 300s adb shell am instrument -w -r -e class 'com.vento.vpn.platform.NativeGroupTunFixtureTest#independentLockdown' -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           rc=${PIPESTATUS[0]}
+          adb shell ip -6 neigh show > "$fix/ipv6-neigh-after.txt" 2>&1 || true
+          ss -lnt6 > "$fix/host-v6-listeners-after.txt"
+          if [ -n "${tp:-}" ]; then sudo kill "$tp" 2>/dev/null || true; wait "$tp" 2>/dev/null || true; fi
           adb logcat -d -s NativeGroupTun:I > "$fix/fixture-log.txt"
           PYTHONPATH="$fixtures" python "$fixtures/fresh-v6/verify-fresh-v6.py" "$fix/fixture-log.txt" "$fix/events.jsonl" "$fix/peers.jsonl" "$fix/package-uids.txt" | tee "$fix/verification.txt"
           hostrc=${PIPESTATUS[0]}

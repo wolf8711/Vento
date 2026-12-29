@@ -52,6 +52,11 @@ s=once(s,'''            val origin=fields["${kind}_origin"] ?: "NONE"
             val source=fields["${kind}_localAddress"]?.substringBefore('%') ?: "NONE"
             val sourcePort=fields["${kind}_localPort"]?.toIntOrNull() ?: 0
             Log.i("NativeGroupTun","INDEPENDENT_CANARY phase=$phase kind=$kind nonce=$nonce uid=$uid status=$status origin=$origin stage=${fields["${kind}_stage"]} src=$source sport=$sourcePort")
+            if(status != "OK") {
+                val error=fields["${kind}_error"] ?: "NONE"
+                val detail=(fields["${kind}_message"] ?: "NONE").replace('\\n',' ').replace('\\r',' ').take(200)
+                Log.i("NativeGroupTun","CANARY_FAILURE_DETAIL phase=$phase kind=$kind error=$error detail=$detail")
+            }
             if(expected!=null) {
                 val numeric=source.takeIf{it.contains(':')}?.let{java.net.InetAddress.getByName(it)}
                 val address=numeric as? java.net.Inet6Address
