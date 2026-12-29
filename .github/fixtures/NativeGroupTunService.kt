@@ -85,6 +85,12 @@ class NativeGroupTunService : VpnService() {
         @Volatile var ready=CountDownLatch(1)
         @Volatile var stopped=CountDownLatch(1)
         @Volatile private var fixturePlan:NativeProviderGroupPlan.Plan?=null
+        // Construct the routing settings inside the optimized app, not the
+        // separately compiled instrumentation APK: R8 may remove Kotlin's
+        // synthetic default constructor for AppRoutingSettings.
+        internal fun directPolicyPlan(members:List<NativeProviderGroupPlan.Member>):NativeProviderGroupPlan.Plan =
+            NativeProviderGroupPlan.create("fixture","AUTO",NativeProviderGroupPlan.Mode.FAILOVER,members,
+                routing=com.vento.vpn.core.routing.AppRoutingSettings(directCidrs=listOf("10.0.2.2/32")))
         internal fun reset(plan:NativeProviderGroupPlan.Plan){
             check(instance==null)
             fixturePlan=plan

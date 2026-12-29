@@ -14,7 +14,6 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.vento.vpn.core.profile.SimpleProxyProfile
-import com.vento.vpn.core.routing.AppRoutingSettings
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -296,8 +295,7 @@ class NativeGroupTunFixtureTest {
         val physical=checkNotNull(cm.activeNetwork)
         control(null,"/A/on",physical);control(null,"/B/on",physical)
         val members=listOf(38081,38082).map{NativeProviderGroupPlan.Member(SimpleProxyProfile("socks","10.0.2.2",it,"peer-$it"),"fixture",null)}
-        val plan=NativeProviderGroupPlan.create("fixture","AUTO",NativeProviderGroupPlan.Mode.FAILOVER,members,
-            routing=AppRoutingSettings(directCidrs=listOf("10.0.2.2/32")))
+        val plan=NativeGroupTunService.directPolicyPlan(members)
         NativeGroupTunService.reset(plan)
         val intent=Intent(app,NativeGroupTunService::class.java).setAction("vento.fixture.GROUP")
         app.startForegroundService(intent)
