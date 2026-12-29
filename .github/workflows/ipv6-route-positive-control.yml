@@ -1,0 +1,125 @@
+name: IPv6 independent direct route positive control
+on:
+  push:
+    branches: [qa/native-group-ipv6-route]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    name: IPv6 independent direct route API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 29
+            abi: x86
+          - api: 33
+            abi: x86_64
+          - api: 36
+            abi: x86_64
+    env:
+      API: ${{ matrix.api }}
+      ABI: ${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android tools and isolated emulator image
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          image="system-images;android-$API;google_apis;$ABI"
+          "$manager" --install platform-tools emulator "platforms;android-35" "build-tools;35.0.0" "$image"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-independent-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$avdmanager" create avd --force --name independent-fixture --package "$image" --path "$ANDROID_AVD_HOME/independent-fixture.avd"
+          test -f "$ANDROID_AVD_HOME/independent-fixture.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx independent-fixture
+      - name: Build separately signed consumer and test host oracle
+        working-directory: .github/fixtures/independent-consumer/ipv6-route
+        run: |
+          bash build.sh
+          PYTHONPATH=.. python -m unittest -v
+      - name: Run positive raw socket controls on Android
+        working-directory: .github/fixtures/independent-consumer/ipv6-route
+        shell: bash
+        run: |
+          set -euo pipefail
+          fix="$RUNNER_TEMP/independent-consumer"
+          mkdir -p "$fix"
+          test -f "$ANDROID_AVD_HOME/independent-fixture.ini"
+          emulator -list-avds | grep -Fx independent-fixture
+          adb start-server
+          emulator -avd independent-fixture -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$fix/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..120}; do
+            if ! kill -0 "$pid" 2>/dev/null; then cat "$fix/emulator.log"; exit 1; fi
+            if adb get-state 2>/dev/null | grep -Fxq device; then break; fi
+            sleep 2
+          done
+          test "$(adb get-state)" = device
+          for i in {1..120}; do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d "\r")" = "$API"
+          adb shell input keyevent 82
+          # Newer Google API images enable virtio Wi-Fi. Test the emulated
+          # cellular host-alias route explicitly, not an adb-reverse tunnel.
+          adb shell svc wifi disable
+          adb shell svc data enable
+          for i in {1..30}; do
+            if adb shell ip route get 10.0.2.2 2>&1 | grep -Eq "dev (eth[0-9]+|rmnet[^ ]*|radio[^ ]*)"; then break; fi
+            sleep 2
+          done
+          adb shell ip addr > "$fix/ip-addresses.txt" 2>&1 || true
+          adb shell ip route show table all > "$fix/routes.txt" 2>&1 || true
+          adb shell ip route get 10.0.2.2 > "$fix/host-alias-route.txt" 2>&1 || true
+          adb shell ip -6 addr show > "$fix/ipv6-addresses.txt" 2>&1 || true
+          adb shell ip -6 route show table all > "$fix/ipv6-routes.txt" 2>&1 || true
+          adb shell ip -6 route get fec0::2 > "$fix/ipv6-alias-route.txt" 2>&1 || true
+          # No VPN, no adb reverse, fresh emulator only; actual independent UID
+          # must reach both host loopback address families with exact nonces.
+          if [ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ]; then
+            test "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1
+          fi
+          ready=0
+          : > "$fix/package-ready.txt"
+          for i in {1..60}; do
+            if timeout 8s adb shell pm path android >> "$fix/package-ready.txt" 2>&1 &&
+               tail -1 "$fix/package-ready.txt" | grep -Eq '^package:.*\.apk[[:space:]]*$'; then
+              ready=$((ready+1))
+              if [ "$ready" -eq 3 ]; then break; fi
+            else
+              ready=0
+            fi
+            sleep 2
+          done
+          test "$ready" -eq 3
+          PYTHONPATH=.. python run-route.py "$fix/baseline" "$API" | tee "$fix/result.txt"
+          python verify-route.py "$fix/baseline" | tee "$fix/verification.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ipv6-route-api${{ matrix.api }}
+          path: ${{ runner.temp }}/independent-consumer/**
+          if-no-files-found: warn
+          retention-days: 7

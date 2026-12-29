@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.vento.fixture.consumer">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:label="Vento independent test consumer" android:allowBackup="false" android:debuggable="false"/>
+    <instrumentation android:name=".CanaryInstrumentation" android:targetPackage="com.vento.fixture.consumer" android:label="Isolated canary"/>
+</manifest>
