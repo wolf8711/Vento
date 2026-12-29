@@ -194,6 +194,7 @@ jobs:
           p.write_text(s.replace(old,f'include(if (runtimeSmoke) "{os.environ["CORE_ABI"]}" else "arm64-v8a")'))
           PYTHON
           python .github/fixtures/prepare-native-group-tun.py
+          python .github/fixtures/independent-consumer/integration/prepare-selection-observer.py
           cp .github/fixtures/independent-consumer/integration/NativeGroupTunFixtureTest.kt app/src/androidTest/java/com/vento/vpn/platform/NativeGroupTunFixtureTest.kt
           gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
           (cd .github/fixtures/independent-consumer && bash build.sh && python -m unittest -v)
@@ -249,6 +250,7 @@ jobs:
           rc=${PIPESTATUS[0]}
           adb logcat -d -s NativeGroupTun:I > "$fix/fixture-log.txt"
           PYTHONPATH="$fixtures" python "$fixtures/integration/verify-independent.py" "$fix/fixture-log.txt" "$fix/events.jsonl" "$fix/peers.jsonl" "$fix/package-uids.txt" | tee "$fix/verification.txt"
+          python "$fixtures/integration/verify-selection.py" "$fix/fixture-log.txt" | tee "$fix/selection-verification.txt"
           vrc=${PIPESTATUS[0]}
           set -e
           test "$rc" -eq 0 && test "$vrc" -eq 0

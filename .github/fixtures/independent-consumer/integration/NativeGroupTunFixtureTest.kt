@@ -382,10 +382,20 @@ class NativeGroupTunFixtureTest {
             await("independent published route absent",12000){service.probeNetworkPublished(network,host)}
             assertTrue(service.noGroupAuthority())
             await("first peer ready"){(1..3).map{request("FAILOVER","independent-ready-a",service,network)}.all{it=="A"}}
+            await("initial native selection not committed",15000){service.fixtureSelected()=="vento-member-0"}
+            Log.i("NativeGroupTun","GROUP_SELECTION_READY phase=active-a member=vento-member-0")
             independentBatch("active-a","A")
             control(service,"/A/off",physical)
-            await("reserve peer ready"){(1..3).map{request("FAILOVER","independent-ready-b",service,network)}.all{it=="B"}}
+            val lostAt=SystemClock.elapsedRealtime()
+            // TCP retry may use B while the group is still selecting A. Do
+            // not equate one successful TCP retry with committed UDP selection.
+            await("reserve TCP path not ready"){(1..3).map{request("FAILOVER","independent-ready-b",service,network)}.all{it=="B"}}
+            val tcpAt=SystemClock.elapsedRealtime()
+            Log.i("NativeGroupTun","GROUP_TCP_RECOVERED ms=${tcpAt-lostAt} selected=${service.fixtureSelected() ?: "unknown"}")
+            await("reserve native selection not committed",15000){service.fixtureSelected()=="vento-member-1"}
+            Log.i("NativeGroupTun","GROUP_SELECTION_READY phase=active-b member=vento-member-1 ms=${SystemClock.elapsedRealtime()-lostAt}")
             independentBatch("active-b","B")
+            assertEquals("reserve selection changed after independent batch","vento-member-1",service.fixtureSelected())
             control(service,"/B/off",physical)
             await("both peers down"){(1..3).map{request("FAILOVER","independent-all-down",service,network)}.all{it==null}}
             independentBatch("all-down",null)
