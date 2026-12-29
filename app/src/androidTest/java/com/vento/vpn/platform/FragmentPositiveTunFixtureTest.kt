@@ -66,9 +66,31 @@ class FragmentPositiveTunFixtureTest {
         assertEquals(saved.identity,store.selected()?.identity)
         app.startForegroundService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED,false))
-        await("Native TUN not ready"){vpn()!=null && prefs.getString(VentoVpnService.KEY_STATE,null) in
-            setOf(VentoVpnService.STATUS_TUN_READY,VentoVpnService.STATUS_CONNECTED)}
-        return checkNotNull(vpn())
+        var ready: Network?=null
+        await("Native TUN and netd socket binding not ready"){
+            val candidate=vpn()
+            if(candidate==null || prefs.getString(VentoVpnService.KEY_STATE,null) !in
+                setOf(VentoVpnService.STATUS_TUN_READY,VentoVpnService.STATUS_CONNECTED)) false
+            else {
+                // Android may advertise a VPN Network before netd grants the app
+                // access to its network ID. Check local binding only: this emits
+                // no traffic and never falls back to the physical network.
+                val source=manager.getLinkProperties(candidate)?.linkAddresses
+                    ?.map{it.address}?.singleOrNull{it is java.net.Inet4Address && !it.isLoopbackAddress}
+                if(source==null) false
+                else try {
+                    candidate.socketFactory.createSocket().use { socket ->
+                        socket.bind(InetSocketAddress(source,0))
+                        assertEquals("Unexpected local bind",source,socket.localAddress)
+                    }
+                    if(candidate==vpn() && manager.getLinkProperties(candidate)?.linkAddresses?.any{it.address==source}==true){
+                        ready=candidate
+                        true
+                    }else false
+                } catch (_:java.net.SocketException) { false }
+            }
+        }
+        return checkNotNull(ready)
     }
     private fun request(net:Network,nonce:String):String {
         val addresses=checkNotNull(manager.getLinkProperties(net)).linkAddresses.map{it.address}
