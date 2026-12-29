@@ -235,6 +235,33 @@ public final class LabInstrumentation extends Instrumentation {
                 TestProfiles.Result jsonCommands=TestProfiles.parse(commandJson.toString());
                 require(jsonCommands.rows.size()==3&&jsonCommands.profiles.size()==3&&jsonCommands.ignored==9,
                     "JSON provider commands must remain inert");
+                String metadataBody="#profile-title: body title\n#announce: inline notice\n#support-url: https://support.example.invalid/help\n"+
+                    "#homepage: https://site.example.invalid/\n#announce-url: https://site.example.invalid/news\n"+
+                    "#profile-update-interval: 6\n#subscription-userinfo: upload=1; download=2; total=100; expire=1799000000000\n"+vless;
+                java.util.Map<String,String> headers=new java.util.HashMap<>();
+                headers.put("profile-title","base64:"+java.util.Base64.getEncoder().encodeToString("Header title\nDetails".getBytes(StandardCharsets.UTF_8)));
+                headers.put("announce","Header notice");
+                headers.put("homepage","https://header.example.invalid/");
+                headers.put("subscription-userinfo","upload=3; download=4; total=200; expire=1799000000000");
+                for(String provider:java.util.Arrays.asList(metadataBody,java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(metadataBody.getBytes(StandardCharsets.UTF_8)))){
+                    TestProviderMetadata m=TestProviderMetadata.read(provider,headers::get,123L);
+                    TestSubscriptions.ProviderInfo p=m.info;
+                    require("Header title".equals(m.title)&&"Details".equals(p.description)&&"Header notice".equals(p.notice),"Header title/description precedence");
+                    require(p.upload==3&&p.download==4&&p.total==200&&p.expire==1799000000L&&p.interval==6&&p.received==123L,"Quota/expiry/interval");
+                    require("https://support.example.invalid/help".equals(p.supportUrl)&&"https://header.example.invalid/".equals(p.websiteUrl)&&
+                        "https://site.example.invalid/news".equals(p.announceUrl),"Provider link precedence");
+                    TestSubscriptions.ProviderInfo loaded=TestSubscriptions.ProviderInfo.read(p.json());
+                    require(loaded.hasLinks()&&loaded.websiteUrl.equals(p.websiteUrl)&&loaded.description.equals(p.description),"Metadata persistence");
+                    require(TestProfiles.parse(provider).rows.size()==1,"Metadata must not become server rows");
+                }
+                TestProviderMetadata empty=TestProviderMetadata.read(vless,key->"subscription-userinfo".equals(key)?"0":null,1);
+                require(empty.info.total==-1&&empty.info.expire==-1&&!empty.info.hasLinks(),"Absent metadata did not clear");
+                for(String invalid:java.util.Arrays.asList("file:///etc/example","https://user:pass@example.invalid/","https://example.invalid/a b",
+                        "https://example.invalid/\u202E","https://example.invalid:99999/")){
+                    require(TestProviderMetadata.safeUrl(invalid).isEmpty(),"Unsafe provider URL accepted");
+                }
+                TestProviderMetadata local=TestProviderMetadata.read(metadataBody,key->null,0);
+                require("body title".equals(local.title)&&"inline notice".equals(local.info.notice)&&local.info.received==0,"Local-file metadata");
                 TestProfiles.Result uri=TestProfiles.parse("awg://"+encoded+"#AWG");
                 require(uri.rows.size()==1&&uri.profiles.isEmpty()&&"AMNEZIAWG".equals(uri.rows.get(0).protocol),"AWG URI inventory");
             });

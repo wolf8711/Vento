@@ -141,8 +141,7 @@ public final class TestActivity extends Activity {
         row.addView(deleteGroup,new LinearLayout.LayoutParams(0,dp(44),1));page.addView(row);
         pingInfo=label("",11,MUTED);pingInfo.setId(PING_INFO_ID);pingInfo.setMaxLines(2);page.addView(pingInfo);
         providerInfo=label("",12,MUTED);providerInfo.setId(PROVIDER_INFO_ID);providerInfo.setVisibility(View.GONE);providerInfo.setMaxLines(4);
-        providerInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);providerInfo.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Информация провайдера")
-            .setMessage(providerInfo.getText()).setPositiveButton("Закрыть",null).show());page.addView(providerInfo);
+        providerInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);providerInfo.setOnClickListener(v->showProviderInfo());page.addView(providerInfo);
         LinearLayout listHeading=new LinearLayout(this);listHeading.setGravity(Gravity.CENTER_VERTICAL);
         serverTitle=label("Серверы",15,ACCENT);listHeading.addView(serverTitle,new LinearLayout.LayoutParams(0,-2,1));
         searchToggle=button("⌕");searchToggle.setTextSize(23);searchToggle.setId(SEARCH_TOGGLE_ID);searchToggle.setContentDescription("Поиск сервера");
@@ -729,6 +728,8 @@ public final class TestActivity extends Activity {
                         TestDiagnostics.event("FILE_READ_OK");
                     }
                     phase="PARSE";parsed=TestProfiles.parse(localBody);
+                    TestProviderMetadata metadata=TestProviderMetadata.read(localBody,key->null,0);
+                    providerTitle=metadata.title;provider=metadata.info;
                 }
                 phase="PARSE";
                 TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
@@ -962,10 +963,6 @@ public final class TestActivity extends Activity {
         final TestSubscriptions.ProviderInfo provider;
         Fetched(String body,String title,TestSubscriptions.ProviderInfo provider){this.body=body;this.title=title;this.provider=provider;}
     }
-    private static long numeric(String value){
-        if(value==null||!value.trim().matches("[0-9]{1,19}"))return -1;
-        try{return Long.parseLong(value.trim());}catch(NumberFormatException e){return -1;}
-    }
     private static String noticeText(String header){
         if(header==null||header.length()>8192)return "";
         String value=header;
@@ -978,24 +975,6 @@ public final class TestActivity extends Activity {
         // Announcements are plain text. Never render pasted credentials/URLs as clickable links.
         return value.replaceAll("(?i)[a-z][a-z0-9+.-]*://\\S+","[ссылка]");
     }
-    private static TestSubscriptions.ProviderInfo readProviderInfo(HttpsURLConnection conn){
-        long upload=-1,download=-1,total=-1,expire=-1;
-        String raw=conn.getHeaderField("subscription-userinfo");
-        if(raw!=null&&raw.length()<=4096)for(String part:raw.split(";")){
-            String[] pair=part.split("=",2);if(pair.length!=2)continue;
-            long value=numeric(pair[1]);
-            switch(pair[0].trim().toLowerCase(java.util.Locale.ROOT)){
-                case "upload":upload=value;break;
-                case "download":download=value;break;
-                case "total":total=value;break;
-                case "expire":expire=value;break;
-            }
-        }
-        if(expire>253402300799L)expire=-1;
-        String notice=noticeText(conn.getHeaderField("announce"));
-        if(notice.isEmpty())notice=noticeText(conn.getHeaderField("sub-info-text"));
-        return new TestSubscriptions.ProviderInfo(notice,upload,download,total,expire,numeric(conn.getHeaderField("profile-update-interval")),System.currentTimeMillis());
-    }
     private String providerSummary(TestSubscriptions.ProviderInfo p){
         ArrayList<String> lines=new ArrayList<>(),account=new ArrayList<>(),update=new ArrayList<>();
         if(p.upload>=0&&p.download>=0&&p.upload<=Long.MAX_VALUE-p.download){
@@ -1007,17 +986,29 @@ public final class TestActivity extends Activity {
         if(p.received>0)update.add("Обновлено: "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(p.received)));
         if(!account.isEmpty())lines.add(android.text.TextUtils.join(" · ",account));
         if(!update.isEmpty())lines.add(android.text.TextUtils.join(" · ",update));
+        if(!p.description.isEmpty())lines.add(p.description);
         if(!p.notice.isEmpty())lines.add(p.notice);
+        if(p.hasLinks())lines.add("Ссылки провайдера");
         return android.text.TextUtils.join("\n",lines);
     }
-    private static String providerTitle(String header){
-        if(header==null)return "";
-        if(header.startsWith("base64:")){
-            try{header=new String(android.util.Base64.decode(header.substring(7),android.util.Base64.DEFAULT),StandardCharsets.UTF_8);}
-            catch(IllegalArgumentException e){return "";}
-        }
-        // Never show raw links or provider tokens as a title.
-        return header.contains("://")?"":header;
+    private void showProviderInfo(){
+        if(currentGroup<0||currentGroup>=groups.size())return;
+        TestSubscriptions.ProviderInfo p=groups.get(currentGroup).provider;
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Информация провайдера")
+            .setMessage(providerSummary(p)).setPositiveButton("Закрыть",null);
+        if(p.hasLinks())dialog.setNeutralButton("Скопировать ссылку",(d,w)->{
+            ArrayList<String> labels=new ArrayList<>(),urls=new ArrayList<>();
+            if(!p.supportUrl.isEmpty()){labels.add("Поддержка");urls.add(p.supportUrl);}
+            if(!p.websiteUrl.isEmpty()){labels.add("Сайт");urls.add(p.websiteUrl);}
+            if(!p.announceUrl.isEmpty()){labels.add("Объявление");urls.add(p.announceUrl);}
+            new AlertDialog.Builder(this).setTitle("Выберите ссылку")
+                .setItems(labels.toArray(new String[0]),(choice,index)->{
+                    android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
+                    if(clipboard!=null){clipboard.setPrimaryClip(ClipData.newPlainText(labels.get(index),urls.get(index)));
+                        Toast.makeText(this,"Ссылка скопирована",Toast.LENGTH_SHORT).show();}
+                }).setNegativeButton("Отмена",null).show();
+        });
+        dialog.show();
     }
     private static final class Selected {
         final TestProfiles.Result parsed;
@@ -1158,7 +1149,8 @@ public final class TestActivity extends Activity {
                         if(!body.contains("://"))try{decoded=new String(android.util.Base64.decode(body.trim(),android.util.Base64.DEFAULT),StandardCharsets.UTF_8);}catch(IllegalArgumentException ignored){}
                         if(deviceLimitNotice(body)||deviceLimitNotice(decoded))throw new FetchStatus(code,true,"NOTICE_BODY");
                     }
-                    return new Fetched(body,providerTitle(conn.getHeaderField("profile-title")),readProviderInfo(conn));
+                    TestProviderMetadata metadata=TestProviderMetadata.read(body,conn::getHeaderField,System.currentTimeMillis());
+                    return new Fetched(body,metadata.title,metadata.info);
                 }
             } finally {lease.release(conn);}
         }

@@ -19,16 +19,25 @@ final class TestSubscriptions {
     private static final String ALIAS="vento-xray-test-subscriptions-v1";
     /** Only provider-supplied values; missing fields remain unknown. */
     static final class ProviderInfo {
-        final String notice;
+        final String notice,description,supportUrl,websiteUrl,announceUrl;
         final long upload,download,total,expire,interval,received;
         ProviderInfo(String notice,long upload,long download,long total,long expire,long interval,long received){
-            this.notice=notice;this.upload=upload;this.download=download;this.total=total;this.expire=expire;this.interval=interval;this.received=received;
+            this(notice,upload,download,total,expire,interval,received,"","","","");
         }
+        ProviderInfo(String notice,long upload,long download,long total,long expire,long interval,long received,
+                     String description,String supportUrl,String websiteUrl,String announceUrl){
+            this.notice=notice;this.upload=upload;this.download=download;this.total=total;this.expire=expire;this.interval=interval;this.received=received;
+            this.description=description;this.supportUrl=TestProviderMetadata.safeUrl(supportUrl);
+            this.websiteUrl=TestProviderMetadata.safeUrl(websiteUrl);this.announceUrl=TestProviderMetadata.safeUrl(announceUrl);
+        }
+        boolean hasLinks(){return !supportUrl.isEmpty()||!websiteUrl.isEmpty()||!announceUrl.isEmpty();}
         static ProviderInfo empty(){return new ProviderInfo("",-1,-1,-1,-1,-1,0);}
-        JSONObject json()throws JSONException{return new JSONObject().put("notice",notice).put("upload",upload).put("download",download).put("total",total).put("expire",expire).put("interval",interval).put("received",received);}
+        JSONObject json()throws JSONException{return new JSONObject().put("notice",notice).put("upload",upload).put("download",download).put("total",total).put("expire",expire).put("interval",interval).put("received",received)
+            .put("description",description).put("supportUrl",supportUrl).put("websiteUrl",websiteUrl).put("announceUrl",announceUrl);}
         static ProviderInfo read(JSONObject obj){
             if(obj==null)return empty();
-            return new ProviderInfo(obj.optString("notice",""),obj.optLong("upload",-1),obj.optLong("download",-1),obj.optLong("total",-1),obj.optLong("expire",-1),obj.optLong("interval",-1),obj.optLong("received",0));
+            return new ProviderInfo(obj.optString("notice",""),obj.optLong("upload",-1),obj.optLong("download",-1),obj.optLong("total",-1),obj.optLong("expire",-1),obj.optLong("interval",-1),obj.optLong("received",0),
+                obj.optString("description",""),obj.optString("supportUrl",""),obj.optString("websiteUrl",""),obj.optString("announceUrl",""));
         }
     }
     static final class Group {
