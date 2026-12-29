@@ -17,6 +17,11 @@ require(buildVersionCode in 1L..2_100_000_000L) { "Invalid Vento build version c
 
 // CI emulator installs a separate x86_64, release-optimized test APK; the shipped APK stays ARM64.
 val runtimeSmoke = System.getenv("VENTO_RUNTIME_SMOKE") == "true"
+val smokeApi = if (runtimeSmoke) {
+    (System.getenv("VENTO_RUNTIME_SMOKE_API") ?: "33").toInt().also {
+        require(it in setOf(29, 30, 33, 34, 36)) { "Unsupported smoke API: $it" }
+    }
+} else 33
 
 android {
     testBuildType = if (runtimeSmoke) "release" else "debug"
@@ -25,9 +30,9 @@ android {
             animationsDisabled = true
             managedDevices {
                 localDevices {
-                    create("smokeApi33") {
+                    create("smokeApi$smokeApi") {
                         device = "Pixel 2"
-                        apiLevel = 33
+                        apiLevel = smokeApi
                         testedAbi = "x86_64"
                         systemImageSource = "aosp"
                     }

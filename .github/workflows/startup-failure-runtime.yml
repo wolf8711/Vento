@@ -7,6 +7,7 @@ on:
       - 'app/src/main/java/com/vento/vpn/platform/VentoVpnService.kt'
       - 'app/src/androidTest/java/com/vento/vpn/platform/VentoVpnLifecycleFixtureTest.kt'
       - '.github/workflows/startup-failure-runtime.yml'
+      - 'app/build.gradle.kts'
   workflow_dispatch:
 
 permissions:
@@ -22,11 +23,16 @@ env:
 
 jobs:
   startup-failure-runtime:
-    name: Android 13 actual startup failure and manual restart
+    name: Android API ${{ matrix.api }} actual startup failure and manual restart
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 34, 36]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
       VENTO_RUNTIME_SMOKE: "true"
+      VENTO_RUNTIME_SMOKE_API: "${{ matrix.api }}"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -82,7 +88,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle --no-daemon :app:smokeApi33ReleaseAndroidTest \
+          gradle --no-daemon :app:smokeApi${{ matrix.api }}ReleaseAndroidTest \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             -Pandroid.testInstrumentationRunnerArguments.class=com.vento.vpn.platform.VentoVpnLifecycleFixtureTest \
             -Pandroid.testInstrumentationRunnerArguments.lifecycleFixture=true 2>&1 | tee "$RUNNER_TEMP/vento-smoke-gradle.txt"
@@ -91,7 +97,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: startup-failure-runtime-api33
+          name: startup-failure-runtime-api${{ matrix.api }}
           path: |
             app/build/outputs/androidTest-results/**
             app/build/reports/androidTests/**
