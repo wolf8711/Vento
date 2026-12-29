@@ -4,6 +4,8 @@ on:
   push:
     branches: [qa/fragment-positive-tun-2122]
     paths:
+      - 'app/src/main/**'
+      - 'app/build.gradle.kts'
       - 'app/src/androidTest/java/com/vento/vpn/platform/FragmentPositiveTunFixtureTest.kt'
       - '.github/scripts/test-fragment-positive.sh'
       - '.github/scripts/fragment_peer.py'
