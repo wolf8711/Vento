@@ -194,6 +194,35 @@ public final class LabInstrumentation extends Instrumentation {
         };
         boolean didBind = false;
         try {
+            check("Provider AWG inventory and inert routing entries", () -> {
+                String vless="vless://"+UUID+"@127.0.0.1:18443#First";
+                String trojan="trojan://fixture-password@127.0.0.1:18443#Last";
+                String conf="# Name=Fixture AWG\n[Device]\nJc = 4\n[Interface]\nPrivateKey = synthetic-never-store\n[Peer]\nEndpoint=127.0.0.1:51820";
+                String encoded=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(conf.getBytes(StandardCharsets.UTF_8));
+                JSONObject envelope=new JSONObject().put("type","amneziawg").put("version",1)
+                    .put("servers",new JSONArray().put(new JSONObject().put("name","AWG One").put("config",encoded))
+                        .put(new JSONObject().put("name","Broken AWG")));
+                TestProfiles.Result mixed=TestProfiles.parse(new JSONArray().put(vless).put(envelope)
+                    .put("incy://routing/untrusted").put(trojan).toString());
+                require(mixed.rows.size()==4&&mixed.profiles.size()==2&&mixed.ignored==1,"Lost mixed provider rows");
+                require("First".equals(mixed.rows.get(0).name)&&"AWG One".equals(mixed.rows.get(1).name)&&
+                    "Broken AWG".equals(mixed.rows.get(2).name)&&"Last".equals(mixed.rows.get(3).name),"Lost provider order or name");
+                require(mixed.rows.get(1).profile==null&&"AMNEZIAWG".equals(mixed.rows.get(1).protocol)&&
+                    "PROTOCOL".equals(mixed.rows.get(1).reason)&&"MALFORMED".equals(mixed.rows.get(2).reason),
+                    "Unavailable AWG must not be connectable");
+                TestProfiles.Result raw=TestProfiles.parse(conf), encodedResult=TestProfiles.parse(encoded);
+                for(TestProfiles.Result r:java.util.Arrays.asList(raw,encodedResult)){
+                    require(r.rows.size()==1&&r.profiles.isEmpty()&&"AMNEZIAWG".equals(r.rows.get(0).protocol)&&
+                        "Fixture AWG".equals(r.rows.get(0).name)&&!r.report().contains("synthetic-never-store"),"AWG conf inventory");
+                }
+                TestProfiles.Result wg=TestProfiles.parse("[Interface]\nPrivateKey=synthetic\n[Peer]\nEndpoint=127.0.0.1:51820");
+                require(wg.rows.size()==1&&wg.profiles.isEmpty()&&"WIREGUARD".equals(wg.rows.get(0).protocol),"WG inventory");
+                TestProfiles.Result text=TestProfiles.parse(vless+"\n://autorouting/untrusted\n://routing/untrusted\n"+
+                    "happ://routing/untrusted\nincy://routing/untrusted\n"+trojan);
+                require(text.rows.size()==2&&text.profiles.size()==2&&text.ignored==4,"Routing directives must remain inert");
+                TestProfiles.Result uri=TestProfiles.parse("awg://"+encoded+"#AWG");
+                require(uri.rows.size()==1&&uri.profiles.isEmpty()&&"AMNEZIAWG".equals(uri.rows.get(0).protocol),"AWG URI inventory");
+            });
             didBind=ctx.bindService(new Intent(ctx,LabVpn.class).setAction("org.vento.xraylab.BIND"),link,Context.BIND_AUTO_CREATE);
             final boolean binding=didBind;
             check("Android VpnService / TUN descriptor", () -> {
@@ -265,3 +294,4 @@ public final class LabInstrumentation extends Instrumentation {
         }
     }
 }
+

@@ -161,9 +161,10 @@ final class TestProfiles {
             case "hy2":case "hysteria2":case "hysteria":return "HYSTERIA";
             case "tuic":return "TUIC";
             case "wireguard":case "wg":return "WIREGUARD";
+            case "amneziawg":case "awg":return "AMNEZIAWG";
             case "ssh":return "SSH";
             case "socks":case "socks5":return "SOCKS";
-            case "http":case "https":return "HTTP";
+            case "http":case "https":case "https-proxy":return "HTTP";
             case "selector":case "urltest":case "group":return "GROUP";
             default:return "UNKNOWN";
         }
@@ -183,9 +184,57 @@ final class TestProfiles {
         Result result=new Result();
         if(input==null || input.length()>MAX_INPUT) throw new IllegalArgumentException("Invalid input size");
         String raw=input.trim();if(raw.startsWith("\uFEFF"))raw=raw.substring(1);
-        if(looksLikeClash(raw))parseClashYaml(raw,result,0);
+        if(looksLikeWgConf(raw))inventoryWgConf(raw,result,0);
+        else if(looksLikeClash(raw))parseClashYaml(raw,result,0);
         else parseText(clean(input),result,0);
         return result;
+    }
+    private static boolean externalRouting(String value){
+        String lower=value.toLowerCase(Locale.ROOT);
+        return lower.startsWith("://autorouting/")||lower.startsWith("://routing/")||
+            lower.startsWith("incy://routing/")||lower.startsWith("happ://routing/");
+    }
+    private static boolean looksLikeWgConf(String value){
+        for(String line:value.split("\\r?\\n")){
+            String row=line.trim();
+            if(row.isEmpty()||row.startsWith("#")||row.startsWith(";"))continue;
+            return "[Interface]".equalsIgnoreCase(row)||"[Device]".equalsIgnoreCase(row);
+        }
+        return false;
+    }
+    private static void inventoryWgConf(String value,Result result,int depth){
+        boolean awg=false;
+        String name="";
+        for(String line:value.split("\\r?\\n")){
+            String row=line.trim();
+            if(row.regionMatches(true,0,"#Name=",0,6)||row.regionMatches(true,0,"# Name=",0,7)){
+                if(name.isEmpty())name=row.substring(row.indexOf('=')+1).trim();
+                continue;
+            }
+            if(row.startsWith("#")||row.startsWith(";"))continue;
+            if("[Device]".equalsIgnoreCase(row)){awg=true;continue;}
+            int equals=row.indexOf('=');
+            if(equals>0){
+                String key=row.substring(0,equals).trim().toLowerCase(Locale.ROOT);
+                if(key.matches("(jc|jmin|jmax|s[1-4]|h[1-4]|i[1-5]|hpk|headerprotectionkey)"))awg=true;
+            }
+        }
+        result.format=depth>0?"BASE64_WG_CONF":"WG_CONF";
+        result.skip(awg?"amneziawg":"wireguard","PROTOCOL",name);
+    }
+    private static void inventoryAwgEnvelope(JSONObject obj,Result result){
+        JSONArray servers=obj.optJSONArray("servers");
+        if(servers==null||servers.length()==0){result.skip("amneziawg","MALFORMED",jsonName(obj),jsonDescription(obj));return;}
+        boolean versionKnown=obj.optInt("version",-1)==1;
+        for(int i=0;i<servers.length()&&!result.full();i++){
+            JSONObject row=servers.optJSONObject(i);
+            String name=jsonName(row);
+            Object config=row==null?null:row.opt("config");
+            boolean represented=versionKnown&&config instanceof String&&!((String)config).isEmpty();
+            // The Xray experiment has no AmneziaWG engine. Inventory only,
+            // never save the config or pretend it is ordinary WireGuard.
+            result.skip("amneziawg",represented?"PROTOCOL":"MALFORMED",name,jsonDescription(row));
+        }
     }
     private static String clean(String input){
         String text=input.trim();
@@ -195,7 +244,6 @@ final class TestProfiles {
         for(String line:text.split("\\r?\\n")){
             String row=line.trim();
             if(row.isEmpty()||row.startsWith("#")||row.startsWith(";")||row.startsWith("//"))continue;
-            if(row.regionMatches(true,0,"happ://routing/",0,15))continue;
             if(b.length()>0)b.append('\n');b.append(row);
         }
         return b.toString();
@@ -211,6 +259,7 @@ final class TestProfiles {
         if(!input.contains("://")) {
             try {
                 String raw=decode64(input).trim();if(raw.startsWith("\uFEFF"))raw=raw.substring(1);
+                if(looksLikeWgConf(raw)){inventoryWgConf(raw,result,depth+1);return;}
                 if(looksLikeClash(raw)){parseClashYaml(raw,result,depth+1);return;}
                 String decoded=clean(raw);
                 if(decoded.contains("://")||decoded.startsWith("{")||decoded.startsWith("[")){result.format="BASE64_TEXT";parseText(decoded,result,depth+1);return;}
@@ -219,6 +268,7 @@ final class TestProfiles {
         for(String line:input.split("\\r?\\n")) {
             line=line.trim();
             if(line.isEmpty()) continue;
+            if(externalRouting(line)){result.ignored++;continue;}
             if(result.full())break;
             try { result.accept(parseUri(line).publication("",uriDescription(line))); }
             catch(Exception e){result.skip(scheme(line),reason(e),uriName(line),uriDescription(line));}
@@ -408,15 +458,18 @@ final class TestProfiles {
         }
         if(raw instanceof String){
             String link=((String)raw).trim();
+            if(externalRouting(link)){result.ignored++;return;}
             try{result.accept(parseUri(link).publication("",uriDescription(link)));}catch(Exception e){result.skip(scheme(link),reason(e),uriName(link),uriDescription(link));}
             return;
         }
         if(!(raw instanceof JSONObject)){result.skip("","MALFORMED");return;}
         JSONObject obj=(JSONObject)raw;
+        if("amneziawg".equalsIgnoreCase(obj.optString("type"))&&obj.has("servers")){inventoryAwgEnvelope(obj,result);return;}
         if(clashContainer(obj)){parseClashSections(obj,result);return;}
         if(obj.has("type")&&obj.has("server")&&obj.has("port")&&!obj.has("server_port")){acceptClashRow(obj,result);return;}
         if(!obj.has("protocol")&&!obj.has("type")&&!obj.has("outbounds")){
             String link=obj.optString("link",obj.optString("url",""));
+            if(externalRouting(link)){result.ignored++;return;}
             if(!link.isEmpty()&&link.contains("://")&&!link.startsWith("https://")&&!link.startsWith("http://")){
                 String published=jsonName(obj),subtitle=jsonDescription(obj);
                 try{result.accept(parseUri(link).publication(published,subtitle.isEmpty()?uriDescription(link):subtitle));}
@@ -1044,3 +1097,4 @@ final class TestProfiles {
             label+" / "+network.toUpperCase(Locale.ROOT)+" / "+security.toUpperCase(Locale.ROOT),o);
     }
 }
+
