@@ -97,6 +97,36 @@ try {
   InvokeFixtureCommand (@('off')+$wrong) 3 'wrong scope OFF rejected'
   InvokeFixtureCommand (@('verify')+$scope+@('present')) 0 'wrong scope did not delete any object'
   Both 2 'after rejected OFF'
+  # Exact deletions are staged, but not committed. New traffic must still
+  # observe the old persistent rules while the writer is alive and after a crash.
+  $ready=Join-Path $root 'off-crash.ready'
+  $owner=StartFixture 'off-crash' (@('off-crash')+$scope+@(('"{0}"' -f $ready)))
+  Assert ((WaitReady $owner $ready) -eq 1) 'OFF crash stage ready'
+  Both 2 'while exact OFF staged'
+  KillFixture $owner
+  InvokeFixtureCommand (@('verify')+$scope+@('present')) 0 'OFF crash rollback preserved full bundle'
+  Both 2 'after OFF crash'
+  InvokeFixtureCommand (@('off-abort')+$scope) 0 'explicit OFF abort'
+  InvokeFixtureCommand (@('verify')+$scope+@('present')) 0 'OFF abort preserved full bundle'
+  Both 2 'after OFF abort'
+  # Native dependency refusal must roll back staged own filter deletions.
+  $ready=Join-Path $root 'hidden-dependency.ready'
+  $sibling=[guid]::NewGuid().ToString()
+  $dependency=StartFixture 'hidden-dependency' (@('dependency')+$scope+@($sibling,('"{0}"' -f $ready)))
+  Assert ((WaitReady $dependency $ready) -eq 1) 'hidden dependency ready'
+  $offArguments=@('off')+$scope
+  $output=& $exe @offArguments 2>&1
+  $code=$LASTEXITCODE
+  Assert ($code -eq 3 -and "$output" -match 'error=0x8032000a') "hidden dependency should block OFF: $code $output"
+  Log "PERSISTENT_OFF_DEPENDENCY_REFUSED code=$code $output"
+  InvokeFixtureCommand (@('verify')+$scope+@('present')) 0 'hidden dependency rollback preserved full bundle'
+  Both 2 'after hidden dependency refused OFF'
+  $output=& $exe @offArguments 2>&1
+  $code=$LASTEXITCODE
+  Assert ($code -eq 3 -and "$output" -match 'error=0x8032000a') "hidden dependency not preserved: $code $output"
+  Log "PERSISTENT_HIDDEN_DEPENDENCY_PRESERVED code=$code $output"
+  KillFixture $dependency
+  InvokeFixtureCommand (@('verify')+$scope+@('present')) 0 'dependency owner killed; own rules remain'
   InvokeFixtureCommand (@('off')+$scope) 0 'explicit correct scope OFF transaction'
   InvokeFixtureCommand (@('verify')+$scope+@('absent')) 0 'all owned objects removed'
   Both 0 'after OFF'
@@ -111,6 +141,7 @@ try {
     foreach($row in $fail){Assert (@($log|Where-Object {$_ -eq "ECHO $($row.Nonce)"}).Count -eq 0) 'denied nonce reached peer'}
     Assert (@($log | Where-Object {$_ -match '^ECHO '}).Count -eq $pass.Count) 'unexpected peer echo'
   }
+  Assert ($expect.Count -eq 30 -and $denied.Count -eq 14) "incorrect expected matrix counts: $($expect.Count)/$($denied.Count)"
   Log "WFP_TRANSACTION_PASS positive=$($expect.Count) blocked=$($denied.Count)"
 } finally {
   foreach($p in $procs){if(!$p.HasExited){Stop-Process -Id $p.Id -Force; $null=$p.WaitForExit(10000)}}

@@ -8,6 +8,7 @@
 #include <initguid.h>
 #include <fwpmu.h>
 #include <rpc.h>
+#include <sddl.h>
 #include <cstdio>
 #include <cwctype>
 #include <cwchar>
@@ -19,6 +20,7 @@
 #pragma comment(lib,"Ws2_32.lib")
 #pragma comment(lib,"Fwpuclnt.lib")
 #pragma comment(lib,"Rpcrt4.lib")
+#pragma comment(lib,"Advapi32.lib")
 namespace fs=std::filesystem;
 static int err(const char* operation,DWORD code){std::printf("%s error=0x%08lx\n",operation,code);return 3;}
 static bool validPort(const wchar_t* s,unsigned short& port){
@@ -256,29 +258,81 @@ static int transact(const Scope& s,const std::wstring& mode,const wchar_t* ready
   }
   FwpmEngineClose0(h);return 0;
 }
-static int inspectOrOff(const Scope& s,const std::wstring& mode){
+static int inspectOrOff(const Scope& s,const std::wstring& mode,const wchar_t* readyFile=nullptr){
   HANDLE h=nullptr;DWORD code=FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,nullptr,&h);
   if(code!=ERROR_SUCCESS)return err("open",code);
   FWP_BYTE_BLOB* app=nullptr;code=fixtureAppId(&app);
   if(code!=ERROR_SUCCESS){FwpmEngineClose0(h);return err("app",code);}
-  bool off=mode==L"off";code=FwpmTransactionBegin0(h,off?0:FWPM_TXN_READ_ONLY);
+  bool off=mode==L"off"||mode==L"off-abort"||mode==L"off-crash";code=FwpmTransactionBegin0(h,off?0:FWPM_TXN_READ_ONLY);
   if(code!=ERROR_SUCCESS){FwpmFreeMemory0(reinterpret_cast<void**>(&app));FwpmEngineClose0(h);return err("begin inspection",code);}
   Presence p;code=checkOwned(h,s,app,p);
   if(code==ERROR_SUCCESS){
     if(mode==L"present"&&!allPresent(p))code=ERROR_NOT_FOUND;
     if(mode==L"absent"&&anyPresent(p))code=ERROR_ALREADY_EXISTS;
-    if(off){
+    if(off&&mode!=L"off"&&!allPresent(p))code=ERROR_NOT_FOUND;
+    if(off&&code==ERROR_SUCCESS){
       if(p.a)code=FwpmFilterDeleteByKey0(h,&s.a);
       if(code==ERROR_SUCCESS&&p.b)code=FwpmFilterDeleteByKey0(h,&s.b);
       if(code==ERROR_SUCCESS&&p.layer)code=FwpmSubLayerDeleteByKey0(h,&s.layer);
       if(code==ERROR_SUCCESS&&p.provider)code=FwpmProviderDeleteByKey0(h,&s.provider);
     }
   }
-  if(code==ERROR_SUCCESS)code=FwpmTransactionCommit0(h);
-  else FwpmTransactionAbort0(h);
+  if(code==ERROR_SUCCESS&&mode==L"off-crash"){
+    if(!ready(readyFile,"1")){FwpmTransactionAbort0(h);FwpmEngineClose0(h);return 3;}
+    std::puts("OFF_DELETIONS_STAGED");std::fflush(stdout);
+    Sleep(INFINITE);return 3; // owner killed before commit; live rules must remain
+  }
+  if(code==ERROR_SUCCESS){
+    if(mode==L"off-abort")code=FwpmTransactionAbort0(h);
+    else code=FwpmTransactionCommit0(h);
+  } else FwpmTransactionAbort0(h);
   FwpmFreeMemory0(reinterpret_cast<void**>(&app));FwpmEngineClose0(h);
   if(code!=ERROR_SUCCESS)return err("verify exact ownership / OFF",code);
-  std::puts(off?"OWNED_BUNDLE_REMOVED":"OWNED_BUNDLE_STATE_OK");return 0;
+  std::puts(mode==L"off-abort"?"OWNED_OFF_ABORTED":off?"OWNED_BUNDLE_REMOVED":"OWNED_BUNDLE_STATE_OK");return 0;
+}
+// A dynamic sibling references this fixture's persistent provider, but its
+// exact key is access-hidden to the current identity. No traffic rule added.
+// Closing/killing this owner removes ONLY its own dynamic object.
+static int hiddenDependency(const Scope& s,const GUID& sibling,const wchar_t* readyFile){
+  if(IsEqualGUID(sibling,s.provider)||IsEqualGUID(sibling,s.layer)||IsEqualGUID(sibling,s.a)||IsEqualGUID(sibling,s.b))return 3;
+  HANDLE token=nullptr;DWORD len=0;
+  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return err("token",GetLastError());
+  GetTokenInformation(token,TokenUser,nullptr,0,&len);
+  if(!len){CloseHandle(token);return 3;}
+  std::vector<BYTE> bytes(len);
+  if(!GetTokenInformation(token,TokenUser,bytes.data(),len,&len)){CloseHandle(token);return 3;}
+  CloseHandle(token);
+  LPWSTR sid=nullptr;
+  if(!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(bytes.data())->User.Sid,&sid))return 3;
+  wchar_t readMask[32]{},allMask[32]{};
+  swprintf_s(readMask,L"0x%08lx",(unsigned long)FWPM_ACTRL_READ);
+  swprintf_s(allMask,L"0x%08lx",(unsigned long)FWPM_GENERIC_ALL);
+  std::wstring spec=std::wstring(L"O:")+sid+L"D:P(D;;"+readMask+L";;;"+sid+L")(A;;"+allMask+L";;;"+sid+L")";
+  LocalFree(sid);
+  PSECURITY_DESCRIPTOR sd=nullptr;
+  if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(spec.c_str(),SDDL_REVISION_1,&sd,nullptr))return err("hidden ACL",GetLastError());
+  FWPM_SESSION0 session{};session.flags=FWPM_SESSION_FLAG_DYNAMIC;session.txnWaitTimeoutInMSec=2000;
+  HANDLE h=nullptr;DWORD code=FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&session,&h);
+  if(code!=ERROR_SUCCESS){LocalFree(sd);return err("dependency open",code);}
+  FWP_BYTE_BLOB* app=nullptr;
+  code=fixtureAppId(&app);
+  Presence p;
+  if(code==ERROR_SUCCESS)code=checkOwned(h,s,app,p);
+  if(app)FwpmFreeMemory0(reinterpret_cast<void**>(&app));
+  if(code==ERROR_SUCCESS&&!allPresent(p))code=ERROR_NOT_FOUND;
+  if(code==ERROR_SUCCESS){
+    FWPM_SUBLAYER0 sub{};sub.subLayerKey=sibling;sub.providerKey=const_cast<GUID*>(&s.provider);
+    sub.displayData.name=const_cast<wchar_t*>(L"Vento isolated hidden dependency QA");sub.weight=0x101;
+    code=FwpmSubLayerAdd0(h,&sub,sd);
+  }
+  LocalFree(sd);
+  if(code!=ERROR_SUCCESS){FwpmEngineClose0(h);return err("add dependency",code);}
+  FWPM_SUBLAYER0* row=nullptr;code=FwpmSubLayerGetByKey0(h,&sibling,&row);
+  if(row)FwpmFreeMemory0(reinterpret_cast<void**>(&row));
+  if(code!=ERROR_ACCESS_DENIED){FwpmEngineClose0(h);return err("expected hidden key lookup denied",code);}
+  std::puts("PERSISTENT_HIDDEN_DEPENDENCY_READY");std::fflush(stdout);
+  if(!ready(readyFile,"1")){FwpmEngineClose0(h);return 3;}
+  Sleep(INFINITE);return 3;
 }
 int wmain(int argc,wchar_t**argv){
   if(argc<2)return 3;std::wstring op=argv[1];
@@ -288,5 +342,8 @@ int wmain(int argc,wchar_t**argv){
   if(op==L"txn"&&argc==10){std::wstring mode=argv[8];if(mode!=L"abort"&&mode!=L"commit"&&mode!=L"crash-before")return 3;return transact(s,mode,argv[9]);}
   if(op==L"verify"&&argc==9){std::wstring mode=argv[8];if(mode!=L"present"&&mode!=L"absent")return 3;return inspectOrOff(s,mode);}
   if(op==L"off"&&argc==8)return inspectOrOff(s,L"off");
+  if(op==L"off-abort"&&argc==8)return inspectOrOff(s,L"off-abort");
+  if(op==L"off-crash"&&argc==9)return inspectOrOff(s,L"off-crash",argv[8]);
+  if(op==L"dependency"&&argc==10){GUID sibling{};if(!parseGuid(argv[8],sibling))return 3;return hiddenDependency(s,sibling,argv[9]);}
   return 3;
 }
