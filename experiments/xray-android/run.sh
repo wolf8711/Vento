@@ -72,7 +72,11 @@ test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 38
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 39
+grep -Fx 'PASS Authenticated simple proxies import and real TUN traffic' "$LAB/user-app.log"
+grep -Fx 'SIMPLE_CONNECT_AUTH_OK 18462' "$LAB/http.log"
+grep -Fx 'SIMPLE_CONNECT_AUTH_OK 18463' "$LAB/http.log"
+grep -Fx 'SIMPLE_CONNECT_AUTH_REJECT' "$LAB/http.log"
 grep -Fx "PASS Provider publication subtitles and logical-row retention" "$LAB/user-app.log"
 grep -Fx "PASS Dead valid manual profile starts TUN without verified internet and rejects lease" "$LAB/user-app.log"
 grep -Fx "PASS Manual HTTPS HEAD via the exact VPN" "$LAB/user-app.log"
@@ -159,3 +163,4 @@ grep -Fx 'PASS UPGRADE_SEED' "$LAB/upgrade-seed.log"
 test "$(cat "$LAB/side-old-uid.log")" = "$(adb shell pm list packages -U org.vento.xraylab | grep '^package:org.vento.xraylab uid:')"
 test "$(cat "$LAB/side-old-hash.log")" = "$(adb exec-out run-as org.vento.xraylab cat no_backup/subscriptions-v1.enc | sha256sum)"
 echo "PASS SIDE_BY_SIDE_OLD_DATA_RETAINED_AFTER_FULL_SUITE" | tee -a "$LAB/side-by-side.log"
+

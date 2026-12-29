@@ -394,6 +394,13 @@ public final class TestVpnService extends VpnService {
     private static boolean proofConfigSafe(JSONObject cfg){
         if(lanConfigSafe(cfg))return true;
         try{
+            JSONArray direct=cfg.getJSONArray("outbounds");
+            if(!cfg.has("routing")&&direct.length()==1&&TestProfiles.simpleProxy(direct.getJSONObject(0).optString("protocol"))){
+                // Validate the canonical single proxy again after physical endpoint resolution.
+                // LAN sharing stays separately gated until its own tests are complete.
+                TestProfiles.Result parsed=TestProfiles.parse(direct.getJSONObject(0).toString());
+                return parsed.profiles.size()==1&&parsed.rows.size()==1&&parsed.profiles.get(0).dependencies.length()==0&&parsed.profiles.get(0).group==null;
+            }
             JSONArray out=cfg.getJSONArray("outbounds");JSONObject routing=cfg.getJSONObject("routing");
             if(out.length()<2||out.length()>33||!"blackhole".equals(out.getJSONObject(0).optString("protocol"))
                 ||!"vento-group-block".equals(out.getJSONObject(0).optString("tag")))return false;
@@ -672,3 +679,4 @@ public final class TestVpnService extends VpnService {
         super.onDestroy();
     }
 }
+

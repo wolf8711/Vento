@@ -372,6 +372,7 @@ final class TestProfiles {
     }
     private static Profile fromClash(JSONObject row)throws Exception{
         String type=clashString(row,"type",""),name=clashString(row,"name","");
+        if(Arrays.asList("socks5","http","https").contains(type))return fromSimpleProvider(row,name,true);
         require(Arrays.asList("vless","vmess","trojan","ss","hysteria2").contains(type),"PROTOCOL");
         // A narrowly supported schema; do not silently discard traffic-affecting fields.
         HashSet<String> allowed=new HashSet<>(Arrays.asList("name","type","server","port","udp","network","description","serverDescription","server_description","subtitle","tls","servername","sni","skip-cert-verify","client-fingerprint","fingerprint","alpn","reality-opts","ws-opts","grpc-opts","xhttp-opts","httpupgrade-opts"));
@@ -470,7 +471,7 @@ final class TestProfiles {
         if(!obj.has("protocol")&&!obj.has("type")&&!obj.has("outbounds")){
             String link=obj.optString("link",obj.optString("url",""));
             if(externalRouting(link)){result.ignored++;return;}
-            if(!link.isEmpty()&&link.contains("://")&&!link.startsWith("https://")&&!link.startsWith("http://")){
+            if(!link.isEmpty()&&link.contains("://")&&(!link.startsWith("https://")||explicitHttpsProxy(link))){
                 String published=jsonName(obj),subtitle=jsonDescription(obj);
                 try{result.accept(parseUri(link).publication(published,subtitle.isEmpty()?uriDescription(link):subtitle));}
                 catch(Exception e){result.skip(scheme(link),reason(e),published.isEmpty()?uriName(link):published,subtitle.isEmpty()?uriDescription(link):subtitle);}return;
@@ -605,7 +606,7 @@ final class TestProfiles {
     private static JSONObject safeGroupMember(JSONObject source,String tag)throws Exception{
         // A logical group may only contain independently dialled, validated proxy
         // members. Explicitly refuse chains, direct routes and arbitrary file/options.
-        require(supported(source.optString("protocol"))&&!source.has("proxySettings"),"GROUP_BALANCER");
+        require(supported(source.optString("protocol"))&&!simpleProxy(source.optString("protocol"))&&!source.has("proxySettings"),"GROUP_BALANCER");
         require(onlyKeys(source,"protocol","settings","streamSettings","tag","remarks","name","title","ps","remark","display_name","displayName"),"GROUP_BALANCER");
         JSONObject member=validateOutbound(new JSONObject(source.toString()),tag).outbound;
         JSONObject stream=member.getJSONObject("streamSettings"),settings=member.getJSONObject("settings");
@@ -780,11 +781,12 @@ final class TestProfiles {
         }
     }
     private static boolean singBoxSupported(String type){
-        return Arrays.asList("vless","vmess","trojan","shadowsocks","hysteria2").contains(type);
+        return Arrays.asList("vless","vmess","trojan","shadowsocks","hysteria2","socks","http").contains(type);
     }
     /** Explicit subset translation, never import sing-box routing or silently weaken TLS. */
     private static Profile fromSingBox(JSONObject source,String title)throws Exception {
         String type=source.getString("type"),host=source.optString("server");
+        if(simpleProxy(type))return fromSimpleProvider(source,title,false);
         require(source.optString("detour").isEmpty(),"CHAIN");
         require(!source.has("plugin")||source.optString("plugin").isEmpty(),"SS_PLUGIN");
         JSONObject mux=source.optJSONObject("multiplex");
@@ -895,7 +897,156 @@ final class TestProfiles {
         require(id.matches("(?i)[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"CREDENTIAL_ID");
     }
     private static void require(boolean value,String reason){if(!value)throw new Rejected(reason);}
-    private static boolean supported(String p) {return Arrays.asList("vless","vmess","hysteria","trojan","shadowsocks").contains(p);}
+    private static boolean supported(String p) {return Arrays.asList("vless","vmess","hysteria","trojan","shadowsocks","socks","http").contains(p);}
+    static boolean simpleProxy(String protocol){return "socks".equals(protocol)||"http".equals(protocol);}
+    private static boolean proxyPath(Uri uri){String p=uri.getEncodedPath();return p==null||p.isEmpty()||"/".equals(p);}
+    static boolean explicitHttpsProxy(String raw){
+        try{
+            Uri u=Uri.parse(raw);String info=u.getEncodedUserInfo();
+            return "https".equalsIgnoreCase(u.getScheme())&&u.getPort()>0&&u.getHost()!=null&&proxyPath(u)&&
+                info!=null&&info.indexOf(':')>0&&u.getEncodedFragment()!=null&&!u.getEncodedFragment().isEmpty();
+        }catch(Exception e){return false;}
+    }
+    static boolean explicitPlainHttpProxy(String raw){
+        try{
+            Uri u=Uri.parse(raw);return "http".equalsIgnoreCase(u.getScheme())&&u.getPort()>0&&u.getHost()!=null&&proxyPath(u)&&
+                (u.getEncodedUserInfo()!=null||u.getEncodedFragment()!=null&&!u.getEncodedFragment().isEmpty());
+        }catch(Exception e){return false;}
+    }
+    static boolean credentialedHttps(String raw){
+        try{Uri u=Uri.parse(raw);return "https".equalsIgnoreCase(u.getScheme())&&u.getEncodedUserInfo()!=null;}
+        catch(Exception e){return false;}
+    }
+    private static String strictString(JSONObject object,String key,String fallback){
+        if(!object.has(key))return fallback;
+        Object v=object.opt(key);require(v instanceof String,"PROXY_EXTRA");return (String)v;
+    }
+    private static boolean strictBool(JSONObject object,String key,boolean fallback){
+        if(!object.has(key))return fallback;
+        Object v=object.opt(key);require(v instanceof Boolean,"PROXY_EXTRA");return (Boolean)v;
+    }
+    private static int simplePort(JSONObject object,String key){
+        Object value=object.opt(key);
+        require(value instanceof Integer||value instanceof Long||value instanceof String,"ENDPOINT");
+        String raw=value.toString();require(raw.matches("[0-9]{1,5}"),"ENDPOINT");
+        int port=Integer.parseInt(raw);require(port>0&&port<=65535,"ENDPOINT");return port;
+    }
+    private static void proxyCredentials(JSONObject settings,String protocol,String user,String pass)throws Exception{
+        require(user.getBytes(StandardCharsets.UTF_8).length<=255&&pass.getBytes(StandardCharsets.UTF_8).length<=255&&
+            !user.matches("(?s).*\\p{Cntrl}.*")&&!pass.matches("(?s).*\\p{Cntrl}.*")&&
+            (!"http".equals(protocol)||user.indexOf(':')<0)&&(!user.isEmpty()||pass.isEmpty()),"PROXY_AUTH");
+        if(!user.isEmpty())settings.put("user",user).put("pass",pass);
+    }
+    private static JSONObject simpleStream(boolean tls,String host,String sni,String pin)throws Exception{
+        JSONObject stream=new JSONObject().put("network","tcp").put("security",tls?"tls":"none");
+        require(tls||(sni.isEmpty()&&pin.isEmpty()),"SECURITY");
+        if(tls){
+            JSONObject t=new JSONObject().put("serverName",sni.isEmpty()?host:sni).put("alpn",new JSONArray().put("http/1.1"));
+            if(!pin.isEmpty()){
+                require(pin.matches("(?i)[0-9a-f]{64}"),"PIN_CONFLICT");
+                t.put("pinnedPeerCertSha256",pin).put("verifyPeerCertByName",t.getString("serverName"));
+            }
+            stream.put("tlsSettings",t);
+        }
+        return stream;
+    }
+    private static Profile parseSimpleUri(Uri u)throws Exception{
+        String scheme=u.getScheme().toLowerCase(Locale.ROOT);
+        String protocol=scheme.startsWith("socks")?"socks":"http";
+        require(!"https".equals(scheme)||explicitHttpsProxy(u.toString()),"PROTOCOL");
+        require(proxyPath(u)&&u.getHost()!=null&&u.getPort()>0&&u.getPort()<=65535,"ENDPOINT");
+        HashSet<String> seen=new HashSet<>();
+        if(u.getEncodedQuery()!=null)for(String pair:u.getEncodedQuery().split("&",-1)){
+            String name=Uri.decode(pair.split("=",2)[0]);
+            require(Arrays.asList("security","sni","allowInsecure","insecure","pinSHA256","pcs","serverDescription","server_description","description","subtitle","name","remarks").contains(name)&&seen.add(name),"PROXY_EXTRA");
+        }
+        for(String key:new String[]{"allowInsecure","insecure"})require(Arrays.asList("","0","false").contains(q(u,key,"").toLowerCase(Locale.ROOT)),"INSECURE_TLS");
+        String sec=q(u,"security","");
+        boolean tls=scheme.equals("https")||scheme.equals("https-proxy")||"tls".equals(sec);
+        require(sec.isEmpty()||sec.equals(tls?"tls":"none"),"SECURITY");
+        require(!tls||"http".equals(protocol),"SECURITY");
+        JSONObject settings=new JSONObject().put("address",u.getHost()).put("port",u.getPort());
+        String auth=u.getEncodedUserInfo();
+        if(auth!=null){
+            int colon=auth.indexOf(':');require(colon>0,"PROXY_AUTH");
+            proxyCredentials(settings,protocol,Uri.decode(auth.substring(0,colon)),Uri.decode(auth.substring(colon+1)));
+        }
+        return validateSimpleProxy(new JSONObject().put("protocol",protocol).put("settings",settings)
+            .put("streamSettings",simpleStream(tls,u.getHost(),q(u,"sni",""),pin(u))),providerName(u));
+    }
+    private static Profile fromSimpleProvider(JSONObject source,String title,boolean clash)throws Exception{
+        require(onlyKeys(source,"type","name","tag","remarks","description","serverDescription","server_description","subtitle","display_name","server",clash?"port":"server_port","username","password","version","tls","sni","servername","skip-cert-verify","udp","network"),"PROXY_EXTRA");
+        String type=source.getString("type"),protocol=type.startsWith("socks")?"socks":"http";
+        require(!source.has("version")||"socks".equals(protocol)&&"5".equals(strictString(source,"version","5")),"PROTOCOL");
+        require(!source.has("network")||"tcp".equals(strictString(source,"network",""))&&!protocol.equals("socks"),"TRANSPORT");
+        require(!source.has("udp")||strictBool(source,"udp",false)==protocol.equals("socks"),"PROXY_EXTRA");
+        require(!strictBool(source,"skip-cert-verify",false),"INSECURE_TLS");
+        String host=strictString(source,"server",""),sni=aliasSimple(source,"sni","servername");
+        int port=simplePort(source,clash?"port":"server_port");
+        boolean tls=type.equals("https");
+        if(source.has("tls")){
+            if(clash){
+                boolean enabled=strictBool(source,"tls",false);
+                require(!tls||enabled,"SECURITY");tls|=enabled;
+            }else{
+                JSONObject t=source.optJSONObject("tls");
+                require(t!=null&&onlyKeys(t,"enabled","server_name","insecure","alpn"),"TLS_EXTRA");
+                require(!strictBool(t,"insecure",false),"INSECURE_TLS");tls=strictBool(t,"enabled",false);
+                String nested=strictString(t,"server_name","");
+                require(nested.isEmpty()||sni.isEmpty()||nested.equals(sni),"TLS_EXTRA");if(!nested.isEmpty())sni=nested;
+                require(!t.has("alpn")||tls&&http1Alpn(t.optJSONArray("alpn")),"TLS_EXTRA");
+            }
+        }
+        require(!tls||protocol.equals("http"),"SECURITY");
+        JSONObject settings=new JSONObject().put("address",host).put("port",port);
+        proxyCredentials(settings,protocol,strictString(source,"username",""),strictString(source,"password",""));
+        return validateSimpleProxy(new JSONObject().put("protocol",protocol).put("settings",settings)
+            .put("streamSettings",simpleStream(tls,host,sni,"")),title==null||title.isEmpty()?jsonName(source):title);
+    }
+    private static boolean http1Alpn(JSONArray a){return a!=null&&a.length()==1&&"http/1.1".equals(a.opt(0));}
+    private static String aliasSimple(JSONObject o,String a,String b){
+        String x=strictString(o,a,""),y=strictString(o,b,"");require(x.isEmpty()||y.isEmpty()||x.equals(y),"TLS_EXTRA");return x.isEmpty()?y:x;
+    }
+    private static Profile validateSimpleProxy(JSONObject o,String name)throws Exception{
+        require(onlyKeys(o,"protocol","settings","streamSettings","tag","remarks","name","title","ps","remark","display_name","displayName","description","serverDescription","server_description","subtitle"),"PROXY_EXTRA");
+        String protocol=o.getString("protocol");JSONObject source=o.getJSONObject("settings");
+        if(source.has("servers")){
+            require(onlyKeys(source,"servers"),"PROXY_EXTRA");
+            JSONArray list=source.optJSONArray("servers");require(list!=null&&list.length()==1,"MULTI_ENDPOINT");source=list.getJSONObject(0);
+            if(source.has("users")){
+                require(onlyKeys(source,"address","port","users"),"PROXY_EXTRA");
+                JSONArray users=source.optJSONArray("users");require(users!=null&&users.length()==1,"MULTI_USER");
+                JSONObject user=users.getJSONObject(0);require(onlyKeys(user,"user","pass"),"PROXY_EXTRA");
+                source=new JSONObject().put("address",source.getString("address")).put("port",source.get("port"))
+                    .put("user",user.getString("user")).put("pass",user.getString("pass"));
+            }
+        }
+        require(onlyKeys(source,"address","port","user","pass"),"PROXY_EXTRA");
+        String host=strictString(source,"address","");int port=simplePort(source,"port");
+        require(!host.isEmpty()&&host.length()<=253&&!host.matches("(?s).*[\\s\\p{Cntrl}].*")&&!host.contains("/")&&!host.contains("@"),"ENDPOINT");
+        JSONObject settings=new JSONObject().put("address",host).put("port",port);
+        proxyCredentials(settings,protocol,strictString(source,"user",""),strictString(source,"pass",""));
+        JSONObject stream=o.optJSONObject("streamSettings");
+        require(!o.has("streamSettings")||stream!=null,"PROXY_EXTRA");
+        if(stream==null)stream=new JSONObject();
+        require(onlyKeys(stream,"network","security","tlsSettings")&&"tcp".equals(normalizeNetwork(strictString(stream,"network","tcp"))),"PROXY_EXTRA");
+        String security=strictString(stream,"security","none");require(Arrays.asList("none","tls").contains(security),"SECURITY");
+        boolean tls=security.equals("tls");require(!tls||protocol.equals("http"),"SECURITY");
+        JSONObject t=stream.optJSONObject("tlsSettings");require(!stream.has("tlsSettings")||tls&&t!=null,"TLS_EXTRA");
+        if(t==null)t=new JSONObject();
+        require(onlyKeys(t,"serverName","alpn","allowInsecure","pinnedPeerCertSha256","verifyPeerCertByName"),"TLS_EXTRA");
+        require(!strictBool(t,"allowInsecure",false)&&(!t.has("alpn")||http1Alpn(t.optJSONArray("alpn"))),"INSECURE_TLS");
+        String sni=strictString(t,"serverName",""),pin=strictString(t,"pinnedPeerCertSha256","");
+        require(!t.has("verifyPeerCertByName")||!pin.isEmpty()&&strictString(t,"verifyPeerCertByName","").equals(sni.isEmpty()?host:sni),"TLS_EXTRA");
+        String finalSni=sni.isEmpty()?host:sni;
+        require(!tls||!finalSni.isEmpty()&&finalSni.length()<=253&&!finalSni.matches("(?s).*[\\s\\p{Cntrl}].*")&&!finalSni.contains("/")&&!finalSni.contains("@"),"TLS_EXTRA");
+        JSONObject canonical=new JSONObject().put("protocol",protocol).put("settings",settings)
+            .put("streamSettings",simpleStream(tls,host,sni,pin));
+        if(o.has("tag"))canonical.put("tag",strictString(o,"tag",""));
+        String label=displayName(name);if(label.isEmpty())label=displayName(o.optString("tag",host));if(label.isEmpty())label=host;
+        return new Profile(label,protocol.equals("http")?"HTTP CONNECT / TCP / "+(tls?"TLS":"NONE")+" · без UDP":"SOCKS5 / TCP · UDP зависит от сервера",canonical);
+    }
+
     private static String decode64(String value) {
         // Normalize alphabets before strict decoding. Android's permissive
         // standard decoder can discard '-'/'_' instead of rejecting URL-safe data.
@@ -976,6 +1127,7 @@ final class TestProfiles {
         if(text.regionMatches(true,0,"ss://",0,5))return parseSs(text);
         Uri uri=Uri.parse(text);
         String scheme=uri.getScheme(),host=uri.getHost();
+        if(scheme!=null&&Arrays.asList("socks","socks5","http","https","https-proxy").contains(scheme.toLowerCase(Locale.ROOT)))return parseSimpleUri(uri);
         require(scheme!=null&&Arrays.asList("vless","trojan","hy2","hysteria2").contains(scheme.toLowerCase(Locale.ROOT)),"PROTOCOL");
         int port=uri.getPort();
         require(host!=null&&!host.isEmpty()&&port>0&&port<=65535,"ENDPOINT");
@@ -1033,6 +1185,7 @@ final class TestProfiles {
     private static Profile validateOutbound(JSONObject o,String name,boolean validatedChain) throws Exception {
         String protocol=o.optString("protocol");
         require(supported(protocol),"PROTOCOL");
+        if(simpleProxy(protocol)){require(!validatedChain,"CHAIN_PROTOCOL");return validateSimpleProxy(o,name);}
         JSONObject settings=o.getJSONObject("settings");
         if(Arrays.asList("vless","vmess").contains(protocol)&&settings.has("vnext")) {
             JSONArray next=settings.getJSONArray("vnext");

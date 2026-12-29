@@ -37,8 +37,12 @@ final class TestLocalFile {
         }catch(java.nio.charset.CharacterCodingException e){throw new InvalidFile();}
         if(text.startsWith("\uFEFF"))text=text.substring(1);
         text=text.trim();
-        if(text.isEmpty()||text.indexOf('\0')>=0||text.regionMatches(true,0,"https://",0,8)||text.regionMatches(true,0,"http://",0,7))
+        if(text.isEmpty()||text.indexOf('\0')>=0)throw new InvalidFile();
+        String first=text.split("\r?\n",2)[0];
+        if((first.regionMatches(true,0,"https://",0,8)||first.regionMatches(true,0,"http://",0,7))&&
+            !TestProfiles.explicitHttpsProxy(first)&&!TestProfiles.explicitPlainHttpProxy(first))
             throw new InvalidFile();
         return text;
     }
 }
+

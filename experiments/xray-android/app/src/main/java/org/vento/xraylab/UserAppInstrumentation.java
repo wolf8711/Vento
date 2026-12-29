@@ -1394,6 +1394,69 @@ public final class UserAppInstrumentation extends Instrumentation {
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove YAML fixture");}
                 }
             });
+            check("Authenticated simple proxies import and real TUN traffic",()->{
+                int before=groups();
+                String socks="socks5://fixture:test%3Asecret@10.0.2.2:18461#SOCKS";
+                String http="http://fixture:test%3Asecret@10.0.2.2:18462#HTTP";
+                String https="https://fixture:test%3Asecret@10.0.2.2:18463?sni=fixture.test&pinSHA256="+pin+"#HTTPS";
+                String json=new JSONObject().put("protocol","socks").put("settings",
+                    new JSONObject().put("servers",new JSONArray().put(new JSONObject().put("address","10.0.2.2").put("port",18461)
+                        .put("users",new JSONArray().put(new JSONObject().put("user","fixture").put("pass","test:secret")))))).toString();
+                String sing=new JSONObject().put("type","http").put("tag","SingHTTP").put("server","10.0.2.2")
+                    .put("server_port",18462).put("username","fixture").put("password","test:secret").toString();
+                String yaml="proxies:\n  - {name: ClashSOCKS, type: socks5, server: 10.0.2.2, port: 18461, username: fixture, password: 'test:secret', udp: true}";
+                for(String raw:java.util.Arrays.asList(socks,http,https,json,sing,yaml)){
+                    TestProfiles.Result parsed=TestProfiles.parse(raw);
+                    require(parsed.profiles.size()==1&&parsed.skipped==0,"Simple proxy format");
+                    TestProfiles.Profile p=parsed.profiles.get(0);
+                    require("fixture".equals(p.outbound.getJSONObject("settings").optString("user"))&&
+                        "test:secret".equals(p.outbound.getJSONObject("settings").optString("pass")),"Authentication roundtrip");
+                    require(TestProfiles.parse(p.serialized().toString()).profiles.size()==1,"Canonical proxy reload");
+                }
+                require(https.equals(TestLocalFile.readText(new java.io.ByteArrayInputStream(https.getBytes(StandardCharsets.UTF_8)))),"Local HTTPS proxy file");
+                require(http.equals(TestLocalFile.readText(new java.io.ByteArrayInputStream(http.getBytes(StandardCharsets.UTF_8)))),"Local HTTP proxy file");
+                require(TestProfiles.parse("https://10.0.2.2:18463/path").profiles.isEmpty(),"Subscription URL misread as proxy");
+                require(TestProfiles.parse(http.replace("#HTTP","?security=tls&allowInsecure=1#Unsafe")).profiles.isEmpty(),"Insecure proxy accepted");
+                require(TestProfiles.parse(socks.replace("#SOCKS","?security=tls#Unsupported")).profiles.isEmpty(),"SOCKS TLS silently downgraded");
+                require(TestProfiles.parse(http.replace("#HTTP","/path#Unsupported")).profiles.isEmpty(),"HTTP proxy path discarded");
+                try{
+                    // Explicit HTTPS proxy must be imported locally, not fetched as subscription.
+                    paste(https);waitFor(()->groups()==before+1&&count()==1&&importReady(),"HTTPS proxy UI import failed");
+                    require(lastImportRequests()==0&&TestSubscriptions.load(getTargetContext()).get(before).url.isEmpty(),"HTTPS proxy was fetched as a subscription");
+                    connectAndCheck(0);
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove HTTPS proxy fixture");
+                    paste(socks+"\n"+http);waitFor(()->groups()==before+1&&count()==2&&importReady(),"Simple proxy UI import failed");
+                    connectAndCheck(0);connectAndCheck(1);
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove proxy fixture");
+                    // Positive native source/flow witness through an authenticated HTTP CONNECT.
+                    paste(http);waitFor(()->groups()==before+1&&count()==1&&importReady(),"HTTP proof fixture");
+                    javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"HTTP proof VPN");
+                    runOnMainSync(()->{
+                        ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust,"HEAD");
+                        ui.findViewById(TestActivity.PROBE_HEAD_ID).performClick();
+                    });
+                    AtomicReference<String> result=new AtomicReference<>("");
+                    waitFor(()->{runOnMainSync(()->result.set(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString()));return result.get().startsWith("HTTPS доступен через VPN:");},"Protected HTTP CONNECT HTTPS proof");
+                    stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove proof fixture");
+                    paste(http.replace("test%3Asecret","wrong")+"\n"+https.replace(pin,"0000000000000000000000000000000000000000000000000000000000000000"));
+                    waitFor(()->groups()==before+1&&count()==2&&importReady(),"Negative proxy fixtures");
+                    for(int i=0;i<2;i++){
+                        try{
+                            clickConnect(i);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Invalid auth or pin manual TUN should start");
+                            boolean blocked=false;
+                            try{http("198.18.0.1","10.78.0.2");}catch(IOException expected){blocked=true;}
+                            require(blocked,"Invalid auth or pin allowed data");
+                            require(!TestVpnService.status.endsWith("HTTPS доступен"),"Invalid auth or pin falsely verified");
+                        }finally{stopped();}
+                    }
+
+                }finally{
+                    stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove simple fixture");}
+                }
+            });
             check("Exact APK version and explicit diagnostic TXT export",()->{
                 android.content.pm.PackageInfo packageInfo=getTargetContext().getPackageManager().getPackageInfo(getTargetContext().getPackageName(),0);
                 String actual=packageInfo.versionName.replaceFirst("-test$","");
@@ -1434,3 +1497,4 @@ public final class UserAppInstrumentation extends Instrumentation {
         }
     }
 }
+

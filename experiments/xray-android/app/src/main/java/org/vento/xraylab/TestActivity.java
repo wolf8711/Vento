@@ -680,8 +680,14 @@ public final class TestActivity extends Activity {
         String body=old==null?input.getText().toString().trim():old.url;
         String label=old==null?groupName.getText().toString().trim():old.name;
         if(localFile==null&&body.isEmpty()){info.setText("Вставьте ссылку, конфигурацию или выберите файл.");return;}
-        if(body.startsWith("https://")&&body.contains("\n")){info.setText("Добавляйте каждую HTTPS-подписку отдельно.");return;}
-        boolean isUrl=localFile==null&&body.startsWith("https://")&&!body.contains("\n");
+        boolean firstHttps=body.regionMatches(true,0,"https://",0,8);
+        String firstLine=body.split("\r?\n",2)[0];
+        boolean explicitProxy=TestProfiles.explicitHttpsProxy(firstLine);
+        if(firstHttps&&TestProfiles.credentialedHttps(firstLine)&&!explicitProxy){
+            info.setText("Для HTTPS-прокси используйте явную ссылку https-proxy://. Адрес не загружен.");return;
+        }
+        if(firstHttps&&!explicitProxy&&body.contains("\n")){info.setText("Добавляйте каждую HTTPS-подписку отдельно.");return;}
+        boolean isUrl=localFile==null&&firstHttps&&!explicitProxy&&!body.contains("\n");
         final ConnectivityManager networkManager=getSystemService(ConnectivityManager.class);
         final long vpnSession=vpnRefresh?TestVpnService.connectedAtElapsed:0;
         final Network initialNetwork=isUrl?(vpnRefresh?TestVpnService.ownVpn(networkManager):TestPing.physical(networkManager)):null;
@@ -1156,3 +1162,4 @@ public final class TestActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("О версии").setMessage(text).setPositiveButton("Закрыть",null).show();
     }
 }
+

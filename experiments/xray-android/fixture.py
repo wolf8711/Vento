@@ -51,6 +51,68 @@ empty_grpc=inbound(18459,"grpc","tls")
 empty_grpc["streamSettings"]["grpcSettings"]["serviceName"]=""
 empty_grpc["settings"]["clients"]=[{"id":"fixture-custom"}]
 server["inbounds"].append(empty_grpc)
+# Authenticated SOCKS peer; the existing fixture routing allows only named
+# local targets and the first outbound is blackhole.
+server["inbounds"].append({"listen":"127.0.0.1","port":18461,"protocol":"socks","tag":"simple-socks",
+    "settings":{"auth":"password","accounts":[{"user":"fixture","pass":"test:secret"}],"udp":True,"ip":"127.0.0.1"}})
+
+# Independent strict HTTP CONNECT peer, not Xray's HTTP inbound, to verify
+# proxy interoperability and authentication without any external egress.
+proxy_tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+proxy_tls.load_cert_chain(str(cert),str(cert_key))
+proxy_tls.set_alpn_protocols(["http/1.1"])
+class ConnectPeer(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            self.request.settimeout(8)
+            conn=proxy_tls.wrap_socket(self.request,server_side=True) if self.server.server_address[1]==18463 else self.request
+            with conn:
+                # Read only one bounded CONNECT header, leaving tunneled bytes intact.
+                header=b""
+                while not header.endswith(b"\r\n\r\n") and len(header)<8192:
+                    b=conn.recv(1)
+                    if not b:return
+                    header+=b
+                if not header.endswith(b"\r\n\r\n"):return
+                lines=header.decode("ascii").split("\r\n")
+                method,authority,version=lines[0].split(" ")
+                fields={}
+                for row in lines[1:]:
+                    if not row:continue
+                    k,v=row.split(":",1);k=k.lower()
+                    if k in fields:return
+                    fields[k]=v.strip()
+                expected="Basic "+base64.b64encode(b"fixture:test:secret").decode()
+                if fields.get("proxy-authorization")!=expected:
+                    conn.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\n\r\n")
+                    print("SIMPLE_CONNECT_AUTH_REJECT",flush=True);return
+                allowed={"198.18.0.1:18080":18080,"198.18.0.1:18456":18456,
+                    "1.1.1.1:53":18053,"[2606:4700:4700::1111]:53":18053}
+                if method!="CONNECT" or version not in ("HTTP/1.0","HTTP/1.1") or authority not in allowed:
+                    conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");return
+                with socket.create_connection(("127.0.0.1",allowed[authority]),timeout=5) as target:
+                    conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    print("SIMPLE_CONNECT_AUTH_OK",self.server.server_address[1],flush=True)
+                    def copy(a,b):
+                        try:
+                            while True:
+                                block=a.recv(16384)
+                                if not block:break
+                                b.sendall(block)
+                        except (OSError,ssl.SSLError):pass
+                        finally:
+                            try:b.shutdown(socket.SHUT_WR)
+                            except OSError:pass
+                    t=threading.Thread(target=copy,args=(target,conn),daemon=True);t.start()
+                    copy(conn,target);t.join(timeout=8)
+        except (OSError,ValueError,UnicodeError,ssl.SSLError):pass
+class ConnectServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True
+    daemon_threads=True
+for port in (18462,18463):
+    peer=ConnectServer(("127.0.0.1",port),ConnectPeer)
+    threading.Thread(target=peer.serve_forever,daemon=True).start()
+
 
 # A REALITY destination must handle simultaneous TLS handshakes. openssl
 # s_server -www handles a single connection at a time; Android's background
@@ -272,3 +334,4 @@ active_proxy_subscription=http.server.ThreadingHTTPServer(("127.0.0.1",18460),Su
 active_proxy_subscription.socket=context.wrap_socket(active_proxy_subscription.socket,server_side=True)
 threading.Thread(target=active_proxy_subscription.serve_forever,daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1",18080),Handler).serve_forever()
+
