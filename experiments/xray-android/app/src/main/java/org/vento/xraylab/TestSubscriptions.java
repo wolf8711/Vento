@@ -19,39 +19,44 @@ final class TestSubscriptions {
     private static final String ALIAS="vento-xray-test-subscriptions-v1";
     /** Only provider-supplied values; missing fields remain unknown. */
     static final class ProviderInfo {
-        final String notice,description,supportUrl,websiteUrl,announceUrl,supportEmail;
+        final String notice,description,supportUrl,websiteUrl,announceUrl,supportEmail,sortOrder;
         final long upload,download,total,expire,interval,received;
         ProviderInfo(String notice,long upload,long download,long total,long expire,long interval,long received){
             this(notice,upload,download,total,expire,interval,received,"","","","","");
         }
         ProviderInfo(String notice,long upload,long download,long total,long expire,long interval,long received,
                      String description,String supportUrl,String websiteUrl,String announceUrl,String supportEmail){
+            this(notice,upload,download,total,expire,interval,received,description,supportUrl,websiteUrl,announceUrl,supportEmail,"");
+        }
+        ProviderInfo(String notice,long upload,long download,long total,long expire,long interval,long received,
+                     String description,String supportUrl,String websiteUrl,String announceUrl,String supportEmail,String sortOrder){
             this.notice=notice;this.upload=upload;this.download=download;this.total=total;this.expire=expire;this.interval=interval;this.received=received;
             this.description=description;this.supportUrl=TestProviderMetadata.safeUrl(supportUrl);
-            this.websiteUrl=TestProviderMetadata.safeUrl(websiteUrl);this.announceUrl=TestProviderMetadata.safeUrl(announceUrl);this.supportEmail=TestProviderMetadata.safeEmail(supportEmail);
+            this.websiteUrl=TestProviderMetadata.safeUrl(websiteUrl);this.announceUrl=TestProviderMetadata.safeUrl(announceUrl);this.supportEmail=TestProviderMetadata.safeEmail(supportEmail);this.sortOrder=TestCatalogSort.valid(sortOrder);
         }
         boolean hasLinks(){return !supportUrl.isEmpty()||!websiteUrl.isEmpty()||!announceUrl.isEmpty();}
         boolean hasContacts(){return hasLinks()||!supportEmail.isEmpty();}
         static ProviderInfo empty(){return new ProviderInfo("",-1,-1,-1,-1,-1,0);}
         JSONObject json()throws JSONException{return new JSONObject().put("notice",notice).put("upload",upload).put("download",download).put("total",total).put("expire",expire).put("interval",interval).put("received",received)
-            .put("description",description).put("supportUrl",supportUrl).put("websiteUrl",websiteUrl).put("announceUrl",announceUrl).put("supportEmail",supportEmail);}
+            .put("description",description).put("supportUrl",supportUrl).put("websiteUrl",websiteUrl).put("announceUrl",announceUrl).put("supportEmail",supportEmail).put("sortOrder",sortOrder);}
         static ProviderInfo read(JSONObject obj){
             if(obj==null)return empty();
             return new ProviderInfo(obj.optString("notice",""),obj.optLong("upload",-1),obj.optLong("download",-1),obj.optLong("total",-1),obj.optLong("expire",-1),obj.optLong("interval",-1),obj.optLong("received",0),
-                obj.optString("description",""),obj.optString("supportUrl",""),obj.optString("websiteUrl",""),obj.optString("announceUrl",""),obj.optString("supportEmail",""));
+                obj.optString("description",""),obj.optString("supportUrl",""),obj.optString("websiteUrl",""),obj.optString("announceUrl",""),obj.optString("supportEmail",""),obj.optString("sortOrder",""));
         }
     }
     static final class Group {
-        final String name,url,format,snapshotId;
+        final String name,url,format,snapshotId,localSort;
         final TestProfiles.Result result;
         final ProviderInfo provider;
         Group(String name,String url,TestProfiles.Result result,String format){this(name,url,result,format,ProviderInfo.empty());}
         Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider){
-            this(name,url,result,format,provider,UUID.randomUUID().toString());
+            this(name,url,result,format,provider,UUID.randomUUID().toString(),"");
         }
-        private Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider,String snapshotId){
-            this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;this.snapshotId=snapshotId;
+        private Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider,String snapshotId,String localSort){
+            this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;this.snapshotId=snapshotId;this.localSort=TestCatalogSort.valid(localSort);
         }
+        Group withSort(String sort){return new Group(name,url,result,format,provider,snapshotId,sort);}
         @Override public String toString(){return name+" · "+result.rows.size()+" записей";}
     }
     private static SecretKey key() throws Exception {
@@ -119,7 +124,7 @@ final class TestSubscriptions {
                 snapshot=android.util.Base64.encodeToString(digest,android.util.Base64.NO_WRAP|android.util.Base64.URL_SAFE|android.util.Base64.NO_PADDING);
             }
             if(!snapshotIds.add(snapshot))throw new IOException("Duplicate snapshot");
-            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN"),ProviderInfo.read(row.optJSONObject("provider")),snapshot));
+            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN"),ProviderInfo.read(row.optJSONObject("provider")),snapshot,row.optString("localSort","")));
         }
         return groups;
     }
@@ -134,7 +139,7 @@ final class TestSubscriptions {
                 if(entry.profile!=null)rows.put(new JSONObject().put("accepted",true));
                 else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason).put("providerDescription",entry.providerDescription));
             }
-            a.put(new JSONObject().put("snapshotId",group.snapshotId).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
+            a.put(new JSONObject().put("snapshotId",group.snapshotId).put("localSort",group.localSort).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
         }
         byte[] plain=a.toString().getBytes(StandardCharsets.UTF_8);
         if(plain.length>MAX_BYTES)throw new IOException("Store size limit");

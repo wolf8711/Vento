@@ -896,6 +896,51 @@ public final class UserAppInstrumentation extends Instrumentation {
                 runOnMainSync(()->ui.deleteAt(2));waitFor(()->groups()==2&&importReady(),"Remove large fixture");
                 selectGroup(1,11);
             });
+            check("Provider sorting UI, stable source row IDs and encrypted local override",()->{
+                StringBuilder body=new StringBuilder("#sort-order: name\n");
+                String[] names={"Zulu","Alpha","AUTO Games","Delta","Bravo","▼ Белые списки ▼","LTE Zebra","LTE Alpha"};
+                for(String name:names)body.append(first().replace("#Test-TCP","#"+Uri.encode(name))).append('\n');
+                TestProfiles.Result parsed=TestProfiles.parse(body.toString());
+                require(parsed.rows.size()==8,"Sort fixture catalog");
+                require(TestCatalogSort.positions(parsed.rows,"name",r->-1).equals(java.util.Arrays.asList(1,0,2,4,3,5,7,6)),"Section or AUTO anchor lost");
+                require(TestCatalogSort.positions(parsed.rows,"ping",r->r.name.equals("Alpha")?12:r.name.equals("Zulu")?30:-1)
+                    .equals(java.util.Arrays.asList(1,0,2,3,4,5,6,7)),"Fresh ping sort");
+                require(TestCatalogSort.positions(parsed.rows,"ping",r->-1).equals(java.util.Arrays.asList(0,1,2,3,4,5,6,7)),"Expired ping must restore source order");
+                paste(body.toString());waitFor(()->groups()==3&&count()==8&&importReady(),"Sorted provider import");
+                selectGroup(2,8);
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    require(list.getAdapter().getItemId(0)==1&&list.getAdapter().getItemId(2)==2,"Sorted row mapping");
+                    ui.findViewById(TestActivity.SEARCH_TOGGLE_ID).performClick();
+                    ((EditText)ui.findViewById(TestActivity.SEARCH_ID)).setText("Zulu");
+                    require(list.getCount()==1&&list.getAdapter().getItemId(0)==0,"Sorted search source identity");
+                    list.performItemClick(list.getChildAt(0),0,list.getAdapter().getItemId(0));
+                    require(ui.selectedProfileIndex()==0,"Sorted click changed source identity");
+                    ui.findViewById(TestActivity.SEARCH_TOGGLE_ID).performClick();
+                    ui.findViewById(TestActivity.SORT_ID).performClick();
+                });
+                runOnMainSync(()->{
+                    AlertDialog d=ui.sortDialogForFixture();require(d!=null&&d.isShowing(),"Sort popup unavailable");
+                    ListView options=d.getListView();options.performItemClick(options.getChildAt(1),1,options.getAdapter().getItemId(1));
+                });
+                waitFor(()->importReady(),"Sort override save");
+                TestSubscriptions.Group saved=TestSubscriptions.load(getTargetContext()).get(2);
+                require("none".equals(saved.localSort)&&"name".equals(saved.provider.sortOrder),"Provider preference overwritten");
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    require(list.getAdapter().getItemId(0)==0&&ui.selectedProfileIndex()==0,"Override changed selection");
+                });
+                selectGroup(1,11);selectGroup(2,8);
+                runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Sort Activity close");
+                ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                waitFor(()->groups()==3&&count()==8&&importReady(),"Sort state reopen");
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    require(list.getAdapter().getItemId(0)==0&&ui.selectedProfileIndex()==0,"Saved ordering or selected row lost");
+                });
+                runOnMainSync(()->ui.deleteAt(2));waitFor(()->groups()==2&&importReady(),"Remove sort fixture");
+                selectGroup(1,11);
+            });
             check("Selected subscription TCP checks, UDP unmeasured, provider order unchanged",()->{
                 TestProfiles.Result markers=TestProfiles.parse(first().replace("#Test-TCP","#Ordinary")+"\n"+
                     first().replace("#Test-TCP","#"+Uri.encode("▼ Белые списки ▼"))+"\n"+

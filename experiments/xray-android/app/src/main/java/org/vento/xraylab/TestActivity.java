@@ -20,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016, NETWORK_SETTINGS_ID=0x70000017, FRAGMENT_ID=0x70000018;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016, NETWORK_SETTINGS_ID=0x70000017, FRAGMENT_ID=0x70000018, SORT_ID=0x70000019;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService manualChecks=Executors.newFixedThreadPool(2);
@@ -49,7 +49,9 @@ public final class TestActivity extends Activity {
     private TextView fileInfo;
     private TextView serverTitle;
     private EditText serverSearch;
-    private Button searchToggle;
+    private Button searchToggle,sortButton;
+    private AlertDialog sortDialog;
+    AlertDialog sortDialogForFixture(){return sortDialog;}
     private boolean resettingSearch;
     private int selectedProfile=-1,currentGroup=-1;
     private boolean bindingGroups;
@@ -74,7 +76,7 @@ public final class TestActivity extends Activity {
     private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler=new Handler(Looper.getMainLooper());
     private final Runnable sessionTick=()->{showSession();showProtectionState();};
-    private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();}};
+    private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();refreshCatalogOrder();}};
     private boolean initializing=true,storageError,visible;
     private boolean tileResumed;
     private XrayQuickTile.Command tileCommand;
@@ -145,13 +147,15 @@ public final class TestActivity extends Activity {
         LinearLayout listHeading=new LinearLayout(this);listHeading.setGravity(Gravity.CENTER_VERTICAL);
         serverTitle=label("Серверы",15,ACCENT);listHeading.addView(serverTitle,new LinearLayout.LayoutParams(0,-2,1));
         searchToggle=button("⌕");searchToggle.setTextSize(23);searchToggle.setId(SEARCH_TOGGLE_ID);searchToggle.setContentDescription("Поиск сервера");
-        listHeading.addView(searchToggle,new LinearLayout.LayoutParams(dp(48),dp(40)));page.addView(listHeading);
+        listHeading.addView(searchToggle,new LinearLayout.LayoutParams(dp(48),dp(40)));
+        sortButton=button("⇅");sortButton.setId(SORT_ID);sortButton.setContentDescription("Сортировка серверов");sortButton.setOnClickListener(v->chooseSort());
+        listHeading.addView(sortButton,new LinearLayout.LayoutParams(dp(48),dp(40)));page.addView(listHeading);
         serverSearch=new EditText(this);serverSearch.setId(SEARCH_ID);serverSearch.setSaveEnabled(false);serverSearch.setSingleLine(true);
         serverSearch.setTextColor(FG);serverSearch.setHintTextColor(MUTED);serverSearch.setHint("Название или протокол");
         serverSearch.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         serverSearch.setVisibility(View.GONE);page.addView(serverSearch);
         searchToggle.setOnClickListener(v->{
-            if(serverSearch.getVisibility()==View.VISIBLE){resetSearch();if(serverAdapter!=null){serverAdapter.filter("");updateServerCount();if(selectedProfile>=0)profiles.setSelectionFromTop(selectedProfile,0);refreshState();}}
+            if(serverSearch.getVisibility()==View.VISIBLE){resetSearch();if(serverAdapter!=null){serverAdapter.filter("");updateServerCount();int visible=serverAdapter.visiblePosition(selectedProfile);if(visible>=0)profiles.setSelectionFromTop(visible,0);refreshState();}}
             else{serverSearch.setVisibility(View.VISIBLE);serverSearch.requestFocus();}
         });
         serverSearch.addTextChangedListener(new android.text.TextWatcher(){
@@ -371,10 +375,11 @@ public final class TestActivity extends Activity {
         boolean running=TestVpnService.active, busy=TestVpnService.busy;
         connect.setText(running||busy?"Отключить":"Подключить");
         boolean editable=!running&&!busy&&!importing&&!initializing&&!storageError&&pingCheck==null;
+        sortButton.setEnabled(editable&&currentGroup>=0&&currentGroup<groups.size());
         Network current=TestPing.physical(getSystemService(ConnectivityManager.class));
         if(!java.util.Objects.equals(displayNetwork,current)){
             displayNetwork=current;
-            if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();
+            refreshCatalogOrder();
             if(pingCheck==null)showPingSummary();
         }
         if(pingCheck!=null&&(current==null||!pingCheck.network.equals(current))){pingCancelled=true;pingCheck.cancel();}
@@ -533,7 +538,7 @@ public final class TestActivity extends Activity {
             selectedProfile=-1;for(int i=0;i<imported.rows.size();i++)if(TestNetworkRows.connectable(imported.rows.get(i))){selectedProfile=i;break;}
         }
         serverAdapter=new ServerAdapter(imported.rows);profiles.setAdapter(serverAdapter);updateServerCount();
-        if(prior!=null)profiles.setSelectionFromTop(Math.max(0,Math.min(prior.first,imported.rows.size()-1)),prior.top);
+        if(prior!=null){int shown=serverAdapter.visiblePosition(prior.first);profiles.setSelectionFromTop(Math.max(0,shown),prior.top);}
         showPingSummary();rememberSelection();refreshState();
     }
     private void resetSearch(){
@@ -549,18 +554,70 @@ public final class TestActivity extends Activity {
         int total=imported.rows.size(),visible=serverAdapter==null?total:serverAdapter.getCount();
         serverTitle.setText("Серверы · "+(visible==total?String.valueOf(total):visible+" из "+total));
     }
+    private String effectiveSort(){
+        if(currentGroup<0||currentGroup>=groups.size())return "none";
+        TestSubscriptions.Group group=groups.get(currentGroup);
+        return TestCatalogSort.effective(group.localSort,group.provider.sortOrder);
+    }
+    private void refreshCatalogOrder(){
+        if(serverAdapter==null)return;
+        View first=profiles.getChildAt(0);
+        int orig=serverAdapter.originalPosition(profiles.getFirstVisiblePosition()),top=first==null?0:first.getTop();
+        serverAdapter.filter(serverSearch.getText().toString());
+        int shown=serverAdapter.visiblePosition(orig);
+        if(shown>=0)profiles.setSelectionFromTop(shown,top);
+        updateServerCount();
+    }
+    private void chooseSort(){
+        if(currentGroup<0||currentGroup>=groups.size()||importing||initializing||storageError||pingCheck!=null)return;
+        final TestSubscriptions.Group group=groups.get(currentGroup);
+        String[] values={"","none","name","ping"};
+        String[] options={"Настройка подписки","Как у провайдера","По названию","По пингу TCP"};
+        int selected=java.util.Arrays.asList(values).indexOf(group.localSort);
+        sortDialog=new AlertDialog.Builder(this).setTitle("Сортировка серверов")
+            .setSingleChoiceItems(options,selected,(d,which)->{
+                d.dismiss();saveSort(group,values[which]);
+            }).setNegativeButton("Отмена",null).show();
+    }
+    private void saveSort(TestSubscriptions.Group group,String value){
+        if(TestVpnService.active||TestVpnService.busy||importing||initializing||storageError||pingCheck!=null||currentGroup<0||currentGroup>=groups.size()||groups.get(currentGroup)!=group)return;
+        if(group.localSort.equals(value))return;
+        ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
+        next.set(currentGroup,group.withSort(value));
+        importing=true;refreshState();
+        worker.execute(()->{
+            try{
+                TestSubscriptions.save(this,next);
+                runOnUiThread(()->{
+                    if(isDestroyed())return;groups=next;importing=false;refreshCatalogOrder();refreshState();
+                });
+            }catch(Exception e){
+                runOnUiThread(()->{
+                    if(isDestroyed())return;importing=false;info.setText("Не удалось сохранить сортировку.");refreshState();
+                });
+            }
+        });
+    }
     private final class ServerAdapter extends BaseAdapter{
         final java.util.List<TestProfiles.Row> rows;
         final ArrayList<Integer> positions=new ArrayList<>();
         final ArrayList<String> searchKeys=new ArrayList<>();
         ServerAdapter(java.util.List<TestProfiles.Row> rows){
             this.rows=rows;
-            for(int i=0;i<rows.size();i++){TestProfiles.Row row=rows.get(i);positions.add(i);searchKeys.add((row.name+" "+row.protocol+" "+(row.profile==null?"":row.profile.description)).toLowerCase(java.util.Locale.ROOT));}
+            for(int i=0;i<rows.size();i++){TestProfiles.Row row=rows.get(i);searchKeys.add((row.name+" "+row.protocol+" "+(row.profile==null?"":row.profile.description)).toLowerCase(java.util.Locale.ROOT));}
+            rebuild("");
         }
         void filter(String query){
+            rebuild(query);notifyDataSetChanged();
+        }
+        private void rebuild(String query){
             String needle=query.trim().toLowerCase(java.util.Locale.ROOT);
-            positions.clear();for(int i=0;i<rows.size();i++)if(needle.isEmpty()||searchKeys.get(i).contains(needle))positions.add(i);
-            notifyDataSetChanged();
+            TestPing.Batch batch=cachedPing();
+            boolean valid=batch!=null&&batch.network.equals(displayNetwork);
+            positions.clear();
+            for(int i:TestCatalogSort.positions(rows,effectiveSort(),row->{
+                TestPing.Measurement m=valid?batch.lookup(row):null;return m==null?-1:m.ms;
+            }))if(needle.isEmpty()||searchKeys.get(i).contains(needle))positions.add(i);
         }
         int originalPosition(int position){return position>=0&&position<positions.size()?positions.get(position):-1;}
         int visiblePosition(int original){return positions.indexOf(original);}
@@ -662,7 +719,7 @@ public final class TestActivity extends Activity {
                 Network current=TestPing.physical(cm);
                 if(!stopped&&network.equals(current)&&imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot()))TestPing.remember(snapshot,result);
                 refreshState();
-                if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();
+                refreshCatalogOrder();
                 showPingSummary();
                 if(stopped)pingInfo.setText("Проверка остановлена или сеть изменилась. Старые измерения не изменены.");
             });
@@ -746,6 +803,7 @@ public final class TestActivity extends Activity {
                 String fallback=replace>=0?next.get(replace).name:(isUrl?"Подписка ":"Список ")+(index+1);
                 String title=TestSubscriptions.label(label,TestSubscriptions.label(providerTitle,fallback));
                 TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed,providerFormat,provider);
+                if(replace>=0)group=group.withSort(next.get(replace).localSort);
                 if(replace<0)next.add(group);else next.set(replace,group);
                 int matched=previousChoice==null?-1:TestSelection.find(previous,previousChoice.selected,parsed);
                 boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;
@@ -988,7 +1046,7 @@ public final class TestActivity extends Activity {
         if(!update.isEmpty())lines.add(android.text.TextUtils.join(" · ",update));
         if(!p.description.isEmpty())lines.add(p.description);
         if(!p.notice.isEmpty())lines.add(p.notice);
-        if(p.hasLinks())lines.add("Ссылки провайдера");
+        if(p.hasContacts())lines.add("Контакты провайдера");
         return android.text.TextUtils.join("\n",lines);
     }
     private void showProviderInfo(){

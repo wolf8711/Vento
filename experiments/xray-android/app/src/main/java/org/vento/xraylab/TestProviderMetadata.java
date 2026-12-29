@@ -11,7 +11,7 @@ final class TestProviderMetadata {
     private static final Set<String> KEYS=new HashSet<>(Arrays.asList(
         "profile-title","profile-name","subscription-name","profile-description","subscription-description",
         "announce","sub-info-text","subscription-userinfo","profile-update-interval",
-        "support-url","support-email","profile-web-page-url","homepage","announce-url"
+        "support-url","support-email","sort-order","profile-web-page-url","homepage","announce-url"
     ));
     final String title;
     final TestSubscriptions.ProviderInfo info;
@@ -196,7 +196,7 @@ final class TestProviderMetadata {
         TestSubscriptions.ProviderInfo info=new TestSubscriptions.ProviderInfo(notice,upload,download,total,expire,
             number(value(header,inline,"profile-update-interval")),received,description,
             safeUrl(value(header,inline,"support-url")),safeUrl(value(header,inline,"profile-web-page-url","homepage")),
-            safeUrl(value(header,inline,"announce-url")),safeEmail(value(header,inline,"support-email")));
+            safeUrl(value(header,inline,"announce-url")),safeEmail(value(header,inline,"support-email")),value(header,inline,"sort-order"));
         return new TestProviderMetadata(title,info);
     }
 }
