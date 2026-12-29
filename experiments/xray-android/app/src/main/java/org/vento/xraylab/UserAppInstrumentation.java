@@ -1462,6 +1462,26 @@ public final class UserAppInstrumentation extends Instrumentation {
                 String actual=packageInfo.versionName.replaceFirst("-test$","");
                 require(TestDiagnostics.snapshot().startsWith("Vento Xray TEST "+actual+" • build "+packageInfo.getLongVersionCode()+" • Android "),"Incorrect diagnostic build label");
                 runOnMainSync(()->require(("XRAY · TEST "+actual).contentEquals(((TextView)ui.findViewById(TestActivity.VERSION_ID)).getText()),"Wrong UI version label"));
+                // The log deliberately retains only 250 lines. Generate a fresh real TCP
+                // batch before export instead of relying on an entry from earlier protocol tests.
+                selectGroup(0,2);
+                final String beforePing=TestDiagnostics.snapshot();
+                runOnMainSync(()->{
+                    android.view.View ping=ui.findViewById(TestActivity.PING_ID);
+                    require(ping.isEnabled(),"TCP check unavailable before export");
+                    ping.performClick();
+                });
+                final String outcome="PING_FINISHED measured=2 answered=2 no_answer=0 eligible=2 cancelled=0";
+                waitFor(()->{
+                    String current=TestDiagnostics.snapshot();
+                    int start=current.lastIndexOf("PING_START rows=2");
+                    int finish=current.lastIndexOf(outcome);
+                    if(start<0||finish<start||!importReady())return false;
+                    int end=current.indexOf('\n',finish);
+                    if(end<0)return false;
+                    String line=current.substring(current.lastIndexOf('\n',finish-1)+1,end);
+                    return !beforePing.contains(line);
+                },"Fresh real TCP outcome before export");
                 ContentResolver resolver=getTargetContext().getContentResolver();
                 ContentValues values=new ContentValues();
                 values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,"vento-ci-log-"+SystemClock.elapsedRealtime()+".txt");
@@ -1479,7 +1499,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     try(InputStream in=resolver.openInputStream(uri)){require(snapshot.equals(readFixtureText(in)),"Exported UTF-8 snapshot mismatch");}
                     String log=TestDiagnostics.snapshot();
                     require(!log.contains(uri.toString())&&!log.contains(UUID)&&!log.contains("fixture-password")&&!log.contains("https://"),"Secret in diagnostic log");
-                    require(log.contains("PING_FINISHED measured=")&&log.contains(" answered=")&&log.contains(" no_answer="),"Missing real TCP outcome counts");
+                    require(snapshot.contains(outcome)&&log.contains(outcome),"Missing fresh real TCP outcome counts");
                 } finally {resolver.delete(uri,null,null);}
             });
             check("Bounded diagnostic log has stage timings and no secret values",()->{
