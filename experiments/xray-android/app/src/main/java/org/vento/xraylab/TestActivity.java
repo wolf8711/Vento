@@ -20,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
-    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016;
+    static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016, NETWORK_SETTINGS_ID=0x70000017, FRAGMENT_ID=0x70000018;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService manualChecks=Executors.newFixedThreadPool(2);
@@ -108,6 +108,9 @@ public final class TestActivity extends Activity {
         lanButton=button("LAN");lanButton.setId(LAN_ID);lanButton.setContentDescription("Раздача VPN по Wi-Fi");
         lanButton.setOnClickListener(v->showLanSharing());
         top.addView(lanButton,new LinearLayout.LayoutParams(dp(54),dp(48)));
+        Button settings=button("⚙");settings.setTextSize(20);settings.setId(NETWORK_SETTINGS_ID);
+        settings.setContentDescription("Настройки соединения");settings.setOnClickListener(v->showNetworkSettings());
+        top.addView(settings,new LinearLayout.LayoutParams(dp(42),dp(48)));
         Button logs=button("⋯");logs.setTextSize(22);logs.setId(LOG_ID);logs.setContentDescription("Журнал диагностики");logs.setOnClickListener(v->showLogs());
         top.addView(logs,new LinearLayout.LayoutParams(dp(48),dp(48)));page.addView(top);
         status=label("Отключено",16,FG);status.setMaxLines(3);page.addView(status);
@@ -338,7 +341,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(pingCheck!=null){pingCancelled=true;pingCheck.cancel();}clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -891,6 +894,25 @@ public final class TestActivity extends Activity {
         dialog.setOnDismissListener(d->{if(lanInfoDialog==dialog)lanInfoDialog=null;});
         dialog.show();
     }
+    private AlertDialog networkSettingsDialog;
+    private void showNetworkSettings(){
+        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(18),dp(8),dp(18),dp(8));
+        CheckBox fragment=new CheckBox(this);fragment.setId(FRAGMENT_ID);
+        fragment.setText("TLS-фрагментация");fragment.setChecked(TestVpnService.fragmentEnabled(this));
+        content.addView(fragment);
+        content.addView(label("Только совместимые TCP/TLS-серверы. Изменение действует при следующем подключении.",13,MUTED));
+        if(TestVpnService.active&&!TestVpnService.busy)
+            content.addView(label(TestVpnService.fragmentActive()?"В текущем соединении: применяется":"В текущем соединении: не применяется",13,ACCENT));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Настройки соединения").setView(content)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+                TestVpnService.setFragmentEnabled(this,fragment.isChecked());
+            }).create();
+        networkSettingsDialog=dialog;
+        dialog.setOnDismissListener(d->{if(networkSettingsDialog==dialog)networkSettingsDialog=null;});
+        dialog.show();
+    }
+    AlertDialog networkSettingsForFixture(){return networkSettingsDialog;}
     private void showLogs(){
         String snapshot=TestDiagnostics.snapshot();
         TextView log=label(snapshot,12,FG);log.setTextIsSelectable(true);

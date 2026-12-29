@@ -36,6 +36,18 @@ public final class TestVpnService extends VpnService {
     private volatile Network vpnNetwork;
     private volatile TestVpnProof proofGeneration;
     private volatile boolean lanEgressSafe;
+    private boolean fragmentRequested;
+    private volatile boolean fragmentApplied;
+    static boolean fragmentEnabled(Context context){
+        return context.getSharedPreferences("network-options",Context.MODE_PRIVATE).getBoolean("tls-fragment",false);
+    }
+    static void setFragmentEnabled(Context context,boolean enabled){
+        context.getSharedPreferences("network-options",Context.MODE_PRIVATE).edit().putBoolean("tls-fragment",enabled).apply();
+    }
+    static boolean fragmentActive(){
+        TestVpnService service=owner.get();
+        return service!=null&&active&&!busy&&service.fragmentApplied;
+    }
     private final AtomicReference<TestLanShare> lanShare=new AtomicReference<>();
     private volatile boolean waitingForSystem;
     private final Object stateLock=new Object();
@@ -196,6 +208,9 @@ public final class TestVpnService extends VpnService {
             return START_NOT_STICKY;
         }
         waitingForSystem=false;
+        // A single immutable preference for this start, including AUTO retries,
+        // widget and quick-tile starts. A settings edit never restarts a VPN.
+        fragmentRequested=fragmentEnabled(this);
         autoSelected=-1;autoReport=null;connectedAtElapsed=0;connectedName="";
         startForeground(9,notification("Подключение"));
         update(automatic?"AUTO: поиск…":"Подключение…",true,false);
@@ -423,8 +438,47 @@ public final class TestVpnService extends VpnService {
                 &&(group.length()==3||group.length()==4&&group.has("fallbackTag"));
         }catch(Exception e){return false;}
     }
+    private static boolean onlyFragmentKeys(JSONObject object,String... allowed){
+        if(object==null)return false;
+        java.util.HashSet<String> keys=new java.util.HashSet<>(java.util.Arrays.asList(allowed));
+        for(java.util.Iterator<String> it=object.keys();it.hasNext();)if(!keys.contains(it.next()))return false;
+        return true;
+    }
+    // Runtime-only, additive TLS record preference. Never mutate the canonical
+    // resolved config or the provider's stored row. Only known single TCP/TLS
+    // profiles can be transformed; complex routes and TLS variants stay intact.
+    static JSONObject withFragmentPreference(JSONObject canonical,boolean enabled)throws Exception{
+        if(!enabled||!onlyFragmentKeys(canonical,"log","inbounds","outbounds"))return canonical;
+        JSONArray outbounds=canonical.optJSONArray("outbounds");
+        if(outbounds==null||outbounds.length()!=1)return canonical;
+        JSONObject outbound=outbounds.optJSONObject(0);
+        if(!onlyFragmentKeys(outbound,"protocol","tag","settings","streamSettings"))return canonical;
+        JSONObject settings=outbound.optJSONObject("settings"),stream=outbound.optJSONObject("streamSettings");
+        String protocol=outbound.optString("protocol");
+        if(settings==null||!onlyFragmentKeys(stream,"network","security","tlsSettings")||
+            !"tcp".equals(stream.optString("network"))||!"tls".equals(stream.optString("security")))return canonical;
+        boolean supported;
+        switch(protocol){
+        case "vless":supported=onlyFragmentKeys(settings,"address","port","id","encryption","flow","level","email")&&
+            "none".equals(settings.optString("encryption","none"))&&settings.optString("flow").isEmpty();break;
+        case "vmess":supported=onlyFragmentKeys(settings,"address","port","id","security","alterId","level","email");break;
+        case "trojan":supported=onlyFragmentKeys(settings,"address","port","password","level","email");break;
+        case "http":supported=onlyFragmentKeys(settings,"address","port","user","pass","level","email");break;
+        default:supported=false;
+        }
+        JSONObject tls=stream.optJSONObject("tlsSettings");
+        if(!supported||!onlyFragmentKeys(tls,"serverName","fingerprint","alpn","allowInsecure",
+            "pinnedPeerCertSha256","verifyPeerCertByName","minVersion","maxVersion")||
+            !tls.optString("fingerprint").isEmpty()||
+            !java.util.Arrays.asList("false","0").contains(tls.optString("allowInsecure","false")))return canonical;
+        JSONObject runtime=new JSONObject(canonical.toString());
+        runtime.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")
+            .put("finalmask",new JSONObject().put("tcp",new JSONArray().put(new JSONObject()
+                .put("type","fragment").put("settings",new JSONObject().put("packets","tlshello").put("length",128).put("delay",0)))));
+        return runtime;
+    }
     private Network attempt(String raw,Network required,long deadline) {
-        lanEgressSafe=false;invalidateProof();
+        lanEgressSafe=false;fragmentApplied=false;invalidateProof();
         long started=TestDiagnostics.now(),step=started;
         String phase="NETWORK",result="Ошибка: обычная сеть недоступна";
         TestDiagnostics.event("VPN_START");
@@ -445,6 +499,12 @@ public final class TestVpnService extends VpnService {
             result="Ошибка: разрешение адреса или параметры сервера";
             JSONObject cfg=resolvedConfig(raw,physical);
             lanEgressSafe=lanConfigSafe(cfg);
+            final boolean proofSafe=proofConfigSafe(cfg);
+            // The original canonical config remains the authority for source
+            // witness admission. The clone changes only an audited TLS option.
+            JSONObject runtime=proofSafe?withFragmentPreference(cfg,fragmentRequested):cfg;
+            final boolean useFragment=runtime!=cfg;
+            TestDiagnostics.event("VPN_TLS_FRAGMENT requested="+(fragmentRequested?1:0)+" applied="+(useFragment?1:0));
             JSONObject out=cfg.getJSONArray("outbounds").getJSONObject(0);
             if(cfg.has("routing"))TestDiagnostics.elapsed("VPN_CONFIG_OK protocol=group transport=BALANCER security=MEMBERS nodes="+(cfg.getJSONArray("outbounds").length()-1),step);
             else {
@@ -452,7 +512,7 @@ public final class TestVpnService extends VpnService {
                 TestDiagnostics.elapsed("VPN_CONFIG_OK protocol="+out.getString("protocol")+" transport="+stream.getString("network")+" security="+stream.getString("security")+" hops="+cfg.getJSONArray("outbounds").length(),step);
             }
             phase="VALIDATE";step=TestDiagnostics.now();
-            JSONObject payload=new JSONObject().put("xrayJson",cfg.toString());
+            JSONObject payload=new JSONObject().put("xrayJson",runtime.toString());
             result="Ошибка: ядро отклонило конфигурацию";
             invoke("testXray",payload);
             TestDiagnostics.elapsed("VPN_VALIDATE_OK",step);phase="TUN";step=TestDiagnostics.now();
@@ -475,7 +535,7 @@ public final class TestVpnService extends VpnService {
             TestDiagnostics.elapsed("VPN_TUN_OK",step);phase="CORE";step=TestDiagnostics.now();
             // Register a generation-local exact flow witness before native start.
             // Unknown proxy policy keeps TUN manual but disables protected app payload.
-            if(proofConfigSafe(cfg)){
+            if(proofSafe){
                 final TestVpnProof generation=new TestVpnProof(()->owner.get()==this&&wanted.get()&&!closed.get()&&!protectionFailed.get()&&tun!=null&&startedCore&&ownVpn(cm)!=null);
                 proofGeneration=generation;
                 LibXray.setTunFlowAdmission((proto,src,sp,dst,dp)->generation.observe(proto,src,sp,dst,dp));
@@ -494,7 +554,7 @@ public final class TestVpnService extends VpnService {
             result="Ошибка: маршрут VPN не готов";
             Network vpn=awaitVpnReady(deadline);
             if(!wanted.get()||protectionFailed.get()||SystemClock.elapsedRealtime()>=deadline)return null;
-            vpnNetwork=vpn;
+            vpnNetwork=vpn;fragmentApplied=useFragment;
             TestVpnProof generation=proofGeneration;if(generation!=null)generation.activate(vpn);
             TestDiagnostics.elapsed("VPN_ROUTE_OK",step);TestDiagnostics.elapsed("VPN_READY",started);
             return vpn;
@@ -650,7 +710,7 @@ public final class TestVpnService extends VpnService {
         catch(RejectedExecutionException ignored){}
     }
     private void releaseResources(){
-        stopLanInternal();lanEgressSafe=false;invalidateProof();
+        stopLanInternal();lanEgressSafe=false;fragmentApplied=false;invalidateProof();
         long start=TestDiagnostics.now();
         try {if(startedCore)invoke("stopXray",null);}
         catch(Throwable ignored){}

@@ -8,6 +8,7 @@ import android.widget.*;
 import java.net.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.concurrent.atomic.*;
 import org.json.*;
 
@@ -155,6 +156,20 @@ public final class UserAppInstrumentation extends Instrumentation {
             "ss://"+b64("2022-blake3-aes-128-gcm:"+android.util.Base64.encodeToString("fixture-key-1234".getBytes(StandardCharsets.US_ASCII),android.util.Base64.NO_WRAP))+"@10.0.2.2:18455#Shadowsocks-2022",
             vless(18457,"type=httpupgrade&host=fixture.test&path=%2Ffixture"+tls,"HTTPUpgrade-TLS")
         };
+    }
+    private void setFragmentPreference(boolean enabled)throws Exception{
+        runOnMainSync(()->ui.findViewById(TestActivity.NETWORK_SETTINGS_ID).performClick());
+        waitFor(()->{
+            AtomicBoolean ready=new AtomicBoolean();
+            runOnMainSync(()->{AlertDialog d=ui.networkSettingsForFixture();ready.set(d!=null&&d.isShowing()&&d.findViewById(TestActivity.FRAGMENT_ID)!=null);});
+            return ready.get();
+        },"Network settings dialog not visible");
+        runOnMainSync(()->{
+            AlertDialog d=ui.networkSettingsForFixture();
+            ((CheckBox)d.findViewById(TestActivity.FRAGMENT_ID)).setChecked(enabled);
+            d.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        });
+        require(TestVpnService.fragmentEnabled(getTargetContext())==enabled,"Fragment preference not saved");
     }
     private void connectAndCheck(int index)throws Exception{
         try{
@@ -1455,6 +1470,87 @@ public final class UserAppInstrumentation extends Instrumentation {
                 }finally{
                     stopped();runOnMainSync(()->ui.manualTaskForTest=null);
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove simple fixture");}
+                }
+            });
+            check("TLS fragment preference exact scope, protected TUN and peer payload",()->{
+                int before=groups();
+                String tls="&security=tls&sni=fixture.test&pinSHA256="+pin;
+                ArrayList<String> profiles=new ArrayList<>();
+                for(int mode=0;mode<2;mode++){
+                    int port=18464+mode*4;
+                    profiles.add(vless(port,"type=tcp"+tls,"Fragment-VLESS-"+mode));
+                    // Use the canonical Xray JSON for this VMess case; URI VMess
+                    // does not supply the exact test certificate pin.
+                    profiles.add(new JSONObject().put("remarks","Fragment-VMess-"+mode)
+                        .put("outbounds",new JSONArray().put(new JSONObject().put("protocol","vmess")
+                            .put("settings",new JSONObject().put("address","10.0.2.2").put("port",port+1).put("id",UUID).put("security","auto"))
+                            .put("streamSettings",new JSONObject().put("network","tcp").put("security","tls")
+                                .put("tlsSettings",new JSONObject().put("serverName","fixture.test").put("pinnedPeerCertSha256",pin))))).toString());
+                    profiles.add("trojan://fixture-password@10.0.2.2:"+(port+2)+"?type=tcp"+tls+"#Fragment-Trojan-"+mode);
+                    profiles.add("https://fixture:test%3Asecret@10.0.2.2:"+(port+3)+"?sni=fixture.test&pinSHA256="+pin+"#Fragment-HTTPS-"+mode);
+                }
+                // Independent scope check on the canonical config: OFF identity,
+                // ON exact additive delta, no mutation or altered certificate.
+                for(String profile:profiles){
+                    TestProfiles.Result parsed=TestProfiles.parse(profile);
+                    require(parsed.profiles.size()==1,"Fragment test profile");
+                    JSONObject canonical=new JSONObject().put("outbounds",new JSONArray().put(parsed.profiles.get(0).outbound));
+                    String original=canonical.toString();
+                    require(TestVpnService.withFragmentPreference(canonical,false)==canonical,"OFF modified config");
+                    JSONObject next=TestVpnService.withFragmentPreference(canonical,true);
+                    require(next!=canonical&&original.equals(canonical.toString()),"ON mutated canonical config");
+                    JSONObject stream=next.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings");
+                    require(stream.has("finalmask"),"No native TLS fragment option");
+                    stream.remove("finalmask");
+                    require(original.equals(next.toString()),"Changed provider configuration");
+                    for(String key:new String[]{"routing","observatory"}){
+                        JSONObject incompatible=new JSONObject(original).put(key,new JSONObject());
+                        require(TestVpnService.withFragmentPreference(incompatible,true)==incompatible,"Complex route changed");
+                    }
+                    JSONObject incompatible=new JSONObject(original);
+                    incompatible.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings").getJSONObject("tlsSettings").put("fingerprint","chrome");
+                    require(TestVpnService.withFragmentPreference(incompatible,true)==incompatible,"uTLS changed");
+                }
+                try{
+                    for(int i=0;i<profiles.size();i++){
+                        boolean enabled=i>=4;
+                        setFragmentPreference(enabled);
+                        paste(profiles.get(i));waitFor(()->groups()==before+1&&count()==1&&importReady(),"Import fragment fixture");
+                        TestSubscriptions.Group persisted=TestSubscriptions.load(getTargetContext()).get(before);
+                        String stored=persisted.result.rows.get(0).profile.serialized().toString();
+                        clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Fragment TUN");
+                        require(TestVpnService.fragmentActive()==enabled,"Runtime fragment status");
+                        http("198.18.0.1","10.78.0.2");
+                        javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                        runOnMainSync(()->{
+                            ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust,"HEAD");
+                            ui.findViewById(TestActivity.PROBE_HEAD_ID).performClick();
+                        });
+                        AtomicReference<String> result=new AtomicReference<>("");
+                        waitFor(()->{runOnMainSync(()->result.set(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString()));return result.get().startsWith("HTTPS доступен через VPN:");},"Protected fragment HEAD");
+                        // Editing the preference on an active connection must not
+                        // change the live core or session.
+                        long session=TestVpnService.connectedAtElapsed;
+                        setFragmentPreference(!enabled);
+                        require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&TestVpnService.fragmentActive()==enabled,"Preference affected current session");
+                        http("198.18.0.1","10.78.0.2");
+                        stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                        persisted=TestSubscriptions.load(getTargetContext()).get(before);
+                        require(stored.equals(persisted.result.rows.get(0).profile.serialized().toString()),"Stored profile modified");
+                        runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove fragment fixture");
+                    }
+                    setFragmentPreference(true);
+                    paste("https://fixture:test%3Asecret@10.0.2.2:18472?sni=fixture.test&pinSHA256="+
+                        "0000000000000000000000000000000000000000000000000000000000000000#Wrong-pin");
+                    waitFor(()->groups()==before+1&&count()==1&&importReady(),"Import negative fragment fixture");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Negative manual TUN");
+                    require(TestVpnService.fragmentActive(),"Negative fragment runtime not applied");
+                    boolean blocked=false;try{http("198.18.0.1","10.78.0.2");}catch(IOException expected){blocked=true;}
+                    require(blocked&&!TestVpnService.status.endsWith("HTTPS доступен"),"Fragment bypassed bad certificate");
+                }finally{
+                    stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                    setFragmentPreference(false);
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove negative fragment fixture");}
                 }
             });
             check("Exact APK version and explicit diagnostic TXT export",()->{

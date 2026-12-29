@@ -72,8 +72,25 @@ test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 39
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 40
 grep -Fx 'PASS Authenticated simple proxies import and real TUN traffic' "$LAB/user-app.log"
+grep -Fx 'PASS TLS fragment preference exact scope, protected TUN and peer payload' "$LAB/user-app.log"
+python3 - "$LAB/http.log" <<'FRAGMENT_WITNESS'
+import re,sys
+from collections import defaultdict
+records=defaultdict(list)
+for line in open(sys.argv[1]):
+    m=re.fullmatch(r"FRAGMENT_CLIENT_HELLO port=(\d+) records=(\d+)\s*",line)
+    if m:records[int(m[1])].append(int(m[2]))
+for port in range(18464,18473):
+    values=records[port]
+    assert values,("missing peer ClientHello",port)
+    # Both positive and negative certificate handshakes must independently
+    # show the native setting; OFF remains a single ClientHello record.
+    assert all(v==1 if port<18468 else v>1 for v in values),(port,values)
+    print("FRAGMENT_WIRE_PASS",port,values,flush=True)
+FRAGMENT_WITNESS
+
 grep -Fx 'SIMPLE_CONNECT_AUTH_OK 18462' "$LAB/http.log"
 grep -Fx 'SIMPLE_CONNECT_AUTH_OK 18463' "$LAB/http.log"
 grep -Fx 'SIMPLE_CONNECT_AUTH_REJECT' "$LAB/http.log"

@@ -114,6 +114,59 @@ for port in (18462,18463):
     threading.Thread(target=peer.serve_forever,daemon=True).start()
 
 
+# Dedicated isolated test peers. The client uses different listener ports for
+# OFF and ON, allowing independent wire evidence without any product logs.
+server["inbounds"].append(inbound(18473,"tcp","tls"))
+server["inbounds"].append({"listen":"127.0.0.1","port":18474,"protocol":"vmess",
+    "settings":{"clients":[user]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}})
+fragment_targets={18464:18473,18465:18474,18466:18453,18467:18463,
+                  18468:18473,18469:18474,18470:18453,18471:18463,18472:18463}
+class TLSRecordObserver:
+    def __init__(self,port):
+        self.port=port;self.pending=b"";self.hello=b"";self.records=0;self.done=False
+    def observe(self,data):
+        if self.done:return
+        self.pending+=data
+        if len(self.pending)>65536:self.done=True;return
+        while len(self.pending)>=5:
+            n=int.from_bytes(self.pending[3:5],"big")
+            if self.pending[0]!=22 or self.pending[1]!=3 or n==0 or n>18432:
+                self.done=True;return
+            if len(self.pending)<5+n:return
+            self.records+=1;self.hello+=self.pending[5:5+n];self.pending=self.pending[5+n:]
+            if len(self.hello)>=4:
+                length=int.from_bytes(self.hello[1:4],"big")
+                if self.hello[0]!=1 or length>65532:self.done=True;return
+                if len(self.hello)>=length+4:
+                    self.done=True
+                    print("FRAGMENT_CLIENT_HELLO port=%d records=%d"%(self.port,self.records),flush=True)
+                    return
+class FragmentRelay(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            self.request.settimeout(12)
+            port=self.server.server_address[1]
+            observer=TLSRecordObserver(port)
+            with socket.create_connection(("127.0.0.1",fragment_targets[port]),timeout=8) as target:
+                target.settimeout(12)
+                def copy(a,b,inspect=False):
+                    try:
+                        while True:
+                            chunk=a.recv(16384)
+                            if not chunk:break
+                            if inspect:observer.observe(chunk)
+                            b.sendall(chunk)
+                    except OSError:pass
+                    finally:
+                        try:b.shutdown(socket.SHUT_WR)
+                        except OSError:pass
+                t=threading.Thread(target=copy,args=(target,self.request),daemon=True);t.start()
+                copy(self.request,target,True);t.join(timeout=12)
+        except OSError:pass
+for port in fragment_targets:
+    relay_server=ConnectServer(("127.0.0.1",port),FragmentRelay)
+    threading.Thread(target=relay_server.serve_forever,daemon=True).start()
+
 # A REALITY destination must handle simultaneous TLS handshakes. openssl
 # s_server -www handles a single connection at a time; Android's background
 # probes can otherwise hold it open and starve the actual test connection.
