@@ -94,6 +94,7 @@ class FragmentPositiveTunFixtureTest {
             sha.digest(cert.encoded).joinToString(""){"%02x".format(it.toInt() and 255)}==expected
         }
         assertEquals("Fixture CA not present exactly once in AndroidCAStore",1,matching.size)
+        assertTrue("Fixture CA must be a system trust anchor, not a user CA",matching.single().startsWith("system:"))
         android.util.Log.i("VentoFixture","FRAGMENT_CA_PRESENT sha256=$expected")
         assertNull("Disposable CI VPN consent not granted",VpnService.prepare(app))
         assertNull("Unexpected existing VPN",vpn())

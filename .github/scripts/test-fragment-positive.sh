@@ -27,7 +27,7 @@ sudo chmod 666 /dev/kvm
 echo no | timeout 60 "$avdmanager" create avd --force --name vento_compat \
     --path "$ANDROID_AVD_HOME/vento_compat.avd" --package "$image" --device pixel_2
 "$sdk/emulator/emulator" -avd vento_compat -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim \
-    -gpu swiftshader_indirect -wipe-data > "$out/emulator.log" 2>&1 &
+    -gpu swiftshader_indirect -wipe-data -writable-system > "$out/emulator.log" 2>&1 &
 emu_pid=$!
 cleanup() {
     if [[ -n "${fixture:-}" ]]; then cp "$fixture"/*.log "$out/" 2>/dev/null || true; fi
@@ -81,12 +81,33 @@ timeout 30 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
 hash="$(openssl x509 -in "$fixture/ca.pem" -subject_hash_old -noout | head -1)"
 ca_sha="$(openssl x509 -in "$fixture/ca.pem" -outform DER | sha256sum | cut -d' ' -f1)"
-target="/data/misc/user/0/cacerts-added/$hash.0"
-adb shell "if [ ! -d /data/misc/user/0/cacerts-added ]; then mkdir /data/misc/user/0/cacerts-added && chown system:system /data/misc/user/0/cacerts-added && chmod 755 /data/misc/user/0/cacerts-added && restorecon /data/misc/user/0/cacerts-added; fi; test ! -e '$target'"
+# The previous run installed a *user* CA: AndroidCAStore enumerated it,
+# but the exact native core rejected it as an unknown authority. Model
+# ordinary public TLS here using one ephemeral *system* trust anchor.
+# This is only an AOSP CI AVD, never a production device or build.
+target="/system/etc/security/cacerts/$hash.0"
+if ! timeout 60 adb remount > "$out/ca-remount.txt" 2>&1 || ! grep -qi 'remount succeeded' "$out/ca-remount.txt"; then
+    # Some userdebug images require one reboot for the disposable overlay.
+    timeout 30 adb disable-verity >> "$out/ca-remount.txt" 2>&1
+    timeout 15 adb reboot
+    timeout 240 adb wait-for-device
+    for attempt in $(seq 1 80); do
+        [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]] && break
+        sleep 3
+    done
+    [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
+    test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+    adb root
+    timeout 30 adb wait-for-device
+    test "$(adb shell id -u | tr -d '\r')" = 0
+    timeout 60 adb remount >> "$out/ca-remount.txt" 2>&1
+fi
+adb shell "test -d /system/etc/security/cacerts && test ! -e '$target'"
 adb push "$fixture/ca.pem" "$target"
 ca_installed=true
-adb shell "chown system:system '$target' && chmod 644 '$target' && restorecon '$target'"
+adb shell "chown root:root '$target' && chmod 644 '$target' && restorecon '$target'"
 adb shell ls -lZ "$target" > "$out/ca-install.txt"
+adb shell cat "$target" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
 adb shell am force-stop com.vento.vpn
 adb shell cmd appops set com.vento.vpn ACTIVATE_VPN allow
 adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS
