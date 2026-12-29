@@ -2,7 +2,7 @@
 # Targeted isolated runtime gate; exact same optimized emulator APKs in every row.
 set -euo pipefail
 api="${1:?API level required}"
-[[ "$api" == 33 ]] # Initial trusted-CA gate is API33 only.
+case "$api" in 29|30|33|34|36) ;; *) exit 2 ;; esac # Explicit disposable AOSP CI images
 image="${2:?SDK image required}"
 apk_dir="${3:?APK artifact directory required}"
 out="${RUNNER_TEMP:?}/vento-fragment-positive-api-${api}"
@@ -110,7 +110,7 @@ adb shell ls -lZ "$target" > "$out/ca-install.txt"
 adb shell cat "$target" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
 adb shell am force-stop com.vento.vpn
 adb shell cmd appops set com.vento.vpn ACTIVATE_VPN allow
-adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS
+if (( api >= 33 )); then adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS; fi
 adb logcat -c
 set +e
 timeout 300 adb shell am instrument -w -r -e class com.vento.vpn.platform.FragmentPositiveTunFixtureTest \

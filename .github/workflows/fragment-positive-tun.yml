@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [33]
+        api: [29, 30, 34, 36]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
