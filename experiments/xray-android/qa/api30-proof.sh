@@ -75,6 +75,46 @@ adb install -r "$LAB/app-debug.apk"
 for i in 1 2 3;do adb root || true;timeout 60 adb wait-for-device;[[ "$(adb shell id -u | tr -d '\r')" = 0 ]] && break;sleep 1;done
 test "$(adb shell id -u | tr -d '\r')" = 0
 for key in captive_portal_mode captive_portal_https_url captive_portal_http_url captive_portal_fallback_url captive_portal_other_fallback_urls;do printf "%s=" "$key";adb shell settings get global "$key";done > "$OUT/validation-setting.txt"
+# Both API30 images periodically fail to reconnect Wi-Fi after reboot.
+# Observe a real connected AndroidWifi default network, not just svc status,
+# before starting the capture window. No validation-domain probe is sent here.
+wifi_default_id(){
+  local snapshot="$OUT/physical-ready-current.txt" id
+  timeout 12 adb shell dumpsys connectivity | tr -d '\r' > "$snapshot" || return 1
+  id="$(sed -nE 's/^Active default network: ([0-9]+)$/\1/p' "$snapshot")"
+  [[ "$id" =~ ^[0-9]+$ ]] || return 1
+  grep -E "NetworkAgentInfo.*type: WIFI.*state: CONNECTED/CONNECTED.*network\{$id\}.*Transports: WIFI.*NOT_VPN" "$snapshot" >/dev/null || return 1
+  printf '%s\n' "$id"
+}
+wait_wifi_stable(){
+  local current previous="" stable=0
+  for i in {1..25};do
+    current="$(wifi_default_id)" || current=""
+    if [[ -n "$current" && "$current" == "$previous" ]];then
+      stable=$((stable+1))
+      if ((stable>=3));then return 0;fi
+    else stable=0;fi
+    previous="$current";sleep 2
+  done
+  return 1
+}
+require_wifi(){
+  local label="$1"
+  if ! wait_wifi_stable;then
+    # Recovery occurs strictly BEFORE the respective negative/positive test.
+    # This is an isolated disposable emulator, never a user's device.
+    echo "PHYSICAL_WIFI_RECOVERY $label"
+    adb shell svc wifi disable;sleep 2;adb shell svc wifi enable
+    wait_wifi_stable || {
+      adb shell dumpsys wifi > "$OUT/wifi-unavailable-$label.txt" 2>&1 || true
+      cp "$OUT/physical-ready-current.txt" "$OUT/connectivity-unavailable-$label.txt"
+      echo "PHYSICAL_WIFI_UNAVAILABLE $label";return 1
+    }
+  fi
+  cp "$OUT/physical-ready-current.txt" "$OUT/connectivity-ready-$label.txt"
+  echo "PHYSICAL_WIFI_READY $label"
+}
+require_wifi negative
 adb logcat -c
 set +e
 timeout 240 python3 experiments/xray-android/qa/api30-proof-ui.py "$OUT" | tee "$OUT/negative-result.txt"
@@ -92,6 +132,11 @@ chmod +x "$LAB/libxray-linux-x64/xray"
 "$LAB/libxray-linux-x64/xray" run -config "$LAB/server.json" -set-dns=false > "$OUT/xray-peer.log" 2>&1 &
 XRAY_PID=$!;sleep 2;kill -0 "$XRAY_PID"
 curl -fsS http://127.0.0.1:18080/check | grep -Fx VENTO_XRAY_FIXTURE_OK
+require_wifi positive
+# Independently prove the physical host alias is reachable before testing
+# the VPN itself. This local request never substitutes for the TUN witness.
+printf 'GET /check HTTP/1.0\r\nHost: fixture.test\r\n\r\n' |
+  timeout 10 adb shell 'toybox nc -w 5 10.0.2.2 18080' | grep -F VENTO_XRAY_FIXTURE_OK
 timeout 100 adb shell am instrument -w -r -e transportOnly wifi -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$OUT/positive-result.txt"
 grep -Fx 'APP_FAILURES=0' "$OUT/positive-result.txt"
 grep -F 'verifiedTLS204=1' "$OUT/positive-result.txt"

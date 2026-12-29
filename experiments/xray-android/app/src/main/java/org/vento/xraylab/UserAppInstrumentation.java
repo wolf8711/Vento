@@ -169,7 +169,17 @@ public final class UserAppInstrumentation extends Instrumentation {
             ((CheckBox)d.findViewById(TestActivity.FRAGMENT_ID)).setChecked(enabled);
             d.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         });
-        require(TestVpnService.fragmentEnabled(getTargetContext())==enabled,"Fragment preference not saved");
+        // AlertDialog dispatches its button listener and dismissal via the
+        // main Handler after performClick returns. Wait for the real UI save,
+        // not an intermediate value from before its callback.
+        waitFor(()->{
+            AtomicBoolean saved=new AtomicBoolean();
+            runOnMainSync(()->{
+                AlertDialog d=ui.networkSettingsForFixture();
+                saved.set((d==null||!d.isShowing())&&TestVpnService.fragmentEnabled(getTargetContext())==enabled);
+            });
+            return saved.get();
+        },"Fragment preference not saved after dialog dismissal");
     }
     private void connectAndCheck(int index)throws Exception{
         try{
@@ -1538,6 +1548,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                         persisted=TestSubscriptions.load(getTargetContext()).get(before);
                         require(stored.equals(persisted.result.rows.get(0).profile.serialized().toString()),"Stored profile modified");
                         runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove fragment fixture");
+                        report.append("FRAGMENT_CASE_PASS index=").append(i).append(" enabled=").append(enabled).append('\n');
                     }
                     setFragmentPreference(true);
                     paste("https://fixture:test%3Asecret@10.0.2.2:18472?sni=fixture.test&pinSHA256="+
