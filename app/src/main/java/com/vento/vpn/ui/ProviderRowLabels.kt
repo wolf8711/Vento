@@ -66,7 +66,7 @@ internal fun VpnProfile.protocolDisplayName(): String = when (this) {
     is Hysteria2Profile -> "Hysteria2"
     is TuicProfile -> "TUIC"
     is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard" else "AmneziaWG"
-    is SimpleProxyProfile -> if (proxyType == "socks") "SOCKS5" else "HTTP"
+    is SimpleProxyProfile -> protocol
 }
 
 internal fun VpnProfile.transportLabel(): String = when (this) {
@@ -78,6 +78,6 @@ internal fun VpnProfile.transportLabel(): String = when (this) {
     is Hysteria2Profile -> "UDP · QUIC"
     is TuicProfile -> "UDP · QUIC"
     is WireGuardProfile -> if (amneziaOptions.isEmpty()) "WireGuard · UDP" else "AmneziaWG · UDP"
-    is SimpleProxyProfile -> "TCP"
+    is SimpleProxyProfile -> if (tlsEnabled) "TCP · TLS" else "TCP"
 }
 

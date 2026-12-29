@@ -172,6 +172,7 @@ object ProtocolSingBoxConfig {
                 if (p.proxyType == "socks") put("version", "5")
                 p.username?.let { put("username", it) }
                 p.password?.let { put("password", it) }
+                if (p.tlsEnabled) put("tls", tls(p.tlsServerName, null, p.tlsAlpn).put("insecure", false))
             }
 
     private fun vmess(p: VmessProfile): JSONObject {

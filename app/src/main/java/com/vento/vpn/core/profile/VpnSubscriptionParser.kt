@@ -22,7 +22,7 @@ object VpnSubscriptionParser {
     /** Log only fixed categories; provider labels and arbitrary type names can contain secrets. */
     fun diagnosticSkippedSummary(types: List<String>): String {
         val safeTokens = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2",
-            "tuic", "wireguard", "awg", "socks", "socks5", "http", "snell", "ssr", "ssh", "naive",
+            "tuic", "wireguard", "awg", "socks", "socks5", "http", "https-proxy", "snell", "ssr", "ssh", "naive",
             "wireguard:reserved", "socks-tls", "http-tls", "shadowsocks-plugin-options",
             "proxy-group", "proxy-group-cycle", "proxy-group-member", "proxy-group-member-unresolved",
             "proxy-group-provider-unresolved", "proxy-group-empty", "proxy-group-unsupported", "proxy-entry", "clash-dns", "clash-rule",
@@ -37,6 +37,22 @@ object VpnSubscriptionParser {
     }
 
     fun parseEntries(payload: String): List<Pair<String, VpnProfile>> = parseDetailed(payload).entries
+
+    /**
+     * Credentialed HTTPS with an explicit proxy port, a nonempty label, no
+     * resource path and no query is the narrowly accepted proxy URI form.
+     * Ordinary HTTPS subscription URLs (including explicit ports) are unchanged.
+     * Never infer a proxy merely from port 443 or a fragment label.
+     */
+    internal fun normalizeExplicitHttpsProxyLink(value: String): String {
+        if (!value.startsWith("https://", true) || value.substringAfter('#', "").isBlank()) return value
+        val uri = runCatching { java.net.URI(value.substringBefore('#')) }.getOrNull() ?: return value
+        val credentials = uri.rawUserInfo.orEmpty().split(':', limit = 2)
+        if (credentials.size != 2 || credentials.any(String::isBlank) || uri.host.isNullOrBlank() ||
+            uri.port !in 1..65535 || uri.rawQuery != null ||
+            (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/")) return value
+        return "https-proxy://" + value.substringAfter("://")
+    }
 
     /**
      * Resolve public import deeplinks without decrypting provider-protected crypt links.
@@ -56,23 +72,24 @@ object VpnSubscriptionParser {
             lower.startsWith("happ://add/") -> raw.substring(11)
             lower.startsWith("incy://add/") -> raw.substring(11)
             lower.startsWith("incy://import/") -> raw.substring(14)
-            else -> return raw
+            else -> return normalizeExplicitHttpsProxyLink(raw)
         }
         val rawWrapper = wrapper.trim()
         // Already-recognizable URLs and share links are the inner payload, not
         // an encoded outer wrapper. Decoding them would corrupt %2F/%26 inside
         // paths and query values before the protocol parser sees the URI.
-        if (Regex("(?i)^(?:https?|vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|wg|socks5?|awg|amneziawg|vpn)://")
+        if (Regex("(?i)^(?:https-proxy|https?|vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|wg|socks5?|awg|amneziawg|vpn)://")
                 .containsMatchIn(rawWrapper) ||
             rawWrapper.startsWith("[Interface]", true) ||
             rawWrapper.startsWith("{") || rawWrapper.startsWith("[")) {
-            return rawWrapper
+            return normalizeExplicitHttpsProxyLink(rawWrapper)
         }
         val decoded = java.net.URLDecoder.decode(
             rawWrapper.replace("+", "%2B"), Charsets.UTF_8.name()
         ).trim()
         require(decoded.isNotBlank()) { "В ссылке импорта нет данных" }
         if (decoded.startsWith("https://", true) || decoded.startsWith("http://", true) ||
+            decoded.startsWith("https-proxy://", true) ||
             decoded.startsWith("vless://", true) || decoded.startsWith("vmess://", true) ||
             decoded.startsWith("trojan://", true) || decoded.startsWith("ss://", true) ||
             decoded.startsWith("hysteria://", true) || decoded.startsWith("hysteria2://", true) ||
@@ -80,16 +97,16 @@ object VpnSubscriptionParser {
             decoded.startsWith("wireguard://", true) || decoded.startsWith("awg://", true) ||
             decoded.startsWith("vpn://", true) || decoded.startsWith("[Interface]", true) ||
             decoded.startsWith("{") || decoded.startsWith("[") || decoded.startsWith("proxies:")) {
-            return decoded
+            return normalizeExplicitHttpsProxyLink(decoded)
         }
         val base64Decoded = decodeBase64(decoded)
-        if (!base64Decoded.isNullOrBlank()) return base64Decoded.trim()
+        if (!base64Decoded.isNullOrBlank()) return normalizeExplicitHttpsProxyLink(base64Decoded.trim())
         return decoded
     }
 
     private val knownUriSchemes = listOf(
         "amneziawg", "shadowsocks", "hysteria2", "wireguard", "vless", "vmess",
-        "trojan", "hysteria", "tuic", "socks5", "https", "http", "socks",
+        "trojan", "hysteria", "tuic", "socks5", "https-proxy", "https", "http", "socks",
         "snell", "ssr", "awg", "hy2", "vpn", "happ", "incy", "wg", "ss"
     )
 
@@ -189,7 +206,7 @@ object VpnSubscriptionParser {
         val skippedUris = linkedMapOf<String, Int>()
         var duplicates = 0
         // Consume each scheme so suffixes such as "socks" in "shadowsocks" cannot match twice.
-        val uriStart = Regex("(?i)(?:vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|amneziawg|awg|wg|socks5?|http|vpn)://")
+        val uriStart = Regex("(?i)(?:vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|wireguard|amneziawg|awg|wg|socks5?|https-proxy|http|vpn)://")
         for (candidateText in candidates) {
             // Some providers serialize line breaks as the two-character sequences
             // "\\n"/"\\r" instead of real newlines. Normalize those before
@@ -198,7 +215,7 @@ object VpnSubscriptionParser {
             val normalizedText = candidateText
                 .replace(Regex("""\\r\\n|\\n|\\r"""), "\n")
             val links = normalizedText.lineSequence().flatMap { rawLine ->
-                val line = rawLine.trim()
+                val line = normalizeExplicitHttpsProxyLink(rawLine.trim())
                 if (line.isEmpty()) return@flatMap emptySequence()
                 val starts = uriStart.findAll(line).map { it.range.first }.toList()
                 if (starts.isEmpty()) {
@@ -426,9 +443,9 @@ object VpnSubscriptionParser {
         data class JsonInput(val document: JSONObject? = null, val link: String? = null, val title: String? = null)
         val inputs = mutableListOf<JsonInput>()
         fun addDocument(document: JSONObject) { inputs += JsonInput(document = document) }
-        val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "socks", "socks5", "http", "vpn")
+        val supportedShareSchemes = setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "wg", "awg", "amneziawg", "socks", "socks5", "http", "https-proxy", "vpn")
         fun addLink(rawLink: String, title: String? = null) {
-            val link = rawLink.trim()
+            val link = normalizeExplicitHttpsProxyLink(rawLink.trim())
             val scheme = link.substringBefore("://", "").lowercase()
             if (scheme in supportedShareSchemes || (scheme.matches(Regex("[a-z][a-z0-9+.-]*")) &&
                     scheme !in setOf("https", "happ", "incy"))) inputs += JsonInput(link = link, title = title)

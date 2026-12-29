@@ -175,8 +175,15 @@ object SingBoxConfigImporter {
                 if (accepted == 0) reject(outbound, type)
                 continue
             }
-            if (type in setOf("socks", "http") && outbound.optJSONObject("tls")?.optBoolean("enabled", false) == true) {
+            if (type == "socks" && outbound.optJSONObject("tls")?.optBoolean("enabled", false) == true) {
                 reject(outbound, "$type-tls"); continue
+            }
+            if (type == "http" && outbound.has("tls")) {
+                val proxyTls = outbound.optJSONObject("tls")
+                if (proxyTls == null || proxyTls.opt("enabled") !is Boolean ||
+                    (proxyTls.optBoolean("enabled") && !supportedHttpsConnect(outbound, proxyTls))) {
+                    reject(outbound, "http-tls"); continue
+                }
             }
             if (type !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "socks", "http")) {
                 reject(outbound, type); continue
@@ -773,6 +780,25 @@ object SingBoxConfigImporter {
         }
     }
 
+    // Accept only HTTPS CONNECT settings that survive the persisted share-link round trip.
+    // Unknown TLS, custom CA/pin, SNI disabling, transport, dialer and CONNECT headers/path
+    // are not silently discarded. Certificate verification is mandatory.
+    private fun supportedHttpsConnect(outbound: JSONObject, tls: JSONObject): Boolean {
+        val fields = setOf("type", "tag", "server", "server_port", "username", "password", "tls",
+            "meta", "serverDescription", "description") + providerLabelFields
+        if (outbound.keys().asSequence().any { it !in fields }) return false
+        if (tls.keys().asSequence().any { it !in setOf("enabled", "server_name", "insecure", "alpn") }) return false
+        if (tls.has("insecure") && tls.opt("insecure") != false) return false
+        if (tls.has("server_name") && tls.opt("server_name") !is String) return false
+        val alpn = tls.opt("alpn")
+        return when (alpn) {
+            null -> true
+            is String -> alpn == "http/1.1"
+            is JSONArray -> alpn.length() == 0 || (alpn.length() == 1 && alpn.opt(0) == "http/1.1")
+            else -> false
+        }
+    }
+
     private fun toShareLink(o: JSONObject, type: String): String? {
         val host = o.optString("server").takeIf(String::isNotBlank) ?: return null
         val serverPorts = o.optJSONArray("server_ports")
@@ -907,7 +933,16 @@ object SingBoxConfigImporter {
                 val auth = if (username.isNotBlank() || password.isNotBlank()) {
                     "${enc(username)}:${enc(password)}@"
                 } else ""
-                "http://${auth}${uriHost(host)}:${port}#${enc(name)}"
+                if (tls?.optBoolean("enabled", false) == true) {
+                    if (!supportedHttpsConnect(o, tls)) return null
+                    val proxyParams = linkedMapOf<String, String>()
+                    tls.optString("server_name").takeIf(String::isNotBlank)?.let { proxyParams["sni"] = it }
+                    val declaredAlpn = tls.opt("alpn")
+                    if (declaredAlpn == "http/1.1" || (declaredAlpn is JSONArray && declaredAlpn.length() == 1))
+                        proxyParams["alpn"] = "http/1.1"
+                    val suffix = if (proxyParams.isEmpty()) "" else "?" + query(proxyParams)
+                    "https-proxy://${auth}${uriHost(host)}:$port$suffix#${enc(name)}"
+                } else "http://${auth}${uriHost(host)}:${port}#${enc(name)}"
             }
             "tuic" -> {
                 val uuid = o.optString("uuid").takeIf(String::isNotBlank) ?: return null

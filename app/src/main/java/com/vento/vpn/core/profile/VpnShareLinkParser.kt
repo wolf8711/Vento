@@ -11,7 +11,7 @@ class VpnShareLinkParseException(message: String) : IllegalArgumentException(mes
 /** Dispatches share links without changing the existing VLESS parser. */
 object VpnShareLinkParser {
     fun parse(link: String): VpnProfile {
-        val raw = link.trim().removePrefix("\uFEFF").trimStart()
+        val raw = VpnSubscriptionParser.normalizeExplicitHttpsProxyLink(link.trim().removePrefix("\uFEFF").trimStart())
         require(raw.isNotEmpty()) { "Пустая ссылка профиля" }
         val firstConfigLine = raw.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
@@ -26,9 +26,9 @@ object VpnShareLinkParser {
             "hysteria" -> parseHysteria(value)
             "hysteria2", "hy2" -> parseHysteria2(value)
             "tuic" -> parseTuic(value)
-            "socks", "socks5", "http" -> parseSimpleProxy(value, scheme)
+            "socks", "socks5", "http", "https-proxy" -> parseSimpleProxy(value, scheme)
             "wireguard", "wg", "awg", "amneziawg" -> parseWireGuardUri(value)
-            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC, SOCKS5, HTTP и WireGuard/AmneziaWG")
+            else -> throw VpnShareLinkParseException("Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria, Hysteria2, TUIC, SOCKS5, HTTP, HTTPS-прокси и WireGuard/AmneziaWG")
         }
         // Some providers place the label in the query while the fragment says NoName.
         val query = runCatching { queryMap(value.substringBefore('#').substringAfter('?', "")) }.getOrDefault(emptyMap())
@@ -514,14 +514,32 @@ object VpnShareLinkParser {
         val username = parts.firstOrNull().orEmpty().takeIf(String::isNotBlank)
         val password = parts.getOrNull(1)?.takeIf(String::isNotBlank)
         val fragment = fragmentDetails(uri.rawFragment, host)
+        val tlsEnabled = scheme == "https-proxy"
+        val query = queryMap(uri.rawQuery)
+        if (tlsEnabled) {
+            require(query.keys.all { it in setOf("sni", "alpn") } &&
+                query.size == uri.rawQuery.orEmpty().split('&').count(String::isNotBlank) &&
+                (!query.containsKey("sni") || !query["sni"].isNullOrBlank()) &&
+                (!query.containsKey("alpn") || query["alpn"] == "http/1.1")) {
+                "Неподдерживаемые параметры HTTPS-прокси"
+            }
+        } else {
+            // Never silently downgrade a share link explicitly asking for TLS.
+            require(query.keys.none { it.lowercase() in setOf("tls", "security", "sni", "alpn", "insecure", "allowinsecure", "skip-cert-verify") }) {
+                "Для HTTPS-прокси используйте явный формат https-proxy"
+            }
+        }
         return SimpleProxyProfile(
-            proxyType = if (scheme == "http") "http" else "socks",
+            proxyType = if (scheme == "http" || tlsEnabled) "http" else "socks",
             server = host,
             port = port,
             name = fragment.name,
             username = username,
             password = password,
-            description = fragment.description
+            description = fragment.description,
+            tlsEnabled = tlsEnabled,
+            tlsServerName = query["sni"]?.takeIf { it.isNotBlank() },
+            tlsAlpn = query["alpn"]?.split(',')?.filter(String::isNotBlank).orEmpty()
         )
     }
 

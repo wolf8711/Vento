@@ -175,7 +175,7 @@ data class TuicProfile(
 }
 
 
-/** Standard HTTP and SOCKS5 forward-proxy profile. Credentials are never part of logs or display labels. */
+/** Standard forward proxy. HTTPS CONNECT is distinct from cleartext HTTP and never bypasses certificate verification. */
 data class SimpleProxyProfile(
     val proxyType: String,
     override val server: String,
@@ -183,18 +183,33 @@ data class SimpleProxyProfile(
     override val name: String,
     val username: String? = null,
     val password: String? = null,
-    override val description: String? = null
+    override val description: String? = null,
+    val tlsEnabled: Boolean = false,
+    val tlsServerName: String? = null,
+    val tlsAlpn: List<String> = emptyList()
 ) : VpnProfile {
     init {
         require(proxyType == "http" || proxyType == "socks") { "Unsupported simple proxy type" }
         require(port in 1..65535)
+        require(!tlsEnabled || proxyType == "http") { "TLS only supported for HTTP CONNECT" }
+        require(tlsEnabled || (tlsServerName == null && tlsAlpn.isEmpty())) { "TLS options require HTTPS CONNECT" }
+        require(tlsServerName == null || (tlsServerName.length in 1..253 &&
+            tlsServerName.none { it.isWhitespace() || it.isISOControl() || it in "/?#@[]" })) { "Invalid TLS server name" }
+        require(tlsAlpn.isEmpty() || tlsAlpn == listOf("http/1.1")) { "Only HTTP/1.1 CONNECT supported" }
     }
 
-    override val identity: String = "$proxyType:$server:$port:" + identityDigest(listOf(username.orEmpty(), password.orEmpty()))
-    override val legacyIdentity: String
-        get() = "$proxyType:$server:$port:" + secretDigest(
+    // Do not change any existing HTTP/SOCKS5 identity or claim a legacy alias for TLS.
+    override val identity: String = if (tlsEnabled) "https-proxy:$server:$port:" +
+        identityDigest(listOf(username.orEmpty(), password.orEmpty(), tlsServerName.orEmpty(), tlsAlpn.joinToString(",")))
+    else "$proxyType:$server:$port:" + identityDigest(listOf(username.orEmpty(), password.orEmpty()))
+    override val legacyIdentity: String?
+        get() = if (tlsEnabled) null else "$proxyType:$server:$port:" + secretDigest(
             listOf(username.orEmpty(), password.orEmpty()).joinToString("|")
         )
-    override val protocol: String get() = if (proxyType == "socks") "SOCKS5" else "HTTP"
-    override fun toString() = "SimpleProxyProfile(type=$proxyType, server=$server, port=$port, name=$name)"
+    override val protocol: String get() = when {
+        tlsEnabled -> "HTTPS"
+        proxyType == "socks" -> "SOCKS5"
+        else -> "HTTP"
+    }
+    override fun toString() = "SimpleProxyProfile(type=$protocol, server=$server, port=$port, name=$name)"
 }

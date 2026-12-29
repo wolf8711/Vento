@@ -175,10 +175,37 @@ object ClashYamlImporter {
             if (normalized !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard", "socks5", "http")) {
                 skipped += type.ifBlank { "unknown" }; run { preserveUnavailable(); return@forEachIndexed }
             }
-            // TLS-wrapped simple proxies are not represented by Vento's current share-link model.
-            if (normalized in setOf("socks5", "http") && p.bool("tls")) {
+            // HTTPS CONNECT is representable, but SOCKS-over-TLS and unmodeled
+            // CONNECT/TLS directives must never fall back to cleartext.
+            if (normalized in setOf("socks5", "http") && p.containsKey("tls") &&
+                p["tls"]?.toString()?.lowercase() !in setOf("true", "false", "1", "0")) {
                 skipped += "$normalized-tls"
                 run { preserveUnavailable(); return@forEachIndexed }
+            }
+            if (normalized == "socks5" && p.bool("tls")) {
+                skipped += "$normalized-tls"
+                run { preserveUnavailable(); return@forEachIndexed }
+            }
+            if (normalized == "http" && p.bool("tls")) {
+                val allowed = setOf("type", "name", "tag", "server", "port", "username", "password",
+                    "tls", "servername", "server-name", "sni", "skip-cert-verify", "skip_cert_verify",
+                    "alpn", "network", "serverDescription", "server-description", "description") + providerLabelFields
+                val unsafe = p.keys.any { it !is String || it !in allowed } ||
+                    listOf("skip-cert-verify", "skip_cert_verify").any {
+                        p.containsKey(it) && p[it]?.toString()?.lowercase() !in setOf("false", "0")
+                    } ||
+                    listOf("servername", "server-name", "sni").any { p.containsKey(it) && p[it] !is String } ||
+                    listOf("servername", "server-name", "sni").mapNotNull { p[it] }.distinct().size > 1 ||
+                    (p.containsKey("alpn") && when (val value = p["alpn"]) {
+                        is String -> value != "http/1.1"
+                        is List<*> -> value.isNotEmpty() && value != listOf("http/1.1")
+                        else -> true
+                    }) ||
+                    p.str("network").let { it.isNotBlank() && !it.equals("tcp", true) }
+                if (unsafe) {
+                    skipped += "http-tls"
+                    run { preserveUnavailable(); return@forEachIndexed }
+                }
             }
             val portsSpec = if (normalized == "hysteria2") p.str("ports", "mport") else ""
             val hoppingPorts = portsSpec.split(',').map(String::trim).filter(String::isNotBlank).mapNotNull { item ->
