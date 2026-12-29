@@ -217,9 +217,24 @@ public final class LabInstrumentation extends Instrumentation {
                 }
                 TestProfiles.Result wg=TestProfiles.parse("[Interface]\nPrivateKey=synthetic\n[Peer]\nEndpoint=127.0.0.1:51820");
                 require(wg.rows.size()==1&&wg.profiles.isEmpty()&&"WIREGUARD".equals(wg.rows.get(0).protocol),"WG inventory");
-                TestProfiles.Result text=TestProfiles.parse(vless+"\n://autorouting/untrusted\n://routing/untrusted\n"+
-                    "happ://routing/untrusted\nincy://routing/untrusted\n"+trojan);
-                require(text.rows.size()==2&&text.profiles.size()==2&&text.ignored==4,"Routing directives must remain inert");
+                String commands="://autorouting/untrusted\n://routing/untrusted\n://onadd/untrusted\n"+
+                    "happ://routing/untrusted\nhapp://autorouting/untrusted\nhapp://onadd/untrusted\n"+
+                    "incy://routing/untrusted\nincy://autorouting/untrusted\nincy://onadd/untrusted";
+                String games=vless.replace("#First","#AUTO%20%D0%98%D0%B3%D1%80%D1%8B");
+                String wifi=trojan.replace("#Last","#only%20Wi-Fi");
+                String mobile=vless.replace("#First","#only%20Mobile");
+                String input=games+"\n"+commands+"\n"+wifi+"\n"+mobile;
+                for(String provider:java.util.Arrays.asList(input,java.util.Base64.getEncoder().encodeToString(input.getBytes(StandardCharsets.UTF_8)))){
+                    TestProfiles.Result text=TestProfiles.parse(provider);
+                    require(text.rows.size()==3&&text.profiles.size()==3&&text.ignored==9,"Routing directives must remain inert");
+                    require("AUTO Игры".equals(text.rows.get(0).name)&&"only Wi-Fi".equals(text.rows.get(1).name)&&
+                        "only Mobile".equals(text.rows.get(2).name),"Literal provider names/order changed");
+                }
+                JSONArray commandJson=new JSONArray().put(games).put(wifi).put(mobile);
+                for(String command:commands.split("\\n"))commandJson.put(new JSONObject().put("url",command));
+                TestProfiles.Result jsonCommands=TestProfiles.parse(commandJson.toString());
+                require(jsonCommands.rows.size()==3&&jsonCommands.profiles.size()==3&&jsonCommands.ignored==9,
+                    "JSON provider commands must remain inert");
                 TestProfiles.Result uri=TestProfiles.parse("awg://"+encoded+"#AWG");
                 require(uri.rows.size()==1&&uri.profiles.isEmpty()&&"AMNEZIAWG".equals(uri.rows.get(0).protocol),"AWG URI inventory");
             });

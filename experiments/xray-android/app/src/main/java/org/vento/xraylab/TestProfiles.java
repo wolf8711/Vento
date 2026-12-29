@@ -191,8 +191,13 @@ final class TestProfiles {
     }
     private static boolean externalRouting(String value){
         String lower=value.toLowerCase(Locale.ROOT);
-        return lower.startsWith("://autorouting/")||lower.startsWith("://routing/")||
-            lower.startsWith("incy://routing/")||lower.startsWith("happ://routing/");
+        // Provider commands are metadata, never executable configuration or server rows.
+        for(String prefix:Arrays.asList("://","incy://","happ://")){
+            for(String command:Arrays.asList("autorouting/","routing/","onadd/")){
+                if(lower.startsWith(prefix+command))return true;
+            }
+        }
+        return false;
     }
     private static boolean looksLikeWgConf(String value){
         for(String line:value.split("\\r?\\n")){
