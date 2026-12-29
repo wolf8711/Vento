@@ -41,6 +41,9 @@ class VentoVpnService : VpnService() {
     @Volatile private var restartAfterStop = false
     @Volatile private var activeProbeSessionId: String? = null
     private var reconnectAttempts = 0
+    // Android start IDs identify delivered service commands. A terminal cleanup
+    // must not stop a newer START that Android has already queued. Main-only.
+    private var lastCommandStartId = 0
     private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
     private val lifecycleLock = Any()
@@ -55,11 +58,12 @@ class VentoVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (startId > 0) lastCommandStartId = startId
         val requestedAction = intent?.action ?: if (
             getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).getBoolean(KEY_DESIRED, false)
         ) ACTION_RECONNECT else null
         if (requestedAction == ACTION_START || requestedAction == ACTION_STOP || requestedAction == ACTION_RECONNECT) {
-            DiagnosticsStore(this).add("VPN_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} action=${requestedAction.substringAfterLast('.')}")
+            DiagnosticsStore(this).add("VPN_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} action=${requestedAction.substringAfterLast('.')} startId=$startId gen=${startGeneration.get()} stopping=$stopping")
         }
         when (requestedAction) {
             ACTION_STOP -> {
@@ -539,11 +543,12 @@ class VentoVpnService : VpnService() {
         val next = nativeStopNext(userRequestedStop, restartAfterStop, wasProbe || revoked,
             protectionFailed, startupFailed = startupFailure != null)
         restartAfterStop = false
+        DiagnosticsStore(this).add("VPN_ACTION cleanup next=$next startId=$lastCommandStartId gen=${startGeneration.get()}")
         when (next) {
             NativeStopNext.STOP -> {
                 publishStatus(STATUS_DISCONNECTED, if (revoked) "VPN разрешение отозвано системой" else "VPN остановлен")
                 removeForegroundNotification()
-                stopSelf()
+                stopOwnedServiceCommand()
             }
             NativeStopNext.RESTART_MANUAL -> {
                 // A manual START received during native shutdown takes precedence over reconnect.
@@ -559,13 +564,13 @@ class VentoVpnService : VpnService() {
                 DiagnosticsStore(this).add("VPN: ошибка protect(); переподключение без команды пользователя запрещено")
                 publishStatus(STATUS_FAILED, "Android не защитил исходящий сокет VPN")
                 removeForegroundNotification()
-                stopSelf()
+                stopOwnedServiceCommand()
             }
             NativeStopNext.STARTUP_FAILED -> {
                 activeProbeSessionId = null
                 publishStatus(STATUS_FAILED, checkNotNull(startupFailure))
                 removeForegroundNotification()
-                stopSelf()
+                stopOwnedServiceCommand()
             }
             NativeStopNext.PROBE_FAILED -> {
                 DiagnosticsStore(this).add("HTTPS probe: временный туннель остановился; переподключение не запускаю")
@@ -590,6 +595,15 @@ class VentoVpnService : VpnService() {
                 serviceHandler.postDelayed(task, delayMillis)
             }
         }
+    }
+
+    private fun stopOwnedServiceCommand() {
+        val delivered = lastCommandStartId
+        // Never use unqualified stopSelf() here: Android may have accepted a
+        // newer explicit command but not called onStartCommand yet. The
+        // last delivered ID protects that queued command from this cleanup.
+        val stopped = delivered > 0 && stopSelfResult(delivered)
+        DiagnosticsStore(this).add("VPN_ACTION cleanup service-stop startId=$delivered accepted=$stopped")
     }
 
     private fun restartStartIntent() = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
@@ -736,6 +750,7 @@ class VentoVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        DiagnosticsStore(this).add("VPN_ACTION destroy startId=$lastCommandStartId gen=${startGeneration.get()} starting=$starting stopping=$stopping")
         LanSharing.stop("VPN остановлен · раздача выключена")
         destroyed = true
         cancelReconnect()

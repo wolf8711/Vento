@@ -45,6 +45,11 @@ class VentoVpnLifecycleFixtureTest {
                 if (predicate()) return
                 SystemClock.sleep(80)
             }
+            // Capture the exact synthetic fixture journal before finally sends a STOP;
+            // distinguish a stale service shutdown from a later test cleanup.
+            journal.read().lineSequence().filter { it.isNotBlank() }.forEach {
+                android.util.Log.i("VentoFixtureJournal", it)
+            }
             fail("$label; state=${status.getString(VentoVpnService.KEY_STATE, null)}")
         }
         // Local listener accepts and deliberately never forwards any bytes.
@@ -209,6 +214,9 @@ class VentoVpnLifecycleFixtureTest {
                         assertEquals(VentoVpnService.STATUS_TUN_READY, status.getString(VentoVpnService.KEY_STATE, null))
                         assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
                         assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
+                        journal.read().lineSequence().filter { "VPN_ACTION" in it }.forEach {
+                            android.util.Log.i("VentoFixtureJournal", it)
+                        }
                         android.util.Log.i("VentoFixture", "startup_failure_manual_restart_retained=true")
                     } finally {
                         app.unregisterReceiver(receiver)
