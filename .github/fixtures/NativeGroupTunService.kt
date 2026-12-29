@@ -11,10 +11,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicLong
-import io.nekohasekai.libbox.CommandClient
-import io.nekohasekai.libbox.CommandClientOptions
-import io.nekohasekai.libbox.Libbox
 
 /** Minimal UI owner for real Android VPN permission, isolated fixture only. */
 class NativeGroupConsentActivity : android.app.Activity()
@@ -24,35 +20,24 @@ class NativeGroupTunService : VpnService() {
     @Volatile private var engine: SingBoxEngine? = null
     private val finishing=AtomicBoolean(false)
     private lateinit var telemetry: NativeGroupDiagnostics
-    private var telemetryClient:CommandClient?=null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val config = intent?.getStringExtra("fixture-config") ?: return START_NOT_STICKY
+        val plan = fixturePlan ?: return START_NOT_STICKY
+        if (intent?.action != "vento.fixture.GROUP") return START_NOT_STICKY
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("fixture", "Native group fixture", NotificationManager.IMPORTANCE_LOW))
         startForeground(551, Notification.Builder(this,"fixture").setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle("Isolated TUN fixture").build())
         instance=this
-        val generation=fixtureGeneration
-        val plan=checkNotNull(fixturePlan)
-        telemetry=NativeGroupDiagnostics(generation,plan)
         Thread {
             try {
                 engine=SingBoxEngine(this, onProtectionFailed={error=IllegalStateException("protect failed")}, onStopped={})
-                engine!!.startNativeGroupFixture(config)
-                val options=CommandClientOptions().apply {
-                    addCommand(Libbox.CommandConnections)
-                    setStatusInterval(250_000_000L)
-                }
-                val client=CommandClient(telemetry,options)
-                telemetryClient=client
-                client.connect()
-                check(telemetry.awaitReady(5000)){"connection stream initial snapshot missing"}
-                check(telemetry.error==null){"connection stream failed"}
+                telemetry=engine!!.startNativeGroupFixture(plan)
             } catch(t: Throwable) { error=t }
             finally { ready.countDown() }
         }.start()
         return START_NOT_STICKY
     }
+    internal fun noGroupAuthority(): Boolean = engine?.fixtureNoGroupAuthority() == true
     fun network(): Network? = engine?.currentVpnProbeNetwork()
     fun protectedControl(socket: Socket): Boolean = protect(socket)
     internal fun witness(source: InetAddress, port: Int, target: InetAddress, targetPort: Int): VpnFlowWitnesses.Ticket =
@@ -75,10 +60,13 @@ class NativeGroupTunService : VpnService() {
         Thread({
             try {
                 Log.i("NativeGroupTun","GROUP_TUN_STOP_BEGIN")
-                telemetry.stop()
-                runCatching { telemetryClient?.disconnect() }
-                telemetryClient=null
                 engine?.stop()
+                if (::telemetry.isInitialized) {
+                    check(!telemetry.awaitReady(1)) {"stopped engine retained diagnostic readiness"}
+                    val tuple = NativeGroupTerminalWitness.Tuple(InetAddress.getByName("198.18.0.1"), 54321,
+                        InetAddress.getByName("10.0.2.2"), 38091)
+                    check(!telemetry.expect(tuple)) {"stale engine accepted a new terminal tuple"}
+                }
                 Log.i("NativeGroupTun","GROUP_TUN_ENGINE_STOPPED")
             }catch(t:Throwable){stopError=t}
             finally{engine=null;stopSelf()}
@@ -96,16 +84,14 @@ class NativeGroupTunService : VpnService() {
         @Volatile var stopError:Throwable?=null
         @Volatile var ready=CountDownLatch(1)
         @Volatile var stopped=CountDownLatch(1)
-        private val generations=AtomicLong()
-        @Volatile private var fixtureGeneration=0L
         @Volatile private var fixturePlan:NativeProviderGroupPlan.Plan?=null
         internal fun reset(plan:NativeProviderGroupPlan.Plan){
             check(instance==null)
             fixturePlan=plan
-            fixtureGeneration=generations.incrementAndGet()
             error=null;stopError=null;ready=CountDownLatch(1);stopped=CountDownLatch(1)
         }
     }
 }
+
 
 

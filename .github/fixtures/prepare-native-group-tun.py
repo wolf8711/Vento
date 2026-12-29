@@ -11,27 +11,45 @@ needle="    /** Capture only a generated full-route configuration"
 assert s.count(needle)==1
 # Same production openTun, protect, network identification and native flow witness.
 s=s.replace(needle,'''    @Synchronized
-    internal fun startNativeGroupFixture(config: String) {
+    internal fun startNativeGroupFixture(input: NativeProviderGroupPlan.Plan): NativeGroupDiagnostics {
+        check(input.source == "fixture" && input.groupTag == "AUTO")
+        val root = JSONObject(input.config)
+        val group = root.getJSONArray("outbounds").getJSONObject(0)
+        group.put("url", "http://10.0.2.2:38090/health").put("interval", "2s")
+        if (input.mode == NativeProviderGroupPlan.Mode.FASTEST) group.put("tolerance", 1)
+        val plan = input.copy(config = root.toString(), membersByTag = input.membersByTag.toMap())
+        val config = plan.config
         check(!started && VpnService.prepare(vpnService)==null)
         stopping=false
         upstreamProtectFailed.set(false)
         setupLibbox()
         val server=CommandServer(VentoCommandServerHandler(), VentoPlatformInterface())
         try {
+            stagedGroupActive=true
             server.start()
             commandServer=server
             activeConfig=config
             server.startOrReloadService(config, OverrideOptions())
             started=true
+            return attachGroupDiagnostics(plan)
         } catch(error: Exception) {
+            closeGroupDiagnostics()
+            started=false
             commandServer=null
             activeConfig=null
+            stagedGroupActive=false
             runCatching { server.close() }
             runCatching { server.closeService() }
             AndroidDefaultNetworkMonitor.stop(vpnService)
             closeTun()
             throw error
         }
+    }
+
+    internal fun fixtureNoGroupAuthority(): Boolean {
+        val network = currentVpnProbeNetwork() ?: return false
+        return stagedGroupActive && captureLanSharingConfig() == null &&
+            capturePinnedVpnTransport(network) { true } == null
     }
 
     internal fun fixtureWitness(source: InetAddress, port: Int, target: InetAddress, targetPort: Int) =
@@ -55,3 +73,4 @@ with p.open("a") as f:f.write("\n-keep class com.vento.vpn.platform.NativeGroupC
 # Preserve the Kotlin diagnostic witness types for the separate instrumentation APK.
 with p.open("a") as f:
     f.write("\n-keep class com.vento.vpn.platform.NativeGroupTerminalWitness { *; }\n-keep class com.vento.vpn.platform.NativeGroupTerminalWitness$* { *; }\n")
+

@@ -14,7 +14,6 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.vento.vpn.core.profile.SimpleProxyProfile
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -207,14 +206,10 @@ class NativeGroupTunFixtureTest {
         assertEquals("DIRECT",request(name,"before",null,null))
         val members=listOf(38081,38082).map{NativeProviderGroupPlan.Member(SimpleProxyProfile("socks","10.0.2.2",it,"peer-$it"),"fixture",null)}
         val plan=NativeProviderGroupPlan.create("fixture","AUTO",mode,members)
-        val cfg=JSONObject(plan.config)
-        val group=cfg.getJSONArray("outbounds").getJSONObject(0)
-        group.put("url","http://10.0.2.2:38090/health").put("interval","2s")
-        if(mode==NativeProviderGroupPlan.Mode.FASTEST)group.put("tolerance",1)
-        // Retain provider builder's TUN, DNS and route. Host peers permit only
-        // the fixture health/TLS destination; do not allow external traffic.
+        // Fixture-only engine derives its test health URL from the sealed plan.
+        // No arbitrary config is accepted through an Intent.
         NativeGroupTunService.reset(plan)
-        val intent=Intent(app,NativeGroupTunService::class.java).putExtra("fixture-config",cfg.toString())
+        val intent=Intent(app,NativeGroupTunService::class.java).setAction("vento.fixture.GROUP")
         app.startForegroundService(intent)
         var primary:Throwable?=null
         try{
@@ -223,6 +218,7 @@ class NativeGroupTunFixtureTest {
             val service=checkNotNull(NativeGroupTunService.instance)
             await("exact active VPN network absent",12000){service.network()!=null}
             val network=checkNotNull(service.network())
+            assertTrue("unverified group acquired production transport or LAN authority", service.noGroupAuthority())
             fun hit(phase:String)=request(name,phase,service,network)
             if(mode==NativeProviderGroupPlan.Mode.BALANCER){
                 await("initial balancer distribution"){(1..8).map{hit("initial")}.toSet()==setOf("A","B")}
@@ -264,3 +260,4 @@ class NativeGroupTunFixtureTest {
     @Test fun failover()=exercise(NativeProviderGroupPlan.Mode.FAILOVER)
     @Test fun balancer()=exercise(NativeProviderGroupPlan.Mode.BALANCER)
 }
+
