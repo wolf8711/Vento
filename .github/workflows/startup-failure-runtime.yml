@@ -84,6 +84,7 @@ jobs:
         run: gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
 
       - name: Exercise actual service startup and failure cleanup
+        if: matrix.api != 29
         timeout-minutes: 18
         shell: bash
         run: |
@@ -92,6 +93,56 @@ jobs:
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             -Pandroid.testInstrumentationRunnerArguments.class=com.vento.vpn.platform.VentoVpnLifecycleFixtureTest \
             -Pandroid.testInstrumentationRunnerArguments.lifecycleFixture=true 2>&1 | tee "$RUNNER_TEMP/vento-smoke-gradle.txt"
+
+      # API29 managed-device installation selected an incompatible ABI.
+      # Use the same explicit x86_64 AOSP image proven by the fragmentation gate.
+      - name: Exercise API29 exact release APKs on explicit x86_64 emulator
+        if: matrix.api == 29
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          AVDMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-lifecycle-avd"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/vento-lifecycle-android"
+          export ANDROID_SERIAL=emulator-5580
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          image="system-images;android-29;default;x86_64"
+          "$SDKMANAGER" --install "$image"
+          echo no | timeout 60 "$AVDMANAGER" create avd --force --name vento_lifecycle --package "$image" --device pixel_2
+          emulator -avd vento_lifecycle -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -wipe-data > "$RUNNER_TEMP/vento-lifecycle-emulator.log" 2>&1 &
+          emu_pid=$!
+          cleanup() {
+            timeout 15 adb logcat -d > "$RUNNER_TEMP/vento-lifecycle-logcat.txt" 2>&1 || true
+            timeout 10 adb emu kill || true
+            kill "$emu_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          timeout 240 adb wait-for-device
+          for i in $(seq 1 100); do
+            if [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 29
+          adb shell getprop ro.product.cpu.abilist | tr -d '\r' | tee "$RUNNER_TEMP/vento-lifecycle-abi.txt"
+          grep -Eq '(^|,)x86_64(,|$)' "$RUNNER_TEMP/vento-lifecycle-abi.txt"
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings put system screen_off_timeout 1800000
+          sha256sum app/build/outputs/apk/release/*.apk app/build/outputs/apk/androidTest/release/*.apk | tee "$RUNNER_TEMP/vento-lifecycle-apk-sha256.txt"
+          timeout 90 adb install -t app/build/outputs/apk/release/*.apk
+          timeout 60 adb install -t app/build/outputs/apk/androidTest/release/*.apk
+          timeout 300 adb shell am instrument -w -r -e class com.vento.vpn.platform.VentoVpnLifecycleFixtureTest -e lifecycleFixture true com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vento-smoke-gradle.txt"
+          grep -Fx 'OK (1 test)' "$RUNNER_TEMP/vento-smoke-gradle.txt"
+          adb logcat -d > "$RUNNER_TEMP/vento-lifecycle-logcat.txt"
+          for marker in explicit_restart_preserved_expected_profile=true explicit_final_off_retained=true startup_failure_manual_restart_retained=true; do
+            grep -F "$marker" "$RUNNER_TEMP/vento-lifecycle-logcat.txt"
+          done
 
       - name: Upload smoke test results
         if: always()
@@ -102,5 +153,6 @@ jobs:
             app/build/outputs/androidTest-results/**
             app/build/reports/androidTests/**
             ${{ runner.temp }}/vento-smoke-gradle.txt
+            ${{ runner.temp }}/vento-lifecycle-*
           if-no-files-found: ignore
 
