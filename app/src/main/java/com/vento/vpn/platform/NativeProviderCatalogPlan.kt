@@ -9,6 +9,8 @@ import com.vento.vpn.core.protocol.TunnelOptions
 import com.vento.vpn.core.routing.AppRoutingSettings
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
+import java.util.Collections
 
 /**
  * Inert staging plan for an exact, losslessly imported provider group.
@@ -18,12 +20,38 @@ import org.json.JSONObject
 internal object NativeProviderCatalogPlan {
     data class Member(val profile: VpnProfile, val sourceKey: String, val runtimePolicy: String?)
 
-    class Plan internal constructor(
-        val groupTag: String,
-        val membersByTag: Map<String, String>,
+    sealed interface Plan {
+        val groupTag: String
+        val membersByTag: Map<String, String>
         val config: String
-    ) {
+    }
+
+    private class GeneratedPlan(
+        override val groupTag: String,
+        tags: Map<String, String>,
+        override val config: String,
+        val memberPolicies: List<VpnProxyProofPolicy>
+    ) : Plan {
+        override val membersByTag: Map<String, String> =
+            Collections.unmodifiableMap(LinkedHashMap(tags))
         override fun toString() = "NativeProviderCatalogPlan(memberCount=${membersByTag.size})"
+    }
+
+    /** Static target exclusion only; never permission to send before a live
+     * source-pinned TUN witness. No group can satisfy the single-member proof.
+     */
+    fun allowsStagedProbeTarget(plan: Plan, target: InetAddress): Boolean =
+        plan is GeneratedPlan && plan.memberPolicies.all { it.allows(target) }
+
+    /** Per-flow post-closure attribution for an exact locally generated plan.
+     * Caller must independently establish the live generation and pre-payload
+     * route witness. This factory cannot start the engine or create traffic.
+     */
+    fun openTerminalWitness(plan: Plan, generation: Long): NativeGroupTerminalWitness {
+        require(plan is GeneratedPlan)
+        return NativeGroupTerminalWitness(generation,plan.membersByTag) { target ->
+            allowsStagedProbeTarget(plan,target)
+        }
     }
 
     fun create(
@@ -45,6 +73,7 @@ internal object NativeProviderCatalogPlan {
 
         val tags = linkedMapOf<String, String>()
         val hashes = mutableListOf<String>()
+        val policies = mutableListOf<VpnProxyProofPolicy>()
         val concrete = JSONArray()
         var skeleton: String? = null
         var root: JSONObject? = null
@@ -58,7 +87,7 @@ internal object NativeProviderCatalogPlan {
                 tunMtu = options.mtu, quicProcessing = if (options.blockUdp443) "reject" else "allow",
                 dnsStrategy = options.dnsStrategy
             )
-            require(vpnProxyProofPolicy(generated) != null)
+            policies += requireNotNull(vpnProxyProofPolicy(generated))
             val config = JSONObject(generated)
             val proxy = NativeUrlTestLeafFidelity.concrete(config)
             val all = config.getJSONArray("outbounds")
@@ -84,6 +113,6 @@ internal object NativeProviderCatalogPlan {
         val assembled = target.toString()
         // A group remains unprovable by the single-member proof. Do not weaken it.
         check(vpnProxyProofPolicy(assembled) == null)
-        Plan(group.tag, tags.toMap(), assembled)
+        GeneratedPlan(group.tag, tags, assembled, policies.toList())
     }.getOrNull()
 }
