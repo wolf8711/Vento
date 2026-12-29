@@ -1,0 +1,63 @@
+    /** Separate ordinary-UID instrumentation, exact per-command log witness. */
+    private inner class StreamControl : java.io.Closeable {
+        private val token=UUID.randomUUID().toString().replace("-","")
+        private val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        private val packageName="com.vento.fixture.consumer"
+        private val uid=Regex("package:com\\.vento\\.fixture\\.consumer uid:(\\d+)").find(device.executeShellCommand("cmd package list packages -U $packageName"))?.groupValues?.get(1)?.toInt() ?: error("missing consumer UID")
+        private val result=java.util.concurrent.atomic.AtomicReference<String>()
+        private val failure=java.util.concurrent.atomic.AtomicReference<Throwable>()
+        private var count=0
+        private var closed=false
+        private val pid:Int
+        private val worker:Thread
+        private fun lines()=device.executeShellCommand("logcat -d -s EstablishedStream:I").lineSequence().toList()
+        init {
+            check(uid>=10000 && uid!=android.os.Process.myUid())
+            val pfd=InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("am instrument -w -r -e token $token $packageName/.StreamInstrumentation")
+            worker=Thread({try{android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use{result.set(it.readText())}}catch(t:Throwable){failure.set(t)}},"stream-consumer-result")
+            worker.start()
+            var ready:String?=null
+            await("stream consumer did not start",15000){
+                failure.get()?.let{throw AssertionError("consumer read failed",it)}
+                ready=lines().singleOrNull{it.contains("STREAM_READY token=$token uid=$uid pid=")}
+                ready!=null
+            }
+            pid=checkNotNull(Regex("pid=(\\d+)").find(checkNotNull(ready))).groupValues[1].toInt()
+            check(pid>0)
+            Log.i("NativeGroupTun","STREAM_CONTROLLER_READY token=$token uid=$uid pid=$pid")
+        }
+        private fun broadcast(args:String) {
+            val out=device.executeShellCommand("am broadcast -a com.vento.fixture.consumer.STREAM_COMMAND -p $packageName --es token $token $args")
+            check(out.contains("Broadcast completed")){"stream broadcast failed: $out"}
+        }
+        fun step(phase:String,session:String,op:String,expected:String,host:String="10.0.2.2") {
+            val nonce=UUID.randomUUID().toString().replace("-","")
+            val family=if(host.contains(':'))6 else 4
+            count++
+            Log.i("NativeGroupTun","STREAM_PLAN token=$token phase=$phase session=$session op=$op nonce=$nonce family=$family origin=$expected")
+            broadcast("--es op $op --es session $session --es nonce $nonce --es host $host")
+            var row:String?=null
+            await("stream result missing phase=$phase session=$session",9000){
+                row=lines().singleOrNull{it.contains("STREAM_RESULT token=$token session=$session nonce=$nonce ")}
+                row!=null
+            }
+            val fields=checkNotNull(row).substringAfter("STREAM_RESULT ").split(' ').map{it.split("=",limit=2)}.filter{it.size==2}.associate{it[0] to it[1]}
+            assertEquals(uid.toString(),fields["uid"]);assertEquals(pid.toString(),fields["pid"])
+            assertEquals(family.toString(),fields["family"]);assertEquals(op,fields["op"])
+            assertEquals("true",fields["attempted"])
+            Log.i("NativeGroupTun","STREAM_OBSERVED phase=$phase ${checkNotNull(row).substringAfter("STREAM_RESULT ")}")
+            assertEquals("phase=$phase session=$session",expected,fields["origin"])
+            assertEquals(if(expected=="NONE")"IO_FAILED" else "OK",fields["status"])
+        }
+        override fun close(){
+            if(closed)return
+            closed=true
+            try{broadcast("--es op finish")}finally{worker.join(10000)}
+            check(!worker.isAlive){"stream consumer still running"}
+            failure.get()?.let{throw AssertionError("stream consumer result",it)}
+            val output=checkNotNull(result.get())
+            check(output.contains("INSTRUMENTATION_CODE: -1") && output.contains("INSTRUMENTATION_RESULT: token=$token") && output.contains("INSTRUMENTATION_RESULT: count=$count")){"stream instrumentation failed: $output"}
+            Log.i("NativeGroupTun","STREAM_CONTROLLER_FINISHED token=$token count=$count")
+        }
+    }
+
