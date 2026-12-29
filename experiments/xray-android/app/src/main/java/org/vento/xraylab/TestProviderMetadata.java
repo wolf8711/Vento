@@ -11,7 +11,7 @@ final class TestProviderMetadata {
     private static final Set<String> KEYS=new HashSet<>(Arrays.asList(
         "profile-title","profile-name","subscription-name","profile-description","subscription-description",
         "announce","sub-info-text","subscription-userinfo","profile-update-interval",
-        "support-url","profile-web-page-url","homepage","announce-url"
+        "support-url","support-email","profile-web-page-url","homepage","announce-url"
     ));
     final String title;
     final TestSubscriptions.ProviderInfo info;
@@ -81,6 +81,18 @@ final class TestProviderMetadata {
                 uri.getHost()==null||uri.getRawUserInfo()!=null||uri.getPort()>65535||uri.getPort()==0)return "";
             return raw;
         }catch(Exception e){return "";}
+    }
+    // Copy-only display metadata; never open a mail URI or send automatically.
+    static String safeEmail(String raw){
+        if(raw==null)return "";
+        String s=raw.trim();
+        if(s.length()>254)return "";
+        String[] parts=s.split("@",-1);
+        if(parts.length!=2||parts[0].length()>64||!parts[0].matches("[A-Za-z0-9!#$%&'*+=^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+=^_`{|}~-]+)*"))return "";
+        String[] labels=parts[1].split("\\.",-1);
+        if(labels.length<2||parts[1].length()>253)return "";
+        for(String label:labels)if(!label.matches("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"))return "";
+        return s;
     }
     // Display fallback only; filenames are never paths, links or fetch targets.
     static String dispositionName(String header){
@@ -184,7 +196,7 @@ final class TestProviderMetadata {
         TestSubscriptions.ProviderInfo info=new TestSubscriptions.ProviderInfo(notice,upload,download,total,expire,
             number(value(header,inline,"profile-update-interval")),received,description,
             safeUrl(value(header,inline,"support-url")),safeUrl(value(header,inline,"profile-web-page-url","homepage")),
-            safeUrl(value(header,inline,"announce-url")));
+            safeUrl(value(header,inline,"announce-url")),safeEmail(value(header,inline,"support-email")));
         return new TestProviderMetadata(title,info);
     }
 }

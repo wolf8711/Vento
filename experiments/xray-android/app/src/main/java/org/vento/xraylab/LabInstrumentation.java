@@ -235,13 +235,14 @@ public final class LabInstrumentation extends Instrumentation {
                 TestProfiles.Result jsonCommands=TestProfiles.parse(commandJson.toString());
                 require(jsonCommands.rows.size()==3&&jsonCommands.profiles.size()==3&&jsonCommands.ignored==9,
                     "JSON provider commands must remain inert");
-                String metadataBody="#profile-title: body title\n#announce: inline notice\n#support-url: https://support.example.invalid/help\n"+
+                String metadataBody="#profile-title: body title\n#announce: inline notice\n#support-url: https://support.example.invalid/help\n#support-email: body@example.invalid\n"+
                     "#homepage: https://site.example.invalid/\n#announce-url: https://site.example.invalid/news\n"+
                     "#profile-update-interval: 6\n#subscription-userinfo: upload=1; download=2; total=100; expire=1799000000000\n"+vless;
                 java.util.Map<String,String> headers=new java.util.HashMap<>();
                 headers.put("profile-title","base64:"+java.util.Base64.getEncoder().encodeToString("Header title\nDetails".getBytes(StandardCharsets.UTF_8)));
                 headers.put("announce","Header notice");
                 headers.put("homepage","https://header.example.invalid/");
+                headers.put("support-email","header+help@example.invalid");
                 headers.put("subscription-userinfo","upload=3; download=4; total=200; expire=1799000000000");
                 for(String provider:java.util.Arrays.asList(metadataBody,java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(metadataBody.getBytes(StandardCharsets.UTF_8)))){
                     TestProviderMetadata m=TestProviderMetadata.read(provider,headers::get,123L);
@@ -252,6 +253,7 @@ public final class LabInstrumentation extends Instrumentation {
                         "https://site.example.invalid/news".equals(p.announceUrl),"Provider link precedence");
                     TestSubscriptions.ProviderInfo loaded=TestSubscriptions.ProviderInfo.read(p.json());
                     require(loaded.hasLinks()&&loaded.websiteUrl.equals(p.websiteUrl)&&loaded.description.equals(p.description),"Metadata persistence");
+                    require("header+help@example.invalid".equals(p.supportEmail)&&p.supportEmail.equals(loaded.supportEmail)&&loaded.hasContacts(),"Contact metadata persistence/precedence");
                     require(TestProfiles.parse(provider).rows.size()==1,"Metadata must not become server rows");
                 }
                 String[][] dispositionCases={
@@ -276,12 +278,15 @@ public final class LabInstrumentation extends Instrumentation {
                 require("body title".equals(TestProviderMetadata.read(metadataBody,
                     key->"content-disposition".equals(key)?"attachment; filename=Fallback.json":null,1).title),"Inline title precedence over fallback");
                 TestProviderMetadata empty=TestProviderMetadata.read(vless,key->"subscription-userinfo".equals(key)?"0":null,1);
-                require(empty.info.total==-1&&empty.info.expire==-1&&!empty.info.hasLinks(),"Absent metadata did not clear");
+                require(empty.info.total==-1&&empty.info.expire==-1&&!empty.info.hasContacts(),"Absent metadata did not clear");
                 for(String invalid:java.util.Arrays.asList("file:///etc/example","https://user:pass@example.invalid/","https://example.invalid/a b",
                         "https://example.invalid/\u202E","https://example.invalid:99999/")){
                     require(TestProviderMetadata.safeUrl(invalid).isEmpty(),"Unsafe provider URL accepted");
                 }
+                for(String invalid:java.util.Arrays.asList("Support <a@example.invalid>","mailto:a@example.invalid","a@example.invalid?subject=x","a@example.invalid,b@example.invalid","a@example.invalid\r\nBcc: other@example.invalid","a@-example.invalid","a@localhost","a@evil\u202e.com","a@a..b"))require(TestProviderMetadata.safeEmail(invalid).isEmpty(),"Unsafe provider email accepted");
+                require(TestSubscriptions.ProviderInfo.read(new JSONObject()).supportEmail.isEmpty(),"Old contact schema");
                 TestProviderMetadata local=TestProviderMetadata.read(metadataBody,key->null,0);
+                require("body@example.invalid".equals(local.info.supportEmail),"Inline email missing");
                 require("body title".equals(local.title)&&"inline notice".equals(local.info.notice)&&local.info.received==0,"Local-file metadata");
                 TestProfiles.Result uri=TestProfiles.parse("awg://"+encoded+"#AWG");
                 require(uri.rows.size()==1&&uri.profiles.isEmpty()&&"AMNEZIAWG".equals(uri.rows.get(0).protocol),"AWG URI inventory");

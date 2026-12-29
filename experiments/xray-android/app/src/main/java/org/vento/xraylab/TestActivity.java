@@ -995,17 +995,18 @@ public final class TestActivity extends Activity {
         if(currentGroup<0||currentGroup>=groups.size())return;
         TestSubscriptions.ProviderInfo p=groups.get(currentGroup).provider;
         AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Информация провайдера")
-            .setMessage(providerSummary(p)).setPositiveButton("Закрыть",null);
-        if(p.hasLinks())dialog.setNeutralButton("Скопировать ссылку",(d,w)->{
+            .setMessage(providerSummary(p)+(p.supportEmail.isEmpty()?"":"\nEmail поддержки: "+p.supportEmail)).setPositiveButton("Закрыть",null);
+        if(p.hasContacts())dialog.setNeutralButton("Скопировать контакт",(d,w)->{
             ArrayList<String> labels=new ArrayList<>(),urls=new ArrayList<>();
             if(!p.supportUrl.isEmpty()){labels.add("Поддержка");urls.add(p.supportUrl);}
+            if(!p.supportEmail.isEmpty()){labels.add("Email поддержки");urls.add(p.supportEmail);}
             if(!p.websiteUrl.isEmpty()){labels.add("Сайт");urls.add(p.websiteUrl);}
             if(!p.announceUrl.isEmpty()){labels.add("Объявление");urls.add(p.announceUrl);}
-            new AlertDialog.Builder(this).setTitle("Выберите ссылку")
+            new AlertDialog.Builder(this).setTitle("Выберите контакт")
                 .setItems(labels.toArray(new String[0]),(choice,index)->{
                     android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
                     if(clipboard!=null){clipboard.setPrimaryClip(ClipData.newPlainText(labels.get(index),urls.get(index)));
-                        Toast.makeText(this,"Ссылка скопирована",Toast.LENGTH_SHORT).show();}
+                        Toast.makeText(this,"Контакт скопирован",Toast.LENGTH_SHORT).show();}
                 }).setNegativeButton("Отмена",null).show();
         });
         dialog.show();
