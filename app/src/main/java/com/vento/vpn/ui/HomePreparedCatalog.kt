@@ -62,9 +62,17 @@ internal class HomePreparedCatalog(
 
 private val homeMetadataFields = listOf(
     "custom_title", "title", "description", "device_limit_message", "sub_expire", "sub_expire_link",
-    "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link", "support", "announce_url", "renew",
+    "sub_info_text", "sub_info_color", "sub_info_button_text", "sub_info_button_link", "support", "support_email", "announce_url", "renew",
     "webpage", "updated", "upload", "download", "total", "expire", "interval_hours", "auto_refresh"
 )
+
+/** Explicit local order (including "as received") wins over a provider default.
+ * The provider may suggest only its documented values, never mutate local preferences.
+ */
+internal fun effectiveHomeSubscriptionSort(local: Any?, provider: Any?): Int =
+    (local as? Int)?.takeIf { it in 0..3 }
+        ?: (provider as? Int)?.takeIf { it in 0..2 }
+        ?: 0
 
 /** Keys and metadata are read once on a worker; row composition never acquires the prefs/migration lock. */
 internal fun prepareHomeCatalog(
@@ -89,7 +97,7 @@ internal fun prepareHomeCatalog(
             ?: (metadata["title"] as? String)?.takeIf {
                 it.isNotBlank() && !it.startsWith("base64:", true) && !it.startsWith("http", true)
             } ?: url.substringAfter("://").substringBefore('/').take(34)
-        val sort = ((layout["sort_$key"] as? Int) ?: 0).coerceIn(0, 3)
+        val sort = effectiveHomeSubscriptionSort(layout["sort_$key"], values["provider_sort_$key"])
         HomePreparedSource(url, key, members, groups, presentation, rows, providerOrder, sort, title,
             metadata, identities, checkNotNull(openedHomeAutoScope(url, rows, true, emptyList())))
     }

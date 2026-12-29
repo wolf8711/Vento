@@ -38,7 +38,8 @@ class VentoVpnService : VpnService() {
     @Volatile private var destroyed = false
     @Volatile private var userRequestedStop = false
     @Volatile private var stopping = false
-    @Volatile private var restartAfterStop = false
+    // Main-only. Keep the exact newest manual command until native cleanup finishes.
+    private var pendingManualRestart: Intent? = null
     @Volatile private var activeProbeSessionId: String? = null
     private var reconnectAttempts = 0
     // Android start IDs identify delivered service commands. A terminal cleanup
@@ -100,6 +101,7 @@ class VentoVpnService : VpnService() {
                     activeProbeSessionId = null
                 }
                 userRequestedStop = true
+                pendingManualRestart = null
                 // Invalidate any in-flight connect attempt immediately, before native shutdown starts.
                 // This prevents a late startup exception from overwriting the user's OFF request.
                 startGeneration.incrementAndGet()
@@ -108,32 +110,21 @@ class VentoVpnService : VpnService() {
                 cancelReconnect()
                 if (!stopping) {
                     stopping = true
-                    restartAfterStop = false
                     publishStatus(STATUS_STOPPING, "Отключение VPN…")
                     // sing-box shutdown can block while native sockets and TUN are released.
                     // Never do that work on Android's service main thread.
                     Thread({
-                        try {
-                            stopEngine()
-                            publishStatus(STATUS_DISCONNECTED, "VPN остановлен")
-                            removeForegroundNotification()
-                        } finally {
-                            stopping = false
-                            val restart = restartAfterStop && !userRequestedStop
-                            restartAfterStop = false
-                            stopSelf(startId)
-                            if (restart) {
-                                DiagnosticsStore(this).add("VPN: получена команда включения во время остановки; запускаю после освобождения TUN")
-                                val restartIntent = restartStartIntent()
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(restartIntent)
-                                else startService(restartIntent)
-                            }
-                        }
+                        stopEngine()
+                        serviceHandler.post { finishUnexpectedCleanup(wasProbe = false, revoked = false) }
                     }, "Vento-vpn-stop").start()
                 }
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_RECONNECT -> {
+                // A background reconnect cannot revive an explicit OFF or
+                // overwrite the pending manual command during shutdown.
+                if (requestedAction == ACTION_RECONNECT && (stopping || userRequestedStop))
+                    return START_NOT_STICKY
                 // If a guarded STOP was rejected, the queued START must also
                 // preserve the live engine and republish its actual state.
                 if (requestedAction == ACTION_START &&
@@ -181,26 +172,13 @@ class VentoVpnService : VpnService() {
                         .putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId).apply()
                     startGeneration.incrementAndGet()
                     starting = false
-                    restartAfterStop = true
+                    pendingManualRestart = retainManualStart(intent, sourceKey)
                     if (!stopping) {
                         stopping = true
                         publishStatus(STATUS_STOPPING, "Переключение с проверки на ручное подключение…")
                         Thread({
-                            try {
-                                stopEngine()
-                                activeProbeSessionId = null
-                                publishStatus(STATUS_DISCONNECTED, "Подготовка ручного подключения…")
-                                removeForegroundNotification()
-                            } finally {
-                                stopping = false
-                                val restart = restartAfterStop && !userRequestedStop
-                                restartAfterStop = false
-                                if (restart) {
-                                    val restartIntent = restartStartIntent()
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(restartIntent)
-                                    else startService(restartIntent)
-                                }
-                            }
+                            stopEngine()
+                            serviceHandler.post { finishUnexpectedCleanup(wasProbe = true, revoked = false) }
                         }, "Vento-probe-manual-takeover").start()
                     }
                     return START_STICKY
@@ -225,7 +203,8 @@ class VentoVpnService : VpnService() {
                 }
                 if (stopping) {
                     // Preserve a fast OFF→ON tap without starting a second libbox/TUN instance.
-                    restartAfterStop = true
+                    if (requestedAction == ACTION_START && requestedProbeSessionId == null)
+                        pendingManualRestart = retainManualStart(intent, sourceKey)
                     return START_STICKY
                 }
                 if (userRequestedStop || starting || engine != null) return START_STICKY
@@ -504,7 +483,7 @@ class VentoVpnService : VpnService() {
         startGeneration.incrementAndGet()
         starting = false
         stopping = true
-        restartAfterStop = false
+        pendingManualRestart = null
         cancelReconnect()
         publishStatus(STATUS_STOPPING, if (unsafe) "Ошибка защиты исходящего сокета · освобождаю туннель…"
             else "Соединение потеряно · освобождаю туннель…")
@@ -525,7 +504,7 @@ class VentoVpnService : VpnService() {
         startGeneration.incrementAndGet()
         starting = false
         stopping = true
-        restartAfterStop = false
+        pendingManualRestart = null
         cancelReconnect()
         publishStatus(STATUS_STOPPING, "Ошибка запуска · освобождаю туннель…")
         Thread({
@@ -540,9 +519,10 @@ class VentoVpnService : VpnService() {
                                         protectionFailed: Boolean = false, startupFailure: String? = null) {
         if (destroyed) return
         stopping = false
-        val next = nativeStopNext(userRequestedStop, restartAfterStop, wasProbe || revoked,
+        val restart = pendingManualRestart
+        val next = nativeStopNext(userRequestedStop, restart != null, wasProbe || revoked,
             protectionFailed, startupFailed = startupFailure != null)
-        restartAfterStop = false
+        pendingManualRestart = null
         DiagnosticsStore(this).add("VPN_ACTION cleanup next=$next startId=$lastCommandStartId gen=${startGeneration.get()}")
         when (next) {
             NativeStopNext.STOP -> {
@@ -553,11 +533,10 @@ class VentoVpnService : VpnService() {
             NativeStopNext.RESTART_MANUAL -> {
                 // A manual START received during native shutdown takes precedence over reconnect.
                 activeProbeSessionId = null
-                publishStatus(STATUS_DISCONNECTED, "Подготовка ручного подключения…")
-                removeForegroundNotification()
-                val intent = restartStartIntent()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
-                else startService(intent)
+                // Continue on the serialized command path, not through an
+                // asynchronous self-intent that could arrive after a later OFF.
+                // Keep the actual delivered startId for eventual stopSelfResult.
+                onStartCommand(checkNotNull(restart), 0, 0)
             }
             NativeStopNext.PROTECTION_FAILED -> {
                 activeProbeSessionId = null
@@ -606,11 +585,10 @@ class VentoVpnService : VpnService() {
         DiagnosticsStore(this).add("VPN_ACTION cleanup service-stop startId=$delivered accepted=$stopped")
     }
 
-    private fun restartStartIntent() = Intent(this, VentoVpnService::class.java).setAction(ACTION_START)
-        .putExtra(EXTRA_REQUIRE_VERIFIED, getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
-            .getBoolean(KEY_REQUIRE_VERIFIED, false))
-        .putExtra(EXTRA_POLICY_SOURCE_KEY, getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
-            .getString(KEY_DESIRED_SOURCE_KEY, "").orEmpty())
+    private fun retainManualStart(original: Intent?, sourceKey: String) =
+        (original?.let { Intent(it) } ?: Intent(this, VentoVpnService::class.java))
+            .setAction(ACTION_START)
+            .putExtra(EXTRA_POLICY_SOURCE_KEY, sourceKey)
 
     private fun cancelReconnect() {
         reconnectRunnable?.let(serviceHandler::removeCallbacks)
@@ -732,7 +710,7 @@ class VentoVpnService : VpnService() {
             if (destroyed) return@runOnUiThread
             userRequestedStop = true
             starting = false
-            restartAfterStop = false
+            pendingManualRestart = null
             getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
             TransitionProtection.endHandover(this)
             cancelReconnect()
