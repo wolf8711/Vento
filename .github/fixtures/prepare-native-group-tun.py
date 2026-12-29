@@ -12,12 +12,7 @@ assert s.count(needle)==1
 # Same production openTun, protect, network identification and native flow witness.
 s=s.replace(needle,'''    @Synchronized
     internal fun startNativeGroupFixture(input: NativeProviderGroupPlan.Plan): NativeGroupDiagnostics {
-        check(input.source == "fixture" && input.groupTag == "AUTO")
-        val root = JSONObject(input.config)
-        val group = root.getJSONArray("outbounds").getJSONObject(0)
-        group.put("url", "http://10.0.2.2:38090/health").put("interval", "2s")
-        if (input.mode == NativeProviderGroupPlan.Mode.FASTEST) group.put("tolerance", 1)
-        val plan = input.copy(config = root.toString(), membersByTag = input.membersByTag.toMap())
+        val plan = NativeProviderGroupPlan.fixtureHealthPlan(input)
         val config = plan.config
         check(!started && VpnService.prepare(vpnService)==null)
         stopping=false
@@ -54,6 +49,25 @@ s=s.replace(needle,'''    @Synchronized
 
     internal fun fixtureWitness(source: InetAddress, port: Int, target: InetAddress, targetPort: Int) =
         vpnFlowWitnesses.expect(source,port,target,targetPort)
+
+'''+needle)
+p.write_text(s)
+# Preserve private sealed-plan identity and immutable member policies. Only
+# the fixture build can construct a plan with the isolated health endpoint.
+p=platform/"NativeProviderGroupPlan.kt"
+s=p.read_text()
+needle="    fun create("
+assert s.count(needle)==1
+s=s.replace(needle,'''    internal fun fixtureHealthPlan(input: Plan): Plan {
+        require(input is GeneratedPlan && input.source == "fixture" && input.groupTag == "AUTO")
+        val root = JSONObject(input.config)
+        val group = root.getJSONArray("outbounds").getJSONObject(0)
+        require(group.optString("tag") == "proxy" && group.optString("type") == "urltest")
+        group.put("url", "http://10.0.2.2:38090/health").put("interval", "2s")
+        if (input.mode == Mode.FASTEST) group.put("tolerance", 1)
+        return GeneratedPlan(input.source, input.groupTag, input.mode, input.membersByTag,
+            root.toString(), input.memberPolicies.toList())
+    }
 
 '''+needle)
 p.write_text(s)

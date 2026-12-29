@@ -83,7 +83,7 @@ internal class SingBoxEngine(
         check(groupDiagnosticSession == null)
         val generation = groupDiagnosticGenerations.incrementAndGet()
         check(generation > 0) { "Native diagnostic generation exhausted" }
-        val telemetry = NativeGroupDiagnostics(generation, plan.copy(membersByTag = plan.membersByTag.toMap()))
+        val telemetry = NativeGroupDiagnostics(generation, plan)
         val options = CommandClientOptions().apply {
             addCommand(Libbox.CommandConnections)
             setStatusInterval(250_000_000L)
