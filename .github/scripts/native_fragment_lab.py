@@ -34,7 +34,7 @@ def pipe(a,b,collect=None):
   try:b.shutdown(socket.SHUT_WR)
   except OSError:pass
 
-def run(proto,enabled,origin):
+def run(proto,enabled,origin,variant):
  peer,local=free(),free();observations=[]
  class Relay(socketserver.BaseRequestHandler):
   def handle(self):
@@ -49,9 +49,17 @@ def run(proto,enabled,origin):
  if proto=='vmess':out['security']='auto'
  if proto=='trojan':inb['users']=[{'password':PASS}];out['password']=PASS
  if proto=='http':inb['users']=[{'username':'fixture','password':PASS}];out.update(username='fixture',password=PASS)
+ if variant=='utls':out['tls']['utls']={'enabled':True,'fingerprint':'chrome'}
+ if variant=='mux':
+  inb['multiplex']={'enabled':True};out['multiplex']={'enabled':True,'protocol':'h2mux','max_connections':1}
+ if variant in ('ws','grpc','httpupgrade','http'):
+  transport={'type':variant}
+  if variant=='grpc':transport['service_name']='fixture'
+  else:transport['path']='/fixture'
+  inb['transport']=dict(transport);out['transport']=dict(transport)
  server={'log':{'level':'warn'},'inbounds':[inb],'outbounds':[{'type':'direct','tag':'direct'}],'route':{'final':'direct'}}
  client={'log':{'level':'warn'},'inbounds':[{'type':'mixed','tag':'local','listen':'127.0.0.1','listen_port':local}],'outbounds':[out],'route':{'final':'proxy'}}
- label=f'{proto}-{enabled}';process=[]
+ label=f'{proto}-{variant}-{enabled}';process=[]
  try:
   for role,c,p in [('peer',server,peer),('client',client,local)]:
    fn=P/f'{label}-{role}.json';fn.write_text(json.dumps(c));check=subprocess.run([CORE,'check','-c',fn],capture_output=True,text=True);assert check.returncode==0,check.stderr
@@ -71,11 +79,11 @@ def run(proto,enabled,origin):
 if __name__=='__main__':
  subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj',f'/CN={HOST}','-addext',f'subjectAltName=DNS:{HOST}','-keyout',str(P/'key.pem'),'-out',str(P/'cert.pem')],check=True,capture_output=True)
  origin=http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin);port=start(origin); failures=[]
- for proto in ('http','vless','vmess','trojan'):
-  for enabled in (False,True):
-   try:run(proto,enabled,port)
-   except Exception as e: failures.append((proto,enabled)); print(proto,enabled,'FAIL',repr(e),flush=True)
+ cases=[(proto,variant,enabled) for proto in ('vless','vmess','trojan') for variant in ('ws','grpc','httpupgrade','http','utls','mux') for enabled in (False,True)]
+ for proto,variant,enabled in cases:
+  try:run(proto,enabled,port,variant)
+  except Exception as e: failures.append((proto,variant,enabled)); print(proto,variant,enabled,'FAIL',repr(e),flush=True)
  origin.shutdown(); origin.server_close()
  (P/'key.pem').unlink(missing_ok=True)
- if failures: raise SystemExit(f'{len(failures)} of 8 cases failed')
- print('8/8 real native proxy payload and record-count checks passed',flush=True)
+ if failures: raise SystemExit(f'{len(failures)} of {len(cases)} cases failed')
+ print(f'{len(cases)}/{len(cases)} real native proxy payload and record-count checks passed',flush=True)
