@@ -711,13 +711,15 @@ public final class UserAppInstrumentation extends Instrumentation {
                 ui=(TestActivity)startActivitySync(i);
                 waitFor(()->importReady(),"Initial encrypted store not ready");
                 paste(first()+"\n"+second());
-                waitFor(()->count()==2,"UI import failed");
+                waitFor(()->count()==2&&importReady(),"UI import failed");
+                waitFor(()->TestDiagnostics.snapshot().contains("IMPORT_OK profiles=2")&&TestDiagnostics.snapshot().contains("IMPORT_DETAIL format="),"Initial import diagnostic timings missing");
             });
             check("Connect via UI full IPv4 and IPv6 TUN VLESS/TCP",()->{
                 require(ui!=null,"No Activity");
                 try{
                     clickConnect(0);
                     waitFor(()->TestVpnService.active&&!TestVpnService.busy,"UI VPN failed");
+                    waitFor(()->TestDiagnostics.snapshot().contains("VPN_READY ms=")&&TestDiagnostics.snapshot().contains("VPN_TUN_OK ms="),"VPN stage timings missing");
                     http("198.18.0.1","10.78.0.2");http("2001:db8:78::1","fd78::2");
                     long connected=TestVpnService.connectedAtElapsed;
                     require(connected>0&&"Test-TCP".equals(TestVpnService.connectedName),"Wrong actual connected name/timestamp");
@@ -1164,6 +1166,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(context.getSocketFactory());
                     paste("https://10.0.2.2:18456/sub1");
                     waitFor(()->groups()==4&&count()==1&&importReady(),"Alpha HTTPS import");
+                    require(TestDiagnostics.snapshot().contains("FETCH_HTTP code=200"),"HTTPS fetch diagnostic missing");
                     require(lastImportRequests()==1,"Default import queried alternate formats");
                     TestSubscriptions.ProviderInfo meta=TestSubscriptions.load(getTargetContext()).get(3).provider;
                     require(meta.upload==120&&meta.download==345&&meta.total==1000000&&meta.expire==1924992000L&&meta.interval==6&&meta.received>0&&meta.notice.equals("First provider line\nSecond provider line"),"Provider metadata lost");
@@ -1332,6 +1335,9 @@ public final class UserAppInstrumentation extends Instrumentation {
                 Intent i=new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ui=(TestActivity)startActivitySync(i);
                 waitFor(()->groups()==5&&importReady(),"Stored groups not restored");
+                waitFor(()->TestDiagnostics.snapshot().contains("STORE_LOAD groups=5"),"Store restore diagnostic missing");
+                String history=TestDiagnostics.snapshot();
+                require(!history.contains(UUID)&&!history.contains("fixture-password")&&!history.contains("10.0.2.2")&&!history.contains("https://")&&!history.contains(key),"Private details in restored-store log");
                 AtomicBoolean selectionRestored=new AtomicBoolean();
                 runOnMainSync(()->selectionRestored.set(((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==savedGroup.get()&&ui.selectedProfileIndex()==savedRow.get()));
                 require(selectionRestored.get(),"Last selected subscription or server not restored");
@@ -1611,7 +1617,10 @@ public final class UserAppInstrumentation extends Instrumentation {
             });
             check("Bounded diagnostic log has stage timings and no secret values",()->{
                 String log=TestDiagnostics.snapshot();
-                require(log.contains("VPN_READY ms=")&&log.contains("VPN_TUN_OK ms=")&&log.contains("IMPORT_OK profiles=")&&log.contains("IMPORT_DETAIL format=")&&log.contains("FETCH_HTTP code=200")&&log.contains("STORE_LOAD groups=5"),"Required diagnostic labels missing");
+                // Historical FETCH/STORE labels are asserted at their actual stages above;
+                // the 250-line rolling buffer is allowed to evict those older entries.
+                require(log.split("\\n").length<=251,"Diagnostic buffer exceeded 250 events");
+                require(log.contains("VPN_READY ms=")&&log.contains("VPN_TUN_OK ms=")&&log.contains("IMPORT_OK profiles=")&&log.contains("IMPORT_DETAIL format="),"Recent diagnostic labels missing");
                 require(!log.contains(UUID)&&!log.contains("fixture-password")&&!log.contains("10.0.2.2")&&!log.contains("https://")&&!log.contains(key),"Private details in log");
                 runOnMainSync(()->ui.findViewById(TestActivity.LOG_ID).performClick());
                 waitForIdleSync();
