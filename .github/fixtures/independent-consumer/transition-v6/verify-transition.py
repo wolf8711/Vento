@@ -32,6 +32,14 @@ def check(log,host,peers,packages):
     assert log.count(f'STREAM_READY token={token} uid={uid} pid={pid}')==1
     assert log.count(f'STREAM_FINISHED token={token} count={len(STEPS)} ok=true')==1
     assert log.count(f'STREAM_CONTROLLER_FINISHED token={token} count={len(STEPS)}')==1
+    receipt=re.findall(r'STREAM_COMMAND_RECEIVED token=([0-9a-f]{32}) op=(open|pulse) session=([\w-]+) nonce=([0-9a-f]{32}) uid=(\d+) pid=(\d+)',log)
+    assert receipt==[(t,op,s,n,uid,pid) for t,_,s,op,n,_,_ in p], 'command delivery not witnessed exactly once'
+    assert 'STREAM_QUEUE_OVERFLOW' not in log
+    for t,phase,session,op,n,_,_ in p:
+        planned=log.index(f'STREAM_PLAN token={t} phase={phase} session={session} op={op} nonce={n}')
+        received=log.index(f'STREAM_COMMAND_RECEIVED token={t} op={op} session={session} nonce={n} uid={uid} pid={pid}')
+        resulted=log.index(f'STREAM_RESULT token={t} session={session} nonce={n}')
+        assert planned<received<resulted, 'control event ordering'
     for row,expected in zip(result,p):
         _,_,session,op,nonce,family,_=expected
         assert (row['session'],row['op'],row['nonce'],row['family'],row['attempted'])==(session,op,nonce,family,'true')

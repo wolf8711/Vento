@@ -8,6 +8,8 @@ import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.util.Log;
 import java.io.*;
 import java.net.*;
@@ -61,13 +63,20 @@ public final class StreamInstrumentation extends Instrumentation {
         if(token==null || !token.matches("[0-9a-f]{32}")){finish(0,result);return;}
         Context c=getTargetContext();BroadcastReceiver receiver=new BroadcastReceiver(){
             @Override public void onReceive(Context context,Intent intent) {
-                if(ACTION.equals(intent.getAction())&&token.equals(intent.getStringExtra("token"))&&!queue.offer(new Intent(intent)))Log.e(TAG,"STREAM_QUEUE_OVERFLOW token="+token);
+                if(!ACTION.equals(intent.getAction())||!token.equals(intent.getStringExtra("token")))return;
+                Log.i(TAG,"STREAM_COMMAND_RECEIVED token="+token+" op="+intent.getStringExtra("op")+
+                    " session="+intent.getStringExtra("session")+" nonce="+intent.getStringExtra("nonce")+
+                    " uid="+Process.myUid()+" pid="+Process.myPid());
+                if(!queue.offer(new Intent(intent)))Log.e(TAG,"STREAM_QUEUE_OVERFLOW token="+token);
             }
         };
+        HandlerThread control=new HandlerThread("stream-fixture-control");
+        control.start();
+        Handler handler=new Handler(control.getLooper());
         boolean registered=false;int count=0;
         try {
-            if(Build.VERSION.SDK_INT>=33)c.registerReceiver(receiver,new IntentFilter(ACTION),Context.RECEIVER_EXPORTED);
-            else c.registerReceiver(receiver,new IntentFilter(ACTION));
+            if(Build.VERSION.SDK_INT>=33)c.registerReceiver(receiver,new IntentFilter(ACTION),null,handler,Context.RECEIVER_EXPORTED);
+            else c.registerReceiver(receiver,new IntentFilter(ACTION),null,handler);
             registered=true;
             Log.i(TAG,"STREAM_READY token="+token+" uid="+Process.myUid()+" pid="+Process.myPid());
             long deadline=android.os.SystemClock.elapsedRealtime()+150000;
@@ -89,6 +98,7 @@ public final class StreamInstrumentation extends Instrumentation {
                 if(!s.isClosed())result.putString("error","local socket remains open: "+entry.getKey());
             }
             if(registered)c.unregisterReceiver(receiver);
+            control.quitSafely();
         }
         Log.i(TAG,"STREAM_FINISHED token="+token+" count="+count+" ok="+!result.containsKey("error"));
         finish(result.containsKey("error")?0:-1,result);

@@ -25,6 +25,7 @@ class TransitionOracle(unittest.TestCase):
             port=30000+sessions.get(s,[0])[0]
             source='fec0::123' if leaf=='DIRECT' else 'fdfe:dcba:9876::1'
             row=f'token={token} session={s} nonce={n} family=6 uid={uid} pid={pid} op={op} attempted=true status={status} origin={leaf} stage={stage} source={source} port={port}'
+            self.log.append(f'STREAM_COMMAND_RECEIVED token={token} op={op} session={s} nonce={n} uid={uid} pid={pid}')
             self.log.extend(['STREAM_RESULT '+row,'STREAM_OBSERVED phase='+phase+' '+row])
         for conn,index,leaf in sessions.values():self.host.append(dict(event='stream-close',connection=conn,family=6,leaf=leaf,reason='deadline' if conn==1 else 'eof',lifetime_ms=45000 if conn==1 else 1000))
         for i in range(6):
@@ -41,6 +42,17 @@ class TransitionOracle(unittest.TestCase):
         with self.assertRaises(AssertionError):self.run_check()
     def test_no_ipv6_relay(self):
         self.peers=[x for x in self.peers if x['event']!='ipv6-stream-relay']
+        with self.assertRaises(AssertionError):self.run_check()
+    def test_missing_command_receipt(self):
+        self.log.remove(next(x for x in self.log if x.startswith('STREAM_COMMAND_RECEIVED ')))
+        with self.assertRaises(AssertionError):self.run_check()
+    def test_duplicate_command_receipt(self):
+        self.log.append(next(x for x in self.log if x.startswith('STREAM_COMMAND_RECEIVED ')))
+        with self.assertRaises(AssertionError):self.run_check()
+    def test_actual_blocked_payload(self):
+        # Android 13 observation: read timeout cannot prove no transmission.
+        self.host.extend([dict(event='stream-frame',connection=1,family=6,leaf='DIRECT',index=2,size=33),
+                          dict(event='stream-nonce',connection=1,family=6,leaf='DIRECT',index=2,nonce=f'{2:032x}')])
         with self.assertRaises(AssertionError):self.run_check()
     def test_missing_policy(self):
         self.log.remove(next(x for x in self.log if x.startswith('LOCKDOWN_POLICY mode=ON')))

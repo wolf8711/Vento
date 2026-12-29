@@ -27,7 +27,7 @@
             Log.i("NativeGroupTun","STREAM_CONTROLLER_READY token=$token uid=$uid pid=$pid")
         }
         private fun broadcast(args:String) {
-            val out=device.executeShellCommand("am broadcast -a com.vento.fixture.consumer.STREAM_COMMAND -p $packageName --es token $token $args")
+            val out=device.executeShellCommand("am broadcast --receiver-foreground -a com.vento.fixture.consumer.STREAM_COMMAND -p $packageName --es token $token $args")
             check(out.contains("Broadcast completed")){"stream broadcast failed: $out"}
         }
         fun step(phase:String,session:String,op:String,expected:String,host:String="fec0::2") {
@@ -36,6 +36,8 @@
             count++
             Log.i("NativeGroupTun","STREAM_PLAN token=$token phase=$phase session=$session op=$op nonce=$nonce family=$family origin=$expected")
             broadcast("--es op $op --es session $session --es nonce $nonce --es host $host")
+            val receipt="STREAM_COMMAND_RECEIVED token=$token op=$op session=$session nonce=$nonce uid=$uid pid=$pid"
+            check(lines().count{it.contains(receipt)}==1){"stream command receipt missing or duplicate phase=$phase session=$session"}
             var row:String?=null
             await("stream result missing phase=$phase session=$session",9000){
                 row=lines().singleOrNull{it.contains("STREAM_RESULT token=$token session=$session nonce=$nonce ")}
