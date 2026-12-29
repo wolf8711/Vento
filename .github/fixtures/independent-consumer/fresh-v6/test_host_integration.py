@@ -39,13 +39,13 @@ class HostIntegration(unittest.TestCase):
                             self.assertEqual(reply[:4],b'\x05\x00\x00\x01')
                             nonce=uuid.uuid4().hex;expected.add((leaf,'TCP',nonce))
                             s.sendall(nonce.encode()+b'\n');self.assertEqual(readn(s,35),(leaf+':'+nonce+'\n').encode())
-                        s,reply=handshake(port,3,'::1' if leaf=='A' else '0.0.0.0',0)
+                        s,reply=handshake(port,3,'::' if leaf=='A' else '0.0.0.0',0)
                         with s, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
                             self.assertEqual(reply[:8],b'\x05\x00\x00\x01'+socket.inet_aton(HOST))
                             udp.settimeout(2);udp.connect(('127.0.0.1',int.from_bytes(reply[8:],'big')))
                             nonce=uuid.uuid4().hex;expected.add((leaf,'UDP',nonce));udp.send(udp_header(V6,38102)+nonce.encode()+b'\n')
                             self.assertEqual(udp.recv(512),udp_header(V6,38102)+(leaf+':'+nonce+'\n').encode())
-                        for hint,hint_port in [('::2',0),('::1',38102),(HOST,0)]:
+                        for hint,hint_port in [('::2',0),('::1',38102),('::',38102),(HOST,0)]:
                             s,reply=handshake(port,3,hint,hint_port)
                             with s:self.assertEqual(reply[1],5)
                         s,reply=handshake(port,1,V6,53)

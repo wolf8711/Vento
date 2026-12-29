@@ -36,6 +36,11 @@ s=once(s,'''                log(event="socks",leaf=leaf,peer=list(self.client_ad
                     log(event="ipv6-canary-relay",leaf=leaf,host=host,port=port,
                         family=6,backend=list(dst.getpeername()))
                 log(event="socks",leaf=leaf,peer=list(self.client_address),backend=list(dst.getsockname()))''')
+# Native SOCKS5 sends the IPv6 unspecified address :: with port 0 for
+# IPv6 packet association. It is a control hint, not a destination.
+# Keep the established IPv4 and ::1 control hints and exact datagram gate.
+s=once(s,'accepted=host in ("0.0.0.0","::1") and port==0 and up[leaf]',
+       'accepted=host in ("0.0.0.0","::1","::") and port==0 and up[leaf]')
 (dst/"native-group-tun-host.py").write_text(s)
 # Preserve prior stable DPM phases, per-UID actual native TLS and host oracle.
 p=Path("app/src/androidTest/java/com/vento/vpn/platform/NativeGroupTunFixtureTest.kt")
