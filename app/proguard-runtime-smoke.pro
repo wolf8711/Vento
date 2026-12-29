@@ -30,3 +30,8 @@
 -keep class com.vento.vpn.core.routing.AppRoutingStore { *; }
 -keep class com.vento.vpn.core.routing.AppRoutingSettings { *; }
 -keep enum com.vento.vpn.core.routing.AppRoutingMode { *; }
+
+# Fragment preference instrumentation reads the actual production option before
+# probing TLS. These two types are only kept in CI's optimized smoke target.
+-keep class com.vento.vpn.platform.TunnelPreferencesKt { *; }
+-keep class com.vento.vpn.core.protocol.TunnelOptions { *; }

@@ -5,6 +5,7 @@ on:
     branches: [experiment/native-provider-catalog-plan-2122]
     paths:
       - 'app/src/androidTest/java/com/vento/vpn/platform/FragmentPreferenceFixtureTest.kt'
+      - 'app/proguard-runtime-smoke.pro'
       - '.github/scripts/test-fragment-preference.sh'
       - '.github/workflows/fragment-preference-runtime.yml'
   workflow_dispatch:
