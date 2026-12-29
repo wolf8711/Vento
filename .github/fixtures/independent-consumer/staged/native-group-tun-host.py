@@ -63,7 +63,7 @@ class Socks(socketserver.BaseRequestHandler):
                 log(event="udp-associate",leaf=leaf,hint=host,port=port,accepted=accepted)
                 if not accepted:
                     s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
-                associate(s,leaf,up.get);return
+                associate(s,leaf,up.get,trace=log);return
             if host!="10.0.2.2" or port not in (38090,38091,38101) or not up[leaf]:
                 s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
             s.sendall(b"\x05\x00\x00\x01"+b"\x00"*6)

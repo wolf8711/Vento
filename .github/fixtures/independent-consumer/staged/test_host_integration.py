@@ -53,5 +53,9 @@ class HostIntegration(unittest.TestCase):
                     self.assertEqual(len(rows),8)
                     self.assertEqual({(r['leaf'],r['type'],r['nonce']) for r in rows if r['event']=='nonce'},expected)
                     self.assertFalse(any(r['leaf']=='DIRECT' for r in rows))
+                    trace=[json.loads(line) for line in (p/'tls').read_text().splitlines()]
+                    for leaf in ['A','B']:
+                        stages=[r['stage'] for r in trace if r['event']=='udp-relay-trace' and r['leaf']==leaf]
+                        self.assertEqual(stages[:6],['bound','ingress','accepted','backend-sent','backend-received','returned'])
                 finally:ctl.terminate();ctl.wait(timeout=5)
 if __name__=='__main__':unittest.main()
