@@ -91,6 +91,23 @@ class SubscriptionAcceptanceTest {
         assertNull(client.safeWebUrl("https://host.example.invalid:0/news"))
     }
 
+    @Test fun contentDispositionFallbackPreservesProviderNameAndKnownExtensions() {
+        val client = VlessSubscriptionClient()
+        fun title(value: String) = client.providerDisplayMetadata(
+            okhttp3.Headers.Builder().add("content-disposition", value).build(), emptyMap()).title
+        assertEquals("Provider+Pro.v2", title("attachment; filename=Provider+Pro.v2"))
+        assertEquals("Provider+Pro.v2", title("attachment; filename=\"Provider+Pro.v2.TXT\""))
+        assertEquals("Provider; Pro.v2", title("attachment; filename=\"Provider; Pro.v2.yaml\""))
+        assertEquals("Сеть+Pro.v2", title("attachment; filename=Fallback.txt; filename*=UTF-8'ru'%D0%A1%D0%B5%D1%82%D1%8C+Pro.v2.yaml"))
+        assertEquals("Fallback", title("attachment; filename=Fallback.txt; filename*=UTF-8''%ZZ"))
+        assertEquals("Fallback", title("attachment; filename=Fallback.txt; filename*=UTF-8''bad%E2%80%AEname.txt"))
+        assertEquals("Provider%20Name", title("attachment; filename=Provider%20Name.txt"))
+        val explicit = client.providerDisplayMetadata(okhttp3.Headers.Builder()
+            .add("profile-title", "Original title").add("content-disposition", "attachment; filename=Ignored.txt")
+            .build(), emptyMap())
+        assertEquals("Original title", explicit.title)
+    }
+
     @Test fun localProviderMetadataUsesRemoteParserWithoutFetchOrServerRenaming() {
         val client = VlessSubscriptionClient()
         val payload = "#profile-title: Local provider\n" +

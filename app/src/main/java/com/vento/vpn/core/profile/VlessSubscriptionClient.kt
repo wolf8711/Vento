@@ -473,16 +473,29 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
 
     private fun extractPayloadUpdateInterval(payload: String): String? = extractPayloadMetadata(payload)["profile-update-interval"]
 
+    /** RFC 6266 filename fallback, without interpreting a literal plus as a space
+     * or removing a version/domain suffix that is part of the provider's name. */
     private fun contentDispositionName(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val extended = Regex("""filename\*\s*=\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
-            .find(raw)?.groupValues?.getOrNull(1)
-        val plain = extended ?: Regex("""filename\s*=\s*["']?([^;"']+)""", RegexOption.IGNORE_CASE)
-            .find(raw)?.groupValues?.getOrNull(1)
-        val decoded = plain?.let { runCatching { java.net.URLDecoder.decode(it.trim(), "UTF-8") }.getOrDefault(it.trim()) }
-            ?.substringAfterLast('/')?.substringBeforeLast('.')
-            ?.takeIf { it.isNotBlank() && it.length <= 80 && it.none(Char::isISOControl) }
-        return decoded
+        if (raw.isNullOrBlank() || raw.length > 8192) return null
+        fun displayName(value: String?): String? {
+            val basename = value?.trim()?.substringAfterLast('/')?.substringAfterLast('\\') ?: return null
+            val name = basename.replace(Regex("""\.(?:txt|yaml|yml|json|conf)$""", RegexOption.IGNORE_CASE), "").trim()
+            return name.takeIf {
+                it.isNotBlank() && it.length <= 80 && it != "." && it != ".." &&
+                    !it.contains('\uFFFD') && !it.contains("://") &&
+                    it.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
+            }
+        }
+        val extended = Regex("""(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.getOrNull(1)?.trim()
+        val decoded = extended?.let {
+            runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrNull()
+        }
+        displayName(decoded)?.let { return it }
+        val plain = Regex("""(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))""", RegexOption.IGNORE_CASE)
+            .find(raw) ?: return null
+        val literal = plain.groups[1]?.value?.replace(Regex("""\\(.)"""), "$1") ?: plain.groups[2]?.value
+        return displayName(literal)
     }
 
     internal fun safeWebUrl(raw: String?): String? {
