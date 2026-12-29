@@ -22,7 +22,9 @@ class Stream(socketserver.BaseRequestHandler):
         connection = next(SEQ)
         fields = dict(leaf=srv.leaf, family=srv.family, connection=connection)
         log(srv.event_file, event="stream-accept", **fields)
-        expiry = time.monotonic() + DEADLINE
+        started = time.monotonic()
+        expiry = started + DEADLINE
+        reason = "frame-limit"
         try:
             for i in range(MAX_FRAMES):
                 frame = bytearray()
@@ -36,9 +38,11 @@ class Stream(socketserver.BaseRequestHandler):
                         if not chunk:
                             if frame:
                                 log(srv.event_file,event="stream-incomplete",size=len(frame),index=i,**fields)
+                            reason = "eof"
                             return
                         frame.extend(chunk)
-                except OSError:
+                except OSError as e:
+                    reason = "deadline" if isinstance(e, TimeoutError) else "reset" if isinstance(e, ConnectionResetError) else "io-error"
                     if frame:
                         log(srv.event_file,event="stream-incomplete",size=len(frame),index=i,**fields)
                     return
@@ -46,14 +50,16 @@ class Stream(socketserver.BaseRequestHandler):
                 try:
                     nonce,response=nonce_echo(bytes(frame),srv.leaf)
                 except ValueError:
+                    reason = "invalid-frame"
                     log(srv.event_file,event="stream-invalid",index=i,**fields)
                     return
                 log(srv.event_file,event="stream-nonce",nonce=nonce,index=i,**fields)
                 self.request.sendall(response)
-        except OSError:
+        except OSError as e:
+            reason = "reset" if isinstance(e, (ConnectionResetError, BrokenPipeError)) else "io-error"
             return
         finally:
-            log(srv.event_file,event="stream-close",**fields)
+            log(srv.event_file,event="stream-close",reason=reason,lifetime_ms=round((time.monotonic()-started)*1000),**fields)
 
 class TCP4(socketserver.ThreadingTCPServer):
     allow_reuse_address=True

@@ -134,6 +134,10 @@ jobs:
             sleep 2
           done
           adb shell ip route get 10.0.2.2 > "$fix/host-alias-route.txt" 2>&1 || true
+          # Read-only IPv6 topology for the next positive-control fixture, not a pass.
+          adb shell ip -6 addr show > "$fix/ipv6-addresses.txt" 2>&1 || true
+          adb shell ip -6 route show table all > "$fix/ipv6-routes.txt" 2>&1 || true
+          adb shell ip -6 route get fd00:dead:beef::2 > "$fix/ipv6-alias-route.txt" 2>&1 || true
           grep -Fx READY "$fix/host.log"
           mapfile -t appApks < <(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk')
           mapfile -t testApks < <(find app/build/outputs/apk/androidTest/release -name '*.apk')
@@ -182,13 +186,16 @@ jobs:
           timeout 300s adb shell am instrument -w -r -e class 'com.vento.vpn.platform.NativeGroupTunFixtureTest#independentStreamLockdown' -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           rc=${PIPESTATUS[0]}
           adb logcat -d -s NativeGroupTun:I EstablishedStream:I > "$fix/fixture-log.txt"
+          python "$fixtures/transition/wait-drain.py" "$fix/stream-events.jsonl" | tee "$fix/drain.txt"
+          drainrc=${PIPESTATUS[0]}
           PYTHONPATH="$fixtures:$fixtures/transition" python "$fixtures/transition/verify-transition.py" "$fix/fixture-log.txt" "$fix/stream-events.jsonl" "$fix/peers.jsonl" "$fix/package-uids.txt" | tee "$fix/verification.txt"
           hostrc=${PIPESTATUS[0]}
-          python "$fixtures/integration/verify-selection.py" "$fix/fixture-log.txt" | tee "$fix/selection-verification.txt"
+          python "$fixtures/transition/verify-stream-selection.py" "$fix/fixture-log.txt" | tee "$fix/selection-verification.txt"
           vrc=${PIPESTATUS[0]}
           set -e
           test "$rc" -eq 0
           test "$hostrc" -eq 0
+          test "$drainrc" -eq 0
           test ! -s "$fix/events.jsonl"
           test "$vrc" -eq 0
           grep -Fx 'OK (1 test)' "$fix/instrument.txt"

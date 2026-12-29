@@ -54,3 +54,27 @@ UDP/TLS failures remain unresolved; this stage does not test UDP continuity.
 Local generated-host acceptance/withdrawal test passes plus exact stream
 oracle and ordered-policy oracle with negative fixtures. Android compilation,
 execution and actual route evidence still required.
+
+## First actual emulator results and precise capture correction (29 December 12:50 MSK)
+Run 52490514378: ALL three device instrumentation tests reported OK. Exact
+independently downloaded and SHA-verified evidence contains 16/16 expected
+attempt statuses on each API; 8 exact successful nonces, 4 distinct accepts,
+8 exact frames, no unexpected or partial bytes observed. All six native TLS
+terminal+host matches per API. ON/READ/OFF policy bracket observed. However
+strict CI did not pass: 3/4 close records per API, always missing only the
+pre-policy DIRECT socket (the artifact was captured immediately after test,
+well before that origin's 45s deadline). Also the old selection verifier
+looked for short-lived probe phase names; the new equivalent verifier checks
+the established-stream phase names and same timing/ordering gate. It passes
+all three historical logs (TCP recovery 132/57/413ms, B selection 383/807/1164ms).
+No actual remote FIN claim is made. Local Java close calls must each be
+read back as closed, and CI waits up to 52s for actual host close records plus
+1.5s quiet. Remote EOF/reset is distinct from host-enforced deadline; deadline
+is only permitted for the exact old DIRECT session after its bounded 45s
+no-extra-bytes capture, not for active A/B or new DIRECT. All four actual host
+records remain mandatory, prior incomplete captures remain failures, no nonce
+or policy check weakened. 22 local fixture/oracle tests passed, including a
+real shortened deadline reason, missing-local-close/early-deadline/wrong-
+session-deadline rejection and drain wait positive/negative. Actual Android
+run pending. Added read-only IPv6 topology captures for the next positive
+route test; not IPv6 transfer coverage.

@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from stream_canary import start_streams, BASE_PORT
+import stream_canary
 
 class StreamTests(unittest.TestCase):
     @classmethod
@@ -29,6 +30,14 @@ class StreamTests(unittest.TestCase):
             if result:return result
             time.sleep(.01)
         self.fail('missing independently logged event')
+    def test_host_deadline_has_explicit_reason(self):
+        previous=stream_canary.DEADLINE;stream_canary.DEADLINE=.2
+        try:
+            with socket.create_connection(('127.0.0.1',BASE_PORT),timeout=2) as s:
+                self.assertEqual(s.recv(128),b'')
+            rows=self.await_event(lambda x:x['event']=='stream-close' and x.get('reason')=='deadline')
+            self.assertGreaterEqual(rows[-1]['lifetime_ms'],190)
+        finally:stream_canary.DEADLINE=previous
     def test_existing_socket_repeated_ipv4_and_ipv6_all_origins(self):
         for family,host in [(4,'127.0.0.1'),(6,'::1')]:
             for offset,leaf in [(0,'DIRECT'),(10,'A'),(20,'B')]:

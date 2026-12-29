@@ -44,6 +44,24 @@ def check(log,host,peers,packages):
     plan=[dict(nonce=n,session=s,family=int(f),origin=o) for _,_,s,_,n,f,o in p]
     rows=[dict(**{k:r[k] for k in ('nonce','session','origin','status')},family=int(r['family']),attempted=r['attempted']=='true') for r in result]
     counts=verify(plan,rows,host)
+    # The ordinary UID closes every local socket object, even blocked attempts.
+    # An old physical socket's FIN can be blocked by lockdown. Host deadline
+    # is only fixture-side cleanup, never evidence of a transmitted FIN.
+    local=re.findall(r'STREAM_LOCAL_CLOSE token=([0-9a-f]{32}) session=([\w-]+) uid=(\d+) pid=(\d+) closed=(\w+)',log)
+    wanted_sessions={x['session'] for x in plan}
+    assert len(local)==len(wanted_sessions) and {x[1] for x in local}==wanted_sessions
+    assert all(t==token and u==uid and pi==pid and closed=='true' for t,_,u,pi,closed in local)
+    old_direct=next(x['connection'] for x in host if x.get('nonce')==p[0][4])
+    close_reasons={}
+    for r in host:
+        if r['event']!='stream-close':continue
+        reason=r.get('reason');lifetime=r.get('lifetime_ms');conn=r['connection']
+        assert isinstance(lifetime,int) and lifetime>=0
+        if reason=='deadline':assert conn==old_direct and 44500<=lifetime<=55000, (conn,lifetime)
+        else:assert reason in ('eof','reset'), (conn,reason)
+        close_reasons[conn]=reason
+    assert len(close_reasons)==4
+    print('STREAM_HOST_CLOSE_REASONS '+str(close_reasons))
     # Strict order: system readback, actual TUN, established consumer attempts,
     # park without disabling policy, second readback and explicit OFF.
     def phase(q):return 'STREAM_OBSERVED phase='+q+' '

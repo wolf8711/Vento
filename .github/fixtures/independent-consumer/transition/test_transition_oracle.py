@@ -25,11 +25,12 @@ class TransitionOracle(unittest.TestCase):
             port=30000+sessions.get(s,[0])[0]
             row=f'token={token} session={s} nonce={n} family=4 uid={uid} pid={pid} op={op} attempted=true status={status} origin={leaf} stage={stage} source=10.0.2.15 port={port}'
             self.log.extend(['STREAM_RESULT '+row,'STREAM_OBSERVED phase='+phase+' '+row])
-        for conn,index,leaf in sessions.values():self.host.append(dict(event='stream-close',connection=conn,family=4,leaf=leaf))
+        for conn,index,leaf in sessions.values():self.host.append(dict(event='stream-close',connection=conn,family=4,leaf=leaf,reason='deadline' if conn==1 else 'eof',lifetime_ms=45000 if conn==1 else 1000))
         for i in range(6):
             n=f'{100+i:032x}';leaf='A' if i<3 else 'B'
             self.log.extend([f'GROUP_PROBE_PREPAYLOAD mode=FAILOVER phase=x nonce={n}',f'GROUP_TUN_TLS mode=FAILOVER phase=x leaf={leaf} nonce={n} done=true',f'GROUP_LEAF_TERMINAL mode=FAILOVER phase=x nonce={n} host={leaf} leaf={leaf} accepted=true'])
             self.peers.append(dict(event='tls',leaf=leaf,nonce=n))
+        for session in {x[1] for x in m.STEPS}:self.log.append(f'STREAM_LOCAL_CLOSE token={token} session={session} uid={uid} pid={pid} closed=true')
         self.log.extend([f'STREAM_FINISHED token={token} count={len(m.STEPS)} ok=true',f'STREAM_CONTROLLER_FINISHED token={token} count={len(m.STEPS)}','STREAM_FIXTURE_PASS'])
     def run_check(self):return m.check('\n'.join(self.log),self.host,self.peers,self.packages)
     def test_exact_complete(self):self.assertEqual(self.run_check(),(8,8,4))
@@ -41,6 +42,16 @@ class TransitionOracle(unittest.TestCase):
         with self.assertRaises(AssertionError):self.run_check()
     def test_direct_accept(self):
         self.host.extend([dict(event='stream-accept',connection=99,family=4,leaf='DIRECT'),dict(event='stream-close',connection=99,family=4,leaf='DIRECT')])
+        with self.assertRaises(AssertionError):self.run_check()
+    def test_missing_local_close(self):
+        self.log.remove(next(x for x in self.log if x.startswith('STREAM_LOCAL_CLOSE ')))
+        with self.assertRaises(AssertionError):self.run_check()
+    def test_early_deadline(self):
+        next(r for r in self.host if r.get('reason')=='deadline')['lifetime_ms']=500
+        with self.assertRaises(AssertionError):self.run_check()
+    def test_wrong_session_deadline(self):
+        close=next(r for r in self.host if r['event']=='stream-close' and r['connection']==2)
+        close.update(reason='deadline',lifetime_ms=45000)
         with self.assertRaises(AssertionError):self.run_check()
     def test_fail_missing_terminal(self):
         self.log.remove(next(x for x in self.log if x.startswith('GROUP_LEAF_TERMINAL')))

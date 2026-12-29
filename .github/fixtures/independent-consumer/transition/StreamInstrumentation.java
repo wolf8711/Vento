@@ -81,7 +81,15 @@ public final class StreamInstrumentation extends Instrumentation {
             if(!done)throw new IOException("stream command limit");
             result.putString("token",token);result.putInt("count",count);result.putInt("uid",Process.myUid());result.putInt("pid",Process.myPid());
         }catch(Exception e){result.putString("error",e.toString());}
-        finally { for(Socket s:sockets.values())try{s.close();}catch(IOException ignored){} if(registered)c.unregisterReceiver(receiver); }
+        finally {
+            for(Map.Entry<String,Socket> entry:sockets.entrySet()) {
+                Socket s=entry.getValue();
+                try{s.close();}catch(IOException e){result.putString("error","local socket close failed: "+entry.getKey());}
+                Log.i(TAG,"STREAM_LOCAL_CLOSE token="+token+" session="+entry.getKey()+" uid="+Process.myUid()+" pid="+Process.myPid()+" closed="+s.isClosed());
+                if(!s.isClosed())result.putString("error","local socket remains open: "+entry.getKey());
+            }
+            if(registered)c.unregisterReceiver(receiver);
+        }
         Log.i(TAG,"STREAM_FINISHED token="+token+" count="+count+" ok="+!result.containsKey("error"));
         finish(result.containsKey("error")?0:-1,result);
     }
