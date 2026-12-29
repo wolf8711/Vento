@@ -14,6 +14,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Until
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.net.InetSocketAddress
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -99,6 +100,9 @@ class FragmentPositiveTunFixtureTest {
         app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         assertTrue("App not foreground",UiDevice.getInstance(instrumentation).wait(Until.hasObject(By.pkg(app.packageName)),10_000))
         val old=settings.all["tls_record_fragment_enabled"]
+        val journal=DiagnosticsStore(app)
+        val oldDetails=journal.detailedNativeLogs()
+        journal.setDetailedNativeLogs(true)
         try {
             for ((mode,enabled) in listOf(false,true).withIndex()){
                 for ((i,protocol) in listOf("VLESS","VMess","Trojan","HTTPS").withIndex()){
@@ -106,11 +110,15 @@ class FragmentPositiveTunFixtureTest {
                     val port=18464+mode*4+i
                     val net=start(link(protocol,port,"fragment.fixture.test"),enabled)
                     try {
+                        android.util.Log.i("VentoFixture","FRAGMENT_ATTEMPT protocol=$protocol enabled=$enabled port=$port")
                         val response=request(net,nonce)
                         assertTrue(response.startsWith("HTTP/1."))
                         assertTrue(response.substringBefore("\r\n").contains(" 200 "))
                         assertEquals("VENTO_TLS_TUN:$nonce",response.substringAfter("\r\n\r\n").trim())
                         android.util.Log.i("VentoFixture","FRAGMENT_POSITIVE protocol=$protocol enabled=$enabled port=$port nonce=$nonce")
+                    } catch (error: Throwable) {
+                        journal.read().lineSequence().filter{it.isNotBlank()}.forEach{android.util.Log.i("VentoFixtureJournal",it)}
+                        throw error
                     } finally { stop() }
                 }
             }
@@ -124,6 +132,7 @@ class FragmentPositiveTunFixtureTest {
             }finally{stop()}
         }finally{
             if(vpn()!=null)stop()
+            journal.setDetailedNativeLogs(oldDetails)
             settings.edit().apply{if(old is Boolean)putBoolean("tls_record_fragment_enabled",old) else remove("tls_record_fragment_enabled")}.commit()
         }
     }

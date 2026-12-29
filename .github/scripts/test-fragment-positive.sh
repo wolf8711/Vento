@@ -30,6 +30,7 @@ echo no | timeout 60 "$avdmanager" create avd --force --name vento_compat \
     -gpu swiftshader_indirect -wipe-data > "$out/emulator.log" 2>&1 &
 emu_pid=$!
 cleanup() {
+    if [[ -n "${fixture:-}" ]]; then cp "$fixture"/*.log "$out/" 2>/dev/null || true; fi
     timeout 15 adb logcat -d -t 3500 > "$out/logcat.txt" 2>&1 || true
     timeout 15 adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
     if [[ "${ca_installed:-false}" == true ]]; then timeout 10 adb shell rm -f "$target" || true; fi
@@ -72,8 +73,9 @@ core="$RUNNER_TEMP/sing-box-1.14.7-lx.48-linux-amd64/sing-box"
 echo "f6d62d8d3efbdd1eb18e884b1dee6454850a69251056b29b2d3bcd74d93bb699  $core" | sha256sum -c
 python3 .github/scripts/fragment_peer.py "$core" "$fixture" > "$out/peer.log" 2>&1 &
 peer_pid=$!
-for i in {1..100}; do test -f "$fixture/ready" && break; kill -0 "$peer_pid"; sleep .2; done
+for i in {1..300}; do test -f "$fixture/ready" && break; kill -0 "$peer_pid"; sleep .2; done
 test -f "$fixture/ready"
+for p in vless vmess trojan http; do grep -Fx "PEER_PREFLIGHT_PASS $p" "$out/peer.log"; done
 adb root
 timeout 30 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
@@ -95,7 +97,7 @@ timeout 300 adb shell am instrument -w -r -e class com.vento.vpn.platform.Fragme
   com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$out/positive.txt"
 rc=${PIPESTATUS[0]}
 set -e
-adb logcat -d -s 'VentoFixture:I' '*:S' > "$out/witness.txt"
+adb logcat -d -s 'VentoFixture:I' 'VentoFixtureJournal:I' '*:S' > "$out/witness.txt"
 test "$rc" = 0
 grep -Eq '^OK \(1 test\)' "$out/positive.txt"
 python3 - "$out/peer.log" "$out/witness.txt" <<'WITNESS'

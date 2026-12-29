@@ -57,11 +57,12 @@ class Relay(socketserver.BaseRequestHandler):
         except OSError:pass
 class Oracle(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        nonce=self.path.removeprefix('/fixture/')
-        if not self.path.startswith('/fixture/') or len(nonce)!=32 or any(c not in '0123456789abcdef' for c in nonce):
+        preflight=self.path.startswith('/preflight/')
+        nonce=self.path.removeprefix('/preflight/' if preflight else '/fixture/')
+        if not (preflight or self.path.startswith('/fixture/')) or len(nonce)!=32 or any(c not in '0123456789abcdef' for c in nonce):
             self.send_error(404);return
         payload=('VENTO_TLS_TUN:'+nonce).encode()
-        print('PEER_PAYLOAD '+nonce,flush=True)
+        print(('PEER_PREFLIGHT ' if preflight else 'PEER_PAYLOAD ')+nonce,flush=True)
         self.send_response(200);self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
     def log_message(self,*a):pass
 def config():
@@ -75,10 +76,39 @@ def config():
             elif p=='trojan':entry['users']=[{'password':TOKEN}]
             else:entry['users']=[{'username':'synthetic','password':TOKEN}]
             inbounds.append(entry)
-    return {'log':{'level':'warn'},'inbounds':inbounds,'outbounds':[{'type':'direct','tag':'local-oracle'}],
+    return {'log':{'level':'debug'},'inbounds':inbounds,'outbounds':[{'type':'direct','tag':'local-oracle'}],
       'route':{'rules':[{'ip_cidr':['192.0.2.1/32'],'port':[18080],'network':'tcp','action':'route',
           'outbound':'local-oracle','override_address':'127.0.0.1','override_port':18080}, {'action':'reject'}],
           'final':'local-oracle'}}
+def preflight():
+    # The same host peer must carry actual protocol payload before Android is
+    # tested. Directly address the native listener, not a counted relay.
+    for i,p in enumerate(PROTOCOLS):
+        port=18600+i; nonce=f'{i+1:032x}'
+        outbound={'type':p,'tag':'proxy','server':'127.0.0.1','server_port':18564+i,
+          'tls':{'enabled':True,'server_name':HOST,'certificate_path':str(ROOT/'ca.pem')}}
+        if p in ('vless','vmess'):outbound['uuid']=UUID
+        if p=='vmess':outbound['security']='auto'
+        if p=='trojan':outbound['password']=TOKEN
+        if p=='http':outbound.update(username='synthetic',password=TOKEN)
+        cfg={'log':{'level':'debug'},'inbounds':[{'type':'mixed','tag':'local','listen':'127.0.0.1','listen_port':port}],
+          'outbounds':[outbound],'route':{'final':'proxy'}}
+        file=ROOT/f'preflight-{p}.json';file.write_text(json.dumps(cfg))
+        subprocess.run([CORE,'check','-c',file],check=True)
+        with (ROOT/f'preflight-{p}.log').open('w') as log:
+            proc=subprocess.Popen([CORE,'run','-c',file],stdout=log,stderr=log)
+            try:
+                for _ in range(50):
+                    if proc.poll() is not None:raise RuntimeError('preflight client failed '+p)
+                    try:
+                        with socket.create_connection(('127.0.0.1',port),timeout=.1):break
+                    except OSError:time.sleep(.1)
+                else:raise RuntimeError('preflight client unavailable '+p)
+                out=subprocess.check_output(['curl','-fsS','--noproxy','','--proxy',f'http://127.0.0.1:{port}',
+                    '--max-time','10',f'http://192.0.2.1:18080/preflight/{nonce}'],text=True)
+                assert out=='VENTO_TLS_TUN:'+nonce,(p,out)
+                print('PEER_PREFLIGHT_PASS '+p,flush=True)
+            finally:proc.terminate();proc.wait(timeout=5)
 def main():
     make_certs(); file=ROOT/'peer.json';file.write_text(json.dumps(config()))
     subprocess.run([CORE,'check','-c',file],check=True)
@@ -98,6 +128,7 @@ def main():
                     with socket.create_connection(('127.0.0.1',18564),timeout=.1):break
                 except OSError:time.sleep(.1)
             else:raise RuntimeError('peer unavailable')
+            preflight()
             (ROOT/'ready').write_text('ready')
             proc.wait()
         finally:proc.terminate()
