@@ -158,6 +158,11 @@ class VpnProfileStore(context: Context) {
         snapshot.toList()
     }
 
+    /** Read current identities for an inert native-group stage without migrating or selecting. */
+    internal fun nativePlanProfileSnapshot(): List<VpnProfile> = synchronized(SubscriptionMutationLock.lock) {
+        readProfiles().toList()
+    }
+
     private data class ParsedEntry(val raw: String, val profile: VpnProfile?)
     private data class ParsedSnapshot(val entries: List<ParsedEntry>, val profiles: List<VpnProfile>)
 

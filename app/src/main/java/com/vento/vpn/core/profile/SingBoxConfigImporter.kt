@@ -22,7 +22,8 @@ object SingBoxConfigImporter {
         val description: String? = null,
         val protocolHint: String? = null,
         val sourceFormat: String? = null,
-        val unavailableReason: String? = null
+        val unavailableReason: String? = null,
+        val nativeUrlTest: NativeUrlTestDeclaration? = null
     )
 
     data class Result(
@@ -47,6 +48,8 @@ object SingBoxConfigImporter {
             group.protocolHint?.let { encoded.put("protocol_hint", it) }
             group.sourceFormat?.let { encoded.put("source_format", it) }
             group.unavailableReason?.let { encoded.put("unavailable_reason", it) }
+            if (group.type == "urltest") group.nativeUrlTest?.encodeFor(group.memberTags)
+                ?.let { encoded.put("native_urltest", it) }
             array.put(encoded)
         }
         return array.toString()
@@ -73,7 +76,8 @@ object SingBoxConfigImporter {
                     description = (item.opt("description") as? String)?.takeIf(String::isNotBlank),
                     protocolHint = (item.opt("protocol_hint") as? String)?.takeIf(String::isNotBlank),
                     sourceFormat = (item.opt("source_format") as? String)?.takeIf(String::isNotBlank),
-                    unavailableReason = (item.opt("unavailable_reason") as? String)?.takeIf(String::isNotBlank)
+                    unavailableReason = (item.opt("unavailable_reason") as? String)?.takeIf(String::isNotBlank),
+                    nativeUrlTest = if (type == "urltest") NativeUrlTestDeclaration.decode(item.optJSONObject("native_urltest"), tags) else null
                 )
             }
         }.getOrDefault(emptyList())
@@ -99,6 +103,17 @@ object SingBoxConfigImporter {
         val publications = mutableListOf<Publication>()
         val unavailable = mutableListOf<UnavailablePublication>()
         val groups = mutableListOf<Group>()
+        val nativeUrlTestSources = linkedMapOf<String, JSONObject>()
+        val sourceOutboundsByTag = (0 until outbounds.length()).mapNotNull { i ->
+            outbounds.optJSONObject(i)?.let { obj ->
+                (obj.opt("tag") as? String)?.takeIf(String::isNotBlank)?.let { it to obj }
+            }
+        }.groupBy({ it.first }, { it.second })
+        val sourceTagCounts = listOf(outbounds, endpoints).flatMap { array ->
+            (0 until array.length()).mapNotNull { i ->
+                (array.optJSONObject(i)?.opt("tag") as? String)?.takeIf(String::isNotBlank)
+            }
+        }.groupingBy { it }.eachCount()
         val order = mutableListOf<String>()
         val serviceTags = hashSetOf<String>()
         val unsupportedTags = hashSetOf<String>()
@@ -140,6 +155,8 @@ object SingBoxConfigImporter {
                 val members = outbound.optJSONArray("outbounds")?.strings().orEmpty()
                 val tag = sourceTag(outbound) ?: newRowTag("$type-${i + 1}")
                 order += providerGroupOrderToken(tag)
+                if (type == "urltest" && sourceTagCounts[tag] == 1 && outbound.opt("tag") == tag)
+                    nativeUrlTestSources[tag] = outbound
                 groups += Group(tag, meaningfulProviderLabel(explicitProviderConfigTitle(outbound), tag,
                     providerNameHintFromDescription(providerConfigDescription(outbound))) ?: tag,
                     type, members, outbound.optString("default").takeIf(String::isNotBlank),
@@ -225,10 +242,41 @@ object SingBoxConfigImporter {
         val hiddenTags = expansions.values.flatMapTo(hashSetOf()) { it.visited }
         val independent = publications.filter { it.tag == null || it.tag !in hiddenTags }
         val independentIds = independent.mapTo(hashSetOf()) { it.entry.second.identity }
+        val groupTagCounts = groups.groupingBy { it.tag }.eachCount()
+        val catalogOnly = NativeUrlTestLeafFidelity.catalogOnly(root)
+        val leafProofCache = hashMapOf<String, String?>()
         val resolvedGroups = groups.map { group ->
             val expanded = expansions.getValue(group.tag)
             val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance"
             if (missing) skipped += "proxy-group-unsupported"
+            // Only a flat, exact, unique source-member mapping can carry native
+            // metadata. Flattened nested/aliased rows still retain legacy presentation.
+            val nativeUrlTest = nativeUrlTestSources[group.tag]?.let { source ->
+                val raw = source.optJSONArray("outbounds")
+                val tags = group.memberTags
+                if (missing || group.type != "urltest" || groupTagCounts[group.tag] != 1 || raw == null ||
+                    raw.length() != tags.size || tags.size != tags.toSet().size ||
+                    tags.indices.any { raw.opt(it) != tags[it] } ||
+                    tags.any { it in byTag || it in unsupportedTags || it in serviceTags ||
+                        sourceTagCounts[it] != 1 || profileIdentitiesByTag[it]?.size != 1 }) null
+                else {
+                    val ids = tags.map { profileIdentitiesByTag.getValue(it).single() }
+                    if (ids != expanded.ids) null else NativeUrlTestDeclaration.fromSource(source, ids)?.let { declaration ->
+                        // Root policy and all original leaf fields must be proven, not
+                        // inferred from a successfully parsed link or its label.
+                        val proofs = if (catalogOnly && ids.size in 2..32) tags.zip(ids).map { (tag, id) ->
+                            if (!leafProofCache.containsKey(tag)) {
+                                val leaf = sourceOutboundsByTag[tag]?.singleOrNull()
+                                val profile = entries[id]?.second
+                                leafProofCache[tag] = if (leaf != null && profile != null)
+                                    NativeUrlTestLeafFidelity.proveLeaf(leaf, profile) else null
+                            }
+                            leafProofCache[tag]
+                        }.takeIf { it.all { hash -> hash != null } }?.filterNotNull() else null
+                        declaration.withLeafProofs(proofs)
+                    }
+                }
+            }
             group.copy(type = when {
                     missing -> "provider-unavailable"
                     group.type == "fallback" -> "fallback:ordered"
@@ -241,7 +289,8 @@ object SingBoxConfigImporter {
                     else -> group.defaultTag?.takeIf { it in group.memberTags }
                         ?.let { expand(listOf(it), true).ids.firstOrNull() }
                 },
-                unavailableReason = if (missing) "Неполный или неподдерживаемый состав группы" else null)
+                unavailableReason = if (missing) "Неполный или неподдерживаемый состав группы" else null,
+                nativeUrlTest = nativeUrlTest)
         }.toMutableList()
         // A provider can publish two standalone labels for exactly the same
         // connection (including aliases beside a referenced group member).

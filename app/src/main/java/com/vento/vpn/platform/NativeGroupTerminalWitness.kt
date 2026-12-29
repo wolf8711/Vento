@@ -136,4 +136,3 @@ internal class NativeGroupTerminalWitness(
         nativeIds.clear()
     }
 }
-
