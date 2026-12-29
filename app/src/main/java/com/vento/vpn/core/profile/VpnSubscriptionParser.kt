@@ -187,7 +187,8 @@ object VpnSubscriptionParser {
         val candidates = envelope.payloadCandidates
         envelope.structuredCandidates.forEach { candidate ->
             parseStructuredDocument(candidate, clashProviderPayloads)?.let { parsed ->
-                return parsed.copy(metadata = envelope.metadata, routingLinks = envelope.routingLinks)
+                return parsed.copy(metadata = envelope.metadata, routingLinks = envelope.routingLinks,
+                    skippedTypes = parsed.skippedTypes + envelope.externalRoutingWarnings())
             }
         }
         val accepted = LinkedHashMap<String, Pair<String, VpnProfile>>()
@@ -270,15 +271,18 @@ object VpnSubscriptionParser {
             }
         }
         return ParsedSubscription(entries, groups, metadata = envelope.metadata, routingLinks = envelope.routingLinks,
-            skippedTypes = skipped, linkStats = LinkStats(skippedUris.values.sum(), duplicates), providerOrder = order)
+            skippedTypes = skipped + envelope.externalRoutingWarnings(), linkStats = LinkStats(skippedUris.values.sum(), duplicates), providerOrder = order)
     }
 
     private data class NormalizedEnvelope(
         val payloadCandidates: List<String>,
         val structuredCandidates: List<String>,
         val metadata: Map<String, String>,
-        val routingLinks: List<String>
-    )
+        val routingLinks: List<String>,
+        val externalRoutingCount: Int
+    ) {
+        fun externalRoutingWarnings(): List<String> = if (externalRoutingCount > 0) listOf("routing:external-provider:$externalRoutingCount") else emptyList()
+    }
 
     /**
      * Happ-compatible subscription envelope:
@@ -290,6 +294,9 @@ object VpnSubscriptionParser {
     private fun normalizeSubscriptionBody(source: String): NormalizedEnvelope {
         val metadata = linkedMapOf<String, String>()
         val routing = mutableListOf<String>()
+        // INCY-style routing directives are recognized as metadata, never as
+        // servers or instructions to fetch/apply an unreviewed route profile.
+        val externalRouting = linkedSetOf<String>()
         val candidates = mutableListOf<String>()
         val structured = mutableListOf<String>()
         var current = source.trim().removePrefix("\uFEFF").trimStart()
@@ -298,7 +305,7 @@ object VpnSubscriptionParser {
             val payloadLines = mutableListOf<String>()
             val firstConfigLine = current.lineSequence().map(String::trim)
                 .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
-            val isWireGuardConfig = firstConfigLine.equals("[Interface]", ignoreCase = true)
+            val isWireGuardConfig = isWireGuardConfigStart(firstConfigLine)
             current.lineSequence().forEach { rawLine ->
                 val line = rawLine.trim()
                 if (line.isEmpty()) return@forEach
@@ -306,6 +313,7 @@ object VpnSubscriptionParser {
                 when {
                     directive != null -> metadata[directive.groupValues[1].lowercase()] = decodeMetaValue(directive.groupValues[2].trim())
                     line.startsWith("happ://routing/", ignoreCase = true) -> routing += line
+                    Regex("(?i)^(?:incy)?://(?:autorouting/|routing/|onadd/).+").matches(line) -> externalRouting += line
                     line.startsWith("#") -> if (isWireGuardConfig) payloadLines += rawLine else Unit
                     else -> payloadLines += rawLine
                 }
@@ -325,7 +333,8 @@ object VpnSubscriptionParser {
             payloadCandidates = candidates.asReversed(),
             structuredCandidates = structured.asReversed(),
             metadata = metadata,
-            routingLinks = routing
+            routingLinks = routing,
+            externalRoutingCount = externalRouting.size
         )
     }
 
@@ -349,7 +358,8 @@ object VpnSubscriptionParser {
         if (original.isEmpty()) return null
         // WireGuard INI also starts with '['; do not run the JSONC comment
         // stripper on it because subscription labels are ordinary '#' comments.
-        val isWireGuardIni = original.startsWith("[Interface]", ignoreCase = true)
+        val isWireGuardIni = isWireGuardConfigStart(original.lineSequence().map(String::trim)
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") })
         val raw = if (!isWireGuardIni && (original.startsWith("{") || original.startsWith("[") ||
             original.startsWith("//") || original.startsWith("/*") || original.startsWith("#"))) {
             stripJsonComments(original).trimStart()
@@ -358,7 +368,7 @@ object VpnSubscriptionParser {
 
         val firstConfigLine = raw.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
-        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) {
+        if (isWireGuardConfigStart(firstConfigLine)) {
             val peerConfigs = splitWireGuardPeers(raw)
             val entries = peerConfigs.mapNotNull { config ->
                 runCatching {
@@ -460,6 +470,7 @@ object VpnSubscriptionParser {
                     val items = (0 until value.length()).map { value.opt(it) }
                     val graph = items.isNotEmpty() && items.all { item ->
                         item is JSONObject && item.has("type") && !item.has("protocol") &&
+                            !item.optString("type").equals("amneziawg", ignoreCase = true) &&
                             !item.has("endpoints") && (item.opt("outbounds") !is JSONArray ||
                                 item.optString("type").lowercase() in setOf("selector", "urltest", "fallback"))
                     } && items.any { item -> (item as JSONObject).optString("type").lowercase() in setOf("selector", "urltest", "fallback") }
@@ -474,6 +485,25 @@ object VpnSubscriptionParser {
                 is JSONObject -> {
                     val title = providerConfigTitle(value) ?: inheritedTitle
                     when {
+                        value.optString("type").equals("amneziawg", ignoreCase = true) && value.has("servers") -> {
+                            // Documented multi-server AWG transport envelope. Each
+                            // config remains opaque Base64 until the strict share parser.
+                            // Preserve source order and individual invalid rows.
+                            val servers = value.optJSONArray("servers")
+                            if (servers == null || servers.length() == 0) {
+                                addLink("amneziawg://#invalid", title)
+                            } else for (index in 0 until servers.length()) {
+                                val item = servers.optJSONObject(index)
+                                val name = (item?.opt("name") as? String)?.trim()?.takeIf {
+                                    it.isNotEmpty() && it.length <= 512 && it.none(Char::isISOControl)
+                                }
+                                val config = (item?.opt("config") as? String)?.trim()?.takeIf {
+                                    it.length <= 1_048_576 && it.matches(Regex("[A-Za-z0-9_+/=-]+"))
+                                }.orEmpty()
+                                val label = name?.let { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }.orEmpty()
+                                addLink("amneziawg://$config" + if (label.isEmpty()) "" else "#$label", name)
+                            }
+                        }
                         value.has("outbounds") || value.has("endpoints") -> {
                             if (providerConfigTitle(value) == null && title != null) {
                                 addDocument(JSONObject(value.toString()).put("remarks", title))

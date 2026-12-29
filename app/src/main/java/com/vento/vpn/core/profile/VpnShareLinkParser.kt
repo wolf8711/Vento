@@ -8,6 +8,9 @@ import java.util.UUID
 
 class VpnShareLinkParseException(message: String) : IllegalArgumentException(message)
 
+internal fun isWireGuardConfigStart(line: String?): Boolean =
+    line.equals("[Interface]", ignoreCase = true) || line.equals("[Device]", ignoreCase = true)
+
 /** Dispatches share links without changing the existing VLESS parser. */
 object VpnShareLinkParser {
     fun parse(link: String): VpnProfile {
@@ -15,7 +18,7 @@ object VpnShareLinkParser {
         require(raw.isNotEmpty()) { "Пустая ссылка профиля" }
         val firstConfigLine = raw.lineSequence().map(String::trim)
             .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
-        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) return parseWireGuardConfig(raw)
+        if (isWireGuardConfigStart(firstConfigLine)) return parseWireGuardConfig(raw)
         val scheme = raw.substringBefore("://", "").lowercase()
         val value = if (scheme == "vless") raw else escapeShareLabel(raw)
         val profile = when (scheme) {
@@ -139,7 +142,11 @@ object VpnShareLinkParser {
                         "disablecookies" -> "disable_cookies"
                         else -> rawKey
                     }
-                    sections.getOrPut(current) { linkedMapOf() }[key] = line.substring(split + 1).trim()
+                    val values = sections.getOrPut(current) { linkedMapOf() }
+                    val newValue = line.substring(split + 1).trim()
+                    if (current == "device" && values.containsKey(key) && values[key] != newValue)
+                        throw VpnShareLinkParseException("Конфликт параметров [Device]")
+                    values[key] = newValue
                 }
             }
         }
@@ -194,8 +201,27 @@ object VpnShareLinkParser {
             "reject_after_time", "keepalive_timeout", "max_handshake_attempts",
             "random_trailers", "disable_cookies", "id", "ip", "ib"
         )
-        val hasExplicitI1 = iface["i1"].isNullOrBlank().not()
-        val awgOptions = iface.filterKeys { it in awgKeys && !(hasExplicitI1 && it in setOf("id", "ip", "ib")) }
+        // AWG 3.x can separate obfuscation parameters into [Device]. Never
+        // discard that section and accidentally generate ordinary WireGuard.
+        val device = sections["device"].orEmpty()
+        if (device.keys.any { it !in awgKeys })
+            throw VpnShareLinkParseException("Неподдерживаемый параметр [Device]")
+        val mergedAwg = iface.filterKeys { it in awgKeys }.toMutableMap()
+        device.forEach { (key, value) ->
+            if (mergedAwg.containsKey(key) && mergedAwg[key] != value)
+                throw VpnShareLinkParseException("Конфликт параметров [Interface] и [Device]")
+            mergedAwg[key] = value
+        }
+        // Normalize the documented alternate hex encoding to the exact same
+        // 32-byte value and canonical identity as the equivalent Base64 key.
+        mergedAwg["header_protection_key"]?.let { raw ->
+            if (raw.matches(Regex("[0-9a-fA-F]{64}"))) {
+                val bytes = ByteArray(32) { index -> raw.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
+                mergedAwg["header_protection_key"] = java.util.Base64.getEncoder().encodeToString(bytes)
+            }
+        }
+        val hasExplicitI1 = !mergedAwg["i1"].isNullOrBlank()
+        val awgOptions = mergedAwg.filterKeys { !(hasExplicitI1 && it in setOf("id", "ip", "ib")) }
         val mtu = if (awgOptions.isNotEmpty()) minOf(rawMtu ?: 1280, 1280) else rawMtu
         val numericAwg = setOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4")
         numericAwg.forEach { key ->
@@ -259,7 +285,7 @@ object VpnShareLinkParser {
             }
         }
         val comment = value.lineSequence().firstOrNull { it.trim().startsWith("#") }
-            ?.trim()?.removePrefix("#")?.trim()
+            ?.trim()?.removePrefix("#")?.trim()?.replaceFirst(Regex("(?i)^Name\\s*=\\s*"), "")
         val name = bestProviderLabel(endpointHost, comment)
         return WireGuardProfile(
             privateKey = privateKey, addresses = addresses, dns = list(iface, "dns"), mtu = mtu,
