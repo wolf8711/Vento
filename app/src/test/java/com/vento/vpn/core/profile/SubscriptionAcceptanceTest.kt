@@ -91,6 +91,30 @@ class SubscriptionAcceptanceTest {
         assertNull(client.safeWebUrl("https://host.example.invalid:0/news"))
     }
 
+    @Test fun localProviderMetadataUsesRemoteParserWithoutFetchOrServerRenaming() {
+        val client = VlessSubscriptionClient()
+        val payload = "#profile-title: Local provider\n" +
+            "#announce: Local description\n" +
+            "#announce-url: https://news.example.invalid/status\n" +
+            "#subscription-userinfo: upload=1; download=2; total=100; expire=1790951622\n" +
+            "#support-url: https://support.example.invalid/\n" +
+            "#profile-update-interval: 6\n" +
+            "vless://$uuid@one.example:443?security=tls#Original"
+        for (body in listOf(payload, java.util.Base64.getEncoder().encodeToString(payload.toByteArray()))) {
+            val result = client.metadataFromPayload(body)
+            assertEquals("Local provider", result.title)
+            assertEquals("Local description", result.description)
+            assertEquals("https://news.example.invalid/status", result.announceUrl)
+            assertEquals("https://support.example.invalid/", result.supportUrl)
+            assertEquals(3L, result.usedBytes)
+            assertEquals(100L, result.totalBytes)
+            assertEquals(1790951622L, result.expiresAtEpochSeconds)
+            assertEquals(6L, result.updateIntervalHours)
+            assertNull(result.effectiveUrl)
+            assertEquals(listOf("Original"), VpnSubscriptionParser.parseDetailed(body).entries.map { it.second.name })
+        }
+    }
+
     @Test fun importUpgradeAndPresentationPreserveCountsNamesOrderAndAuto() {
         val sourceA = VpnSubscriptionParser.parseDetailed("""
             {"outbounds":[

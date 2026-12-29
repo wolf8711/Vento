@@ -261,49 +261,62 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
                         val bytes = body?.byteStream()?.use { readBounded(it, MAX_SUBSCRIPTION_BYTES) }
                             ?: ByteArray(0)
                         val payload = String(bytes, Charsets.UTF_8)
-                        val metadata = extractPayloadMetadata(payload)
-                        val display = providerDisplayMetadata(response.headers, metadata)
-                        val headerUserInfo = response.header("subscription-userinfo")
-                        val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
-                        route.requireCurrent()
-                        return SubscriptionFetchResult(
-                            payload = payload,
-                            uploadBytes = info["upload"],
-                            downloadBytes = info["download"],
-                            totalBytes = info["total"],
-                            expiresAtEpochSeconds = info["expire"],
-                            title = display.title,
-                            description = display.description,
-                            announceUrl = display.announceUrl,
-                            supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
-                            webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url", "homepage") ?: metadata["profile-web-page-url"] ?: metadata["homepage"]),
-                            renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
-                                ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
-                            updateIntervalHours = parseUpdateInterval(firstHeader(response.headers, "profile-update-interval", "x-profile-update-interval")
-                                ?: metadata["profile-update-interval"]),
-                            subExpireEnabled = parseEnabled(firstHeader(response.headers, "sub-expire") ?: metadata["sub-expire"]),
-                            subExpireButtonLink = safeWebUrl(firstHeader(response.headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
-                            subInfoText = firstHeader(response.headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
-                            subInfoColor = (firstHeader(response.headers, "sub-info-color") ?: metadata["sub-info-color"])
-                                ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
-                            subInfoButtonText = (firstHeader(response.headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
-                            subInfoButtonLink = safeWebUrl(firstHeader(response.headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
-                            deviceLimitMessage = firstHeader(response.headers, "device-limit-message", "device-limit", "hwid-message")
-                                ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+                        val result = metadataFromPayload(payload, response.headers, bytes.size).copy(
                             httpStatusCode = code,
                             contentType = normalizeContentType(body?.contentType()?.toString()),
-                            responseBytes = bytes.size,
-                            responseFormat = classifyResponseFormat(payload),
-                            detectedUriCount = countShareUriSchemes(payload).values.sum(),
-                            detectedUriSchemes = countShareUriSchemes(payload),
-                            effectiveUrl = current.toString(),
-                            providerSortMode = providerSortMode(firstHeader(response.headers, "sort-order", "subscriptions-sort-type") ?: metadata["sort-order"] ?: metadata["subscriptions-sort-type"])
+                            effectiveUrl = current.toString()
                         )
+                        route.requireCurrent()
+                        return result
                     }
                 }
             }
         }
         error("Слишком много переадресаций подписки")
+    }
+
+    /** Decode explicit provider metadata identically for remote and local sources.
+     * This is a pure parse: local imports do not issue a request or enable refresh.
+     */
+    internal fun metadataFromPayload(
+        payload: String,
+        headers: Headers = Headers.Builder().build(),
+        responseBytes: Int = payload.toByteArray(Charsets.UTF_8).size
+    ): SubscriptionFetchResult {
+        val metadata = extractPayloadMetadata(payload)
+        val display = providerDisplayMetadata(headers, metadata)
+        val info = parseUserInfo(headers["subscription-userinfo"] ?: metadata["subscription-userinfo"])
+        val schemes = countShareUriSchemes(payload)
+        return SubscriptionFetchResult(
+            payload = payload,
+            uploadBytes = info["upload"],
+            downloadBytes = info["download"],
+            totalBytes = info["total"],
+            expiresAtEpochSeconds = info["expire"],
+            title = display.title,
+            description = display.description,
+            announceUrl = display.announceUrl,
+            supportUrl = safeWebUrl(firstHeader(headers, "support-url") ?: metadata["support-url"]),
+            webPageUrl = safeWebUrl(firstHeader(headers, "profile-web-page-url", "web-page-url", "homepage") ?: metadata["profile-web-page-url"] ?: metadata["homepage"]),
+            renewUrl = safeWebUrl(firstHeader(headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
+                ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
+            updateIntervalHours = parseUpdateInterval(firstHeader(headers, "profile-update-interval", "x-profile-update-interval")
+                ?: metadata["profile-update-interval"]),
+            subExpireEnabled = parseEnabled(firstHeader(headers, "sub-expire") ?: metadata["sub-expire"]),
+            subExpireButtonLink = safeWebUrl(firstHeader(headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
+            subInfoText = firstHeader(headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
+            subInfoColor = (firstHeader(headers, "sub-info-color") ?: metadata["sub-info-color"])
+                ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
+            subInfoButtonText = (firstHeader(headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
+            subInfoButtonLink = safeWebUrl(firstHeader(headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
+            deviceLimitMessage = firstHeader(headers, "device-limit-message", "device-limit", "hwid-message")
+                ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+            responseBytes = responseBytes,
+            responseFormat = classifyResponseFormat(payload),
+            detectedUriCount = schemes.values.sum(),
+            detectedUriSchemes = schemes,
+            providerSortMode = providerSortMode(firstHeader(headers, "sort-order", "subscriptions-sort-type") ?: metadata["sort-order"] ?: metadata["subscriptions-sort-type"])
+        )
     }
 
     private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray {
