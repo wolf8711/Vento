@@ -1,0 +1,79 @@
+name: Independent Android consumer baseline (fixture only)
+on:
+  push:
+    branches: [qa/native-group-independent-consumer]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    name: Independent UID canary baseline API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 29
+            abi: x86
+          - api: 33
+            abi: x86_64
+          - api: 36
+            abi: x86_64
+    env:
+      API: ${{ matrix.api }}
+      ABI: ${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android tools and isolated emulator image
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          image="system-images;android-$API;google_apis;$ABI"
+          "$manager" --install platform-tools emulator "platforms;android-35" "build-tools;35.0.0" "$image"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$sdk/emulator/emulator" -accel-check
+          echo no | "$avdmanager" create avd --force --name independent-fixture --package "$image"
+      - name: Build separately signed consumer and test host oracle
+        working-directory: .github/fixtures/independent-consumer
+        run: |
+          bash build.sh
+          python -m unittest -v
+      - name: Run positive raw socket controls on Android
+        working-directory: .github/fixtures/independent-consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          fix="$RUNNER_TEMP/independent-consumer"
+          mkdir -p "$fix"
+          emulator -avd independent-fixture -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$fix/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          for i in {1..120}; do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d "\r")" = "$API"
+          adb shell input keyevent 82
+          python run-baseline.py "$fix/baseline" | tee "$fix/result.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: independent-consumer-api${{ matrix.api }}
+          path: ${{ runner.temp }}/independent-consumer/**
+          if-no-files-found: warn
+          retention-days: 7

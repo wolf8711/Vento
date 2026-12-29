@@ -1,0 +1,116 @@
+package com.vento.fixture.consumer;
+
+import android.app.Instrumentation;
+import android.os.Bundle;
+import android.os.Process;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+/**
+ * An ordinary independent application UID. Never binds to an Android Network,
+ * uses VPN APIs, requests exemption, or accesses the test control channel.
+ * All network destinations are restricted to the isolated emulator fixture.
+ */
+public final class CanaryInstrumentation extends Instrumentation {
+    private static final int TIMEOUT = 1500;
+    private Bundle args;
+    @Override public void onCreate(Bundle b) { super.onCreate(b); args=b; start(); }
+
+    private static byte[] readExact(InputStream in,int n) throws IOException {
+        byte[] bytes=new byte[n];
+        new DataInputStream(in).readFully(bytes);
+        return bytes;
+    }
+    private static String ascii(byte[] bytes) {
+        return new String(bytes,StandardCharsets.US_ASCII);
+    }
+    private static byte[] bytes(String s) { return s.getBytes(StandardCharsets.US_ASCII); }
+    private static byte[] query(String nonce) throws IOException {
+        ByteArrayOutputStream buf=new ByteArrayOutputStream();
+        try(DataOutputStream d=new DataOutputStream(buf)) {
+            d.writeShort(Integer.parseInt(nonce.substring(0,4),16));
+            d.writeShort(0x0100); d.writeShort(1); d.writeShort(0); d.writeShort(0); d.writeShort(0);
+            for(String label:new String[]{nonce,"canary","invalid"}) {
+                d.writeByte(label.length()); d.write(bytes(label));
+            }
+            d.writeByte(0); d.writeShort(1); d.writeShort(1);
+        }
+        return buf.toByteArray();
+    }
+    private static String dnsResponse(byte[] q,byte[] rsp) throws IOException {
+        // Exact answer: echo the entire original question unchanged and add
+        // a single A answer. Each origin has a different TEST-NET address.
+        if(rsp.length!=q.length+16 || rsp[0]!=q[0] || rsp[1]!=q[1]
+            || (rsp[2]&0xff)!=0x81 || (rsp[3]&0xff)!=0x80
+            || rsp[4]!=0 || rsp[5]!=1 || rsp[6]!=0 || rsp[7]!=1
+            || rsp[8]!=0 || rsp[9]!=0 || rsp[10]!=0 || rsp[11]!=0
+            || !Arrays.equals(Arrays.copyOfRange(q,12,q.length),Arrays.copyOfRange(rsp,12,q.length))
+            || !Arrays.equals(Arrays.copyOfRange(rsp,q.length,q.length+12),
+                new byte[]{(byte)0xc0,12,0,1,0,1,0,0,0,0,0,4})
+            || (rsp[q.length+12]&0xff)!=192 || (rsp[q.length+13]&0xff)!=0
+            || (rsp[q.length+14]&0xff)!=2) throw new IOException("invalid DNS response");
+        switch(rsp[q.length+15]) { case 10:return "DIRECT"; case 11:return "A"; case 12:return "B"; default:throw new IOException("unknown DNS origin"); }
+    }
+    private static String dataResponse(byte[] payload,String nonce) throws IOException {
+        for(String leaf:new String[]{"DIRECT","A","B"})
+            if(ascii(payload).equals(leaf+":"+nonce+"\n"))return leaf;
+        throw new IOException("invalid echo response");
+    }
+    private static String probe(InetAddress addr,String type,String nonce) throws IOException {
+        if(type.equals("TCP")) {
+            try(Socket s=new Socket()) {
+                s.connect(new InetSocketAddress(addr,38101),TIMEOUT);
+                s.setSoTimeout(TIMEOUT);
+                s.getOutputStream().write(bytes(nonce+"\n"));
+                // Bounded response; only these exact leaf forms are accepted.
+                ByteArrayOutputStream r=new ByteArrayOutputStream();
+                for(int i=0;i<40;i++) {
+                    int c=s.getInputStream().read(); if(c<0)break;
+                    r.write(c); if(c==10)break;
+                }
+                return dataResponse(r.toByteArray(),nonce);
+            }
+        }
+        boolean dns=type.equals("DNS");
+        byte[] q=dns?query(nonce):bytes(nonce+"\n");
+        try(DatagramSocket s=new DatagramSocket()) {
+            s.connect(addr,dns?38103:38102);
+            s.setSoTimeout(TIMEOUT);
+            s.send(new DatagramPacket(q,q.length));
+            byte[] buf=new byte[512];
+            DatagramPacket p=new DatagramPacket(buf,buf.length);
+            s.receive(p);
+            byte[] r=Arrays.copyOf(buf,p.getLength());
+            return dns?dnsResponse(q,r):dataResponse(r,nonce);
+        }
+    }
+    @Override public void onStart() {
+        Bundle result=new Bundle();
+        result.putInt("uid",Process.myUid());
+        String type=args==null?"":args.getString("type","");
+        String nonce=args==null?"":args.getString("nonce","");
+        String host=args==null?"":args.getString("host","");
+        result.putString("nonce",nonce);
+        result.putString("type",type);
+        result.putString("host",host);
+        try {
+            // Fixed virtual test addresses, no DNS lookup or arbitrary external destination.
+            if(!(host.equals("10.0.2.2")||host.equals("fd00:dead:beef::2"))
+                ||!nonce.matches("[0-9a-f]{32}")||!type.matches("TCP|UDP|DNS"))
+                throw new IllegalArgumentException("invalid isolated probe");
+            result.putString("origin",probe(InetAddress.getByName(host),type,nonce));
+            result.putString("status","OK");
+            finish(-1,result);
+        } catch(IOException e) {
+            result.putString("status","IO_FAILED");
+            result.putString("error",e.getClass().getSimpleName());
+            finish(-1,result);
+        } catch(RuntimeException e) {
+            result.putString("status","FIXTURE_ERROR");
+            result.putString("error",e.getClass().getSimpleName());
+            finish(0,result);
+        }
+    }
+}

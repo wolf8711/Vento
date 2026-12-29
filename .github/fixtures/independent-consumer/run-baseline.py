@@ -1,0 +1,44 @@
+"""Prove the independent APK really runs as its own UID and physically reaches
+all IPv4 canaries before any VPN is enabled. No lockdown test in this job."""
+import json,re,subprocess,sys,uuid
+from pathlib import Path
+from canary_host import start_origins
+
+out=Path(sys.argv[1])
+out.mkdir(parents=True,exist_ok=True)
+events=out/"events.jsonl"
+assert not events.exists(),"fresh evidence directory required"
+def adb(*args,timeout=60):
+    return subprocess.check_output(["adb",*args],stderr=subprocess.STDOUT,text=True,timeout=timeout)
+print(adb("install","consumer.apk"),flush=True)
+package="com.vento.fixture.consumer"
+package_uid=adb("shell","cmd","package","list","packages","-U",package)
+(out/"package-uid.txt").write_text(package_uid)
+match=re.search(r"package:com\.vento\.fixture\.consumer uid:(\d+)",package_uid)
+assert match,package_uid
+uid=int(match.group(1));assert uid>=10000
+assert uid!=int(adb("shell","id","-u").strip())
+servers=start_origins(events)
+expected=set()
+try:
+    for kind in ["TCP","UDP","DNS"]:
+        nonce=uuid.uuid4().hex;expected.add((kind,nonce))
+        result=adb("shell","am","instrument","-w","-r","-e","host","10.0.2.2",
+                   "-e","nonce",nonce,"-e","type",kind,
+                   package+"/.CanaryInstrumentation",timeout=30)
+        (out/(kind+".txt")).write_text(result)
+        print(result,flush=True)
+        for k,v in {"uid":str(uid),"status":"OK","origin":"DIRECT","nonce":nonce,"type":kind,"host":"10.0.2.2"}.items():
+            assert re.search(r"^INSTRUMENTATION_RESULT: "+k+"="+re.escape(v)+r"\s*$",result,re.M),(k,result)
+        assert "INSTRUMENTATION_CODE: -1" in result
+finally:
+    for server in servers:
+        server.shutdown();server.server_close()
+records=[json.loads(line) for line in events.read_text().splitlines()]
+assert len(records)==6,records
+assert all(r["leaf"]=="DIRECT" and r["family"]==4 for r in records),records
+actual=[(r["type"],r["nonce"]) for r in records if r["event"]=="nonce"]
+assert set(actual)==expected and len(actual)==3,records
+assert len([r for r in records if r["event"]=="tcp-accept"])==1
+assert len([r for r in records if r["event"]=="datagram"])==2
+print("INDEPENDENT_CONSUMER_BASELINE_PASS uid="+str(uid)+" IPv4 TCP UDP raw-DNS")
