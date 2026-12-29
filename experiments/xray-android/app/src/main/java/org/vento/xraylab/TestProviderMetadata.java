@@ -82,6 +82,77 @@ final class TestProviderMetadata {
             return raw;
         }catch(Exception e){return "";}
     }
+    // Display fallback only; filenames are never paths, links or fetch targets.
+    static String dispositionName(String header){
+        if(header==null||header.length()>8192)return "";
+        List<String> fields=new ArrayList<>();
+        boolean quoted=false,escaped=false;int start=0;
+        for(int i=0;i<header.length();i++){
+            char c=header.charAt(i);
+            if(escaped){escaped=false;continue;}
+            if(quoted&&c=='\\'){escaped=true;continue;}
+            if(c=='"')quoted=!quoted;
+            else if(c==';'&&!quoted){fields.add(header.substring(start,i));start=i+1;}
+        }
+        if(quoted||escaped)return "";
+        fields.add(header.substring(start));
+        String type=fields.get(0).trim();
+        if(!type.equalsIgnoreCase("attachment")&&!type.equalsIgnoreCase("inline"))return "";
+        String ordinary="",extended="";boolean seenOrdinary=false,seenExtended=false;
+        for(int i=1;i<fields.size();i++){
+            String f=fields.get(i);int eq=f.indexOf('=');
+            if(eq<1)continue;
+            String key=f.substring(0,eq).trim(),raw=f.substring(eq+1).trim();
+            if(key.equalsIgnoreCase("filename")){
+                if(seenOrdinary)return "";seenOrdinary=true;
+                if(raw.startsWith("\"")&&raw.endsWith("\"")&&raw.length()>=2){
+                    StringBuilder out=new StringBuilder();
+                    for(int j=1;j<raw.length()-1;j++){
+                        char c=raw.charAt(j);
+                        if(c=='\\'&&j+1<raw.length()-1)c=raw.charAt(++j);
+                        out.append(c);
+                    }
+                    ordinary=out.toString();
+                }else if(raw.matches("[!#$%&'+.^_`|~0-9A-Za-z*-]+"))ordinary=raw;
+            }else if(key.equalsIgnoreCase("filename*")){
+                if(seenExtended)return "";seenExtended=true;
+                String[] parts=raw.split("'",3);
+                if(parts.length==3&&parts[0].equalsIgnoreCase("UTF-8")&&parts[1].matches("[A-Za-z0-9-]*")){
+                    try{
+                        java.io.ByteArrayOutputStream data=new java.io.ByteArrayOutputStream();
+                        for(int j=0;j<parts[2].length();j++){
+                            char c=parts[2].charAt(j);
+                            if(c=='%'){
+                                if(j+2>=parts[2].length())throw new IllegalArgumentException();
+                                int a=Character.digit(parts[2].charAt(++j),16),b=Character.digit(parts[2].charAt(++j),16);
+                                if(a<0||b<0)throw new IllegalArgumentException();
+                                data.write((a<<4)|b);
+                            }else{
+                                if(c>127||!(Character.isLetterOrDigit(c)||"!#$&+-.^_`|~".indexOf(c)>=0))throw new IllegalArgumentException();
+                                data.write(c);
+                            }
+                        }
+                        extended=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data.toByteArray())).toString();
+                    }catch(Exception invalid){extended="";}
+                }
+            }
+        }
+        String chosen=safeFilename(extended);
+        return chosen.isEmpty()?safeFilename(ordinary):chosen;
+    }
+    private static String safeFilename(String raw){
+        if(raw.indexOf('/')>=0||raw.indexOf('\\')>=0)return "";
+        for(int i=0;i<raw.length();){
+            int c=raw.codePointAt(i);i+=Character.charCount(c);
+            if(Character.isISOControl(c)||Character.getType(c)==Character.FORMAT||c==0xfffd||Character.getType(c)==Character.SURROGATE)return "";
+        }
+        String name=raw.trim(),lower=name.toLowerCase(Locale.ROOT);
+        for(String suffix:Arrays.asList(".txt",".json",".yaml",".yml",".conf")){
+            if(lower.endsWith(suffix)){name=name.substring(0,name.length()-suffix.length()).trim();break;}
+        }
+        if(name.equals(".")||name.equals("..")||name.codePointCount(0,name.length())>160)return "";
+        return name;
+    }
     private static long number(String raw){
         if(raw==null||!raw.trim().matches("[0-9]{1,19}"))return -1;
         try{return Long.parseLong(raw.trim());}catch(NumberFormatException e){return -1;}
@@ -92,6 +163,7 @@ final class TestProviderMetadata {
         String[] parts=fullTitle.split("\n",2);
         String title=parts[0].contains("[ссылка]")?"":parts[0].trim();
         if(title.length()>160)title="";
+        if(title.isEmpty())title=dispositionName(header.get("content-disposition"));
         String description=displayText(value(header,inline,"profile-description","subscription-description"),4096);
         if(description.isEmpty()&&parts.length>1)description=parts[1].trim();
         String notice=displayText(value(header,inline,"announce","sub-info-text"),4096);

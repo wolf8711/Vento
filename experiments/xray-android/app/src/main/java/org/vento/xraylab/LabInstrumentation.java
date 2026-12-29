@@ -254,6 +254,27 @@ public final class LabInstrumentation extends Instrumentation {
                     require(loaded.hasLinks()&&loaded.websiteUrl.equals(p.websiteUrl)&&loaded.description.equals(p.description),"Metadata persistence");
                     require(TestProfiles.parse(provider).rows.size()==1,"Metadata must not become server rows");
                 }
+                String[][] dispositionCases={
+                    {"attachment; filename=\"Provider+Pro.v2.json\"","Provider+Pro.v2"},
+                    {"attachment; filename=\"Semi; colon.YAML\"","Semi; colon"},
+                    {"inline; filename=domain.example","domain.example"},
+                    {"attachment; filename=Fallback.txt; filename*=UTF-8'ru'%D0%A2%D0%B5%D1%81%D1%82+Pro.json","Тест+Pro"},
+                    {"attachment; filename=Fallback.conf; filename*=UTF-8''%ZZ","Fallback"},
+                    {"attachment; filename=Fallback.txt; filename*=UTF-8''%FF.json","Fallback"},
+                    {"attachment; filename=Fallback.txt; filename*=UTF-8''bad%E2%80%AE.json","Fallback"},
+                    {"attachment; filename=\"../unsafe.txt\"",""},
+                    {"attachment; filename*=UTF-8''bad%00.txt",""},
+                    {"attachment; filename=one.txt; filename=two.txt",""}
+                };
+                for(String[] pair:dispositionCases){
+                    TestProviderMetadata metadata=TestProviderMetadata.read(vless,
+                        key->"content-disposition".equals(key)?pair[0]:null,1);
+                    require(pair[1].equals(metadata.title),"Content-Disposition title mismatch");
+                }
+                headers.put("content-disposition","attachment; filename=Fallback.json");
+                require("Header title".equals(TestProviderMetadata.read(metadataBody,headers::get,1).title),"Header title precedence over fallback");
+                require("body title".equals(TestProviderMetadata.read(metadataBody,
+                    key->"content-disposition".equals(key)?"attachment; filename=Fallback.json":null,1).title),"Inline title precedence over fallback");
                 TestProviderMetadata empty=TestProviderMetadata.read(vless,key->"subscription-userinfo".equals(key)?"0":null,1);
                 require(empty.info.total==-1&&empty.info.expire==-1&&!empty.info.hasLinks(),"Absent metadata did not clear");
                 for(String invalid:java.util.Arrays.asList("file:///etc/example","https://user:pass@example.invalid/","https://example.invalid/a b",
