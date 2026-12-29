@@ -62,4 +62,6 @@ assert not ({m[3] for m in matches if m[1] in ("before","after")} & {r[2] for r 
 assert set(re.findall(r"GROUP_PROBE_NEGATIVE_PASS mode=(\w+)",text))==passes
 assert set(re.findall(r"GROUP_PROBE_ROUTE_PUBLISHED mode=(\w+)",text))==passes
 assert set(re.findall(r"GROUP_PROBE_REVOKED mode=(\w+)",text))==passes
+assert set(re.findall(r"GROUP_PROBE_LOCAL_DNS_DENIED mode=(\w+)",text))==passes
+assert text.count("GROUP_PROBE_DIRECT_POLICY_DENIED")==1
 print("Engine-owned source-pinned prepayload admissions",len(prepayload),"negative modes",len(passes))

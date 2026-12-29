@@ -14,6 +14,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.vento.vpn.core.profile.SimpleProxyProfile
+import com.vento.vpn.core.routing.AppRoutingSettings
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -224,6 +225,16 @@ class NativeGroupTunFixtureTest {
             Log.i("NativeGroupTun","GROUP_PROBE_NEGATIVE_PASS mode=$name")
             await("VPN route publication not validated",12000){service.probeNetworkPublished(network,host)}
             Log.i("NativeGroupTun","GROUP_PROBE_ROUTE_PUBLISHED mode=$name")
+            val links=checkNotNull(cm.getLinkProperties(network))
+            val local=links.linkAddresses.map{it.address}.filterIsInstance<Inet4Address>()
+            val dns=links.dnsServers.filterIsInstance<Inet4Address>()
+            assertTrue("missing TUN IPv4 source",local.isNotEmpty())
+            assertTrue("missing TUN IPv4 DNS",dns.isNotEmpty())
+            for (target in (local+dns).distinct()) {
+                try { service.openProbe(network,target,38091).close();fail("local/DNS destination admitted") }
+                catch (_:IOException) {}
+            }
+            Log.i("NativeGroupTun","GROUP_PROBE_LOCAL_DNS_DENIED mode=$name")
             fun hit(phase:String)=request(name,phase,service,network)
             if(mode==NativeProviderGroupPlan.Mode.BALANCER){
                 await("initial balancer distribution"){(1..8).map{hit("initial")}.toSet()==setOf("A","B")}
@@ -270,6 +281,49 @@ class NativeGroupTunFixtureTest {
         Log.i("NativeGroupTun","GROUP_TUN_PASS mode=$name")
         assertTrue("Terminal native leaf metadata differs from independent TLS peer: $leafMismatches",leafMismatches.isEmpty())
         Log.i("NativeGroupTun","GROUP_LEAF_PASS mode=$name")
+    }
+    /** Same independent host canary, now explicitly routed direct. The
+     * staging probe must refuse BEFORE opening a socket even though a valid
+     * VPN Network and an exact route to the host are published. */
+    @Test fun explicitDirectPolicyDenied() {
+        ensureConsent()
+        await("physical default before direct-policy test",30000) {
+            val n=cm.activeNetwork ?: return@await false
+            val c=cm.getNetworkCapabilities(n) ?: return@await false
+            !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+        val physical=checkNotNull(cm.activeNetwork)
+        control(null,"/A/on",physical);control(null,"/B/on",physical)
+        val members=listOf(38081,38082).map{NativeProviderGroupPlan.Member(SimpleProxyProfile("socks","10.0.2.2",it,"peer-$it"),"fixture",null)}
+        val plan=NativeProviderGroupPlan.create("fixture","AUTO",NativeProviderGroupPlan.Mode.FAILOVER,members,
+            routing=AppRoutingSettings(directCidrs=listOf("10.0.2.2/32")))
+        NativeGroupTunService.reset(plan)
+        val intent=Intent(app,NativeGroupTunService::class.java).setAction("vento.fixture.GROUP")
+        app.startForegroundService(intent)
+        var primary:Throwable?=null
+        try {
+            assertTrue("direct-policy fixture start timeout",NativeGroupTunService.ready.await(15,TimeUnit.SECONDS))
+            NativeGroupTunService.error?.let{throw AssertionError("direct-policy TUN startup",it)}
+            val service=checkNotNull(NativeGroupTunService.instance)
+            await("direct-policy VPN network absent",12000){service.network()!=null}
+            val network=checkNotNull(service.network())
+            await("direct-policy exact published route absent",12000){service.probeNetworkPublished(network,host)}
+            assertTrue(service.noGroupAuthority())
+            repeat(3) {
+                try { service.openProbe(network,host,38091).close();fail("explicit direct destination admitted") }
+                catch (e:IOException) { assertEquals("Group probe route is not admitted",e.message) }
+            }
+            Log.i("NativeGroupTun","GROUP_PROBE_DIRECT_POLICY_DENIED")
+        } catch(t:Throwable){primary=t;throw t}
+        finally{
+            try {
+                NativeGroupTunService.instance?.finishFixture() ?: app.stopService(intent)
+                assertTrue("direct-policy service stop timeout",NativeGroupTunService.stopped.await(20,TimeUnit.SECONDS))
+                NativeGroupTunService.stopError?.let{throw AssertionError("direct-policy stop",it)}
+                await("direct-policy VPN not removed",12000){cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}!=true}
+            }catch(cleanup:Throwable){if(primary!=null)primary.addSuppressed(cleanup) else throw cleanup}
+        }
     }
     @Test fun fastest()=exercise(NativeProviderGroupPlan.Mode.FASTEST)
     @Test fun failover()=exercise(NativeProviderGroupPlan.Mode.FAILOVER)
