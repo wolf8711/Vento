@@ -104,6 +104,10 @@ static void enableWeakHostOnlyOnFixture(Tun& b){
   row.Family=AF_INET;row.InterfaceLuid=b.luid;
   ok(GetIpInterfaceEntry(&row),"read isolated decoy IP interface");
   check(row.InterfaceLuid.Value==b.luid.Value&&row.Family==AF_INET,"exact decoy identity");
+  std::printf("ISOLATED_DECOY_INTERFACE index=%lu sitePrefix=%lu metric=%lu mtu=%lu\n",row.InterfaceIndex,row.SitePrefixLength,row.Metric,row.NlMtu);
+  // SetIpInterfaceEntry requires zero SitePrefixLength for IPv4, even if
+  // GetIpInterfaceEntry returned a nonzero value (Microsoft API contract).
+  row.SitePrefixLength=0;
   row.WeakHostSend=TRUE;row.WeakHostReceive=TRUE;
   ok(SetIpInterfaceEntry(&row),"set weak-host on isolated decoy only");
   MIB_IPINTERFACE_ROW verify{};InitializeIpInterfaceEntry(&verify);
