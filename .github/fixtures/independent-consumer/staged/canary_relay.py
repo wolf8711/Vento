@@ -45,7 +45,14 @@ def associate(control,leaf,is_up,reply_host=HOST,TTL=15,trace=None):
                 emit('peer-down');return
             readable,_,_=select.select([control,ingress],[],[],.2)
             if control in readable:
-                emit('control-readable');return # EOF or unexpected TCP data; association is dead.
+                # The original behavior closes the association here. Peek only
+                # to distinguish EOF/reset from unexpected data; never log it.
+                try:
+                    pending=control.recv(1,socket.MSG_PEEK)
+                    emit('control-readable',reason='unexpected-data' if pending else 'eof')
+                except OSError as e:
+                    emit('control-readable',reason=type(e).__name__)
+                return
             if ingress not in readable: continue
             data,addr=ingress.recvfrom(1024)
             emit('ingress',sender_port=addr[1],size=len(data))

@@ -32,16 +32,23 @@ class Origin(socketserver.BaseRequestHandler):
     def handle(self):
         leaf=self.server.leaf
         log(event="origin-accept",leaf=leaf,peer=list(self.client_address))
+        stage="tls-handshake"
         try:
             self.request.settimeout(4)
             with self.server.tls.wrap_socket(self.request,server_side=True) as s:
+                log(event="tls-trace",leaf=leaf,peer=list(self.client_address),stage="handshake",version=s.version())
+                stage="read-request"
                 path=header(s)
+                log(event="tls-trace",leaf=leaf,peer=list(self.client_address),stage="request-read",valid=path.startswith("/traffic/"))
+                stage="respond"
                 if not path.startswith("/traffic/"): return
                 nonce=path[9:]
                 if not nonce.isalnum(): return
                 log(event="tls",leaf=leaf,nonce=nonce,peer=list(self.client_address))
                 respond(s,"200 OK",f"{leaf}:{nonce}".encode())
-        except (OSError, EOFError, ValueError): pass
+                log(event="tls-trace",leaf=leaf,peer=list(self.client_address),stage="response-sent")
+        except (OSError, EOFError, ValueError) as e:
+            log(event="tls-trace",leaf=leaf,peer=list(self.client_address),stage=stage,error=type(e).__name__)
 class Socks(socketserver.BaseRequestHandler):
     def handle(self):
         s=self.request; leaf=self.server.leaf
@@ -79,9 +86,12 @@ class Socks(socketserver.BaseRequestHandler):
                 s.settimeout(None);dst.settimeout(None)
                 while True:
                     readable,_,_=select.select([s,dst],[],[],5)
-                    if not readable or not up[leaf]:return
+                    if not readable or not up[leaf]:
+                        if port==38091:log(event="tls-relay-trace",leaf=leaf,backend=list(dst.getsockname()),stage="idle" if not readable else "peer-down")
+                        return
                     for src in readable:
                         data=src.recv(65536)
+                        if port==38091:log(event="tls-relay-trace",leaf=leaf,backend=list(dst.getsockname()),stage="read",direction="client" if src is s else "origin",size=len(data))
                         if not data:return
                         (dst if src is s else s).sendall(data)
         except (OSError, EOFError, ValueError): pass
