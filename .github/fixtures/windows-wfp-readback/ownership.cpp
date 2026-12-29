@@ -401,6 +401,74 @@ int wmain(){
       check(readRefs(observer.h,scopedProvider,scopedLayer,{},false)==0,"hidden filter dependency fixture cleanup");
       std::puts(toProvider?"HIDDEN_PROVIDER_FILTER_ROLLBACK_PASS":"HIDDEN_SUBLAYER_FILTER_ROLLBACK_PASS");
     }
+    // Non-filter dependencies are equally important: a general provider
+    // context and a management-only (unregistered, unreferenced) callout.
+    // Test only ephemeral GUIDs; no kernel driver or active callout/filter.
+    for (bool context : {false,true}) {
+      GUID scopedProvider=guid(),scopedLayer=guid(),hiddenObject=guid();
+      {
+        Engine writable(true);
+        {Tx tx(writable.h,0);FWPM_PROVIDER0 p{};p.providerKey=scopedProvider;
+         p.displayData.name=const_cast<wchar_t*>(name);p.providerData=marker;
+         ok(FwpmProviderAdd0(writable.h,&p,sd),"non-filter fixture provider");
+         addLayer(writable.h,scopedLayer,&scopedProvider);
+         if(context){
+           FWPM_PROVIDER_CONTEXT0 row{};row.providerContextKey=hiddenObject;
+           row.displayData.name=const_cast<wchar_t*>(name);row.providerKey=&scopedProvider;
+           row.providerData=marker;row.type=FWPM_GENERAL_CONTEXT;row.dataBuffer=&marker;
+           ok(FwpmProviderContextAdd0(writable.h,&row,hiddenSD,nullptr),"hidden general context");
+         }else{
+           FWPM_CALLOUT0 row{};row.calloutKey=hiddenObject;row.displayData.name=const_cast<wchar_t*>(name);
+           row.providerKey=&scopedProvider;row.providerData=marker;row.applicableLayer=FWPM_LAYER_ALE_AUTH_CONNECT_V4;
+           ok(FwpmCalloutAdd0(writable.h,&row,hiddenSD,nullptr),"hidden management callout");
+         }
+         tx.commit();}
+        if(context){Mem<FWPM_PROVIDER_CONTEXT0> row;check(FwpmProviderContextGetByKey0(observer.h,&hiddenObject,&row.p)==ERROR_ACCESS_DENIED,"hidden context lookup denied");}
+        else {Mem<FWPM_CALLOUT0> row;check(FwpmCalloutGetByKey0(observer.h,&hiddenObject,&row.p)==ERROR_ACCESS_DENIED,"hidden callout lookup denied");}
+        countScopeReferences(observer.h,scopedProvider,scopedLayer,0);
+        {Tx tx(writable.h,0);ok(FwpmSubLayerDeleteByKey0(writable.h,&scopedLayer),"stage owned sublayer delete");
+         DWORD r=FwpmProviderDeleteByKey0(writable.h,&scopedProvider);
+         std::printf("HIDDEN_NONFILTER_DEPENDENCY target=%s code=%08lx\n",context?"context":"callout",r);
+         check(r==FWP_E_IN_USE,"hidden non-filter dependency blocks delete",r);tx.abort();}
+        {Mem<FWPM_SUBLAYER0> row;ok(FwpmSubLayerGetByKey0(observer.h,&scopedLayer,&row.p),"aborted owned layer restored");}
+        {Mem<FWPM_PROVIDER0> row;ok(FwpmProviderGetByKey0(observer.h,&scopedProvider,&row.p),"aborted own provider restored");}
+        BOOL present=FALSE,defaulted=FALSE;PACL acl=nullptr;
+        check(GetSecurityDescriptorDacl(sd,&present,&acl,&defaulted)&&present&&acl,"restore hidden non-filter DACL");
+        if(context){Mem<FWPM_PROVIDER_CONTEXT0> row;
+          check(FwpmProviderContextGetByKey0(observer.h,&hiddenObject,&row.p)==ERROR_ACCESS_DENIED,"context ACL preserved");
+          ok(FwpmProviderContextSetSecurityInfoByKey0(writable.h,&hiddenObject,DACL_SECURITY_INFORMATION,nullptr,nullptr,acl,nullptr),"restore context access");
+          ok(FwpmProviderContextGetByKey0(observer.h,&hiddenObject,&row.p),"context preserved");
+          check(row.p->providerKey&&eq(*row.p->providerKey,scopedProvider)&&row.p->type==FWPM_GENERAL_CONTEXT,"context reference preserved");
+        }else{Mem<FWPM_CALLOUT0> row;
+          check(FwpmCalloutGetByKey0(observer.h,&hiddenObject,&row.p)==ERROR_ACCESS_DENIED,"callout ACL preserved");
+          ok(FwpmCalloutSetSecurityInfoByKey0(writable.h,&hiddenObject,DACL_SECURITY_INFORMATION,nullptr,nullptr,acl,nullptr),"restore callout access");
+          ok(FwpmCalloutGetByKey0(observer.h,&hiddenObject,&row.p),"callout preserved");
+          check(row.p->providerKey&&eq(*row.p->providerKey,scopedProvider)&&eq(row.p->applicableLayer,FWPM_LAYER_ALE_AUTH_CONNECT_V4),"callout reference preserved");
+        }
+        countScopeReferences(observer.h,scopedProvider,scopedLayer,1);
+      }
+      countScopeReferences(observer.h,scopedProvider,scopedLayer,0);
+      std::puts(context?"HIDDEN_CONTEXT_ROLLBACK_PASS":"HIDDEN_CALLOUT_ROLLBACK_PASS");
+    }
+    // Positive atomic OFF transaction: only own exact keys, no references.
+    {
+      GUID scopedProvider=guid(),scopedLayer=guid(),ownedFilter=guid();
+      Engine writable(true);
+      wchar_t exe[32768]{};DWORD len=GetModuleFileNameW(nullptr,exe,32768);check(len&&len<32768,"own fixture path");
+      Mem<FWP_BYTE_BLOB> app;ok(FwpmGetAppIdFromFileName0(exe,&app.p),"own app ID for positive OFF");
+      {Tx tx(writable.h,0);FWPM_PROVIDER0 p{};p.providerKey=scopedProvider;p.displayData.name=const_cast<wchar_t*>(name);p.providerData=marker;
+       ok(FwpmProviderAdd0(writable.h,&p,sd),"OFF provider");addLayer(writable.h,scopedLayer,&scopedProvider);
+       addFilter(writable.h,ownedFilter,scopedLayer,&scopedProvider,app.p,8,sd);tx.commit();}
+      check(readRefs(observer.h,scopedProvider,scopedLayer,{ownedFilter},false)==1,"OFF exact initial scope");
+      {Tx tx(writable.h,0);ok(FwpmFilterDeleteByKey0(writable.h,&ownedFilter),"OFF delete own filter");
+       ok(FwpmSubLayerDeleteByKey0(writable.h,&scopedLayer),"OFF delete own layer");
+       ok(FwpmProviderDeleteByKey0(writable.h,&scopedProvider),"OFF delete own provider");tx.commit();}
+      check(readRefs(observer.h,scopedProvider,scopedLayer,{},false)==0,"OFF no references after commit");
+      {Mem<FWPM_FILTER0> row;check(FwpmFilterGetByKey0(observer.h,&ownedFilter,&row.p)==FWP_E_FILTER_NOT_FOUND,"OFF filter absent");}
+      {Mem<FWPM_SUBLAYER0> row;check(FwpmSubLayerGetByKey0(observer.h,&scopedLayer,&row.p)==FWP_E_SUBLAYER_NOT_FOUND,"OFF layer absent");}
+      {Mem<FWPM_PROVIDER0> row;check(FwpmProviderGetByKey0(observer.h,&scopedProvider,&row.p)==FWP_E_PROVIDER_NOT_FOUND,"OFF provider absent");}
+      std::puts("ATOMIC_EXACT_OFF_COMMIT_PASS");
+    }
     LocalFree(hiddenSD);
     countScopeReferences(observer.h,hiddenProvider,hiddenLayer,0);
     LocalFree(sd);

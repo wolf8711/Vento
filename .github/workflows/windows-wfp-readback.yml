@@ -33,11 +33,11 @@ jobs:
             & .\ownership.exe 2>&1 | Tee-Object results.txt
             if ($LASTEXITCODE -ne 0) { throw 'native fixture failed' }
             $log = Get-Content results.txt -Raw
-            $required = @('SDK_ABI_OK', 'SD_EXACT_NORMALIZATION_NEGATIVES_PASS', 'ACL_HIDDEN_REFERENCE_PROVED', 'HIDDEN_DEPENDENCY_ROLLBACK_PASS', 'ATOMIC_LATE_FAILURE_ROLLBACK_PASS', 'HIDDEN_SUBLAYER_FILTER_ROLLBACK_PASS', 'HIDDEN_PROVIDER_FILTER_ROLLBACK_PASS', 'ALL_READONLY_FIXTURE_CHECKS_PASS')
+            $required = @('SDK_ABI_OK', 'SD_EXACT_NORMALIZATION_NEGATIVES_PASS', 'ACL_HIDDEN_REFERENCE_PROVED', 'HIDDEN_DEPENDENCY_ROLLBACK_PASS', 'ATOMIC_LATE_FAILURE_ROLLBACK_PASS', 'HIDDEN_SUBLAYER_FILTER_ROLLBACK_PASS', 'HIDDEN_PROVIDER_FILTER_ROLLBACK_PASS', 'HIDDEN_CONTEXT_ROLLBACK_PASS', 'HIDDEN_CALLOUT_ROLLBACK_PASS', 'ATOMIC_EXACT_OFF_COMMIT_PASS', 'ALL_READONLY_FIXTURE_CHECKS_PASS')
             foreach ($marker in $required) {
               if (([regex]::Matches($log, [regex]::Escape($marker))).Count -ne 1) { throw "missing or repeated evidence: $marker" }
             }
-            if (([regex]::Matches($log,'READBACK refs=0 unexpected=0')).Count -ne 4 -or ([regex]::Matches($log,'READBACK refs=1 unexpected=0')).Count -ne 5 -or ([regex]::Matches($log,'READBACK refs=3 unexpected=2')).Count -ne 1 -or $log -notmatch 'HIDDEN_DEPENDENCY_DELETE code=8032000a' -or $log -notmatch 'HIDDEN_FILTER_DEPENDENCY target=sublayer code=8032000a' -or $log -notmatch 'HIDDEN_FILTER_DEPENDENCY target=provider code=8032000a') { throw 'missing precise scoped dependency evidence' }
+            if (([regex]::Matches($log,'READBACK refs=0 unexpected=0')).Count -ne 5 -or ([regex]::Matches($log,'READBACK refs=1 unexpected=0')).Count -ne 6 -or ([regex]::Matches($log,'READBACK refs=3 unexpected=2')).Count -ne 1 -or $log -notmatch 'HIDDEN_DEPENDENCY_DELETE code=8032000a' -or $log -notmatch 'HIDDEN_FILTER_DEPENDENCY target=sublayer code=8032000a' -or $log -notmatch 'HIDDEN_FILTER_DEPENDENCY target=provider code=8032000a' -or $log -notmatch 'HIDDEN_NONFILTER_DEPENDENCY target=context code=8032000a' -or $log -notmatch 'HIDDEN_NONFILTER_DEPENDENCY target=callout code=8032000a') { throw 'missing precise scoped dependency evidence' }
           } finally { Pop-Location }
       - uses: actions/upload-artifact@v7
         if: always()
