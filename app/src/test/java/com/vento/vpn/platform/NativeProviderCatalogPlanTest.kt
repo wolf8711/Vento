@@ -20,7 +20,7 @@ class NativeProviderCatalogPlanTest {
         ]$extraRoot}
     """.trimIndent()
     private fun catalog(json: String = feed()) = VpnSubscriptionParser.parseDetailed(json)
-    private fun members(result: SingBoxConfigImporter.Result) =
+    private fun members(result: VpnSubscriptionParser.ParsedSubscription) =
         result.entries.map { NativeProviderCatalogPlan.Member(it.second, source, null) }
 
     @Test fun exactProviderDeclarationSurvivesPersistenceAndUsesOriginalOrder() {
