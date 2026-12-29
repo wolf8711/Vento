@@ -33,7 +33,11 @@ cleanup() {
     if [[ -n "${fixture:-}" ]]; then cp "$fixture"/*.log "$out/" 2>/dev/null || true; fi
     timeout 15 adb logcat -d -t 3500 > "$out/logcat.txt" 2>&1 || true
     timeout 15 adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
-    if [[ "${ca_installed:-false}" == true ]]; then timeout 10 adb shell rm -f "$target" || true; fi
+    # Dispose of the runtime-only overlay before killing this CI AVD.
+    if [[ -n "${mounted_pids:-}" && -n "${ca_dir:-}" ]]; then
+        for pid in $mounted_pids; do timeout 10 adb shell "nsenter -t $pid -m -- umount '$ca_dir'" || true; done
+    fi
+    if [[ "${stage_created:-false}" == true ]]; then timeout 10 adb shell "rm -rf '$stage'" || true; fi
     timeout 10 adb emu kill >/dev/null 2>&1 || true
     kill "$emu_pid" 2>/dev/null || true
     if [[ -n "${peer_pid:-}" ]]; then kill "$peer_pid" 2>/dev/null || true; fi
@@ -76,38 +80,50 @@ peer_pid=$!
 for i in {1..300}; do test -f "$fixture/ready" && break; kill -0 "$peer_pid"; sleep .2; done
 test -f "$fixture/ready"
 for p in vless vmess trojan http; do grep -Fx "PEER_PREFLIGHT_PASS $p" "$out/peer.log"; done
-adb root
-timeout 30 adb wait-for-device
+echo "CA_SETUP root" | tee "$out/ca-remount.txt"
+timeout 30 adb root
+timeout 60 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
 hash="$(openssl x509 -in "$fixture/ca.pem" -subject_hash_old -noout | head -1)"
 ca_sha="$(openssl x509 -in "$fixture/ca.pem" -outform DER | sha256sum | cut -d' ' -f1)"
-# The previous run installed a *user* CA: AndroidCAStore enumerated it,
-# but the exact native core rejected it as an unknown authority. Model
-# ordinary public TLS here using one ephemeral *system* trust anchor.
-# This is only an AOSP CI AVD, never a production device or build.
-target="/system/etc/security/cacerts/$hash.0"
-if ! timeout 60 adb remount > "$out/ca-remount.txt" 2>&1 || ! grep -qi 'remount succeeded' "$out/ca-remount.txt"; then
-    # Some userdebug images require one reboot for the disposable overlay.
-    timeout 30 adb disable-verity >> "$out/ca-remount.txt" 2>&1
-    timeout 15 adb reboot
-    timeout 240 adb wait-for-device
-    for attempt in $(seq 1 80); do
-        [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]] && break
-        sleep 3
-    done
-    [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
-    test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-    adb root
-    timeout 30 adb wait-for-device
-    test "$(adb shell id -u | tr -d '\r')" = 0
-    timeout 60 adb remount >> "$out/ca-remount.txt" 2>&1
+# The exact client keeps platform TLS verification enabled. A test-only
+# system CA is necessary, but AOSP images differ in remount support and
+# Android 14+ may use the Conscrypt APEX instead of /system. Preserve all
+# existing roots and bind a copy into the disposable emulator's zygote
+# mount namespaces. Never modify real devices or loosen TLS verification.
+ca_dir=/system/etc/security/cacerts
+if (( api >= 34 )) && adb shell 'test -d /apex/com.android.conscrypt/cacerts && test -n "$(ls -A /apex/com.android.conscrypt/cacerts)"'; then
+    ca_dir=/apex/com.android.conscrypt/cacerts
 fi
-adb shell "test -d /system/etc/security/cacerts && test ! -e '$target'"
+printf '%s\n' "$ca_dir" > "$out/ca-directory.txt"
+stage=/data/local/tmp/vento-fragment-ca
+target="$stage/$hash.0"
+adb shell "test ! -e '$stage' && mkdir '$stage'"
+stage_created=true
+adb shell "cp -R '$ca_dir/.' '$stage/' && test ! -e '$target'"
 adb push "$fixture/ca.pem" "$target"
-ca_installed=true
-adb shell "chown root:root '$target' && chmod 644 '$target' && restorecon '$target'"
-adb shell ls -lZ "$target" > "$out/ca-install.txt"
+# Use the exact SELinux labels of an existing system certificate and its
+# directory; no permissive mode or policy changes.
+dir_context="$(adb shell "ls -Zd '$ca_dir'" | awk '{print $1}' | tr -d '\r')"
+file_context="$(adb shell "ls -Z '$ca_dir' | head -1" | awk '{print $1}' | tr -d '\r')"
+[[ "$dir_context" == u:object_r:* && "$file_context" == u:object_r:* ]]
+adb shell "chown -R root:root '$stage' && chmod 755 '$stage' && chmod 644 '$stage'/* && chcon '$dir_context' '$stage' && chcon '$file_context' '$stage'/*"
 adb shell cat "$target" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
+adb shell am force-stop com.vento.vpn
+zygotes="$(adb shell 'pidof zygote64 zygote' | tr -d '\r')"
+[[ "$zygotes" =~ ^[0-9]+([[:space:]]+[0-9]+)*[[:space:]]*$ ]]
+mounted_pids=""
+for pid in $zygotes; do
+    # Distinct zygotes may share a mount namespace; avoid stacking mounts.
+    if ! adb shell "nsenter -t $pid -m -- test -f '$ca_dir/$hash.0'"; then
+        adb shell "nsenter -t $pid -m -- mount -o bind '$stage' '$ca_dir'"
+        mounted_pids="$mounted_pids $pid"
+    fi
+    adb shell "nsenter -t $pid -m -- ls -lZ '$ca_dir/$hash.0'" | tee -a "$out/ca-install.txt"
+    adb shell "nsenter -t $pid -m -- cat '$ca_dir/$hash.0'" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
+done
+# CA is added only in this AVD, killed by the exit trap. The app still
+# independently asserts the exact digest and system: alias before testing.
 adb shell am force-stop com.vento.vpn
 adb shell cmd appops set com.vento.vpn ACTIVATE_VPN allow
 if (( api >= 33 )); then adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS; fi
