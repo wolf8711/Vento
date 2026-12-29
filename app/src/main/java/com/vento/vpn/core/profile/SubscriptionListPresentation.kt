@@ -130,8 +130,8 @@ internal fun logicalSubscriptionRows(
 
 /** Provider default, overridden by an explicit user choice in Home. */
 internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lowercase()) {
-    "without" -> 0
-    "alphabet" -> 1
+    "without", "none" -> 0
+    "alphabet", "name" -> 1
     "ping" -> 2
     else -> null
 }

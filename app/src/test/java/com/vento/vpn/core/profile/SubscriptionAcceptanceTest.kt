@@ -25,6 +25,35 @@ class SubscriptionAcceptanceTest {
         assertEquals("Provider", metadata["profile-title"])
     }
 
+    @Test fun incyMetadataAliasesAndExpiryDoNotChangeServerNamesOrLaunchLinks() {
+        val body = """
+            #homepage: https://example.invalid/site?a=1%2B2
+            #support-url: https://name:secret@example.invalid/help
+            #sort-order: name
+            #subscription-userinfo: upload=1; download=2; total=0; expire=1790951622000
+            vless://$uuid@one.example:443?security=tls#AUTO%20Игры
+            vless://$uuid@two.example:443?security=tls#only%20Wi-Fi
+            vless://$uuid@three.example:443?security=tls#only%20Mobile
+            ://onadd/https://example.invalid/routing
+        """.trimIndent()
+        val client = VlessSubscriptionClient()
+        for (raw in listOf(body, java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(body.toByteArray(Charsets.UTF_8)))) {
+            val parsed = VpnSubscriptionParser.parseDetailed(raw)
+            assertEquals(listOf("AUTO Игры", "only Wi-Fi", "only Mobile"), parsed.entries.map { it.second.name })
+            val metadata = client.extractPayloadMetadata(raw)
+            assertEquals("https://example.invalid/site?a=1%2B2", metadata["homepage"])
+            assertNull(metadata["support-url"])
+            assertEquals(1, providerSortMode(metadata["sort-order"]))
+            assertEquals(1, providerSortMode(parsed.metadata["subscriptions-sort-type"]))
+            assertEquals(1790951622L, client.parseUserInfo(metadata["subscription-userinfo"])["expire"])
+            assertEquals(emptyMap<String, Long>(), client.parseUserInfo("0"))
+        }
+        for (bad in listOf("javascript:alert(1)", "https://a:b@example.invalid", "https://example.invalid/\u202eabc", "https://example.invalid/\nother")) {
+            assertNull(client.safeWebUrl(bad))
+        }
+        assertEquals(1790951622L, client.parseUserInfo("expire=1790951622")["expire"])
+    }
+
     @Test fun importUpgradeAndPresentationPreserveCountsNamesOrderAndAuto() {
         val sourceA = VpnSubscriptionParser.parseDetailed("""
             {"outbounds":[

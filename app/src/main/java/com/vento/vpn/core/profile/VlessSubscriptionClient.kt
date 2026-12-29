@@ -276,7 +276,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
                             description = firstHeader(response.headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
                                 ?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
                             supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
-                            webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
+                            webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url", "homepage") ?: metadata["profile-web-page-url"] ?: metadata["homepage"]),
                             renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
                                 ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
                             updateIntervalHours = parseUpdateInterval(firstHeader(response.headers, "profile-update-interval", "x-profile-update-interval")
@@ -297,7 +297,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
                             detectedUriCount = countShareUriSchemes(payload).values.sum(),
                             detectedUriSchemes = countShareUriSchemes(payload),
                             effectiveUrl = current.toString(),
-                            providerSortMode = providerSortMode(firstHeader(response.headers, "subscriptions-sort-type") ?: metadata["subscriptions-sort-type"])
+                            providerSortMode = providerSortMode(firstHeader(response.headers, "sort-order", "subscriptions-sort-type") ?: metadata["sort-order"] ?: metadata["subscriptions-sort-type"])
                         )
                     }
                 }
@@ -397,15 +397,15 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         val allowed = setOf(
             "profile-title", "profile-name", "subscription-name", "announce",
             "profile-description", "subscription-description", "support-url",
-            "profile-web-page-url", "subscription-userinfo", "profile-update-interval",
+            "profile-web-page-url", "homepage", "subscription-userinfo", "profile-update-interval",
             "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
             "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
-            "device-limit", "device-limit-message", "subscriptions-sort-type"
+            "device-limit", "device-limit-message", "subscriptions-sort-type", "sort-order"
         )
         val result = linkedMapOf<String, String>()
         fun clean(key: String, rawValue: String): String? =
-            if (key.endsWith("-url") || key.endsWith("-link")) {
-                rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+            if (key.endsWith("-url") || key.endsWith("-link") || key == "homepage") {
+                safeWebUrl(rawValue)
             } else cleanMetadataValue(rawValue, multiline = key in setOf("announce", "profile-description", "subscription-description", "sub-info-text"))
         VpnSubscriptionParser.subscriptionMetadata(payload).forEach { (key, rawValue) ->
             if (key in allowed) clean(key, rawValue)?.let { result[key] = it }
@@ -446,20 +446,26 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         return decoded
     }
 
-    private fun safeWebUrl(raw: String?): String? =
-        raw?.trim()?.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+    internal fun safeWebUrl(raw: String?): String? {
+        val value = raw?.trim()?.takeIf { it.length in 1..2048 } ?: return null
+        if (value.any { it.isISOControl() || it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() || it == '\\' }) return null
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() !in setOf("https", "http") || uri.host.isNullOrBlank() ||
+            uri.rawUserInfo != null || uri.isOpaque) return null
+        return value
+    }
 
     private fun parseUpdateInterval(raw: String?): Long? =
         raw?.trim()?.toLongOrNull()?.takeIf { it in 1L..720L }
 
-    private fun parseUserInfo(header: String?): Map<String, Long> {
+    internal fun parseUserInfo(header: String?): Map<String, Long> {
         if (header.isNullOrBlank()) return emptyMap()
         return header.split(';').mapNotNull { item ->
             val parts = item.trim().split('=', limit = 2)
             if (parts.size != 2) return@mapNotNull null
             val key = parts[0].trim().lowercase()
             if (key !in setOf("upload", "download", "total", "expire")) return@mapNotNull null
-            parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }?.let { key to it }
+            parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }?.let { key to if (key == "expire" && it > 32_000_000_000L) it / 1000L else it }
         }.toMap()
     }
 }

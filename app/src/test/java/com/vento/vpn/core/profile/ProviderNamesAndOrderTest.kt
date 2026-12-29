@@ -82,6 +82,8 @@ class ProviderNamesAndOrderTest {
     @Test fun providerSortValuesMatchDocumentedModes() {
         assertEquals(0, providerSortMode("without"))
         assertEquals(1, providerSortMode("alphabet"))
+        assertEquals(0, providerSortMode("none"))
+        assertEquals(1, providerSortMode("name"))
         assertEquals(2, providerSortMode("PING"))
         assertNull(providerSortMode("unknown"))
     }

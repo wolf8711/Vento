@@ -88,6 +88,9 @@ class ProviderAmneziaEnvelopeTest {
             vless://123e4567-e89b-12d3-a456-426614174000@198.51.100.1:443?security=tls#Before
             ://autorouting/onadd/http://user:pass@198.51.100.5:8080
             incy://routing/onadd/https://example.invalid/routing.json
+            ://onadd/YWJj
+            incy://autorouting/onadd/https://example.invalid/routing.json
+            happ://autorouting/onadd/https://example.invalid/routing.json
             awg://${encoded(conf("198.51.100.12"))}#AWG
         """.trimIndent()
         for (payload in listOf(body, encoded(body))) {
@@ -97,7 +100,7 @@ class ProviderAmneziaEnvelopeTest {
             assertEquals("Maintenance", parsed.metadata["announce"])
             assertTrue(parsed.routingLinks.isEmpty())
             assertTrue(parsed.groups.isEmpty())
-            assertTrue(parsed.skippedTypes.contains("routing:external-provider:2"))
+            assertTrue(parsed.skippedTypes.contains("routing:external-provider:5"))
         }
     }
 }
