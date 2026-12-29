@@ -58,12 +58,16 @@ public final class CanaryInstrumentation extends Instrumentation {
             if(ascii(payload).equals(leaf+":"+nonce+"\n"))return leaf;
         throw new IOException("invalid echo response");
     }
-    private static String probe(InetAddress addr,String type,String nonce) throws IOException {
+    private static String probe(InetAddress addr,String type,String nonce,Bundle result) throws IOException {
+        result.putString("stage","socket");
         if(type.equals("TCP")) {
             try(Socket s=new Socket()) {
+                result.putString("stage","tcp-connect");
                 s.connect(new InetSocketAddress(addr,38101),TIMEOUT);
                 s.setSoTimeout(TIMEOUT);
+                result.putString("stage","tcp-send");
                 s.getOutputStream().write(bytes(nonce+"\n"));
+                result.putString("stage","tcp-receive");
                 // Bounded response; only these exact leaf forms are accepted.
                 ByteArrayOutputStream r=new ByteArrayOutputStream();
                 for(int i=0;i<40;i++) {
@@ -76,13 +80,19 @@ public final class CanaryInstrumentation extends Instrumentation {
         boolean dns=type.equals("DNS");
         byte[] q=dns?query(nonce):bytes(nonce+"\n");
         try(DatagramSocket s=new DatagramSocket()) {
+            result.putString("stage","udp-connect");
             s.connect(addr,dns?38103:38102);
+            result.putString("localAddress",s.getLocalAddress().getHostAddress());
+            result.putInt("localPort",s.getLocalPort());
             s.setSoTimeout(TIMEOUT);
+            result.putString("stage","udp-send");
             s.send(new DatagramPacket(q,q.length));
+            result.putString("stage","udp-receive");
             byte[] buf=new byte[512];
             DatagramPacket p=new DatagramPacket(buf,buf.length);
             s.receive(p);
             byte[] r=Arrays.copyOf(buf,p.getLength());
+            result.putString("stage","udp-verify");
             return dns?dnsResponse(q,r):dataResponse(r,nonce);
         }
     }
@@ -100,16 +110,18 @@ public final class CanaryInstrumentation extends Instrumentation {
             if(!(host.equals("10.0.2.2")||host.equals("fd00:dead:beef::2"))
                 ||!nonce.matches("[0-9a-f]{32}")||!type.matches("TCP|UDP|DNS"))
                 throw new IllegalArgumentException("invalid isolated probe");
-            result.putString("origin",probe(InetAddress.getByName(host),type,nonce));
+            result.putString("origin",probe(InetAddress.getByName(host),type,nonce,result));
             result.putString("status","OK");
             finish(-1,result);
         } catch(IOException e) {
             result.putString("status","IO_FAILED");
             result.putString("error",e.getClass().getSimpleName());
+            result.putString("message",String.valueOf(e.getMessage()));
             finish(-1,result);
         } catch(RuntimeException e) {
             result.putString("status","FIXTURE_ERROR");
             result.putString("error",e.getClass().getSimpleName());
+            result.putString("message",String.valueOf(e.getMessage()));
             finish(0,result);
         }
     }

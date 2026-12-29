@@ -96,7 +96,16 @@ jobs:
           adb shell dumpsys connectivity > "$fix/connectivity.txt" 2>&1 || true
           # Never skip the independent application positive controls based
           # on shell routing diagnostics alone: they have different UIDs.
+          # Capture only test endpoint headers on host loopback, not general traffic.
+          timeout 90s sudo tcpdump -i lo -nn -l 'tcp port 38101 or udp port 38102 or udp port 38103' > "$fix/host-canary-packets.txt" 2>&1 &
+          capture=$!
+          set +e
           python run-baseline.py "$fix/baseline" | tee "$fix/result.txt"
+          rc=${PIPESTATUS[0]}
+          set -e
+          sudo kill -INT "$capture" 2>/dev/null || true
+          wait "$capture" 2>/dev/null || true
+          exit "$rc"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

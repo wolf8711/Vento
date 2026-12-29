@@ -26,6 +26,7 @@ servers=start_origins(events)
     {"family":s.family,"leaf":s.leaf,"kind":s.kind,"sockname":s.socket.getsockname()}
     for s in servers],indent=2)+"\n")
 expected=set()
+failures=[]
 try:
     for kind in ["TCP","UDP","DNS"]:
         nonce=uuid.uuid4().hex;expected.add((kind,nonce))
@@ -35,12 +36,14 @@ try:
         (out/(kind+".txt")).write_text(result)
         print(result,flush=True)
         for k,v in {"uid":str(uid),"status":"OK","origin":"DIRECT","nonce":nonce,"type":kind,"host":"10.0.2.2"}.items():
-            assert re.search(r"^INSTRUMENTATION_RESULT: "+k+"="+re.escape(v)+r"\s*$",result,re.M),(k,result)
-        assert "INSTRUMENTATION_CODE: -1" in result
+            if not re.search(r"^INSTRUMENTATION_RESULT: "+k+"="+re.escape(v)+r"\s*$",result,re.M):
+                failures.append((kind,k,v))
+        if "INSTRUMENTATION_CODE: -1" not in result: failures.append((kind,"instrumentation-code"))
 finally:
     for server in servers:
         server.shutdown();server.server_close()
 records=[json.loads(line) for line in events.read_text().splitlines()]
+assert not failures, (failures,records)
 assert len(records)==6,records
 assert all(r["leaf"]=="DIRECT" and r["family"]==4 for r in records),records
 actual=[(r["type"],r["nonce"]) for r in records if r["event"]=="nonce"]
