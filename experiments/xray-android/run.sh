@@ -72,7 +72,8 @@ test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 40
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 41
+grep -Fx 'PASS Provider sorting UI, stable source row IDs and encrypted local override' "$LAB/user-app.log"
 grep -Fx 'PASS Authenticated simple proxies import and real TUN traffic' "$LAB/user-app.log"
 grep -Fx 'PASS TLS fragment preference exact scope, protected TUN and peer payload' "$LAB/user-app.log"
 python3 - "$LAB/http.log" <<'FRAGMENT_WITNESS'
