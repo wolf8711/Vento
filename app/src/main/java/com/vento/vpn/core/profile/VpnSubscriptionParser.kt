@@ -313,7 +313,8 @@ object VpnSubscriptionParser {
                 when {
                     directive != null -> metadata[directive.groupValues[1].lowercase()] = decodeMetaValue(directive.groupValues[2].trim())
                     line.startsWith("happ://routing/", ignoreCase = true) -> routing += line
-                    Regex("(?i)^(?:incy)?://(?:autorouting/|routing/|onadd/).+").matches(line) -> externalRouting += line
+                    Regex("(?i)^(?:incy)?://(?:autorouting/|routing/|onadd/).+").matches(line) ||
+                        Regex("(?i)^happ://(?:autorouting/|onadd/).+").matches(line) -> externalRouting += line
                     line.startsWith("#") -> if (isWireGuardConfig) payloadLines += rawLine else Unit
                     else -> payloadLines += rawLine
                 }
@@ -327,6 +328,8 @@ object VpnSubscriptionParser {
             if (decoded == cleaned || candidates.contains(decoded)) break
             current = decoded.trim().removePrefix("\uFEFF").trimStart()
         }
+        // Preserve the established sort preference key for local-body imports as well.
+        metadata["sort-order"]?.let { value -> if ("subscriptions-sort-type" !in metadata) metadata["subscriptions-sort-type"] = value }
         // Keep all payload stages for diagnostics and fallback, but try the
         // deepest successfully decoded body first.
         return NormalizedEnvelope(

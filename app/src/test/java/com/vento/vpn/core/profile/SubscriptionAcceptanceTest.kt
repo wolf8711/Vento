@@ -25,6 +25,113 @@ class SubscriptionAcceptanceTest {
         assertEquals("Provider", metadata["profile-title"])
     }
 
+    @Test fun incyMetadataAliasesAndExpiryDoNotChangeServerNamesOrLaunchLinks() {
+        val body = """
+            #homepage: https://example.invalid/site?a=1%2B2
+            #support-url: https://name:secret@example.invalid/help
+            #sort-order: name
+            #subscription-userinfo: upload=1; download=2; total=0; expire=1790951622000
+            vless://$uuid@one.example:443?security=tls#AUTO%20Игры
+            vless://$uuid@two.example:443?security=tls#only%20Wi-Fi
+            vless://$uuid@three.example:443?security=tls#only%20Mobile
+            ://onadd/https://example.invalid/routing
+        """.trimIndent()
+        val client = VlessSubscriptionClient()
+        for (raw in listOf(body, java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(body.toByteArray(Charsets.UTF_8)))) {
+            val parsed = VpnSubscriptionParser.parseDetailed(raw)
+            assertEquals(listOf("AUTO Игры", "only Wi-Fi", "only Mobile"), parsed.entries.map { it.second.name })
+            val metadata = client.extractPayloadMetadata(raw)
+            assertEquals("https://example.invalid/site?a=1%2B2", metadata["homepage"])
+            assertNull(metadata["support-url"])
+            assertEquals(1, providerSortMode(metadata["sort-order"]))
+            assertEquals(1, providerSortMode(parsed.metadata["subscriptions-sort-type"]))
+            assertEquals(1790951622L, client.parseUserInfo(metadata["subscription-userinfo"])["expire"])
+            assertEquals(emptyMap<String, Long>(), client.parseUserInfo("0"))
+        }
+        for (bad in listOf("javascript:alert(1)", "https://a:b@example.invalid", "https://example.invalid/\u202eabc", "https://example.invalid/\nother")) {
+            assertNull(client.safeWebUrl(bad))
+        }
+        assertEquals(1790951622L, client.parseUserInfo("expire=1790951622")["expire"])
+    }
+
+    @Test fun incyTitleEnvelopeAndAnnouncementLinkKeepOriginalMetadataWithoutAddingServers() {
+        val client = VlessSubscriptionClient()
+        fun encoded(value: String) = "base64:" + java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(value.toByteArray(Charsets.UTF_8))
+        val inline = "#profile-title: ${encoded("⚡ Провайдер\nПервая строка\nВторая строка")}\n" +
+            "#announce-url: https://news.example.invalid/status\n" +
+            "vless://$uuid@one.example:443?security=tls#Original"
+        val bodyVariants = listOf(inline, java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(inline.toByteArray(Charsets.UTF_8)))
+        for (body in bodyVariants) {
+            val metadata = client.extractPayloadMetadata(body)
+            val actual = client.providerDisplayMetadata(okhttp3.Headers.Builder().build(), metadata)
+            assertEquals("⚡ Провайдер", actual.title)
+            assertEquals("Первая строка\nВторая строка", actual.description)
+            assertEquals("https://news.example.invalid/status", actual.announceUrl)
+            assertEquals(listOf("Original"), VpnSubscriptionParser.parseDetailed(body).entries.map { it.second.name })
+
+            val header = okhttp3.Headers.Builder().add("profile-title", encoded("Header name\nHeader subtitle"))
+                .add("profile-description", "Explicit description")
+                .add("announce-url", "https://header.example.invalid/news?a=1%2B2").build()
+            val overridden = client.providerDisplayMetadata(header, metadata)
+            assertEquals("Header name", overridden.title)
+            assertEquals("Explicit description", overridden.description)
+            assertEquals("https://header.example.invalid/news?a=1%2B2", overridden.announceUrl)
+
+            val invalid = okhttp3.Headers.Builder().add("announce-url", "javascript:alert(1)").build()
+            assertNull(client.providerDisplayMetadata(invalid, metadata).announceUrl)
+        }
+        val fallback = client.providerDisplayMetadata(okhttp3.Headers.Builder()
+            .add("content-disposition", "attachment; filename=Source.txt").build(), emptyMap())
+        assertEquals("Source", fallback.title)
+        assertNull(fallback.description)
+        assertNull(fallback.announceUrl)
+        assertNull(client.safeWebUrl("https://host.example.invalid:65536/news"))
+        assertNull(client.safeWebUrl("https://host.example.invalid:0/news"))
+    }
+
+    @Test fun contentDispositionFallbackPreservesProviderNameAndKnownExtensions() {
+        val client = VlessSubscriptionClient()
+        fun title(value: String) = client.providerDisplayMetadata(
+            okhttp3.Headers.Builder().add("content-disposition", value).build(), emptyMap()).title
+        assertEquals("Provider+Pro.v2", title("attachment; filename=Provider+Pro.v2"))
+        assertEquals("Provider+Pro.v2", title("attachment; filename=\"Provider+Pro.v2.TXT\""))
+        assertEquals("Provider; Pro.v2", title("attachment; filename=\"Provider; Pro.v2.yaml\""))
+        assertEquals("Сеть+Pro.v2", title("attachment; filename=Fallback.txt; filename*=UTF-8'ru'%D0%A1%D0%B5%D1%82%D1%8C+Pro.v2.yaml"))
+        assertEquals("Fallback", title("attachment; filename=Fallback.txt; filename*=UTF-8''%ZZ"))
+        assertEquals("Fallback", title("attachment; filename=Fallback.txt; filename*=UTF-8''bad%E2%80%AEname.txt"))
+        assertEquals("Provider%20Name", title("attachment; filename=Provider%20Name.txt"))
+        val explicit = client.providerDisplayMetadata(okhttp3.Headers.Builder()
+            .add("profile-title", "Original title").add("content-disposition", "attachment; filename=Ignored.txt")
+            .build(), emptyMap())
+        assertEquals("Original title", explicit.title)
+    }
+
+    @Test fun localProviderMetadataUsesRemoteParserWithoutFetchOrServerRenaming() {
+        val client = VlessSubscriptionClient()
+        val payload = "#profile-title: Local provider\n" +
+            "#announce: Local description\n" +
+            "#announce-url: https://news.example.invalid/status\n" +
+            "#subscription-userinfo: upload=1; download=2; total=100; expire=1790951622\n" +
+            "#support-url: https://support.example.invalid/\n" +
+            "#profile-update-interval: 6\n" +
+            "vless://$uuid@one.example:443?security=tls#Original"
+        for (body in listOf(payload, java.util.Base64.getEncoder().encodeToString(payload.toByteArray()))) {
+            val result = client.metadataFromPayload(body)
+            assertEquals("Local provider", result.title)
+            assertEquals("Local description", result.description)
+            assertEquals("https://news.example.invalid/status", result.announceUrl)
+            assertEquals("https://support.example.invalid/", result.supportUrl)
+            assertEquals(3L, result.usedBytes)
+            assertEquals(100L, result.totalBytes)
+            assertEquals(1790951622L, result.expiresAtEpochSeconds)
+            assertEquals(6L, result.updateIntervalHours)
+            assertNull(result.effectiveUrl)
+            assertEquals(listOf("Original"), VpnSubscriptionParser.parseDetailed(body).entries.map { it.second.name })
+        }
+    }
+
     @Test fun importUpgradeAndPresentationPreserveCountsNamesOrderAndAuto() {
         val sourceA = VpnSubscriptionParser.parseDetailed("""
             {"outbounds":[

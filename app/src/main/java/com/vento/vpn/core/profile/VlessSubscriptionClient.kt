@@ -121,7 +121,8 @@ data class SubscriptionFetchResult(
     val detectedUriSchemes: Map<String, Int> = emptyMap(),
     val fetchedAtEpochMillis: Long = System.currentTimeMillis(),
     val effectiveUrl: String? = null,
-    val providerSortMode: Int? = null
+    val providerSortMode: Int? = null,
+    val announceUrl: String? = null
 ) {
     val usedBytes: Long? get() = if (uploadBytes != null && downloadBytes != null) uploadBytes + downloadBytes else null
 }
@@ -260,50 +261,62 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
                         val bytes = body?.byteStream()?.use { readBounded(it, MAX_SUBSCRIPTION_BYTES) }
                             ?: ByteArray(0)
                         val payload = String(bytes, Charsets.UTF_8)
-                        val metadata = extractPayloadMetadata(payload)
-                        val headerUserInfo = response.header("subscription-userinfo")
-                        val info = parseUserInfo(headerUserInfo ?: metadata["subscription-userinfo"])
-                        route.requireCurrent()
-                        return SubscriptionFetchResult(
-                            payload = payload,
-                            uploadBytes = info["upload"],
-                            downloadBytes = info["download"],
-                            totalBytes = info["total"],
-                            expiresAtEpochSeconds = info["expire"],
-                            title = firstHeader(response.headers, "profile-title", "subscription-name", "x-subscription-name")
-                                ?.let { cleanMetadataValue(it) } ?: metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"]
-                                ?: contentDispositionName(firstHeader(response.headers, "content-disposition")),
-                            description = firstHeader(response.headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
-                                ?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"],
-                            supportUrl = safeWebUrl(firstHeader(response.headers, "support-url") ?: metadata["support-url"]),
-                            webPageUrl = safeWebUrl(firstHeader(response.headers, "profile-web-page-url", "web-page-url") ?: metadata["profile-web-page-url"]),
-                            renewUrl = safeWebUrl(firstHeader(response.headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
-                                ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
-                            updateIntervalHours = parseUpdateInterval(firstHeader(response.headers, "profile-update-interval", "x-profile-update-interval")
-                                ?: metadata["profile-update-interval"]),
-                            subExpireEnabled = parseEnabled(firstHeader(response.headers, "sub-expire") ?: metadata["sub-expire"]),
-                            subExpireButtonLink = safeWebUrl(firstHeader(response.headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
-                            subInfoText = firstHeader(response.headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
-                            subInfoColor = (firstHeader(response.headers, "sub-info-color") ?: metadata["sub-info-color"])
-                                ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
-                            subInfoButtonText = (firstHeader(response.headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
-                            subInfoButtonLink = safeWebUrl(firstHeader(response.headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
-                            deviceLimitMessage = firstHeader(response.headers, "device-limit-message", "device-limit", "hwid-message")
-                                ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+                        val result = metadataFromPayload(payload, response.headers, bytes.size).copy(
                             httpStatusCode = code,
                             contentType = normalizeContentType(body?.contentType()?.toString()),
-                            responseBytes = bytes.size,
-                            responseFormat = classifyResponseFormat(payload),
-                            detectedUriCount = countShareUriSchemes(payload).values.sum(),
-                            detectedUriSchemes = countShareUriSchemes(payload),
-                            effectiveUrl = current.toString(),
-                            providerSortMode = providerSortMode(firstHeader(response.headers, "subscriptions-sort-type") ?: metadata["subscriptions-sort-type"])
+                            effectiveUrl = current.toString()
                         )
+                        route.requireCurrent()
+                        return result
                     }
                 }
             }
         }
         error("Слишком много переадресаций подписки")
+    }
+
+    /** Decode explicit provider metadata identically for remote and local sources.
+     * This is a pure parse: local imports do not issue a request or enable refresh.
+     */
+    internal fun metadataFromPayload(
+        payload: String,
+        headers: Headers = Headers.Builder().build(),
+        responseBytes: Int = payload.toByteArray(Charsets.UTF_8).size
+    ): SubscriptionFetchResult {
+        val metadata = extractPayloadMetadata(payload)
+        val display = providerDisplayMetadata(headers, metadata)
+        val info = parseUserInfo(headers["subscription-userinfo"] ?: metadata["subscription-userinfo"])
+        val schemes = countShareUriSchemes(payload)
+        return SubscriptionFetchResult(
+            payload = payload,
+            uploadBytes = info["upload"],
+            downloadBytes = info["download"],
+            totalBytes = info["total"],
+            expiresAtEpochSeconds = info["expire"],
+            title = display.title,
+            description = display.description,
+            announceUrl = display.announceUrl,
+            supportUrl = safeWebUrl(firstHeader(headers, "support-url") ?: metadata["support-url"]),
+            webPageUrl = safeWebUrl(firstHeader(headers, "profile-web-page-url", "web-page-url", "homepage") ?: metadata["profile-web-page-url"] ?: metadata["homepage"]),
+            renewUrl = safeWebUrl(firstHeader(headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
+                ?: metadata["renew-url"] ?: metadata["payment-url"] ?: metadata["sub-expire-button-link"]),
+            updateIntervalHours = parseUpdateInterval(firstHeader(headers, "profile-update-interval", "x-profile-update-interval")
+                ?: metadata["profile-update-interval"]),
+            subExpireEnabled = parseEnabled(firstHeader(headers, "sub-expire") ?: metadata["sub-expire"]),
+            subExpireButtonLink = safeWebUrl(firstHeader(headers, "sub-expire-button-link") ?: metadata["sub-expire-button-link"]),
+            subInfoText = firstHeader(headers, "sub-info-text")?.let { cleanMetadataValue(it, multiline = true) } ?: metadata["sub-info-text"],
+            subInfoColor = (firstHeader(headers, "sub-info-color") ?: metadata["sub-info-color"])
+                ?.lowercase()?.takeIf { it in setOf("red", "blue", "green") },
+            subInfoButtonText = (firstHeader(headers, "sub-info-button-text")?.let { cleanMetadataValue(it) } ?: metadata["sub-info-button-text"])?.take(25),
+            subInfoButtonLink = safeWebUrl(firstHeader(headers, "sub-info-button-link") ?: metadata["sub-info-button-link"]),
+            deviceLimitMessage = firstHeader(headers, "device-limit-message", "device-limit", "hwid-message")
+                ?: metadata["device-limit-message"] ?: metadata["device-limit"],
+            responseBytes = responseBytes,
+            responseFormat = classifyResponseFormat(payload),
+            detectedUriCount = schemes.values.sum(),
+            detectedUriSchemes = schemes,
+            providerSortMode = providerSortMode(firstHeader(headers, "sort-order", "subscriptions-sort-type") ?: metadata["sort-order"] ?: metadata["subscriptions-sort-type"])
+        )
     }
 
     private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray {
@@ -368,6 +381,32 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         return VpnSubscriptionParser.countUriSchemes(decoded)
     }
 
+    internal data class ProviderDisplayMetadata(val title: String?, val description: String?, val announceUrl: String?)
+
+    /** Split the provider title envelope once; never treat its description as a server name. */
+    internal fun providerDisplayMetadata(headers: Headers, metadata: Map<String, String>): ProviderDisplayMetadata {
+        fun splitTitle(value: String?): Pair<String, String?>? {
+            val lines = value?.lineSequence()?.toList() ?: return null
+            val name = lines.firstOrNull()?.trim()?.takeIf {
+                it.isNotBlank() && !it.contains("://") && !it.startsWith("base64:", true) &&
+                    it.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
+            } ?: return null
+            return name to lines.drop(1).joinToString("\n").trim().takeIf(String::isNotBlank)
+        }
+        val title = splitTitle(firstHeader(headers, "profile-title", "subscription-name", "x-subscription-name")
+            ?.let { cleanMetadataValue(it, multiline = true) }) ?: splitTitle(
+            metadata["profile-title"] ?: metadata["profile-name"] ?: metadata["subscription-name"])
+        val description = firstHeader(headers, "profile-description", "subscription-description", "announce", "x-subscription-description")
+            ?.let { cleanMetadataValue(it, multiline = true) }
+            ?: metadata["announce"] ?: metadata["profile-description"] ?: metadata["subscription-description"]
+            ?: title?.second
+        return ProviderDisplayMetadata(
+            title?.first ?: contentDispositionName(firstHeader(headers, "content-disposition")),
+            description,
+            safeWebUrl(firstHeader(headers, "announce-url") ?: metadata["announce-url"])
+        )
+    }
+
     private fun cleanMetadataValue(raw: String, multiline: Boolean = false): String? {
         val value = raw.trim().removePrefix("\uFEFF").trim()
         if (value.isBlank() || value.length > 8192) return null
@@ -396,17 +435,17 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         }
         val allowed = setOf(
             "profile-title", "profile-name", "subscription-name", "announce",
-            "profile-description", "subscription-description", "support-url",
-            "profile-web-page-url", "subscription-userinfo", "profile-update-interval",
+            "profile-description", "subscription-description", "support-url", "announce-url",
+            "profile-web-page-url", "homepage", "subscription-userinfo", "profile-update-interval",
             "renew-url", "payment-url", "sub-expire", "sub-expire-button-link",
             "sub-info-text", "sub-info-color", "sub-info-button-text", "sub-info-button-link",
-            "device-limit", "device-limit-message", "subscriptions-sort-type"
+            "device-limit", "device-limit-message", "subscriptions-sort-type", "sort-order"
         )
         val result = linkedMapOf<String, String>()
         fun clean(key: String, rawValue: String): String? =
-            if (key.endsWith("-url") || key.endsWith("-link")) {
-                rawValue.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
-            } else cleanMetadataValue(rawValue, multiline = key in setOf("announce", "profile-description", "subscription-description", "sub-info-text"))
+            if (key.endsWith("-url") || key.endsWith("-link") || key == "homepage") {
+                safeWebUrl(rawValue)
+            } else cleanMetadataValue(rawValue, multiline = key in setOf("profile-title", "profile-name", "subscription-name", "announce", "profile-description", "subscription-description", "sub-info-text"))
         VpnSubscriptionParser.subscriptionMetadata(payload).forEach { (key, rawValue) ->
             if (key in allowed) clean(key, rawValue)?.let { result[key] = it }
         }
@@ -434,32 +473,51 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
 
     private fun extractPayloadUpdateInterval(payload: String): String? = extractPayloadMetadata(payload)["profile-update-interval"]
 
+    /** RFC 6266 filename fallback, without interpreting a literal plus as a space
+     * or removing a version/domain suffix that is part of the provider's name. */
     private fun contentDispositionName(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val extended = Regex("""filename\*\s*=\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
-            .find(raw)?.groupValues?.getOrNull(1)
-        val plain = extended ?: Regex("""filename\s*=\s*["']?([^;"']+)""", RegexOption.IGNORE_CASE)
-            .find(raw)?.groupValues?.getOrNull(1)
-        val decoded = plain?.let { runCatching { java.net.URLDecoder.decode(it.trim(), "UTF-8") }.getOrDefault(it.trim()) }
-            ?.substringAfterLast('/')?.substringBeforeLast('.')
-            ?.takeIf { it.isNotBlank() && it.length <= 80 && it.none(Char::isISOControl) }
-        return decoded
+        if (raw.isNullOrBlank() || raw.length > 8192) return null
+        fun displayName(value: String?): String? {
+            val basename = value?.trim()?.substringAfterLast('/')?.substringAfterLast('\\') ?: return null
+            val name = basename.replace(Regex("""\.(?:txt|yaml|yml|json|conf)$""", RegexOption.IGNORE_CASE), "").trim()
+            return name.takeIf {
+                it.isNotBlank() && it.length <= 80 && it != "." && it != ".." &&
+                    !it.contains('\uFFFD') && !it.contains("://") &&
+                    it.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
+            }
+        }
+        val extended = Regex("""(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.getOrNull(1)?.trim()
+        val decoded = extended?.let {
+            runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrNull()
+        }
+        displayName(decoded)?.let { return it }
+        val plain = Regex("""(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))""", RegexOption.IGNORE_CASE)
+            .find(raw) ?: return null
+        val literal = plain.groups[1]?.value?.replace(Regex("""\\(.)"""), "$1") ?: plain.groups[2]?.value
+        return displayName(literal)
     }
 
-    private fun safeWebUrl(raw: String?): String? =
-        raw?.trim()?.takeIf { it.length <= 2048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+    internal fun safeWebUrl(raw: String?): String? {
+        val value = raw?.trim()?.takeIf { it.length in 1..2048 } ?: return null
+        if (value.any { it.isISOControl() || it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() || it == '\\' }) return null
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() !in setOf("https", "http") || uri.host.isNullOrBlank() ||
+            uri.rawUserInfo != null || uri.isOpaque || (uri.port != -1 && uri.port !in 1..65535)) return null
+        return value
+    }
 
     private fun parseUpdateInterval(raw: String?): Long? =
         raw?.trim()?.toLongOrNull()?.takeIf { it in 1L..720L }
 
-    private fun parseUserInfo(header: String?): Map<String, Long> {
+    internal fun parseUserInfo(header: String?): Map<String, Long> {
         if (header.isNullOrBlank()) return emptyMap()
         return header.split(';').mapNotNull { item ->
             val parts = item.trim().split('=', limit = 2)
             if (parts.size != 2) return@mapNotNull null
             val key = parts[0].trim().lowercase()
             if (key !in setOf("upload", "download", "total", "expire")) return@mapNotNull null
-            parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }?.let { key to it }
+            parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }?.let { key to if (key == "expire" && it > 32_000_000_000L) it / 1000L else it }
         }.toMap()
     }
 }
