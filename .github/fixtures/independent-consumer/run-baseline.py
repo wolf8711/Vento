@@ -18,7 +18,13 @@ match=re.search(r"package:com\.vento\.fixture\.consumer uid:(\d+)",package_uid)
 assert match,package_uid
 uid=int(match.group(1));assert uid>=10000
 assert uid!=int(adb("shell","id","-u").strip())
+events.touch(exist_ok=False)
 servers=start_origins(events)
+# Capture which sockets were actually bound without sending a canary or
+# adding a fake TCP accept to the independent oracle.
+(out/"listeners.json").write_text(json.dumps([
+    {"family":s.family,"leaf":s.leaf,"kind":s.kind,"sockname":s.socket.getsockname()}
+    for s in servers],indent=2)+"\n")
 expected=set()
 try:
     for kind in ["TCP","UDP","DNS"]:

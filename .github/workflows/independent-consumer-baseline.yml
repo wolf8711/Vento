@@ -82,6 +82,20 @@ jobs:
           test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1
           test "$(adb shell getprop ro.build.version.sdk | tr -d "\r")" = "$API"
           adb shell input keyevent 82
+          # Newer Google API images enable virtio Wi-Fi. Test the emulated
+          # cellular host-alias route explicitly, not an adb-reverse tunnel.
+          adb shell svc wifi disable
+          adb shell svc data enable
+          for i in {1..30}; do
+            if adb shell ip route get 10.0.2.2 2>&1 | grep -Eq "dev (eth[0-9]+|rmnet[^ ]*|radio[^ ]*)"; then break; fi
+            sleep 2
+          done
+          adb shell ip addr > "$fix/ip-addresses.txt" 2>&1 || true
+          adb shell ip route show table all > "$fix/routes.txt" 2>&1 || true
+          adb shell ip route get 10.0.2.2 > "$fix/host-alias-route.txt" 2>&1 || true
+          adb shell dumpsys connectivity > "$fix/connectivity.txt" 2>&1 || true
+          # Never skip the independent application positive controls based
+          # on shell routing diagnostics alone: they have different UIDs.
           python run-baseline.py "$fix/baseline" | tee "$fix/result.txt"
       - uses: actions/upload-artifact@v7
         if: always()
