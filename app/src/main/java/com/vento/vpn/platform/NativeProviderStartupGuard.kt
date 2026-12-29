@@ -1,0 +1,59 @@
+package com.vento.vpn.platform
+
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * One attempt at the exact displayed provider plan, restricted to the
+ * staging runtime. Never derive a replacement plan from a refreshed row,
+ * current global selection or another subscription.
+ *
+ * The caller owns the provisional engine and its lifecycle lock. Generation
+ * and source are checked before and after the potentially blocking start.
+ * A failed start must dispose the provisional engine even when creation
+ * succeeded only partially. No status or network authority is issued here:
+ * the live route/lockdown/terminal gates remain independently required.
+ */
+internal class NativeProviderStartupGuard(
+    private val request: NativeProviderSourceSnapshot.Staged,
+    private val generation: Long,
+    private val currentGeneration: () -> Long,
+    private val cancelled: () -> Boolean,
+    private val recapture: () -> NativeProviderSourceSnapshot.Staged?
+) {
+    private val used = AtomicBoolean(false)
+
+    init { require(generation > 0) }
+
+    fun isCurrent(): Boolean = try {
+        !Thread.currentThread().isInterrupted && !cancelled() && currentGeneration() == generation &&
+            request.matches(recapture()) &&
+            !Thread.currentThread().isInterrupted && !cancelled() && currentGeneration() == generation
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Start only the originally captured plan. A successful return is not
+     * an admission permit for application payload or CONNECTED. The owner
+     * must still recheck isCurrent immediately before any publication.
+     */
+    fun <T> startProvisional(
+        open: (NativeProviderCatalogPlan.Plan) -> T,
+        dispose: () -> Unit
+    ): T {
+        check(used.compareAndSet(false, true)) { "Provider start already consumed" }
+        check(isCurrent()) { "Provider selection changed before start" }
+        try {
+            val result = open(request.plan)
+            check(isCurrent()) { "Provider selection changed during start" }
+            return result
+        } catch (failure: Throwable) {
+            try {
+                dispose()
+            } catch (cleanup: Throwable) {
+                if (cleanup !== failure) failure.addSuppressed(cleanup)
+            }
+            throw failure
+        }
+    }
+}
