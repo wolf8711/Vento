@@ -90,6 +90,7 @@ jobs:
           cp .github/fixtures/independent-consumer/integration/NativeGroupTunFixtureTest.kt app/src/androidTest/java/com/vento/vpn/platform/NativeGroupTunFixtureTest.kt
           python .github/fixtures/independent-consumer/lockdown/prepare-lockdown.py
           python .github/fixtures/independent-consumer/fresh-v6/prepare-fresh-v6.py
+          python .github/fixtures/independent-consumer/fresh-v6/prepare-selection-trace.py
           (cd .github/fixtures/independent-consumer && PYTHONPATH=.:fresh-v6 python -m unittest discover -s fresh-v6 -p 'test_*.py' -v)
           gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
           (cd .github/fixtures/independent-consumer && bash build.sh && bash lockdown/admin/build.sh && python -m unittest -v)
@@ -196,6 +197,7 @@ jobs:
           ss -lnt6 > "$fix/host-v6-listeners-after.txt"
           if [ -n "${tp:-}" ]; then sudo kill "$tp" 2>/dev/null || true; wait "$tp" 2>/dev/null || true; fi
           adb logcat -d -s NativeGroupTun:I > "$fix/fixture-log.txt"
+          adb logcat -d -s NativeGroupTrace:I > "$fix/native-selection-trace.txt"
           PYTHONPATH="$fixtures" python "$fixtures/fresh-v6/verify-fresh-v6.py" "$fix/fixture-log.txt" "$fix/events.jsonl" "$fix/peers.jsonl" "$fix/package-uids.txt" | tee "$fix/verification.txt"
           hostrc=${PIPESTATUS[0]}
           python "$fixtures/integration/verify-selection.py" "$fix/fixture-log.txt" | tee "$fix/selection-verification.txt"
