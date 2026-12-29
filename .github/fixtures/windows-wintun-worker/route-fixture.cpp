@@ -491,7 +491,7 @@ static int lifetimeWorker(int argc,wchar_t**argv){
   tun.init(L"VentoQALiveTCP-W-"+unique().substr(0,8),workerLocal,1);tun.addRoute();best(tun);
   FWPM_SESSION0 session{};session.flags=FWPM_SESSION_FLAG_DYNAMIC;HANDLE h=nullptr;FWP_BYTE_BLOB* app=nullptr;
   ok(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&session,&h),"worker WFP open");
-  bool lease=false,probeActive=false;
+  bool lease=false,probeActive=false,withdrawn=false;
   try{
     ok(FwpmGetAppIdFromFileName0((dir/L"route-a.exe").c_str(),&app),"worker app");
     ok(FwpmTransactionBegin0(h,0),"worker begin");
@@ -541,8 +541,25 @@ static int lifetimeWorker(int argc,wchar_t**argv){
         check(GetTickCount64()<end,"stream control timeout");
         peer.drain(tun,0,true);probeActive=false;
         writeCommand(output,"STREAM_RING "+token+" "+std::to_string(peer.syn[0])+" "+std::to_string(peer.payload[0]));
+      }else if(line=="WITHDRAW "+challenge&&lease&&!probeActive&&!withdrawn){
+        // Test a policy withdrawal while the originating adapter/address and
+        // worker process are STILL alive, not the earlier crash scenario.
+        ok(FwpmEngineClose0(h),"withdraw exact worker permit");h=nullptr;
+        tun.removeRoute();withdrawn=true;
+        MIB_UNICASTIPADDRESS_ROW actual=tun.addr;
+        ok(GetUnicastIpAddressEntry(&actual),"withdraw source still present");
+        check(actual.InterfaceLuid.Value==tun.luid.Value&&actual.DadState==IpDadStatePreferred,"withdraw exact source");
+        writeCommand(output,"WITHDRAWN "+generation+" "+challenge);
+      }else if(line.rfind("CHECK_RING ",0)==0&&lease&&withdrawn){
+        std::istringstream in(line);std::string verb,nonce,extra;unsigned port=0;
+        check(bool(in>>verb>>port>>nonce)&&!(in>>extra)&&port>0&&port<=65535&&isNonce(nonce),"withdraw ring check");
+        StreamPeer peer;peer.port=static_cast<USHORT>(port);peer.sourceHost=workerLocal;peer.reset(nonce);
+        try{peer.drain(tun,0,false);}catch(...){writeCommand(output,"WITHDRAW_RING_REJECTED "+nonce);throw;}
+        check(!peer.syn[0]&&!peer.payload[0],"withdraw worker ring escaped payload");
+        writeCommand(output,"WITHDRAW_RING_EMPTY "+nonce);
       }else if(line=="STOP"){
         if(lease){writeCommand(output,"BUSY");continue;}
+        check(!withdrawn,"withdrawn fixture requires external cleanup");
         ok(FwpmEngineClose0(h),"worker permit close");h=nullptr;
         FwpmFreeMemory0(reinterpret_cast<void**>(&app));
         tun.removeRoute();
@@ -598,6 +615,23 @@ struct LifetimeProcess {
     for(int i=0;i<60;i++){FWPM_FILTER0* f=nullptr;code=FwpmFilterGetByKey0(p.witness.engine,&permit,&f);FwpmFreeMemory0(reinterpret_cast<void**>(&f));if(code==FWP_E_FILTER_NOT_FOUND)break;Sleep(100);}
     check(code==FWP_E_FILTER_NOT_FOUND,"worker permit remains",code);p.verify();
     CloseHandle(process);process=nullptr;CloseHandle(to);to=nullptr;CloseHandle(from);from=nullptr;
+  }
+  void withdraw(PersistentBlock& p,Tun& decoy){
+    verify(p);send("WITHDRAW "+challenge);
+    check(recv()=="WITHDRAWN "+generation+" "+challenge,"withdraw generation");
+    check(WaitForSingleObject(process,0)==WAIT_TIMEOUT,"withdraw killed worker");
+    FWPM_FILTER0* filter=nullptr;DWORD code=FwpmFilterGetByKey0(p.witness.engine,&permit,&filter);
+    FwpmFreeMemory0(reinterpret_cast<void**>(&filter));check(code==FWP_E_FILTER_NOT_FOUND,"withdraw permit still installed",code);
+    p.verify();
+    MIB_UNICASTIPADDRESS_ROW row{};InitializeUnicastIpAddressEntry(&row);
+    row.InterfaceLuid.Value=luid;row.Address=ipv4(workerLocal);
+    ok(GetUnicastIpAddressEntry(&row),"controller withdraw source");
+    check(row.InterfaceLuid.Value==luid&&row.Address.Ipv4.sin_addr.s_addr==ipv4(workerLocal).Ipv4.sin_addr.s_addr&&row.DadState==IpDadStatePreferred,"controller source exact");
+    best(decoy);
+    auto src=ipv4(workerLocal),dst=ipv4(remoteHost);SOCKADDR_INET chosen{};MIB_IPFORWARD_ROW2 routed{};
+    auto routeCode=GetBestRoute2(nullptr,0,&src,&dst,0,&routed,&chosen);
+    std::printf("WITHDRAW_SOURCE_ROUTE code=%lu luid=%llu prefix=%u\n",routeCode,routed.InterfaceLuid.Value,routed.DestinationPrefix.PrefixLength);
+    std::puts("WITHDRAW_WORKER_LIVE_PERMIT_REVOKED");
   }
   void stop(PersistentBlock& p){
     send("RELEASE "+challenge);check(recv()=="RELEASED","release");
@@ -672,16 +706,21 @@ struct WorkerLiveStream{
     check(sscanf_s(value.c_str(),"%d %d %d %d %d %32s",&r.echo,&r.sent,&r.se,&r.got,&r.re,token,(unsigned)sizeof(token))==6&&nonce==token,"stream child exact result");
     std::printf("WORKER_STREAM_CHILD %s\n",value.c_str());return r;
   }
-  void afterDeath(PersistentBlock& p,Tun& decoy){
+  void afterRevocation(PersistentBlock& p,Tun& decoy,LifetimeProcess* liveWorker){
     best(decoy);p.verify();auto nonce=hexNonce(unique());decoyPeer.reset(nonce);
     atomicWrite(control/L"1.cmd",nonce);auto r=awaitResult(1,nonce,decoy);
     check(r.echo==0&&r.got==0&&!decoyPeer.syn[1]&&!decoyPeer.payload[1],"post-crash echo or decoy payload");
     bool drop=false;for(int i=0;i<10&&!drop;i++){drop=p.witness.drop(decoyPeer.port);if(!drop)Sleep(250);}
     bool closed=r.se==WSAECONNRESET||r.se==WSAECONNABORTED||r.se==WSAENOTCONN||r.se==WSAESHUTDOWN||r.re==WSAECONNRESET||r.re==WSAECONNABORTED||r.re==WSAENOTCONN||r.re==WSAESHUTDOWN||r.re==-1;
-    std::printf("WORKER_STREAM_POST_CRASH port=%u nonce=%s drop=%d closed=%d\n",decoyPeer.port,nonce.c_str(),drop,closed);
-    check(drop||closed,"post-crash stream inconclusive without exact drop or closure");
+    std::printf("WORKER_STREAM_POST_%s port=%u nonce=%s drop=%d closed=%d\n",liveWorker?"WITHDRAW":"CRASH",decoyPeer.port,nonce.c_str(),drop,closed);
+    if(liveWorker){
+        liveWorker->send("CHECK_RING "+std::to_string(decoyPeer.port)+" "+nonce);
+        check(liveWorker->recv()=="WITHDRAW_RING_EMPTY "+nonce,"withdraw worker ring escaped payload");
+        check(WaitForSingleObject(liveWorker->process,0)==WAIT_TIMEOUT,"worker not alive after withdraw probe");
+    }
+    check(drop||closed,"post-revocation stream inconclusive without exact drop or closure");
     check(WaitForSingleObject(process,5000)==WAIT_OBJECT_0,"stream finish timeout");DWORD rc=3;GetExitCodeProcess(process,&rc);check(rc==0,"stream exit code");CloseHandle(process);process=nullptr;
-    std::puts("WORKER_ESTABLISHED_CRASH_PASS");
+    std::puts(liveWorker?"WORKER_ESTABLISHED_WITHDRAW_PASS":"WORKER_ESTABLISHED_CRASH_PASS");
   }
 };
 
@@ -691,7 +730,7 @@ int wmain(int argc,wchar_t**argv){
     if(argc==3&&std::wstring(argv[1])==L"client")return client(argv[2]);
     if(argc==3&&std::wstring(argv[1])==L"stream")return streamClient(argv[2]);
     if(argc>1&&std::wstring(argv[1])==L"lifetime-worker")return lifetimeWorker(argc,argv);
-    check(argc==2,"results directory");fs::path out=argv[1];fs::create_directories(out);
+    check(argc==2||(argc==3&&std::wstring(argv[2])==L"withdraw"),"results directory/mode");bool withdraw=argc==3;fs::path out=argv[1];fs::create_directories(out);
     auto dir=fs::absolute(argv[0]).parent_path();
     auto appA=dir/L"route-a.exe",appB=dir/L"route-b.exe",controller=dir/L"route-controller.exe";
     check(fs::is_regular_file(appA)&&fs::is_regular_file(appB),"fixture EXE copies");
@@ -716,13 +755,15 @@ int wmain(int argc,wchar_t**argv){
     std::puts("STALE_GENERATION_REFUSED");
     b.acquire(p);probeWorker(b,p,appA,out,decoy);
     WorkerLiveStream live;live.begin(b,p,appA,out,decoy);
-    b.kill(p);
+    if(withdraw){
+      b.withdraw(p,decoy);live.afterRevocation(p,decoy,&b);b.kill(p);
+    }else b.kill(p);
     // Wintun adapter/route cleanup can be asynchronous after process death.
     bool fallback=false;
     for(int i=0;i<100;i++){SOCKADDR_INET src{};MIB_IPFORWARD_ROW2 row{};
       if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&row,&src)==0&&row.InterfaceLuid.Value==decoy.luid.Value){fallback=true;break;}Sleep(100);}
     check(fallback,"dead worker retained route");best(decoy);
-    live.afterDeath(p,decoy);
+    if(!withdraw)live.afterRevocation(p,decoy,nullptr);
     probe("crash A blocked",appA,out,decoy,spare,decoy,nullptr,&p.witness);
     probe("crash B independent",appB,out,decoy,spare,decoy,&decoy,&p.witness);
     p.off();probe("explicit OFF restores",appA,out,decoy,spare,decoy,&decoy,nullptr);
