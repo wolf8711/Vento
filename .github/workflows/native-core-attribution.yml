@@ -6,6 +6,8 @@ on:
       - '.github/fixtures/core-attribution.patch'
       - '.github/fixtures/NativeGroupTunFixtureTest.kt'
       - '.github/fixtures/NativeGroupTunService.kt'
+      - '.github/fixtures/prepare-native-group-tun.py'
+      - 'app/src/main/java/com/vento/vpn/platform/SingBoxEngine.kt'
       - 'app/src/main/java/com/vento/vpn/platform/NativeGroupDiagnostics.kt'
       - 'app/src/main/java/com/vento/vpn/platform/NativeGroupTerminalWitness.kt'
       - 'app/src/main/java/com/vento/vpn/platform/NativeProviderGroupPlan.kt'
