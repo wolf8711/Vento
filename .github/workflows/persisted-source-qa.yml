@@ -1,0 +1,156 @@
+name: Native provider persisted source stage on isolated Android
+on:
+  push:
+    branches: [qa/native-provider-source-snapshot]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    name: Persisted source stage API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 29
+            arch: "386"
+            abi: x86
+          - api: 33
+            arch: amd64
+            abi: x86_64
+          - api: 36
+            arch: amd64
+            abi: x86_64
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+      FIXTURE_API: ${{ matrix.api }}
+      CORE_ARCH: ${{ matrix.arch }}
+      CORE_ABI: ${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.13"
+      - uses: actions/download-artifact@v7
+        with:
+          name: core-attribution-${{ matrix.arch }}-lab
+          path: core-evidence
+          run-id: 52485423763
+          github-token: ${{ github.token }}
+      - name: Build isolated optimized APKs and create fresh emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd core-evidence && sha256sum --check SHA256SUMS)
+          grep -Fx 'upstream=6dfb895636cece10b961c2946b5987300a760daf' core-evidence/provenance.txt
+          grep -Fx 'patch_sha256=2b0df22fa09f9c5e9f6e05146569a7b1a790fec11236da3f450b1e758d0c7287' core-evidence/provenance.txt
+          grep -Fx "platform=android/$CORE_ARCH" core-evidence/provenance.txt
+          mkdir -p app/libs
+          cp "core-evidence/libbox-experimental-$CORE_ARCH.aar" app/libs/libbox-1.14.7-lx.48.aar
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          image="system-images;android-$FIXTURE_API;google_apis;$CORE_ABI"
+          "$manager" --install platform-tools emulator "platforms;android-36" "build-tools;36.0.0" "$image"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-source-stage-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$avdmanager" create avd --force --name source-stage --package "$image" --path "$ANDROID_AVD_HOME/source-stage.avd"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          p=Path("app/build.gradle.kts")
+          s=p.read_text()
+          old='include(if (runtimeSmoke) "x86_64" else "arm64-v8a")'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,f'include(if (runtimeSmoke) "{os.environ["CORE_ABI"]}" else "arm64-v8a")'))
+          PY
+          cat >> app/proguard-runtime-smoke.pro <<'RULES'
+
+          # Isolated instrumentation cross-APK boundary. Never ship these rules.
+          -keep class com.vento.vpn.platform.NativeProviderSourceSnapshot** { *; }
+          -keep class com.vento.vpn.platform.NativeProviderCatalogPlan** { *; }
+          -keep class com.vento.vpn.platform.SubscriptionMutationLock { *; }
+          -keep class com.vento.vpn.core.profile.VpnSubscriptionParser { *; }
+          -keep class com.vento.vpn.core.protocol.TunnelOptions { *; }
+          RULES
+          gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
+      - name: Actual persisted source and read-only revalidation
+        shell: bash
+        run: |
+          set -euo pipefail
+          fix="$RUNNER_TEMP/source-stage"
+          mkdir -p "$fix"
+          emulator -avd source-stage -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$fix/emulator.log" 2>&1 &
+          ep=$!
+          trap 'kill "$ep" 2>/dev/null || true' EXIT
+          for i in {1..120}; do
+            kill -0 "$ep"
+            if adb get-state 2>/dev/null | grep -Fxq device; then break; fi
+            sleep 2
+          done
+          test "$(adb get-state)" = device
+          for i in {1..120}; do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$FIXTURE_API"
+          if [ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ]; then
+            test "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1
+          fi
+          : > "$fix/package-ready.txt"
+          ready=0
+          for i in {1..60}; do
+            if timeout 8s adb shell pm path android >> "$fix/package-ready.txt" 2>&1 &&
+               tail -1 "$fix/package-ready.txt" | grep -Eq '^package:.*\.apk[[:space:]]*$'; then
+              ready=$((ready+1))
+              if [ "$ready" -eq 3 ]; then break; fi
+            else
+              ready=0
+            fi
+            sleep 2
+          done
+          test "$ready" -eq 3
+          mapfile -t appApks < <(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk')
+          mapfile -t testApks < <(find app/build/outputs/apk/androidTest/release -name '*.apk')
+          test "${#appApks[@]}" -eq 1
+          test "${#testApks[@]}" -eq 1
+          install_flags=()
+          if [ "$FIXTURE_API" = 29 ]; then install_flags=(--no-streaming); fi
+          adb install "${install_flags[@]}" "${appApks[0]}" | tee "$fix/install-app.txt"
+          adb install "${install_flags[@]}" -t "${testApks[0]}" | tee "$fix/install-test.txt"
+          grep -Fx Success "$fix/install-app.txt"
+          grep -Fx Success "$fix/install-test.txt"
+          adb logcat -c
+          set +e
+          timeout 180s adb shell am instrument -w -r -e fixture isolated-disposable -e class 'com.vento.vpn.platform.NativeProviderSourceSnapshotDeviceTest' com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
+          rc=${PIPESTATUS[0]}
+          adb logcat -d -s NativeSourceStage:I > "$fix/fixture-log.txt"
+          set -e
+          test "$rc" -eq 0
+          grep -Fx 'OK (1 test)' "$fix/instrument.txt"
+          for name in exact_read_only refresh_invalidation deleted_without_fallback; do
+            test "$(grep -c "PERSISTED_SOURCE_STAGE verified=$name api=$FIXTURE_API" "$fix/fixture-log.txt")" -eq 1
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: persisted-source-stage-api${{ matrix.api }}
+          path: ${{ runner.temp }}/source-stage/
+          if-no-files-found: warn
+          retention-days: 7
