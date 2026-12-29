@@ -170,6 +170,75 @@ class VentoVpnLifecycleFixtureTest {
                         status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED
                     }
 
+                    // Explicit stop followed by a manual START must retain the
+                    // exact requested profile, even when the previous core is
+                    // still shutting down. The stale ID is deliberately invalid.
+                    start(false)
+                    await("Restart identity fixture TUN", 12_000) {
+                        hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY
+                    }
+                    val staleRequested = AtomicBoolean(false)
+                    val staleReceiver = object : android.content.BroadcastReceiver() {
+                        override fun onReceive(context: Context, intent: Intent) {
+                            if (intent.getStringExtra(VentoVpnService.EXTRA_STATE) == VentoVpnService.STATUS_STOPPING &&
+                                intent.getStringExtra(VentoVpnService.EXTRA_MESSAGE).orEmpty().startsWith("Отключение VPN") &&
+                                staleRequested.compareAndSet(false,true)) {
+                                val stale = Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
+                                    .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID,"fixture-stale-profile-not-selected")
+                                if (android.os.Build.VERSION.SDK_INT >= 26) app.startForegroundService(stale)
+                                else app.startService(stale)
+                            }
+                        }
+                    }
+                    val stopFilter = android.content.IntentFilter(VentoVpnService.ACTION_STATUS)
+                    @Suppress("DEPRECATION")
+                    if (android.os.Build.VERSION.SDK_INT >= 33)
+                        app.registerReceiver(staleReceiver, stopFilter, Context.RECEIVER_NOT_EXPORTED)
+                    else app.registerReceiver(staleReceiver, stopFilter)
+                    try {
+                        app.startService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                        await("Stale explicit restart dispatched", 6_000) { staleRequested.get() }
+                        await("Stale restart must fail without opening selected TUN", 12_000) {
+                            !hasTun() && status.getString(VentoVpnService.KEY_STATE,null) == VentoVpnService.STATUS_FAILED &&
+                                status.getString(VentoVpnService.KEY_MESSAGE,"").orEmpty().contains("Выбранный сервер изменился")
+                        }
+                        assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED,true))
+                        android.util.Log.i("VentoFixture","explicit_restart_preserved_expected_profile=true")
+                    } finally {
+                        app.unregisterReceiver(staleReceiver)
+                    }
+                    // One real ON/OFF/ON/OFF burst; the final delivered OFF
+                    // must not be superseded by an internally queued START.
+                    start(false)
+                    await("Burst fixture TUN", 12_000) { hasTun() &&
+                        status.getString(VentoVpnService.KEY_STATE,null) == VentoVpnService.STATUS_TUN_READY }
+                    val burstIssued=AtomicBoolean(false)
+                    val burstReceiver=object: android.content.BroadcastReceiver(){
+                        override fun onReceive(context:Context,intent:Intent){
+                            if(intent.getStringExtra(VentoVpnService.EXTRA_STATE)==VentoVpnService.STATUS_STOPPING &&
+                                intent.getStringExtra(VentoVpnService.EXTRA_MESSAGE).orEmpty().startsWith("Отключение VPN") &&
+                                burstIssued.compareAndSet(false,true)){
+                                start(false)
+                                app.startService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                            }
+                        }
+                    }
+                    @Suppress("DEPRECATION")
+                    if(android.os.Build.VERSION.SDK_INT>=33)app.registerReceiver(burstReceiver,stopFilter,Context.RECEIVER_NOT_EXPORTED)
+                    else app.registerReceiver(burstReceiver,stopFilter)
+                    try{
+                        app.startService(Intent(app,VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                        await("Burst commands dispatched",6_000){burstIssued.get()}
+                        await("Final OFF did not settle",15_000){!hasTun() &&
+                            !status.getBoolean(VentoVpnService.KEY_DESIRED,true) &&
+                            status.getString(VentoVpnService.KEY_STATE,null)==VentoVpnService.STATUS_DISCONNECTED}
+                        SystemClock.sleep(1200)
+                        assertFalse("A delayed internal START revived the TUN",hasTun())
+                        assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED,true))
+                        assertEquals(VentoVpnService.STATUS_DISCONNECTED,status.getString(VentoVpnService.KEY_STATE,null))
+                        android.util.Log.i("VentoFixture","explicit_final_off_retained=true")
+                    }finally{app.unregisterReceiver(burstReceiver)}
+
                     start(true)
                     await("Strict AUTO-style attempt cannot accept an unverified route", 12_000) {
                         status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED
