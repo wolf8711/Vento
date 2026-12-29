@@ -1,0 +1,211 @@
+name: Established IPv6 TCP sockets under isolated Android lockdown
+on:
+  push:
+    branches: [qa/native-group-established-ipv6]
+    paths:
+      - '.github/fixtures/independent-consumer/transition-v6/**'
+      - '.github/workflows/established-consumer-lockdown-ipv6.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  JAVA_VERSION: "17"
+  GRADLE_VERSION: "8.13"
+  CORE_COMMIT: 6dfb895636cece10b961c2946b5987300a760daf
+
+jobs:
+  independent-tun:
+    name: Established IPv6 TCP real TUN API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 29
+            arch: "386"
+            abi: x86
+          - api: 33
+            arch: amd64
+            abi: x86_64
+          - api: 36
+            arch: amd64
+            abi: x86_64
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+      FIXTURE_API: ${{ matrix.api }}
+      CORE_ARCH: ${{ matrix.arch }}
+      CORE_ABI: ${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: core-attribution-${{ matrix.arch }}-lab
+          path: core-evidence
+          run-id: 52485423763
+          github-token: ${{ github.token }}
+      - name: Verify experimental core and build both APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd core-evidence && sha256sum --check SHA256SUMS)
+          grep -Fx 'upstream=6dfb895636cece10b961c2946b5987300a760daf' core-evidence/provenance.txt
+          grep -Fx "patch_sha256=$(sha256sum .github/fixtures/core-attribution.patch | cut -d' ' -f1)" core-evidence/provenance.txt
+          grep -Fx "platform=android/$CORE_ARCH" core-evidence/provenance.txt
+          mkdir -p app/libs
+          cp "core-evidence/libbox-experimental-$CORE_ARCH.aar" app/libs/libbox-1.14.7-lx.48.aar
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          image="system-images;android-$FIXTURE_API;google_apis;$CORE_ABI"
+          "$manager" --install platform-tools emulator "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "$image"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-independent-tun-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$avdmanager" create avd --force --name independent-tun --package "$image" --path "$ANDROID_AVD_HOME/independent-tun.avd"
+          test -f "$ANDROID_AVD_HOME/independent-tun.ini"
+          # The published staged engine remains unchanged, only an isolated test APK is built.
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          p=Path("app/build.gradle.kts")
+          s=p.read_text()
+          old='include(if (runtimeSmoke) "x86_64" else "arm64-v8a")'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,f'include(if (runtimeSmoke) "{os.environ["CORE_ABI"]}" else "arm64-v8a")'))
+          PYTHON
+          python .github/fixtures/prepare-native-group-tun.py
+          python .github/fixtures/independent-consumer/integration/prepare-selection-observer.py
+          cp .github/fixtures/independent-consumer/integration/NativeGroupTunFixtureTest.kt app/src/androidTest/java/com/vento/vpn/platform/NativeGroupTunFixtureTest.kt
+          python .github/fixtures/independent-consumer/lockdown/prepare-lockdown.py
+          python .github/fixtures/independent-consumer/transition-v6/prepare-transition.py
+          gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
+          (cd .github/fixtures/independent-consumer && bash transition-v6/build-stream.sh && bash lockdown/admin/build.sh && PYTHONPATH=.:transition-v6:staged python -m unittest discover -s transition-v6 -v)
+      - name: Exact independent app route across actual TUN
+        shell: bash
+        run: |
+          set -euo pipefail
+          fix="$RUNNER_TEMP/independent-tun"
+          mkdir -p "$fix"
+          fixtures="$PWD/.github/fixtures/independent-consumer"
+          test -f "$ANDROID_AVD_HOME/independent-tun.ini"
+          emulator -list-avds | grep -Fx independent-tun
+          emulator -avd independent-tun -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$fix/emulator.log" 2>&1 &
+          ep=$!
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
+          CERT="$(openssl x509 -in "$fix/cert.pem" -outform DER | base64 -w0)"
+          PYTHONPATH="$fixtures:$fixtures/transition-v6:$fixtures/staged" python -u "$fixtures/transition-v6/generated-stream-host.py" "$fix/peers.jsonl" "$fix/cert.pem" "$fix/key.pem" "$fix/events.jsonl" "$fix/stream-events.jsonl" > "$fix/host.log" 2>&1 &
+          hp=$!
+          trap 'kill "$ep" "$hp" 2>/dev/null || true; rm -f "$fix/key.pem"' EXIT
+          for i in {1..120}; do
+            kill -0 "$ep" "$hp"
+            if adb get-state 2>/dev/null | grep -Fxq device; then break; fi
+            sleep 2
+          done
+          test "$(adb get-state)" = device
+          for i in {1..120}; do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$FIXTURE_API"
+          adb shell input keyevent 82
+          adb shell svc wifi disable
+          adb shell svc data enable
+          for i in {1..30}; do
+            if adb shell ip route get 10.0.2.2 2>&1 | grep -Eq 'dev (eth[0-9]+|rmnet[^ ]*|radio[^ ]*)'; then break; fi
+            sleep 2
+          done
+          adb shell ip route get 10.0.2.2 > "$fix/host-alias-route.txt" 2>&1 || true
+          # Read-only IPv6 topology for the next positive-control fixture, not a pass.
+          adb shell ip -6 addr show > "$fix/ipv6-addresses.txt" 2>&1 || true
+          adb shell ip -6 route show table all > "$fix/ipv6-routes.txt" 2>&1 || true
+          adb shell ip -6 route get fec0::2 > "$fix/ipv6-alias-route.txt" 2>&1 || true
+          grep -Fx READY "$fix/host.log"
+          mapfile -t appApks < <(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk')
+          mapfile -t testApks < <(find app/build/outputs/apk/androidTest/release -name '*.apk')
+          test "${#appApks[@]}" -eq 1
+          test "${#testApks[@]}" -eq 1
+          # Android 10 can report boot_completed before package binder is stable.
+          # Require three consecutive successful package-service reads before install;
+          # use non-streaming install only on API 29. No retry of a failed traffic test.
+          : > "$fix/package-ready.txt"
+          ready=0
+          for i in {1..60}; do
+            if timeout 8s adb shell pm path android >> "$fix/package-ready.txt" 2>&1 &&
+               tail -1 "$fix/package-ready.txt" | grep -Eq '^package:.*\.apk[[:space:]]*$'; then
+              ready=$((ready+1))
+              if [ "$ready" -eq 3 ]; then break; fi
+            else
+              ready=0
+            fi
+            sleep 2
+          done
+          test "$ready" -eq 3
+          install_flags=()
+          if [ "$FIXTURE_API" = 29 ]; then install_flags=(--no-streaming); fi
+          adb install "${install_flags[@]}" "${appApks[0]}" | tee "$fix/install-app.txt"
+          adb install "${install_flags[@]}" -t "${testApks[0]}" | tee "$fix/install-test.txt"
+          adb install "${install_flags[@]}" "$fixtures/transition-v6/stream-consumer.apk" | tee "$fix/install-consumer.txt"
+          grep -Fx Success "$fix/install-app.txt"
+          grep -Fx Success "$fix/install-test.txt"
+          grep -Fx Success "$fix/install-consumer.txt"
+          # Provision only the fresh CI emulator, never a user's device.
+          if [ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ]; then
+            test "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1
+          fi
+          adb install "${install_flags[@]}" -t "$fixtures/lockdown/admin/admin.apk" | tee "$fix/install-admin.txt"
+          grep -Fx Success "$fix/install-admin.txt"
+          adb shell dpm set-device-owner --user 0 com.vento.fixture.admin/.FixtureAdmin | tee "$fix/device-owner.txt"
+          adb shell am instrument -w -r -e mode READ com.vento.fixture.admin/.AdminInstrumentation | tee "$fix/owner-readback.txt"
+          grep -Fx 'INSTRUMENTATION_RESULT: owner=true' "$fix/owner-readback.txt"
+          grep -Fx 'INSTRUMENTATION_RESULT: vpn=NONE' "$fix/owner-readback.txt"
+          grep -Fx 'INSTRUMENTATION_RESULT: lockdown=false' "$fix/owner-readback.txt"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$fix/owner-readback.txt"
+          adb shell cmd package list packages -U com.vento > "$fix/package-uids.txt"
+          sleep 3
+          adb logcat -c
+          set +e
+          timeout 300s adb shell am instrument -w -r -e class 'com.vento.vpn.platform.NativeGroupTunFixtureTest#independentStreamLockdown' -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
+          rc=${PIPESTATUS[0]}
+          adb logcat -d -s NativeGroupTun:I EstablishedStream:I > "$fix/fixture-log.txt"
+          python "$fixtures/transition-v6/wait-drain.py" "$fix/stream-events.jsonl" | tee "$fix/drain.txt"
+          drainrc=${PIPESTATUS[0]}
+          PYTHONPATH="$fixtures:$fixtures/transition-v6" python "$fixtures/transition-v6/verify-transition.py" "$fix/fixture-log.txt" "$fix/stream-events.jsonl" "$fix/peers.jsonl" "$fix/package-uids.txt" | tee "$fix/verification.txt"
+          hostrc=${PIPESTATUS[0]}
+          python "$fixtures/transition-v6/verify-stream-selection.py" "$fix/fixture-log.txt" | tee "$fix/selection-verification.txt"
+          vrc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -eq 0
+          test "$hostrc" -eq 0
+          test "$drainrc" -eq 0
+          test ! -s "$fix/events.jsonl"
+          test "$vrc" -eq 0
+          grep -Fx 'OK (1 test)' "$fix/instrument.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: established-ipv6-lockdown-api${{ matrix.api }}
+          path: |
+            ${{ runner.temp }}/independent-tun/*.jsonl
+            ${{ runner.temp }}/independent-tun/*.txt
+            ${{ runner.temp }}/independent-tun/*.log
+          if-no-files-found: warn
+          retention-days: 7
