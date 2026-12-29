@@ -35,7 +35,7 @@ cleanup() {
     timeout 15 adb shell dumpsys package com.vento.vpn > "$out/package.txt" 2>&1 || true
     # Dispose of the runtime-only overlay before killing this CI AVD.
     if [[ -n "${mounted_pids:-}" && -n "${ca_dir:-}" ]]; then
-        for pid in $mounted_pids; do timeout 10 adb shell "nsenter -t $pid -m -- umount '$ca_dir'" || true; done
+        for pid in $mounted_pids; do timeout 10 adb shell "nsenter -m=/proc/$pid/ns/mnt -- umount '$ca_dir'" || true; done
     fi
     if [[ "${stage_created:-false}" == true ]]; then timeout 10 adb shell "rm -rf '$stage'" || true; fi
     timeout 10 adb emu kill >/dev/null 2>&1 || true
@@ -117,14 +117,19 @@ zygotes="$(awk '$1 ~ /^[0-9]+$/ && $1 > 1 && ($2=="zygote" || $2=="zygote64") {p
 [[ -n "$zygotes" ]]
 mounted_pids=""
 for pid in $zygotes; do
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]
+    echo "CA_NAMESPACE pid=$pid" | tee -a "$out/ca-namespaces.txt"
     adb shell "test -e /proc/$pid/ns/mnt"
+    # Android 14 Toybox may resolve -t to PID 0. Use the documented
+    # explicit namespace file, verified against the live process table.
+    adb shell "nsenter -m=/proc/$pid/ns/mnt -- true"
     # Distinct zygotes may share a mount namespace; avoid stacking mounts.
-    if ! adb shell "nsenter -t $pid -m -- test -f '$ca_dir/$hash.0'"; then
-        adb shell "nsenter -t $pid -m -- mount -o bind '$stage' '$ca_dir'"
+    if ! adb shell "nsenter -m=/proc/$pid/ns/mnt -- test -f '$ca_dir/$hash.0'"; then
+        adb shell "nsenter -m=/proc/$pid/ns/mnt -- mount -o bind '$stage' '$ca_dir'"
         mounted_pids="$mounted_pids $pid"
     fi
-    adb shell "nsenter -t $pid -m -- ls -lZ '$ca_dir/$hash.0'" | tee -a "$out/ca-install.txt"
-    adb shell "nsenter -t $pid -m -- cat '$ca_dir/$hash.0'" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
+    adb shell "nsenter -m=/proc/$pid/ns/mnt -- ls -lZ '$ca_dir/$hash.0'" | tee -a "$out/ca-install.txt"
+    adb shell "nsenter -m=/proc/$pid/ns/mnt -- cat '$ca_dir/$hash.0'" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
 done
 # CA is added only in this AVD, killed by the exit trap. The app still
 # independently asserts the exact digest and system: alias before testing.
