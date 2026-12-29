@@ -57,10 +57,16 @@ class FragmentPreferenceFixtureTest {
         val uuid = "123e4567-e89b-12d3-a456-426614174000"
         return when (protocol) {
             "VLESS" -> "vless://$uuid@127.0.0.1:$port?security=tls&sni=localhost#TLS-fixture"
-            "VMess" -> "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(
-                JSONObject().put("v", "2").put("ps", "TLS fixture").put("add", "127.0.0.1")
+            "VMess" -> {
+                val json = JSONObject().put("v", "2").put("ps", "TLS fixture").put("add", "127.0.0.1")
                     .put("port", port).put("id", uuid).put("aid", "0").put("scy", "auto")
-                    .put("net", "tcp").put("tls", "tls").put("sni", "localhost").toString().toByteArray())
+                    .put("net", "tcp").put("tls", "tls").put("sni", "localhost").toString().toByteArray()
+                val encoded = Base64.getEncoder().withoutPadding().encodeToString(json)
+                // Independently verify the generated fixture and retain the decoder in the
+                // separately desugared instrumentation APK, which shares the app classloader.
+                assertArrayEquals(json, Base64.getDecoder().decode(encoded))
+                "vmess://" + encoded
+            }
             "Trojan" -> "trojan://synthetic-token@127.0.0.1:$port?security=tls&sni=localhost#TLS-fixture"
             "HTTPS" -> "https-proxy://synthetic:token@127.0.0.1:$port?sni=localhost#TLS-fixture"
             else -> error("Unknown fixture protocol")
