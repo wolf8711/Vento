@@ -9,9 +9,8 @@ import android.net.VpnService
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.By
-import androidx.test.uiautomator.Until
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
@@ -73,11 +72,18 @@ class FragmentPositiveTunFixtureTest {
     }
     private fun request(net:Network,nonce:String):String {
         val addresses=checkNotNull(manager.getLinkProperties(net)).linkAddresses.map{it.address}
+        val source=addresses.singleOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?: error("No unique IPv4 TUN address")
         net.socketFactory.createSocket().use { socket ->
             socket.soTimeout=10_000
+            // Explicitly pin the fixture socket to the advertised TUN source. API30
+            // can otherwise assign a physical source even to a Network socket.
+            socket.bind(InetSocketAddress(source,0))
+            assertEquals("Unexpected local bind",source,socket.localAddress)
             socket.connect(InetSocketAddress("192.0.2.1",18080),10_000)
-            assertTrue("Unexpected source address",socket.localAddress in addresses)
+            assertEquals("Unexpected connected source",source,socket.localAddress)
             assertEquals(net,vpn())
+            assertTrue("TUN address changed",manager.getLinkProperties(net)?.linkAddresses?.any { it.address==source }==true)
             socket.getOutputStream().write("GET /fixture/$nonce HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".toByteArray())
             socket.getOutputStream().flush()
             return socket.getInputStream().bufferedReader().use{it.readText()}
@@ -99,7 +105,14 @@ class FragmentPositiveTunFixtureTest {
         assertNull("Disposable CI VPN consent not granted",VpnService.prepare(app))
         assertNull("Unexpected existing VPN",vpn())
         app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        assertTrue("App not foreground",UiDevice.getInstance(instrumentation).wait(Until.hasObject(By.pkg(app.packageName)),10_000))
+        await("MainActivity not RESUMED",25_000) {
+            var resumed=false
+            instrumentation.runOnMainSync {
+                resumed=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .any { it is MainActivity && it.hasWindowFocus() }
+            }
+            resumed
+        }
         val old=settings.all["tls_record_fragment_enabled"]
         val journal=DiagnosticsStore(app)
         val oldDetails=journal.detailedNativeLogs()

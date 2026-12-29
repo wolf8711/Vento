@@ -2,7 +2,7 @@
 # Targeted isolated runtime gate; exact same optimized emulator APKs in every row.
 set -euo pipefail
 api="${1:?API level required}"
-case "$api" in 29|30|33|34|36) ;; *) exit 2 ;; esac # Explicit disposable AOSP CI images
+case "$api" in 29|30|31|32|33|34|35|36) ;; *) exit 2 ;; esac # Explicit disposable AOSP CI images
 image="${2:?SDK image required}"
 apk_dir="${3:?APK artifact directory required}"
 out="${RUNNER_TEMP:?}/vento-fragment-positive-api-${api}"
@@ -110,10 +110,14 @@ file_context="$(adb shell "ls -Z '$ca_dir' | head -1" | awk '{print $1}' | tr -d
 adb shell "chown -R root:root '$stage' && chmod 755 '$stage' && chmod 644 '$stage'/* && chcon '$dir_context' '$stage' && chcon '$file_context' '$stage'/*"
 adb shell cat "$target" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
 adb shell am force-stop com.vento.vpn
-zygotes="$(adb shell 'pidof zygote64 zygote' | tr -d '\r')"
-[[ "$zygotes" =~ ^[0-9]+([[:space:]]+[0-9]+)*[[:space:]]*$ ]]
+# pidof may emit a bogus 0 for a missing secondary zygote on 64-bit-only images.
+# Enumerate the live process table and validate real positive PID namespaces.
+adb shell 'ps -A -o PID,NAME' | tr -d '\r' > "$out/zygote-processes.txt"
+zygotes="$(awk '$1 ~ /^[0-9]+$/ && $1 > 1 && ($2=="zygote" || $2=="zygote64") {print $1}' "$out/zygote-processes.txt")"
+[[ -n "$zygotes" ]]
 mounted_pids=""
 for pid in $zygotes; do
+    adb shell "test -e /proc/$pid/ns/mnt"
     # Distinct zygotes may share a mount namespace; avoid stacking mounts.
     if ! adb shell "nsenter -t $pid -m -- test -f '$ca_dir/$hash.0'"; then
         adb shell "nsenter -t $pid -m -- mount -o bind '$stage' '$ca_dir'"
