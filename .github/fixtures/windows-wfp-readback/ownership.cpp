@@ -59,7 +59,7 @@ static void addLayer(HANDLE h,GUID key,GUID* provider){
   FWPM_SUBLAYER0 s{};s.subLayerKey=key;s.displayData.name=const_cast<wchar_t*>(name);s.providerKey=provider;s.providerData=marker;s.weight=0x7ffe;
   ok(FwpmSubLayerAdd0(h,&s,nullptr),"add scoped layer");
 }
-static void addFilter(HANDLE h,GUID key,GUID layer,GUID* provider,FWP_BYTE_BLOB* app,UINT8 weight){
+static void addFilter(HANDLE h,GUID key,GUID layer,GUID* provider,FWP_BYTE_BLOB* app,UINT8 weight,PSECURITY_DESCRIPTOR sd=nullptr){
   FWPM_FILTER_CONDITION0 c[4]{};
   for(auto&v:c)v.matchType=FWP_MATCH_EQUAL;
   c[0].fieldKey=FWPM_CONDITION_ALE_APP_ID;c[0].conditionValue.type=FWP_BYTE_BLOB_TYPE;c[0].conditionValue.byteBlob=app;
@@ -68,7 +68,7 @@ static void addFilter(HANDLE h,GUID key,GUID layer,GUID* provider,FWP_BYTE_BLOB*
   c[3].fieldKey=FWPM_CONDITION_IP_PROTOCOL;c[3].conditionValue.type=FWP_UINT8;c[3].conditionValue.uint8=6;
   FWPM_FILTER0 f{};f.filterKey=key;f.displayData.name=const_cast<wchar_t*>(name);f.providerKey=provider;f.providerData=marker;f.layerKey=FWPM_LAYER_ALE_AUTH_CONNECT_V4;f.subLayerKey=layer;
   f.weight.type=FWP_UINT8;f.weight.uint8=weight;f.numFilterConditions=4;f.filterCondition=c;f.action.type=FWP_ACTION_BLOCK;
-  ok(FwpmFilterAdd0(h,&f,nullptr,nullptr),"add fixture filter");
+  ok(FwpmFilterAdd0(h,&f,sd,nullptr),"add fixture filter");
 }
 using SecFn=DWORD (WINAPI*)(HANDLE,const GUID*,SECURITY_INFORMATION,PSID*,PSID*,PACL*,PACL*,PSECURITY_DESCRIPTOR*);
 static std::wstring canonicalSD(PSECURITY_DESCRIPTOR sd){
@@ -362,6 +362,44 @@ int wmain(){
       {Mem<FWPM_PROVIDER0> row;check(FwpmProviderGetByKey0(observer.h,&candidate,&row.p)==FWP_E_PROVIDER_NOT_FOUND,"aborted candidate absent");}
       countScopeReferences(observer.h,hiddenProvider,hiddenLayer,1);
       std::puts("ATOMIC_LATE_FAILURE_ROLLBACK_PASS");
+    }
+    // Two different hidden filter references: one to our sublayer only,
+    // one to our provider through a separate fixture sublayer. Each must
+    // prevent deleting the respective dependency, without a cascade.
+    for (bool toProvider : {false,true}) {
+      GUID scopedProvider=guid(),scopedLayer=guid(),foreignFixtureLayer=guid(),ownedFilter=guid(),hiddenFilter=guid();
+      {
+        Engine writable(true);
+        wchar_t exe[32768]{};DWORD len=GetModuleFileNameW(nullptr,exe,32768);check(len&&len<32768,"own fixture path");
+        Mem<FWP_BYTE_BLOB> app;ok(FwpmGetAppIdFromFileName0(exe,&app.p),"own app ID for hidden filters");
+        {Tx tx(writable.h,0);FWPM_PROVIDER0 sp{};sp.providerKey=scopedProvider;sp.displayData.name=const_cast<wchar_t*>(name);sp.providerData=marker;
+         ok(FwpmProviderAdd0(writable.h,&sp,sd),"fixture dependency provider");
+         addLayer(writable.h,scopedLayer,&scopedProvider);addLayer(writable.h,foreignFixtureLayer,nullptr);
+         addFilter(writable.h,ownedFilter,scopedLayer,&scopedProvider,app.p,8,sd);
+         addFilter(writable.h,hiddenFilter,toProvider?foreignFixtureLayer:scopedLayer,
+            toProvider?&scopedProvider:nullptr,app.p,15,hiddenSD);tx.commit();}
+        check(readRefs(observer.h,scopedProvider,scopedLayer,{ownedFilter},false)==1,"hidden filter omitted from enum");
+        {Mem<FWPM_FILTER0> row;check(FwpmFilterGetByKey0(observer.h,&hiddenFilter,&row.p)==ERROR_ACCESS_DENIED,"hidden filter exact lookup denied");}
+        UINT64 id=0;
+        {Mem<FWPM_FILTER0> row;ok(FwpmFilterGetByKey0(observer.h,&ownedFilter,&row.p),"owned filter before");id=row.p->filterId;}
+        {Tx tx(writable.h,0);ok(FwpmFilterDeleteByKey0(writable.h,&ownedFilter),"stage exact own filter delete");
+         DWORD r=FwpmSubLayerDeleteByKey0(writable.h,&scopedLayer);
+         if(toProvider){ok(r,"own sublayer deletion without hidden sublayer reference");r=FwpmProviderDeleteByKey0(writable.h,&scopedProvider);}
+         std::printf("HIDDEN_FILTER_DEPENDENCY target=%s code=%08lx\n",toProvider?"provider":"sublayer",r);
+         check(r==FWP_E_IN_USE,"hidden filter dependency blocks deletion",r);tx.abort();}
+        {Mem<FWPM_FILTER0> row;ok(FwpmFilterGetByKey0(observer.h,&ownedFilter,&row.p),"aborted own filter restored");check(row.p->filterId==id,"same filter after rollback");}
+        {Mem<FWPM_SUBLAYER0> row;ok(FwpmSubLayerGetByKey0(observer.h,&scopedLayer,&row.p),"aborted own layer restored");}
+        {Mem<FWPM_PROVIDER0> row;ok(FwpmProviderGetByKey0(observer.h,&scopedProvider,&row.p),"aborted own provider restored");}
+        {Mem<FWPM_FILTER0> row;check(FwpmFilterGetByKey0(observer.h,&hiddenFilter,&row.p)==ERROR_ACCESS_DENIED,"hidden filter ACL preserved after abort");}
+        check(readRefs(observer.h,scopedProvider,scopedLayer,{ownedFilter},false)==1,"exact visible owned filter restored");
+        // Restore only the fixture-created filter ACL before dynamic cleanup.
+        BOOL present=FALSE,defaulted=FALSE;PACL acl=nullptr;
+        check(GetSecurityDescriptorDacl(sd,&present,&acl,&defaulted)&&present&&acl,"restore hidden filter DACL");
+        ok(FwpmFilterSetSecurityInfoByKey0(writable.h,&hiddenFilter,DACL_SECURITY_INFORMATION,nullptr,nullptr,acl,nullptr),"restore fixture hidden filter read access");
+        {Mem<FWPM_FILTER0> row;ok(FwpmFilterGetByKey0(observer.h,&hiddenFilter,&row.p),"hidden dependency preserved");}
+      }
+      check(readRefs(observer.h,scopedProvider,scopedLayer,{},false)==0,"hidden filter dependency fixture cleanup");
+      std::puts(toProvider?"HIDDEN_PROVIDER_FILTER_ROLLBACK_PASS":"HIDDEN_SUBLAYER_FILTER_ROLLBACK_PASS");
     }
     LocalFree(hiddenSD);
     countScopeReferences(observer.h,hiddenProvider,hiddenLayer,0);
