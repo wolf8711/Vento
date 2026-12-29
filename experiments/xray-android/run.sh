@@ -70,7 +70,8 @@ adb logcat -d > "$LAB/user-android.log"
 set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
-test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 21
+test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
+grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
 test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 38
 grep -Fx "PASS Provider publication subtitles and logical-row retention" "$LAB/user-app.log"
 grep -Fx "PASS Dead valid manual profile starts TUN without verified internet and rejects lease" "$LAB/user-app.log"
