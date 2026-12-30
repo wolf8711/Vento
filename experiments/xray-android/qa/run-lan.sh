@@ -45,20 +45,37 @@ adb shell iptables -N VENTO_LAN_QA
 adb shell iptables -A VENTO_LAN_QA -d 93.184.216.34/32 -p tcp --dport 18456 '!' -o tun+ -j REJECT
 adb shell iptables -I OUTPUT 1 -j VENTO_LAN_QA
 adb shell svc wifi enable
-adb shell svc data disable
+# On cold API33 the Wi-Fi address may be absent after adb root/reconnect.
+# Wait for Wi-Fi itself, then disable cellular; never accept an idle/missing
+# Wi-Fi interface or run the product test via mobile fallback.
 PEER_USER=0
 # Protected ingress listener: repeat same-user independent ordinary UID
 # to the exact selected private WiFi address on each API; no secondary user.
 echo "LAN_PEER_USER=$PEER_USER" | tee "$LAB/lan/peer-user.log"
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 check_peer(){ printf 'GET /check HTTP/1.0\r\nHost: fixture.test\r\n\r\n' | timeout 6 adb shell 'toybox nc -w 3 10.0.2.2 18080' | grep -F VENTO_XRAY_FIXTURE_OK; }
-ready=0
-for attempt in {1..20};do
-  if check_peer;then sleep 1;if check_peer;then ready=1;break;fi;fi
+wifi_ready=0
+for attempt in {1..60};do
+  if adb shell ip -4 addr show wlan0 | grep -Eq 'inet 10\.0\.2\.[0-9]+/';then
+    wifi_ready=1;break
+  fi
   sleep 1
 done
-test "$ready" = 1
+adb shell ip -4 addr show > "$LAB/lan/wifi-before.log" || true
+adb shell cmd wifi status >> "$LAB/lan/wifi-before.log" 2>&1 || true
+test "$wifi_ready" = 1
+adb shell svc data disable
+ready=0
+for attempt in {1..60};do
+  if adb shell ip -4 addr show wlan0 | grep -Eq 'inet 10\.0\.2\.[0-9]+/' && check_peer;then
+    sleep 1
+    if adb shell ip -4 addr show wlan0 | grep -Eq 'inet 10\.0\.2\.[0-9]+/' && check_peer;then ready=1;break;fi
+  fi
+  sleep 1
+done
 adb shell dumpsys connectivity > "$LAB/lan/before.log"
+adb shell ip -4 addr show >> "$LAB/lan/wifi-before.log" || true
+test "$ready" = 1
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
