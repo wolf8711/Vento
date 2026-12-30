@@ -123,29 +123,39 @@ class NativeProviderRuntimeFixtureTest {
             }
             // The real core has time for its source-declared HTTPS health test.
             SystemClock.sleep(2500)
-            val nonce=UUID.randomUUID().toString().replace("-","")
-            // No fallback, even if Android cannot publish a valid VPN route.
-            val probe=service.probe(network,target,38091)
-            probe.use {
-                val raw=it.socket
-                raw.soTimeout=5000
-                it.requireCurrent()
-                val leaf=(tls.socketFactory.createSocket(raw,"10.0.2.2",38091,true) as SSLSocket).use{s->
-                    s.sslParameters=s.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
-                    it.requireCurrent();s.startHandshake();it.requireCurrent()
-                    s.outputStream.write("GET /traffic/$nonce HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
-                    val response=s.inputStream.bufferedReader().use{r->r.readText()}
-                    assertTrue(response.startsWith("HTTP/1.1 200"))
-                    val parts=response.substringAfter("\r\n\r\n").trim().split(":")
-                    assertEquals(2,parts.size);assertEquals(nonce,parts[1]);assertTrue(parts[0] in setOf("A","B"))
-                    parts[0]
+            fun verifyPayload(expectedLeaf:String) {
+                val nonce=UUID.randomUUID().toString().replace("-","")
+                // No fallback, even if Android cannot publish a valid VPN route.
+                val probe=service.probe(network,target,38091)
+                probe.use {
+                    val raw=it.socket
+                    raw.soTimeout=5000
+                    it.requireCurrent()
+                    val leaf=(tls.socketFactory.createSocket(raw,"10.0.2.2",38091,true) as SSLSocket).use{s->
+                        s.sslParameters=s.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+                        it.requireCurrent();s.startHandshake();it.requireCurrent()
+                        s.outputStream.write("GET /traffic/$nonce HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
+                        val response=s.inputStream.bufferedReader().use{r->r.readText()}
+                        assertTrue(response.startsWith("HTTP/1.1 200"))
+                        val parts=response.substringAfter("\r\n\r\n").trim().split(":")
+                        assertEquals(2,parts.size);assertEquals(nonce,parts[1]);assertEquals(expectedLeaf,parts[0])
+                        parts[0]
+                    }
+                    val match=checkNotNull(service.terminal(it.tuple)){"No terminal native leaf witness"}
+                    val expected=if(leaf=="A")"vento-member-0" else "vento-member-1"
+                    assertEquals(expected,match.memberTag)
+                    assertEquals(snapshot.plan.membersByTag.getValue(expected),match.profileIdentity)
+                    Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PAYLOAD nonce=$nonce peer=$leaf exact_terminal=true")
                 }
-                val match=checkNotNull(service.terminal(it.tuple)){"No terminal native leaf witness"}
-                val expected=if(leaf=="A")"vento-member-0" else "vento-member-1"
-                assertEquals(expected,match.memberTag)
-                assertEquals(snapshot.plan.membersByTag.getValue(expected),match.profileIdentity)
-                Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PAYLOAD nonce=$nonce peer=$leaf exact_terminal=true")
             }
+            // The first successful fixture payload disables A and enables B
+            // on the independent host. No application re-start or retry of
+            // that payload. Wait for the source-declared health interval;
+            // the host verifier requires a fresh B health hit before payload.
+            verifyPayload("A")
+            SystemClock.sleep(12000)
+            assertTrue(service.network()==network && guard.isCurrent())
+            verifyPayload("B")
             synchronized(SubscriptionMutationLock.lock) {
                 assertTrue(prefs.edit().putLong("updated_$key",101L).putLong("refresh_generation_$key",2L).commit())
             }

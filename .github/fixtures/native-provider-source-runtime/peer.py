@@ -3,6 +3,9 @@ import json, socket, socketserver, ssl, threading, select, sys
 from pathlib import Path
 out, cert, key = sys.argv[1:]
 lock = threading.Lock()
+# First payload through A changes only the controlled peer availability.
+# Existing accepted relay stays alive until its own EOF; no replay.
+failover = threading.Event()
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(cert,key)
 def log(**fields):
@@ -34,6 +37,8 @@ class Origin(socketserver.BaseRequestHandler):
                     nonce=p[9:];body=f"{self.server.leaf}:{nonce}".encode()
                     log(kind="payload",leaf=self.server.leaf,nonce=nonce)
                     s.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()+body)
+                    if self.server.leaf=="A" and not failover.is_set():
+                        failover.set(); log(kind="peer_switch", before="A", after="B")
         except (OSError, EOFError, ValueError):pass
 class Socks(socketserver.BaseRequestHandler):
     def handle(self):
@@ -48,6 +53,9 @@ class Socks(socketserver.BaseRequestHandler):
             if req!=b"\x05\x01\x00\x01":return
             host=socket.inet_ntoa(readn(s,4));port=int.from_bytes(readn(s,2),"big")
             if host!="10.0.2.2" or port not in (38090,38091):
+                s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
+            if (self.server.leaf=="A") == failover.is_set():
+                log(kind="unavailable",leaf=self.server.leaf,port=port)
                 s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
             origin=38092 if self.server.leaf=="A" else 38093
             with socket.create_connection(("127.0.0.1",origin),timeout=2) as dst:

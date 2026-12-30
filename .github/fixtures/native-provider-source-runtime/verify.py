@@ -1,4 +1,4 @@
-"""Verify one exact TUN payload with independent controlled peer evidence."""
+"""Verify two exact TUN payloads and controlled failover with independent controlled peer evidence."""
 import json,re,sys
 from pathlib import Path
 log=Path(sys.argv[1]).read_text()
@@ -8,11 +8,17 @@ assert "PROVIDER_RUNTIME_ACTIVE source_exact=true no_single_authority=true" in l
 assert "PROVIDER_RUNTIME_RETIRED refresh=true lockdown=true no_fallback=true" in log
 assert "PROVIDER_RUNTIME_PASS" in log
 w=re.findall(r"PROVIDER_RUNTIME_PAYLOAD nonce=([a-f0-9]{32}) peer=([AB]) exact_terminal=true",log)
-assert len(w)==1,w
-nonce,leaf=w[0]
+assert len(w)==2 and [leaf for _,leaf in w]==["A","B"] and len({nonce for nonce,_ in w})==2,w
 payload=[e for e in events if e["kind"]=="payload"]
-assert payload==[{"kind":"payload","leaf":leaf,"nonce":nonce}],payload
-assert any(e["kind"]=="socks" and e["port"]==38091 and e["leaf"]==leaf for e in events)
-assert any(e["kind"]=="health" and e["leaf"] in ("A","B") for e in events),events
+assert payload==[{"kind":"payload","leaf":leaf,"nonce":nonce} for nonce,leaf in w],payload
+switch=[i for i,e in enumerate(events) if e["kind"]=="peer_switch"]
+assert len(switch)==1 and events[switch[0]]=={"kind":"peer_switch","before":"A","after":"B"},events
+a,b=[i for i,e in enumerate(events) if e["kind"]=="payload"]
+assert a<switch[0]<b,events
+assert any(e["kind"]=="health" and e["leaf"]=="A" for e in events[:a]),events
+assert any(e["kind"]=="health" and e["leaf"]=="B" for e in events[switch[0]:b]),events
+assert any(e["kind"]=="unavailable" and e["leaf"]=="A" for e in events[switch[0]:b]),events
+for nonce,leaf in w:
+    assert sum(e["kind"]=="socks" and e["port"]==38091 and e["leaf"]==leaf for e in events)==1,events
 assert not any(e.get("leaf")=="DIRECT" for e in events),events
-print("PROVIDER_EXACT_SOURCE_RUNTIME_PASS",nonce,leaf)
+print("PROVIDER_EXACT_SOURCE_FAILOVER_PASS",*w)
