@@ -142,6 +142,7 @@ import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.platform.SubscriptionRequestIdentity
 import com.vento.vpn.platform.recordProviderInterval
+import com.vento.vpn.platform.writeProviderMetadata
 import androidx.activity.compose.BackHandler
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import com.vento.vpn.core.profile.VlessSubscriptionParser
@@ -1493,24 +1494,7 @@ internal fun HomeDashboard(
                             .putInt("presentation_schema_$key", SUBSCRIPTION_PRESENTATION_SCHEMA)
                             .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
-                        fetched.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
-                        fetched.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
-                        fetched.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
-                        fetched.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
-                        fetched.title?.let { editor.putString("title_$key", it) } ?: editor.remove("title_$key")
-                        fetched.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
-                        fetched.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
-                        fetched.supportEmail?.let { editor.putString("support_email_$key", it) } ?: editor.remove("support_email_$key")
-                        fetched.announceUrl?.let { editor.putString("announce_url_$key", it) } ?: editor.remove("announce_url_$key")
-                        fetched.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
-                        fetched.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
-                        fetched.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
-                        fetched.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
-                        fetched.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
-                        fetched.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
-                        fetched.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
-                        fetched.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
-                        fetched.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
+                        writeProviderMetadata(editor, key, fetched)
                         recordProviderInterval(subscriptionPrefs, editor, key, fetched.updateIntervalHours)
                         if (requestedMode != null) {
                             editor.putString("client_mode_$key", SubscriptionRequestIdentity.storedMode(requestedMode))
@@ -2320,28 +2304,11 @@ internal fun HomeDashboard(
                                                                     .putStringSet("urls", nextSubscriptions.toSet())
                                                                     .putLong("updated_$key", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
                                                                 if (isGroupedLocalConfig) {
-                                                                    editor.putString("title_$key", parsedSubscription.groups.first().name)
-                                                                        .putBoolean("local_group_$key", true)
+                                                                    editor.putBoolean("local_group_$key", true)
                                                                         .putBoolean("auto_refresh_$key", false)
                                                                 }
-                                                                sourceMetadata?.uploadBytes?.let { editor.putLong("upload_$key", it) } ?: editor.remove("upload_$key")
-                                                                sourceMetadata?.downloadBytes?.let { editor.putLong("download_$key", it) } ?: editor.remove("download_$key")
-                                                                sourceMetadata?.totalBytes?.let { editor.putLong("total_$key", it) } ?: editor.remove("total_$key")
-                                                                sourceMetadata?.expiresAtEpochSeconds?.let { editor.putLong("expire_$key", it) } ?: editor.remove("expire_$key")
-                                                                sourceMetadata?.title?.let { editor.putString("title_$key", it) }
-                                                                sourceMetadata?.description?.let { editor.putString("description_$key", it) } ?: editor.remove("description_$key")
-                                                                sourceMetadata?.supportUrl?.let { editor.putString("support_$key", it) } ?: editor.remove("support_$key")
-                                                                sourceMetadata?.supportEmail?.let { editor.putString("support_email_$key", it) } ?: editor.remove("support_email_$key")
-                                                                sourceMetadata?.announceUrl?.let { editor.putString("announce_url_$key", it) } ?: editor.remove("announce_url_$key")
-                                                                sourceMetadata?.webPageUrl?.let { editor.putString("webpage_$key", it) } ?: editor.remove("webpage_$key")
-                                                                sourceMetadata?.renewUrl?.let { editor.putString("renew_$key", it) } ?: editor.remove("renew_$key")
-                                                                sourceMetadata?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$key", it) } ?: editor.remove("sub_expire_$key")
-                                                                sourceMetadata?.subExpireButtonLink?.let { editor.putString("sub_expire_link_$key", it) } ?: editor.remove("sub_expire_link_$key")
-                                                                sourceMetadata?.subInfoText?.let { editor.putString("sub_info_text_$key", it) } ?: editor.remove("sub_info_text_$key")
-                                                                sourceMetadata?.subInfoColor?.let { editor.putString("sub_info_color_$key", it) } ?: editor.remove("sub_info_color_$key")
-                                                                sourceMetadata?.subInfoButtonText?.let { editor.putString("sub_info_button_text_$key", it) } ?: editor.remove("sub_info_button_text_$key")
-                                                                sourceMetadata?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$key", it) } ?: editor.remove("sub_info_button_link_$key")
-                                                                sourceMetadata?.deviceLimitMessage?.let { editor.putString("device_limit_message_$key", it) } ?: editor.remove("device_limit_message_$key")
+                                                                writeProviderMetadata(editor, key, sourceMetadata,
+                                                                    if (isGroupedLocalConfig) parsedSubscription.groups.first().name else null)
                                                                 if (isRemoteSubscription) {
                                                                     if (!subscriptionPrefs.contains("auto_refresh_$key")) editor.putBoolean("auto_refresh_$key", true)
                                                                     recordProviderInterval(subscriptionPrefs, editor, key, fetched?.updateIntervalHours)
@@ -3099,28 +3066,11 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                             .putStringSet("urls", next.toSet())
                                             .putLong("updated_$storedKey", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
                                         if (isGroupedLocalConfig) {
-                                            editor.putString("title_$storedKey", parsedSubscription.groups.first().name)
                                             editor.putBoolean("local_group_$storedKey", true)
                                             editor.putBoolean("auto_refresh_$storedKey", false)
                                         }
-                                        sourceMetadata?.uploadBytes?.let { editor.putLong("upload_$storedKey", it) } ?: editor.remove("upload_$storedKey")
-                                        sourceMetadata?.downloadBytes?.let { editor.putLong("download_$storedKey", it) } ?: editor.remove("download_$storedKey")
-                                        sourceMetadata?.totalBytes?.let { editor.putLong("total_$storedKey", it) } ?: editor.remove("total_$storedKey")
-                                        sourceMetadata?.expiresAtEpochSeconds?.let { editor.putLong("expire_$storedKey", it) } ?: editor.remove("expire_$storedKey")
-                                        if (sourceMetadata?.title != null) editor.putString("title_$storedKey", sourceMetadata.title) else if (!isGroupedLocalConfig) editor.remove("title_$storedKey")
-                                        sourceMetadata?.description?.let { editor.putString("description_$storedKey", it) } ?: editor.remove("description_$storedKey")
-                                        sourceMetadata?.supportUrl?.let { editor.putString("support_$storedKey", it) } ?: editor.remove("support_$storedKey")
-                                        sourceMetadata?.supportEmail?.let { editor.putString("support_email_$storedKey", it) } ?: editor.remove("support_email_$storedKey")
-                                        sourceMetadata?.announceUrl?.let { editor.putString("announce_url_$storedKey", it) } ?: editor.remove("announce_url_$storedKey")
-                                        sourceMetadata?.webPageUrl?.let { editor.putString("webpage_$storedKey", it) } ?: editor.remove("webpage_$storedKey")
-                                        sourceMetadata?.renewUrl?.let { editor.putString("renew_$storedKey", it) } ?: editor.remove("renew_$storedKey")
-                                        sourceMetadata?.subExpireEnabled?.let { editor.putBoolean("sub_expire_$storedKey", it) } ?: editor.remove("sub_expire_$storedKey")
-                                        sourceMetadata?.subExpireButtonLink?.let { editor.putString("sub_expire_link_$storedKey", it) } ?: editor.remove("sub_expire_link_$storedKey")
-                                        sourceMetadata?.subInfoText?.let { editor.putString("sub_info_text_$storedKey", it) } ?: editor.remove("sub_info_text_$storedKey")
-                                        sourceMetadata?.subInfoColor?.let { editor.putString("sub_info_color_$storedKey", it) } ?: editor.remove("sub_info_color_$storedKey")
-                                        sourceMetadata?.subInfoButtonText?.let { editor.putString("sub_info_button_text_$storedKey", it) } ?: editor.remove("sub_info_button_text_$storedKey")
-                                        sourceMetadata?.subInfoButtonLink?.let { editor.putString("sub_info_button_link_$storedKey", it) } ?: editor.remove("sub_info_button_link_$storedKey")
-                                        sourceMetadata?.deviceLimitMessage?.let { editor.putString("device_limit_message_$storedKey", it) } ?: editor.remove("device_limit_message_$storedKey")
+                                        writeProviderMetadata(editor, storedKey, sourceMetadata,
+                                            if (isGroupedLocalConfig) parsedSubscription.groups.first().name else null)
                                         val subscriptionKey = storedKey
                                         if (isRemoteSubscription) {
                                             if (!subscriptionPrefs.contains("auto_refresh_$subscriptionKey")) editor.putBoolean("auto_refresh_$subscriptionKey", true)
