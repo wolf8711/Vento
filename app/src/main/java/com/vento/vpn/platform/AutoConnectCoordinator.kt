@@ -380,7 +380,8 @@ class AutoConnectCoordinator private constructor(
                     log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk; общий лимит=${AUTO_TOTAL_BUDGET_MS / 1000} с")
                     log("CONNECT_TIMING stage=auto_full_tun_request mode=$mode ms=${SystemClock.elapsedRealtime() - autoStarted} attempt=${index + 1}")
                     val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart, profile.identity, upstream,
-                        expectedSourceKey = effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty(), expectedPhysical = scanNetwork)
+                        expectedSourceKey = effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty(),
+                        expectedPhysical = scanNetwork, expectedGroup = scope.providerGroup)
                     if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
                     if (isCancelled()) {
@@ -440,10 +441,8 @@ class AutoConnectCoordinator private constructor(
                             val source = choice?.sourceUrl
                             val sourceKey = source?.let(SubscriptionKey::stable).orEmpty()
                             val active = statusPrefs.all
-                            if (active[VentoVpnService.KEY_STATE] != VentoVpnService.STATUS_CONNECTED ||
-                                active[VentoVpnService.KEY_ACTIVE_PROFILE_ID] != acceptedWinner.identity ||
-                                active[VentoVpnService.KEY_ACTIVE_SOURCE_KEY] != sourceKey ||
-                                active[VentoVpnService.KEY_DESIRED] != true) false
+                            if (autoAcceptedState(active, acceptedWinner.identity, sourceKey, scope.providerGroup,
+                                    allowUnverified = false) != VentoVpnService.STATUS_CONNECTED) false
                             else {
                                 requireCurrentProviderGroup(acceptedWinner.identity)
                                 val preferences = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
@@ -510,11 +509,24 @@ class AutoConnectCoordinator private constructor(
                             }
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                         val rollback = awaitAttempt(UNVERIFIED_ATTEMPT_TIMEOUT_MS, stamp, original?.identity, upstream,
-                            allowUnverified = !originalWasVerified, expectedSourceKey = originalSourceKey, expectedPhysical = scanNetwork)
-                        if (!isCancelled() && sameUpstream() && rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
-                            finish(false, if (rollback == VentoVpnService.STATUS_CONNECTED)
+                            allowUnverified = !originalWasVerified, expectedSourceKey = originalSourceKey,
+                            expectedPhysical = scanNetwork, expectedGroup = originalGroup)
+                        var restoredState: String? = null
+                        val retainedRollback = rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) &&
+                            !isCancelled() && sameUpstream() && autoRuns.withStartAuthority(lease) {
+                            synchronized(SubscriptionMutationLock.lock) {
+                                restoredState = autoAcceptedState(statusPrefs.all, original.identity, originalSourceKey, originalGroup,
+                                    allowUnverified = !originalWasVerified)
+                                restoredState != null &&
+                                    (originalGroup == null || providerAutoGroupCurrent(context, originalSourceKey,
+                                        originalGroup, original.identity))
+                            }
+                        }
+                        if (retainedRollback && !isCancelled() && sameUpstream()) {
+                            finish(false, if (restoredState == VentoVpnService.STATUS_CONNECTED)
                                 "AUTO не нашёл рабочий сервер. Прежнее соединение восстановлено."
-                            else "AUTO не нашёл рабочий сервер. Прежний туннель восстановлен, HTTPS не проверен.")
+                            else "AUTO не нашёл рабочий сервер. Прежний туннель восстановлен, HTTPS не проверен.",
+                            restoredConnection = true)
                             return@Thread
                         }
                         stopAndWait()
@@ -579,7 +591,8 @@ class AutoConnectCoordinator private constructor(
 
     private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long, expectedIdentity: String?,
                              expectedUpstream: AutoUpstream? = null, allowUnverified: Boolean = false, expectedSourceKey: String,
-                             expectedPhysical: android.net.Network? = null): String {
+                             expectedPhysical: android.net.Network? = null,
+                             expectedGroup: ProviderAutoGroupTarget? = null): String {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         var nextNetworkCheck = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -591,17 +604,16 @@ class AutoConnectCoordinator private constructor(
                     AndroidDefaultNetworkMonitor.autoUpstream(context, current) != expectedUpstream) return NETWORK_CHANGED_STATUS
                 nextNetworkCheck = now + 1000L
             }
-            val state = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-                ?: VentoVpnService.STATUS_DISCONNECTED
-            val statusUpdatedAt = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
-            // FAILED may belong to the previous candidate. Accept terminal states only
-            // after this start request has caused a new service status publication.
-            if (statusUpdatedAt > statusUpdatedAtBeforeStart &&
-                (state == VentoVpnService.STATUS_FAILED ||
-                    ((state == VentoVpnService.STATUS_CONNECTED || (allowUnverified && state == VentoVpnService.STATUS_TUN_READY)) &&
-                        statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == expectedIdentity &&
-                        statusPrefs.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty() == expectedSourceKey))
-            ) return state
+            // SharedPreferences applies a whole editor atomically; use one snapshot
+            // so freshness, state and accepted identity cannot mix publications.
+            val snapshot = statusPrefs.all
+            val statusUpdatedAt = snapshot[VentoVpnService.KEY_UPDATED_AT] as? Long ?: 0L
+            if (statusUpdatedAt > statusUpdatedAtBeforeStart) {
+                if (snapshot[VentoVpnService.KEY_STATE] == VentoVpnService.STATUS_FAILED)
+                    return VentoVpnService.STATUS_FAILED
+                autoAcceptedState(snapshot, expectedIdentity, expectedSourceKey, expectedGroup, allowUnverified)
+                    ?.let { return it }
+            }
             SystemClock.sleep(POLL_MS)
         }
         log("Таймаут подключения: сервер не завершил проверку за ${timeoutMillis / 1000} с")
@@ -625,13 +637,18 @@ class AutoConnectCoordinator private constructor(
         return false
     }
 
-    private fun finish(success: Boolean, message: String, winnerChoice: AutoCandidateChoice? = null) {
+    private fun finish(success: Boolean, message: String, winnerChoice: AutoCandidateChoice? = null,
+                       restoredConnection: Boolean = false) {
         if (finished) return
         finished = true
-        val accepted = success && !isCancelled()
-        finishedWithSuccess = accepted
-        if (success && !accepted && autoRuns.mayStop(lease.id)) runCatching { stopAndWait() }
-        terminalMessage = if (success && !accepted) "Автоподключение отменено." else message
+        val cancelled = isCancelled()
+        val accepted = success && !cancelled
+        // Rollback is a failed AUTO selection but retains a live owned tunnel;
+        // it must share the same late-cancellation cleanup as a new winner.
+        val retainedConnection = success || restoredConnection
+        finishedWithSuccess = retainedConnection && !cancelled
+        if (retainedConnection && cancelled && autoRuns.mayStop(lease.id)) runCatching { stopAndWait() }
+        terminalMessage = if (retainedConnection && cancelled) "Автоподключение отменено." else message
         if (protectedAuto) TransitionProtection.endHandover(context, TransitionProtection.AUTO)
         log("Завершение success=$accepted: $terminalMessage")
         val stillAccepted = accepted && autoRuns.mayStart(lease.id)
@@ -675,4 +692,24 @@ class AutoConnectCoordinator private constructor(
             return cancelled
         }
     }
+}
+
+/** Evaluate one atomic service status publication, never a mixture of preferences. */
+internal fun autoAcceptedState(
+    snapshot: Map<String, *>, expectedIdentity: String?, expectedSource: String,
+    expectedGroup: ProviderAutoGroupTarget?, allowUnverified: Boolean
+): String? {
+    val state = snapshot[VentoVpnService.KEY_STATE] as? String ?: return null
+    if (state != VentoVpnService.STATUS_CONNECTED &&
+        !(allowUnverified && state == VentoVpnService.STATUS_TUN_READY)) return null
+    if (expectedIdentity.isNullOrEmpty() ||
+        snapshot[VentoVpnService.KEY_DESIRED] != true ||
+        snapshot[VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID] != null ||
+        snapshot[VentoVpnService.KEY_ACTIVE_PROFILE_ID] != expectedIdentity ||
+        snapshot[VentoVpnService.KEY_ACTIVE_SOURCE_KEY] != expectedSource ||
+        snapshot[VentoVpnService.KEY_DESIRED_PROFILE_ID] != expectedIdentity ||
+        snapshot[VentoVpnService.KEY_DESIRED_SOURCE_KEY] != expectedSource ||
+        snapshot[VentoVpnService.KEY_DESIRED_GROUP_TAG] != expectedGroup?.tag ||
+        snapshot[VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT] != expectedGroup?.fingerprint) return null
+    return state
 }

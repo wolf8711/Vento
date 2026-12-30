@@ -65,6 +65,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$avdmanager" create avd --force --name provider-runtime --package "$image" --path "$ANDROID_AVD_HOME/provider-runtime.avd"
+          gradle --no-daemon :app:testReleaseUnitTest --tests com.vento.vpn.platform.AutoAcceptedStateTest
           python .github/fixtures/auto-verified-runtime/prepare.py
           gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
       - name: Actual AUTO via source-pinned TUN and verified TLS
