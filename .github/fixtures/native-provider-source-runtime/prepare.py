@@ -271,11 +271,20 @@ object LaunchRefreshFixtureBridge {
             check(SubscriptionAutoRefresh.sourceRevision(prefs,periodicHeldKey)==periodicRevision+2L)
             val periodicEndDeadline=SystemClock.elapsedRealtime()+5_000L
             var periodicState=manager.getWorkInfoById(periodicWork.id).get(5,TimeUnit.SECONDS)?.state
-            while(periodicState!=WorkInfo.State.CANCELLED&&SystemClock.elapsedRealtime()<periodicEndDeadline) {
+            // WorkManager may prune an obsolete CANCELLED row while installing the
+            // replacement periodic request. Require retirement of the exact old ID
+            // AND a distinct scheduled replacement; the peer independently proves closure.
+            fun replacementReady():Boolean=periodicJobs(periodicHeld).any{
+                it.id!=periodicWork.id && it.state==WorkInfo.State.ENQUEUED
+            }
+            while((periodicState!=null&&periodicState!=WorkInfo.State.CANCELLED || !replacementReady())&&
+                SystemClock.elapsedRealtime()<periodicEndDeadline) {
                 Thread.sleep(100)
                 periodicState=manager.getWorkInfoById(periodicWork.id).get(5,TimeUnit.SECONDS)?.state
             }
-            check(periodicState==WorkInfo.State.CANCELLED)
+            check((periodicState==null||periodicState==WorkInfo.State.CANCELLED)&&replacementReady()) {
+                "Old periodic work not retired or replacement not scheduled: $periodicState"
+            }
             check(prefs.getLong("updated_$periodicHeldKey",0L)==periodicHeldUpdate)
             check(!prefs.contains("profiles_$periodicHeldKey")&&!prefs.contains("title_$periodicHeldKey"))
             check(prefs.getStringSet("profiles_$periodicKey",emptySet()).orEmpty()==periodicIds)
