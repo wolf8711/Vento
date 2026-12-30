@@ -145,25 +145,30 @@ try:
     tile_click("tile-empty", "Отключено")
     wait("No-profile tile did not open activity",app_visible)
     assert not tun()
+    # Remove the disposable device tile before instrumentation force-stops its
+    # package; otherwise SystemUI can immediately rebind during seed teardown.
+    shell("cmd","statusbar","remove-tile",tile)
+    wait("Seed tile removed",lambda: "custom("+tile+")" not in shell("settings","get","secure","sysui_qs_tiles"),15)
+    def finished_instrumentation_count():
+        return sum("Force stopping "+pkg in line and "finished inst" in line
+                   for line in shell("logcat","-d","-s","ActivityManager:I").splitlines())
+    previous_finishes=finished_instrumentation_count()
     # Synthetic test package only. No live or paid provider requests.
     res=shell("am","instrument","-w","-r","-e","mode","seed",pkg+"/org.vento.xraylab.UpgradeInstrumentation",timeout=90)
     (out/"seed.log").write_text(res)
     assert "PASS UPGRADE_SEED" in res,res
-    # Instrumentation's result can be delivered before ActivityManager
-    # finishes killing the instrumented process (observed on API36).
-    # Complete that lifecycle boundary explicitly; do not retry an app start.
-    shell("am","force-stop",pkg)
-    def seed_process_stopped():
-        return not shell(f"pidof {pkg} || true")
-    wait("Seed instrumentation process stopped",seed_process_stopped,10)
-    time.sleep(1)
-    assert seed_process_stopped(), "Seed process restarted before launch"
+    # Wait for the actual finished-instrumentation force-stop rather than
+    # force-stopping a new SystemUI-bound process (observed on API29/33).
+    wait("Seed instrumentation force-stop completed",lambda: finished_instrumentation_count()>previous_finishes,20)
+    wait("Seed instrumented process exited",lambda: not shell(f"pidof {pkg} || true"),15)
+    assert not shell(f"pidof {pkg} || true"), "Unexpected seed process before launch"
     shell("cmd","appops","set",pkg,"ACTIVATE_VPN","allow")
     opened=shell("am","start","-W","-n",activity,timeout=30)
     (out/"seed-reopen.log").write_text(opened)
     assert "Status: ok" in opened,opened
     wait("Exact saved group/row and snapshot restored",selection)
     wait("Seeded activity",app_visible)
+    add_tile()
     forged()
     assert not tun(), "Forged launch started a VPN"
     for i in range(2):
