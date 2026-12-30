@@ -736,7 +736,7 @@ public final class TestVpnService extends VpnService {
     }
     private void autoConnect(TestAuto.Request request){
         long start=TestDiagnostics.now(),deadline=start+TestAuto.BUDGET_MS;
-        boolean keep=false;int attempts=0;java.util.Set<Integer> tried=new java.util.LinkedHashSet<>();String outcome="AUTO: рабочий сервер не найден";
+        boolean keep=false,cleanupFailed=false;int attempts=0;java.util.Set<Integer> tried=new java.util.LinkedHashSet<>();String outcome="AUTO: рабочий сервер не найден";
         try{
             TestDiagnostics.event("AUTO_START eligible="+request.plan.candidates.size()+" mobile="+(request.plan.mobile?1:0)+" fallback="+(request.plan.ordinaryFallback?1:0));
             for(TestAuto.Candidate candidate:request.plan.candidates){
@@ -752,9 +752,9 @@ public final class TestVpnService extends VpnService {
                     }
                 }
                 if(protectionFailed.get()){keep=holdAfterProtectionFailure();if(keep)return;break;}
-                if(!releaseResources(false)){outcome="Ошибка завершения ядра";break;}
+                if(!releaseResources(false)){cleanupFailed=true;outcome="Ошибка завершения ядра";break;}
             }
-            if(!wanted.get())outcome="AUTO отменён";
+            if(!wanted.get()&&!cleanupFailed)outcome="AUTO отменён";
             else outcome+=" · проверено "+attempts+" из "+request.plan.candidates.size()+(attempts<request.plan.candidates.size()?" · повтор — оставшиеся":"");
         }catch(Exception e){outcome="AUTO: ошибка подключения";}
         finally{
@@ -807,11 +807,19 @@ public final class TestVpnService extends VpnService {
         // admission or stop someone else's core.
         boolean owns=nativeLease!=null&&owner.get()==this;
         boolean clean=stopNativeCore();
-        if(owns)try{LibXray.setTunFlowAdmission(null);}catch(Throwable ignored){cleanupPoisoned=true;}
+        if(!clean){
+            // A stop error is not authority to disable admission on a still
+            // running core. Revoke future dials immediately and replace the
+            // invalidated exact-flow observer with deny-all until cleanup.
+            wanted.set(false);
+            protectionFailed.set(true);
+            if(owns)try{LibXray.setTunFlowAdmission((proto,src,sp,dst,dp)->false);}catch(Throwable ignored){cleanupPoisoned=true;}
+        }else if(owns)try{LibXray.setTunFlowAdmission(null);}catch(Throwable ignored){cleanupPoisoned=true;}
         vpnNetwork=null;
         ParcelFileDescriptor fd=tun;tun=null;
         if(fd!=null)try{fd.close();}catch(Exception ignored){cleanupPoisoned=true;}
         clean=clean&&!cleanupPoisoned&&(owns||nativeLease==null);
+        if(!clean){wanted.set(false);protectionFailed.set(true);}
         if(finalStop&&owns&&clean){
             try{
                 // Clear the process-local owner before allowing another

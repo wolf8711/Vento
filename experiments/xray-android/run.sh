@@ -70,7 +70,8 @@ adb logcat -d > "$LAB/user-android.log"
 set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
-test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 23
+test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 24
+grep -Fx 'PASS Native lease exclusive and stale close harmless' "$LAB/instrumentation.log"
 grep -Fx 'PASS Isolated authenticated HTTPS GET HEAD with strict certificates and cancellation' "$LAB/instrumentation.log"
 python3 - "$LAB/http.log" "$LAB/server.log" <<'PROBE_WITNESS'
 import sys
@@ -83,7 +84,9 @@ assert sum('accepted tcp:198.18.0.1:18456' in l for l in peer)>=6, 'missing cont
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 45
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 46
+grep -Fx 'NATIVE_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
+grep -Fx 'PASS Native ownership refuses competing VPN start and permits next exact TUN' "$LAB/user-app.log"
 grep -Fx 'PASS Provider sorting UI, stable source row IDs and encrypted local override' "$LAB/user-app.log"
 grep -Fx 'PASS Authenticated simple proxies import and real TUN traffic' "$LAB/user-app.log"
 grep -Fx 'PASS TLS fragment preference exact scope, protected TUN and peer payload' "$LAB/user-app.log"
