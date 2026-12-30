@@ -24,6 +24,8 @@
         </receiver>
         <activity android:name="org.vento.xraylab.XrayWidgetActionActivity" android:exported="false" android:noHistory="true"
             android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay"/>
+        <!-- Reservation only: no native or network work until explicit integration. -->
+        <service android:name="org.vento.xraylab.TestProbeReservationService" android:exported="false" android:process=":https_probe"/>
         <!-- Native test harness is explicit-bind only. Android's system startup resolves only TestVpnService. -->
         <service android:name="org.vento.xraylab.LabVpn" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false"/>
     </application>

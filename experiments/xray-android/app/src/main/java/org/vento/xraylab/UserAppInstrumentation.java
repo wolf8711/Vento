@@ -755,6 +755,66 @@ public final class UserAppInstrumentation extends Instrumentation {
                 }
                 report.append("NATIVE_OWNER_TUN_WITNESS_PASS\n");
             });
+            check("Private probe process excludes actual VPN and stale token cannot release successor",()->{
+                Context context=getTargetContext();
+                java.util.concurrent.CountDownLatch bound=new java.util.concurrent.CountDownLatch(1);
+                AtomicReference<IBinder> remote=new AtomicReference<>();
+                ServiceConnection connection=new ServiceConnection(){
+                    @Override public void onServiceConnected(ComponentName name,IBinder service){remote.set(service);bound.countDown();}
+                    @Override public void onServiceDisconnected(ComponentName name){remote.set(null);}
+                };
+                require(context.bindService(new Intent(context,TestProbeReservationService.class),connection,Context.BIND_AUTO_CREATE),"Private process bind failed");
+                IBinder a=new Binder(),b=new Binder();
+                boolean stillBound=true;
+                File directory=context.getNoBackupFilesDir();
+                ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
+                try{
+                    require(bound.await(10,java.util.concurrent.TimeUnit.SECONDS)&&remote.get()!=null,"Private process bind timed out");
+                    IBinder service=remote.get();
+                    TestProbeReservationService.Result acquired=TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a);
+                    require(acquired.status==TestProbeReservationService.OK&&acquired.pid!=android.os.Process.myPid(),"Remote reservation was not in a different process");
+                    require(!TestNativeLease.heldInProcess()&&TestNativeLease.tryAcquire(directory)==null,"Cross-process lease not exclusive");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,b).status==TestProbeReservationService.BUSY,"Competing token got lease");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,b).status==TestProbeReservationService.BUSY,"Wrong token released lease");
+                    // Start through the real application entry point while an
+                    // independent app process owns the reservation.
+                    clickConnect(0);
+                    waitFor(()->!TestVpnService.busy&&!TestVpnService.active&&TestVpnService.status.contains("ядро занято"),"Remote owner did not exclude VPN");
+                    String history=TestDiagnostics.snapshot();int startAt=history.lastIndexOf("VPN_START");
+                    require(startAt>=0&&!history.substring(startAt).contains("VPN_TUN_OK"),"Remote-busy VPN established TUN");
+                    require(TestVpnService.ownVpn(cm)==null&&TestNativeLease.tryAcquire(directory)==null,"Remote reservation was released by rejected VPN");
+                    stopped();
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,a).status==TestProbeReservationService.OK,"Exact owner failed to release");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,b).status==TestProbeReservationService.OK,"Successor reservation failed");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,a).status==TestProbeReservationService.BUSY,"Stale token released successor");
+                    require(TestNativeLease.tryAcquire(directory)==null,"Stale release exposed successor");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,b).status==TestProbeReservationService.OK,"Successor failed to release");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN failed after remote release");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.BUSY,"Remote owner overlapped live VPN");
+                    http("198.18.0.1","10.78.0.2");
+                    stopped();
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.OK,"Remote could not acquire after VPN stop");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,a).status==TestProbeReservationService.OK,"Final remote release failed");
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.OK,"Remote teardown fixture unavailable");
+                    context.unbindService(connection);stillBound=false;
+                    waitFor(()->{
+                        try(TestNativeLease available=TestNativeLease.tryAcquire(directory)){return available!=null;}
+                        catch(IOException e){throw new AssertionError("Reservation cleanup failed",e);}
+                    },"Unbound process kept reservation");
+                    report.append("PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS\n");
+                }finally{
+                    try{stopped();}finally{
+                        if(stillBound){
+                            IBinder service=remote.get();
+                            if(service!=null){
+                                try{TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,a);}catch(Exception ignored){}
+                                try{TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,b);}catch(Exception ignored){}
+                            }
+                            context.unbindService(connection);
+                        }
+                    }
+                }
+            });
             check("Connect via UI full IPv4 and IPv6 TUN VLESS/TCP",()->{
                 require(ui!=null,"No Activity");
                 try{

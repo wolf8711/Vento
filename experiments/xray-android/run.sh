@@ -84,7 +84,9 @@ assert sum('accepted tcp:198.18.0.1:18456' in l for l in peer)>=6, 'missing cont
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 46
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 47
+grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
+grep -Fx 'PASS Private probe process excludes actual VPN and stale token cannot release successor' "$LAB/user-app.log"
 grep -Fx 'NATIVE_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'PASS Native ownership refuses competing VPN start and permits next exact TUN' "$LAB/user-app.log"
 grep -Fx 'PASS Provider sorting UI, stable source row IDs and encrypted local override' "$LAB/user-app.log"
@@ -215,4 +217,3 @@ grep -Fx 'PASS UPGRADE_SEED' "$LAB/upgrade-seed.log"
 test "$(cat "$LAB/side-old-uid.log")" = "$(adb shell pm list packages -U org.vento.xraylab | grep '^package:org.vento.xraylab uid:')"
 test "$(cat "$LAB/side-old-hash.log")" = "$(adb exec-out run-as org.vento.xraylab cat no_backup/subscriptions-v1.enc | sha256sum)"
 echo "PASS SIDE_BY_SIDE_OLD_DATA_RETAINED_AFTER_FULL_SUITE" | tee -a "$LAB/side-by-side.log"
-
