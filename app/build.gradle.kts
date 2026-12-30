@@ -53,6 +53,8 @@ android {
         versionName = releaseVersion
         val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
         buildConfigField("int", "CI_RUN_NUMBER", ciRunNumber.toString())
+        buildConfigField("boolean", "NATIVE_PROVIDER_RUNTIME_FIXTURE",
+            (runtimeSmoke && System.getenv("VENTO_NATIVE_PROVIDER_RUNTIME_FIXTURE") == "true").toString())
     }
 
     // Publish a single ARM64 APK. The supported Samsung SM-A325F uses arm64-v8a.
@@ -165,3 +167,4 @@ tasks.withType<Test>().configureEach {
         showStandardStreams = true
     }
 }
+

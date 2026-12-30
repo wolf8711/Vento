@@ -1,6 +1,7 @@
 package com.vento.vpn.platform
 
 import android.net.VpnService
+import com.vento.vpn.BuildConfig
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -23,6 +24,8 @@ import com.vento.vpn.core.protocol.SingBoxConfigValidator
 import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.protocol.vless.VlessSingBoxConfig
 import com.vento.vpn.core.protocol.vless.VlessWsHostMode
+import io.nekohasekai.libbox.CommandClient
+import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
@@ -40,6 +43,12 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.net.InetAddress
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
@@ -63,6 +72,158 @@ internal class SingBoxEngine(
     @Volatile private var tunProbePrefixes: List<VpnSourcePrefix> = emptyList()
     @Volatile private var tunProbeDns: Set<InetAddress> = emptySet()
     private val vpnFlowWitnesses = VpnFlowWitnesses()
+    // Staged post-flow diagnostics only. No production group start entry point.
+    // The isolated opt-in fixture starts the exact source-bound plan, then attaches this owner.
+    private class GroupDiagnosticSession(
+        val plan: NativeProviderCatalogPlan.Plan,
+        val guard: NativeProviderStartupGuard,
+        val telemetry: NativeGroupDiagnostics,
+        val client: CommandClient
+    ) {
+        private val closed = AtomicBoolean(false)
+        private val probes = ConcurrentHashMap.newKeySet<Socket>()
+        fun current() = !closed.get()
+        fun register(socket: Socket): Boolean {
+            if (closed.get() || !probes.add(socket)) return false
+            if (closed.get()) {
+                release(socket)
+                return false
+            }
+            return true
+        }
+        fun release(socket: Socket) {
+            probes.remove(socket)
+            runCatching { socket.close() }
+        }
+        fun closeProbes() {
+            closed.set(true)
+            probes.toList().forEach(::release)
+        }
+    }
+
+    /** Staging TCP probe only. No provider update, DNS, LAN or production
+     * transport authority is returned. Closing a generation closes all probes. */
+    internal class StagedGroupProbe internal constructor(
+        val socket: Socket,
+        val tuple: NativeGroupTerminalWitness.Tuple,
+        private val valid: () -> Boolean,
+        private val release: () -> Unit
+    ) : java.io.Closeable {
+        fun requireCurrent() {
+            if (!valid() || socket.isClosed || Thread.currentThread().isInterrupted)
+                throw IOException("Staged group generation changed")
+        }
+        override fun close() = release()
+    }
+
+    /** Additional staging-only admission fence for Android's asynchronous
+     * route publication. A Network ID and assigned source alone are insufficient:
+     * a baseline emulator observed a payload-free direct TCP accept before the
+     * VPN became the default validated network. Validation is not a permanent
+     * route or lockdown guarantee; the native prepayload witness is still mandatory.
+     */
+    internal fun stagedGroupNetworkPublished(network: Network, target: InetAddress): Boolean {
+        val cm = vpnService.getSystemService(ConnectivityManager::class.java)
+        return runCatching {
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            val links = cm.getLinkProperties(network) ?: return@runCatching false
+            val iface = links.interfaceName ?: return@runCatching false
+            val route = links.routes.filter { it.destination.contains(target) }
+                .maxByOrNull { it.destination.prefixLength } ?: return@runCatching false
+            currentVpnProbeNetwork() == network &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                route.`interface` == iface
+        }.getOrDefault(false)
+    }
+
+    internal fun openStagedGroupProbe(network: Network, target: InetAddress, port: Int): StagedGroupProbe {
+        val session = groupDiagnosticSession ?: throw IOException("No group generation")
+        val sources = tunProbeAddresses
+        val source = sources.filterIsInstance<Inet4Address>().singleOrNull()
+            ?: throw IOException("No unique IPv4 TUN source")
+        val cm = vpnService.getSystemService(ConnectivityManager::class.java)
+        val interfaceName = cm.getLinkProperties(network)?.interfaceName
+            ?: throw IOException("No exact TUN interface")
+        fun valid(): Boolean = session.current() && groupDiagnosticSession === session &&
+            stagedGroupActive && !stopping && !upstreamProtectFailed.get() &&
+            session.guard.isCurrent() && stagedLockdownCurrent() &&
+            session.telemetry.isCurrent() && activeConfig == session.plan.config &&
+            tunProbeAddresses == sources && stagedGroupNetworkPublished(network, target) &&
+            cm.getLinkProperties(network)?.interfaceName == interfaceName
+        // Every member was generated and validated against the same routing
+        // policy. Explicit direct CIDRs and virtual DNS never admit a probe.
+        if (target !is Inet4Address || port !in 1..65535 || port == 53 ||
+            target in tunProbeDns || target in sources ||
+            !NativeProviderCatalogPlan.allowsStagedProbeTarget(session.plan, target) || !valid())
+            throw IOException("Group probe route is not admitted")
+        val raw = Socket()
+        val probe = try {
+            if (!session.register(raw)) throw IOException("Group generation stopped")
+            network.bindSocket(raw)
+            raw.bind(InetSocketAddress(source, 0))
+            if (!valid() || raw.localAddress != source) throw IOException("TUN source changed")
+            val tuple = NativeGroupTerminalWitness.Tuple(source, raw.localPort, target, port)
+            if (!session.telemetry.expect(tuple)) throw IOException("Tuple registration rejected")
+            vpnFlowWitnesses.expect(source, raw.localPort, target, port).use { ticket ->
+                if (!valid()) throw IOException("Group generation stopped")
+                raw.connect(InetSocketAddress(target, port), 2000)
+                if (raw.localAddress != source || !ticket.await(::valid, 1500) || !valid())
+                    throw IOException("Native TUN did not observe the group probe")
+            }
+            StagedGroupProbe(raw, tuple, ::valid) { session.release(raw) }.also { it.requireCurrent() }
+        } catch (error: Exception) {
+            session.release(raw)
+            throw error
+        }
+        return probe
+    }
+    @Volatile private var groupDiagnosticSession: GroupDiagnosticSession? = null
+    @Volatile private var stagedGroupActive = false
+
+    /** Must be called under the engine lifecycle lock, after native start.
+     * No conversion into VpnSourceTransport or LAN-sharing authority. */
+    private fun attachGroupDiagnostics(plan: NativeProviderCatalogPlan.Plan, guard: NativeProviderStartupGuard): NativeGroupDiagnostics {
+        check(stagedGroupActive && started && !stopping && !upstreamProtectFailed.get())
+        check(activeConfig == plan.config && vpnProxyProofPolicy(plan.config) == null)
+        check(groupDiagnosticSession == null)
+        val generation = groupDiagnosticGenerations.incrementAndGet()
+        check(generation > 0) { "Native diagnostic generation exhausted" }
+        val telemetry = NativeGroupDiagnostics(generation, plan)
+        val options = CommandClientOptions().apply {
+            addCommand(Libbox.CommandConnections)
+            setStatusInterval(250_000_000L)
+        }
+        val client = CommandClient(telemetry, options)
+        groupDiagnosticSession = GroupDiagnosticSession(plan, guard, telemetry, client)
+        try {
+            client.connect()
+            check(telemetry.awaitReady(5000) && telemetry.error == null &&
+                !stopping && !upstreamProtectFailed.get() && stagedLockdownCurrent() && guard.isCurrent() && activeConfig == plan.config) {
+                "Native diagnostic connection stream not ready"
+            }
+            return telemetry
+        } catch (error: Exception) {
+            closeGroupDiagnostics()
+            throw error
+        }
+    }
+
+    /** Invalidate first; disconnect outside the native service callback. */
+    private fun invalidateGroupDiagnostics() {
+        groupDiagnosticSession?.let { session ->
+            session.closeProbes()
+            session.telemetry.stop()
+        }
+    }
+
+    private fun closeGroupDiagnostics() {
+        val session = groupDiagnosticSession ?: return
+        invalidateGroupDiagnostics()
+        groupDiagnosticSession = null
+        runCatching { session.client.disconnect() }
+            .onFailure { Log.w(TAG, "Native diagnostic client disconnect failed") }
+    }
     private var started = false
     @Volatile private var stopping = false
     private val upstreamProtectFailed = AtomicBoolean(false)
@@ -156,12 +317,48 @@ internal class SingBoxEngine(
         }
     }
 
+    /** Isolated emulator-only next integration step. The production Android
+     * APK can neither call this successfully nor publish native group status.
+     * Full OS lockdown and source/generation are rechecked before/after start.
+     * No single-member transport or LAN capability is granted. */
+    @Synchronized
+    internal fun startStagedProviderPlan(guard: NativeProviderStartupGuard): NativeGroupDiagnostics {
+        check(BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE) { "Native provider fixture disabled" }
+        check(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")) {
+            "Native provider fixture requires emulator"
+        }
+        check(!started && commandServer == null && VpnService.prepare(vpnService) == null)
+        check(stagedLockdownCurrent()) { "Native group fixture requires system lockdown" }
+        return guard.startProvisional(open = { plan ->
+            check(stagedLockdownCurrent() && vpnProxyProofPolicy(plan.config) == null)
+            stopping = false
+            upstreamProtectFailed.set(false)
+            setupLibbox()
+            val server = CommandServer(VentoCommandServerHandler(), VentoPlatformInterface())
+            // Assign before the blocking native call so failed partial startup
+            // has the exact same disposal owner as successful startup.
+            stagedGroupActive = true
+            commandServer = server
+            activeConfig = plan.config
+            server.start()
+            server.startOrReloadService(plan.config, OverrideOptions())
+            started = true
+            assertUpstreamSocketsProtected()
+            check(stagedLockdownCurrent() && guard.isCurrent())
+            attachGroupDiagnostics(plan, guard)
+        }, dispose = { stop() })
+    }
+
+    private fun stagedLockdownCurrent(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            runCatching { vpnService.isAlwaysOn && vpnService.isLockdownEnabled }.getOrDefault(false)
+
     /** Capture only a generated full-route configuration with no direct route
      * or ambiguous/custom resolver. A LAN lease may not use any other engine. */
     internal fun captureLanSharingConfig():String? =
-        activeConfig?.takeIf{!stopping && !upstreamProtectFailed.get() && lanSharingConfigSafe(it)}
+        activeConfig?.takeIf{!stagedGroupActive && !stopping && !upstreamProtectFailed.get() && lanSharingConfigSafe(it)}
     internal fun isLanSharingConfigCurrent(config:String):Boolean =
-        activeConfig==config && !stopping && !upstreamProtectFailed.get()
+        !stagedGroupActive && activeConfig==config && !stopping && !upstreamProtectFailed.get()
 
     /** Effective provider + user DNS policy, used for the full-route address race. */
     fun fullRouteDnsStrategy(): String? = activeConfig?.let { config ->
@@ -190,6 +387,7 @@ internal class SingBoxEngine(
     /** Capture exact native generation, VPN source addresses and virtual DNS.
      * The netId alone is not a route proof on Android startup. */
     internal fun capturePinnedVpnTransport(network: Network, stillCurrent: () -> Boolean): VpnSourceTransport? {
+        if (stagedGroupActive) return null
         val config=activeConfig?:return null
         val policy=vpnProxyProofPolicy(config)?:return null
         val sources=tunProbeAddresses.toList()
@@ -239,6 +437,7 @@ internal class SingBoxEngine(
     @Synchronized
     fun stop() {
         stopping = true
+        closeGroupDiagnostics()
         val server = commandServer
         commandServer = null
         activeConfig = null
@@ -252,6 +451,7 @@ internal class SingBoxEngine(
         }
         AndroidDefaultNetworkMonitor.stop(vpnService)
         closeTun()
+        stagedGroupActive = false
     }
 
     /**
@@ -405,6 +605,12 @@ internal class SingBoxEngine(
 
     private inner class VentoCommandServerHandler : CommandServerHandler {
         override fun serviceReload() {
+            if (stagedGroupActive) {
+                // A native in-place reload would bypass the one-use source guard.
+                invalidateGroupDiagnostics()
+                if (!stopping) runCatching { onStopped() }
+                return
+            }
             LanSharing.stop("Ядро VPN перезапускается · раздача выключена")
             val config = activeConfig ?: return
             runCatching { commandServer?.startOrReloadService(config, OverrideOptions()) }
@@ -414,6 +620,7 @@ internal class SingBoxEngine(
             // This callback crosses the Go/JNI boundary: never let an app-side
             // exception unwind into libbox and abort the process.
             runCatching {
+                if (stagedGroupActive) invalidateGroupDiagnostics()
                 LanSharing.stop("Ядро VPN остановлено · раздача выключена")
                 DiagnosticsStore(vpnService).add("sing-box: ядро запросило остановку")
                 if (!stopping) {
@@ -428,6 +635,7 @@ internal class SingBoxEngine(
         override fun connectSSHAgent(): Int = throw UnsupportedOperationException("SSH agent not supported on Android")
         override fun triggerNativeCrash() {}
         override fun writeDebugMessage(message: String) {
+            if (stagedGroupActive) return
             if (message.isBlank()) return
             val safeMessage = message
                 .replace(NATIVE_VLESS_PATTERN, "vless://[скрыто]")
@@ -667,6 +875,7 @@ internal class SingBoxEngine(
         (error as? java.lang.reflect.InvocationTargetException)?.targetException as? Exception ?: error
 
     companion object {
+        private val groupDiagnosticGenerations = AtomicLong()
         private const val TAG = "VentoSingBox"
         private val NATIVE_VLESS_PATTERN = Regex("(?i)vless://[^\\s]+")
         private val NATIVE_SECRET_PATTERN = Regex("(?i)(uuid|password|token|public[_-]?key|private[_-]?key|session[_-]?key|seq[_-]?key|x[_-]?padding[_-]?key|authorization|cookie)([\\s:=]+)([^\\s,;\\\"}]+)")

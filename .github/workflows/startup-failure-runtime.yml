@@ -153,6 +153,10 @@ jobs:
             app/build/outputs/androidTest-results/**
             app/build/reports/androidTests/**
             ${{ runner.temp }}/vento-smoke-gradle.txt
-            ${{ runner.temp }}/vento-lifecycle-*
+            ${{ runner.temp }}/vento-lifecycle-abi.txt
+            ${{ runner.temp }}/vento-lifecycle-apk-sha256.txt
+            ${{ runner.temp }}/vento-lifecycle-emulator.log
+            ${{ runner.temp }}/vento-lifecycle-logcat.txt
           if-no-files-found: ignore
+
 
