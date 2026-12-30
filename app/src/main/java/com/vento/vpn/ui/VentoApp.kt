@@ -104,6 +104,10 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                 ?: VentoVpnService.STATUS_DISCONNECTED
         )
     }
+    // A permission dialog can outlive a composition or the selected row.
+    // Persist only the requested identity/source, not endpoint credentials.
+    var pendingManualProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingManualSourceKey by rememberSaveable { mutableStateOf<String?>(null) }
     var autoConnectPending by remember { mutableStateOf(false) }
     var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
     var pendingAutoScope by remember { mutableStateOf(AutoCandidateScope(emptyMap())) }
@@ -233,7 +237,32 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         )
     }
 
+    fun clearPendingManualTarget() {
+        pendingManualProfileId = null
+        pendingManualSourceKey = null
+    }
+
+    fun captureManualTarget(expectedProfileId: String? = null): Pair<String, String> {
+        val selected = checkNotNull(VpnProfileStore(context).selected()) { "Не выбран профиль VPN" }
+        check(expectedProfileId == null || selected.identity == expectedProfileId) {
+            "Выбранный сервер изменился. Повторите подключение."
+        }
+        return selected.identity to XrayRuntimePolicyStore(context).selectedSourceKey().orEmpty()
+    }
+
+    fun rememberManualTarget(target: Pair<String, String>) {
+        pendingManualProfileId = target.first
+        pendingManualSourceKey = target.second
+    }
+
+    fun pendingManualTarget(): Pair<String, String>? {
+        val profile = pendingManualProfileId ?: return null
+        val source = pendingManualSourceKey ?: return null
+        return profile to source
+    }
+
     fun reportCommandFailure(error: Throwable) {
+        clearPendingManualTarget()
         TransitionProtection.endHandover(context, TransitionProtection.MANUAL)
         autoConnectPending = false
         autoConnectRunning = false
@@ -243,7 +272,8 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         android.widget.Toast.makeText(context, vpnMessage, android.widget.Toast.LENGTH_LONG).show()
     }
 
-    fun requestVpnStart(message: String = "Запуск VPN…", protectedTransition: Boolean = false) {
+    fun requestVpnStart(target: Pair<String, String>, message: String = "Запуск VPN…", protectedTransition: Boolean = false) {
+        clearPendingManualTarget()
         // This is a requested connection, not a confirmed tunnel. Publish the busy
         // UI state before dispatching; the service is still authoritative for CONNECTED.
         vpnState = VentoVpnService.STATUS_CONNECTING
@@ -252,6 +282,8 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         runCatching {
             context.startService(Intent(context, VentoVpnService::class.java)
                 .setAction(VentoVpnService.ACTION_START)
+                .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, target.first)
+                .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, target.second)
                 .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, protectedTransition)
                 .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, requestedAt))
         }.onSuccess {
@@ -271,20 +303,26 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                 vpnMessage = "Разрешение VPN отклонено"
             }
         } else if (result.resultCode == Activity.RESULT_OK) {
-            requestVpnStart()
+            val target = pendingManualTarget()
+            if (target != null) requestVpnStart(target)
+            else reportCommandFailure(IllegalStateException("Запрос подключения устарел. Выберите сервер."))
         } else {
+            clearPendingManualTarget()
             vpnState = VentoVpnService.STATUS_FAILED
             vpnMessage = "Разрешение VPN отклонено"
         }
     }
 
-    val beginVpnConnection = {
+    fun beginVpnConnection(expectedProfileId: String? = null, usePending: Boolean = false) {
         logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} connect")
         runCatching {
+            val target = if (usePending) checkNotNull(pendingManualTarget()) {
+                "Запрос подключения устарел. Выберите сервер."
+            } else captureManualTarget(expectedProfileId)
+            rememberManualTarget(target)
             val permission = VpnService.prepare(context)
-            if (permission == null) requestVpnStart() else permissionLauncher.launch(permission)
+            if (permission == null) requestVpnStart(target) else permissionLauncher.launch(permission)
         }.onFailure(::reportCommandFailure)
-        Unit
     }
 
     val beginAutoConnection: (AutoConnectMode, AutoCandidateScope) -> Unit = beginAuto@{ mode, scope ->
@@ -293,6 +331,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
             return@beginAuto
         }
         logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} auto mode=$mode count=${scope.identities.size}")
+        clearPendingManualTarget()
         pendingAutoMode = mode
         pendingAutoScope = scope
         autoConnectPending = true
@@ -316,7 +355,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoScope) else beginVpnConnection()
+        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoScope) else beginVpnConnection(usePending = true)
     }
 
     val onServerSelected: (VpnProfile) -> Unit = serverSelected@{ profile ->
@@ -340,11 +379,11 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                 runCatching {
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
                         .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, true))
-                }.onSuccess { requestVpnStart("Переключение сервера…", protectedTransition = true) }
+                }.onSuccess { requestVpnStart(profile.identity to selectedSourceKey, "Переключение сервера…", protectedTransition = true) }
                     .onFailure(::reportCommandFailure)
             }
         } else {
-            beginVpnConnection()
+            beginVpnConnection(expectedProfileId = profile.identity)
         }
     }
 
@@ -357,6 +396,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
             vpnMessage = "Auto: запрошена отмена…"
             logUiEvent("AUTO: отмена запрошена центральной кнопкой")
         } else if (connected) {
+            clearPendingManualTarget()
             // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
             vpnState = VentoVpnService.STATUS_STOPPING
             vpnMessage = "Отключение VPN…"
@@ -369,7 +409,10 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
             if (needsNotificationPermission) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                runCatching {
+                    rememberManualTarget(captureManualTarget())
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }.onFailure(::reportCommandFailure)
             } else {
                 beginVpnConnection()
             }
@@ -388,21 +431,24 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
             val status = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
             val generation = status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L)
             val active = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+            val activeSource = status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null)
             uiLogScope.launch {
                 try {
                     val ready = withContext(Dispatchers.IO) {
                         runCatching {
                             val profile = checkNotNull(VpnProfileStore(context).selected())
-                            check(active != null && active == profile.identity)
+                            check(active != null && activeSource != null && active == profile.identity)
                             val routing = AppRoutingStore(context).load()
-                            val policy = XrayRuntimePolicyStore(context).forProfile(profile, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty().ifBlank { null })
+                            val policy = XrayRuntimePolicyStore(context).forProfile(profile, activeSource.ifBlank { null })
                             val config = ProtocolSingBoxConfig.create(profile, fullRoute = true, appRouting = routing, runtimePolicy = policy)
                             SingBoxConfigValidator.requireValid(context.tunnelOptions().applyTo(config))
                         }.isSuccess
                     }
                     if (!ready || autoConnectRunning || library.pending != null ||
                         status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != generation ||
+                        active == null || activeSource == null ||
                         status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != active ||
+                        status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) != activeSource ||
                         status.getString(VentoVpnService.KEY_STATE, null) !in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) ||
                         VpnService.prepare(context) != null) {
                         android.widget.Toast.makeText(context, "Перезапуск отменён. Проверьте текущий сервер, маршруты и разрешение VPN.", android.widget.Toast.LENGTH_LONG).show()
@@ -414,7 +460,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
                                 .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, true))
                         }.onSuccess {
-                            requestVpnStart("Применение настроек…", protectedTransition = true)
+                            requestVpnStart(active to activeSource, "Применение настроек…", protectedTransition = true)
                             tab = VentoTab.HOME
                         }.onFailure(::reportCommandFailure)
                     }

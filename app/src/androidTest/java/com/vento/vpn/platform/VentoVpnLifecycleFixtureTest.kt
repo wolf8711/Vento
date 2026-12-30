@@ -70,14 +70,15 @@ class VentoVpnLifecycleFixtureTest {
                     .putBoolean("auto_ping_enabled", false).commit()
                 journal.clear()
                 val store = VpnProfileStore(app)
-                store.select(store.save("socks5://127.0.0.1:${listener.localPort}#Lifecycle%20fixture"))
+                val originalManualProfile = store.save("socks5://127.0.0.1:${listener.localPort}#Lifecycle%20fixture")
+                store.select(originalManualProfile)
                 app.startActivity(Intent(app, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
                 repeat(2) { attempt ->
                     val button = device.wait(Until.findObject(By.desc("Подключить VPN")), 15_000)
                     assertNotNull(button)
                     val boundBefore = journal.read().countOccurrences("stage=probe_network_bound")
-                    val before = SystemClock.elapsedRealtime()
+                    var before = SystemClock.elapsedRealtime()
                     button!!.click()
                     // Android 13+ asks for notification permission before it
                     // opens the VPN consent Activity. Exercise the real system
@@ -96,7 +97,26 @@ class VentoVpnLifecycleFixtureTest {
                     if (VpnService.prepare(app) != null) {
                         val allow = device.wait(Until.findObject(By.res("android", "button1").pkg("com.android.vpndialogs")), 10_000)
                         assertNotNull("System VPN permission dialog missing", allow)
-                        allow!!.click()
+                        if (attempt == 0) {
+                            // Permission is still pending. Change the persisted UI selection
+                            // without touching the service, simulating a stale dialog return.
+                            val changed = store.save("socks5://127.0.0.3:${listener.localPort}#Changed%20during%20permission")
+                            store.select(changed)
+                            assertEquals(changed.identity, store.selected()?.identity)
+                            allow!!.click()
+                            await("Stale permission must not start another server", 12_000) {
+                                !hasTun() && !VentoVpnService.serviceLive &&
+                                    status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED &&
+                                    status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("Выбранный сервер изменился")
+                            }
+                            assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                            android.util.Log.i("VentoFixture", "permission_stale_manual_target_rejected=true")
+                            store.select(originalManualProfile)
+                            val retryButton = device.wait(Until.findObject(By.desc("Подключить VPN")), 6_000)
+                            assertNotNull("Connect must return after stale permission", retryButton)
+                            before = SystemClock.elapsedRealtime()
+                            retryButton!!.click()
+                        } else allow!!.click()
                     }
                     await("Production action not dispatched", 10_000) {
                         status.getBoolean(VentoVpnService.KEY_DESIRED, false)
