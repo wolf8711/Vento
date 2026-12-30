@@ -930,6 +930,62 @@ public final class UserAppInstrumentation extends Instrumentation {
                     }
                 }
             });
+            check("HTTPS ping UI selects exact profile and separate GET HEAD cache",()->{
+                selectGroup(0,2);
+                String snapshot=TestSubscriptions.load(getTargetContext()).get(0).snapshotId;
+                runOnMainSync(()->ui.httpsFixtureCertForTest=certDer);
+                try{
+                    for(int choice=1;choice<=2;choice++){
+                        final int index=choice;
+                        runOnMainSync(()->ui.findViewById(TestActivity.PING_MODE_ID).performClick());
+                        waitFor(()->{
+                            AtomicBoolean ready=new AtomicBoolean();
+                            runOnMainSync(()->{AlertDialog d=ui.pingModeDialogForFixture();ready.set(d!=null&&d.isShowing()&&d.getListView().getChildCount()>=3);});
+                            return ready.get();
+                        },"HTTPS method menu missing");
+                        runOnMainSync(()->{
+                            ListView list=ui.pingModeDialogForFixture().getListView();
+                            list.performItemClick(list.getChildAt(index),index,list.getItemIdAtPosition(index));
+                            ui.findViewById(TestActivity.PING_ID).performClick();
+                        });
+                        waitFor(()->importReady(),"HTTPS UI batch did not finish");
+                        TestHttpsProbe.Method method=TestHttpsProbe.Method.values()[choice-1];
+                        TestHttpsBatch.Batch batch=TestHttpsBatch.cached(snapshot,method);
+                        require(batch!=null&&batch.eligible==1&&batch.unsupported==1&&batch.values.size()==1&&batch.lookup(0)!=null&&batch.lookup(0).result.ok&&batch.lookup(1)==null,
+                            "Incorrect HTTPS UI result or unsupported XHTTP leaf measured");
+                        runOnMainSync(()->{
+                            require(ui.pingDisplay(0).matches(".*HTTPS "+method.name()+" [0-9]+ мс$"),"HTTPS row latency not rendered");
+                            require(ui.pingDisplay(1).contains("не применим"),"Unsupported row incorrectly labelled");
+                        });
+                        require(TestPing.cached(snapshot)==null,"HTTPS result populated TCP endpoint cache");
+                        if(choice==1)require(TestHttpsBatch.cached(snapshot,TestHttpsProbe.Method.HEAD)==null,"GET populated HEAD cache");
+                        else require(TestHttpsBatch.cached(snapshot,TestHttpsProbe.Method.GET)!=batch,"Separate HTTPS method cache overwritten");
+                    }
+                    captureFixture("https-ping-ui",TestActivity.PROFILES_ID);
+                    ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
+                    Network network=TestPing.physical(cm);
+                    require(network!=null,"Missing physical network for distinct auth test");
+                    TestProfiles.Result collision=TestProfiles.parse(first()+"\n"+first().replace(UUID,"11111111-2222-4333-8444-555555555555").replace("Test-TCP","Bad-auth"));
+                    require(collision.rows.size()==2,"Distinct authentication rows lost");
+                    TestHttpsBatch.Check check=new TestHttpsBatch.Check(getTargetContext(),cm,network,TestHttpsProbe.Method.GET,certDer);
+                    TestHttpsBatch.Batch distinct=check.run(collision.rows,null);
+                    require(!distinct.cancelled&&distinct.eligible==2&&distinct.values.size()==2&&distinct.lookup(0).result.ok&&!distinct.lookup(1).result.ok,
+                        "Shared endpoint got wrong HTTPS result for different credentials");
+                    TestHttpsBatch.Check cancelled=new TestHttpsBatch.Check(getTargetContext(),cm,network,TestHttpsProbe.Method.GET,certDer);
+                    cancelled.cancel();TestHttpsBatch.Batch skipped=cancelled.run(collision.rows,null);
+                    require(skipped.cancelled&&skipped.values.isEmpty(),"Cancelled HTTPS batch produced measurements");
+                    try(TestNativeLease available=TestNativeLease.tryAcquire(getTargetContext().getNoBackupFilesDir())){require(available!=null,"HTTPS UI leaked lease");}
+                    report.append("HTTPS_UI_METHOD_ROW_CACHE_PASS\n");
+                }finally{
+                    runOnMainSync(()->{ui.httpsFixtureCertForTest=null;ui.findViewById(TestActivity.PING_MODE_ID).performClick();});
+                    waitFor(()->{
+                        AtomicBoolean ready=new AtomicBoolean();
+                        runOnMainSync(()->{AlertDialog d=ui.pingModeDialogForFixture();ready.set(d!=null&&d.isShowing()&&d.getListView().getChildCount()>=3);});
+                        return ready.get();
+                    },"TCP restore menu missing");
+                    runOnMainSync(()->{ListView list=ui.pingModeDialogForFixture().getListView();list.performItemClick(list.getChildAt(0),0,list.getItemIdAtPosition(0));});
+                }
+            });
             check("Connect via UI full IPv4 and IPv6 TUN VLESS/TCP",()->{
                 require(ui!=null,"No Activity");
                 try{

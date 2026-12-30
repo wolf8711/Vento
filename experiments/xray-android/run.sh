@@ -82,7 +82,7 @@ python3 - "$LAB/http.log" "$LAB/server.log" "$PHYSICAL_DNS_TEST" <<'PROBE_WITNES
 import sys
 http=open(sys.argv[1]).read().splitlines(); peer=open(sys.argv[2]).read().splitlines()
 named=2 if sys.argv[3]=='1' else 0
-for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',9+named),('HEAD','/probe-remote-head',9+named)]:
+for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',11+named),('HEAD','/probe-remote-head',10+named)]:
     n=sum(f'"{method} {path} HTTP/1.1"' in l for l in http)
     assert n==count,(method,path,n,count)
 assert sum('REMOTE_PROBE_HOLD_RECEIVED' in l for l in http)==1,'missing or repeated held peer request'
@@ -91,10 +91,11 @@ assert sum('accepted tcp:198.18.0.1:18456' in l for l in peer)>=6, 'missing cont
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 47
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 48
 grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_NETWORK_CAPTURE_PASS' "$LAB/user-app.log"
+grep -Fx 'HTTPS_UI_METHOD_ROW_CACHE_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_HTTPS_GET_HEAD_PASS' "$LAB/user-app.log"
 if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
     grep -Fx 'PRIVATE_PROBE_PHYSICAL_DNS_PASS GET HEAD NXDOMAIN REVOKE' "$LAB/user-app.log"
