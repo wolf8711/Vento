@@ -35,6 +35,9 @@ with p.open("a") as f:f.write("""
 -keep class com.vento.vpn.core.profile.VpnSubscriptionParser { *; }
 -keep class com.vento.vpn.core.profile.VlessSubscriptionClient { *; }
 -keep class com.vento.vpn.core.profile.SubscriptionFetchResult { *; }
+# Headers are constructed by the separate release instrumentation APK.
+-keep class okhttp3.Headers { *; }
+-keep class okhttp3.Headers$Builder { *; }
 -keep class com.vento.vpn.platform.SubscriptionMetadataPersistenceKt { *; }
 -keep class com.vento.vpn.core.protocol.TunnelOptions { *; }
 """)
