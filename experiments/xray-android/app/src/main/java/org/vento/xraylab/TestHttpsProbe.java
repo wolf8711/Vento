@@ -34,8 +34,9 @@ final class TestHttpsProbe {
         return true;
     }
     /** Exact single canonical leaf, using only TCP socket transports with
-     * explicitly supported settings. XHTTP, UDP, nested/alternate destinations
-     * and untested protocol/transport combinations stay unmeasured. */
+     * explicitly supported settings. XHTTP stream-one requires a single
+     * explicit TCP ALPN; all other XHTTP modes, UDP, nested/alternate
+     * destinations and untested combinations stay unmeasured. */
     static boolean eligible(TestProfiles.Row row){
         if(row==null||!TestNetworkRows.connectable(row))return false;
         TestProfiles.Profile p=row.profile;
@@ -58,6 +59,13 @@ final class TestHttpsProbe {
                     break;
                 case "grpc":
                     if(!onlyKeys(transport,"serviceName","multiMode")||transport.optBoolean("multiMode",false))return false;
+                    break;
+                case "xhttp":
+                    // No split upload/download, extra settings, HTTP/3, or
+                    // implicit negotiation. Keep a single endpoint witness.
+                    if(!onlyKeys(transport,"path","host","mode")||!"stream-one".equals(transport.optString("mode")))return false;
+                    JSONArray alpn=tls.optJSONArray("alpn");
+                    if(alpn==null||alpn.length()!=1||!Arrays.asList("h2","http/1.1").contains(alpn.optString(0)))return false;
                     break;
                 default:return false;
             }

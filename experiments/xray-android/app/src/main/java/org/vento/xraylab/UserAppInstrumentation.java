@@ -815,8 +815,30 @@ public final class UserAppInstrumentation extends Instrumentation {
                     String socksProbe="socks5://fixture:test%3Asecret@10.0.2.2:18461#SOCKS";
                     String httpProbe="http://fixture:test%3Asecret@10.0.2.2:18462#HTTP";
                     String httpsProbe="https://fixture:test%3Asecret@10.0.2.2:18463?sni=fixture.test&pinSHA256="+pin+"#HTTPS";
-                    String[] probeNames={"VLESS","VLESS-REALITY","VMess","Trojan","Shadowsocks","Shadowsocks-2022","SOCKS5","HTTP","HTTPS","VLESS-WS-TLS","VLESS-gRPC-TLS","VLESS-HTTPUpgrade-TLS"};
-                    String[] probeLinks={probeLink,ext[1],ext[6],ext[7],ext[8],ext[9],socksProbe,httpProbe,httpsProbe,ext[4],ext[5],ext[10]};
+                    String[] xhttpProbes=new String[2];
+                    for(int i=0;i<2;i++){
+                        JSONObject tlsConfig=new JSONObject().put("serverName","fixture.test").put("pinnedPeerCertSha256",pin)
+                            .put("alpn",new JSONArray().put(i==0?"h2":"http/1.1"));
+                        JSONObject streamConfig=new JSONObject().put("network","xhttp").put("security","tls").put("tlsSettings",tlsConfig)
+                            .put("xhttpSettings",new JSONObject().put("host","fixture.test").put("path","/fixture").put("mode","stream-one"));
+                        JSONObject credentials=new JSONObject().put("address","10.0.2.2").put("port",19400+i).put("id",UUID).put("encryption","none");
+                        xhttpProbes[i]=new JSONObject().put("remarks","Probe-XHTTP-"+i)
+                            .put("outbounds",new JSONArray().put(new JSONObject().put("protocol","vless").put("settings",credentials).put("streamSettings",streamConfig))).toString();
+                        TestProfiles.Result candidate=TestProfiles.parse(xhttpProbes[i]);
+                        require(candidate.rows.size()==1&&TestHttpsProbe.eligible(candidate.rows.get(0)),"Explicit XHTTP not eligible");
+                        for(String unsafe:new String[]{"stream-up","packet-up","auto","h3","extra","multiple-alpn"}){
+                            TestProfiles.Row row=TestProfiles.parse(xhttpProbes[i]).rows.get(0);
+                            JSONObject stream=row.profile.outbound.getJSONObject("streamSettings");
+                            JSONObject options=stream.getJSONObject("xhttpSettings");
+                            if("h3".equals(unsafe))stream.getJSONObject("tlsSettings").put("alpn",new JSONArray().put("h3"));
+                            else if("multiple-alpn".equals(unsafe))stream.getJSONObject("tlsSettings").put("alpn",new JSONArray().put("h2").put("h3"));
+                            else if("extra".equals(unsafe))options.put("extra",new JSONObject().put("downloadSettings",new JSONObject()));
+                            else options.put("mode",unsafe);
+                            require(TestHttpsBatch.serialized(row)==null,"Unproven XHTTP option admitted: "+unsafe);
+                        }
+                    }
+                    String[] probeNames={"VLESS","VLESS-REALITY","VMess","Trojan","Shadowsocks","Shadowsocks-2022","SOCKS5","HTTP","HTTPS","VLESS-WS-TLS","VLESS-gRPC-TLS","VLESS-HTTPUpgrade-TLS","VLESS-XHTTP-H2","VLESS-XHTTP-H1"};
+                    String[] probeLinks={probeLink,ext[1],ext[6],ext[7],ext[8],ext[9],socksProbe,httpProbe,httpsProbe,ext[4],ext[5],ext[10],xhttpProbes[0],xhttpProbes[1]};
                     for(int branch=0;branch<probeLinks.length;branch++){
                         String candidate=probeLinks[branch];
                         if(branch>=9){
@@ -887,8 +909,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                         report.append("PRIVATE_PROBE_PHYSICAL_DNS_PASS GET HEAD NXDOMAIN REVOKE\n");
                     }
                     String wrongPin=(pin.charAt(0)=='0'?"1":"0")+pin.substring(1);
-                    String[] rejected={socksProbe.replace("test%3Asecret","wrong"),httpProbe.replace("test%3Asecret","wrong"),httpsProbe.replace(pin,wrongPin),ext[4].replace(pin,wrongPin),ext[5].replace(pin,wrongPin),ext[10].replace(pin,wrongPin)};
-                    String[] rejectedNames={"SOCKS5-AUTH","HTTP-AUTH","HTTPS-PIN","VLESS-WS-PIN","VLESS-gRPC-PIN","VLESS-HTTPUpgrade-PIN"};
+                    String[] rejected={socksProbe.replace("test%3Asecret","wrong"),httpProbe.replace("test%3Asecret","wrong"),httpsProbe.replace(pin,wrongPin),ext[4].replace(pin,wrongPin),ext[5].replace(pin,wrongPin),ext[10].replace(pin,wrongPin),xhttpProbes[0].replace(pin,wrongPin),xhttpProbes[1].replace(pin,wrongPin)};
+                    String[] rejectedNames={"SOCKS5-AUTH","HTTP-AUTH","HTTPS-PIN","VLESS-WS-PIN","VLESS-gRPC-PIN","VLESS-HTTPUpgrade-PIN","VLESS-XHTTP-H2-PIN","VLESS-XHTTP-H1-PIN"};
                     for(int n=0;n<rejected.length;n++){
                         TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
                         require(probe!=null,"Negative probe permit unavailable");
