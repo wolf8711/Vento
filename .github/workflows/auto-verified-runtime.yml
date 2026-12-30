@@ -1,4 +1,4 @@
-name: Actual AUTO verified winner and browse preservation
+name: Actual AUTO verified winner, browse and stale-source retirement
 
 on:
   push:

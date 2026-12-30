@@ -25,7 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Real AUTO coordinator, unmodified VPN service and strict platform TLS.
- * Only the test destination differs in this disposable CI build. */
+ * Only the test destination and deterministic after-proof rendezvous differ in this disposable CI build. */
 @RunWith(AndroidJUnit4::class)
 class AutoVerifiedRuntimeFixtureTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -97,7 +97,7 @@ class AutoVerifiedRuntimeFixtureTest {
                 }
                 check(e.putString("runtime_policy_$keyB", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
             }
-            repeat(2) { iteration ->
+            repeat(3) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)
                     check(prefs.edit().putString("home_last_selected_subscription", urlA).commit())
@@ -105,6 +105,23 @@ class AutoVerifiedRuntimeFixtureTest {
                 val done = AtomicReference<Pair<Boolean, String>?>(null)
                 val choice = AtomicReference<AutoCandidateChoice?>(null)
                 val attempted = AtomicBoolean(false)
+                val retiredAfterProof = AtomicBoolean(false)
+                if (iteration == 2) {
+                    AutoVerifiedRuntimeBoundary.onVerified = {
+                        synchronized(SubscriptionMutationLock.lock) {
+                            check(hasTun())
+                            check(status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_CONNECTED)
+                            check(status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == b.identity)
+                            check(status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) == keyB)
+                            check(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                            check(store.selected()?.identity == a.identity)
+                            check(prefs.getString("home_last_selected_subscription", null) == urlA)
+                            check(prefs.edit().putStringSet("profiles_$keyB", emptySet()).commit())
+                            retiredAfterProof.set(true)
+                            Log.i("AutoVerifiedFixture", "RETIRED_AFTER_REAL_PROOF")
+                        }
+                    }
+                }
                 val scope = AutoCandidateScope(candidates = mapOf(b.identity to AutoCandidateChoice(urlB, "Fixture B")),
                     subscriptionUrl = urlB, filterByUpstream = false, orderedFallback = true)
                 val cancelled = AutoConnectCoordinator.start(app, scope = scope,
@@ -121,6 +138,20 @@ class AutoVerifiedRuntimeFixtureTest {
                     await("AUTO verified result", 65000) { done.get() != null }
                     assertTrue("Actual candidate attempted", attempted.get())
                     val result = checkNotNull(done.get())
+                    if (iteration == 2) {
+                        assertTrue("Real post-proof retirement performed", retiredAfterProof.get())
+                        assertFalse("Stale winner must be rejected", result.first)
+                        assertNull(choice.get())
+                        assertTrue(prefs.getStringSet("profiles_$keyB", emptySet()).orEmpty().isEmpty())
+                        assertEquals(a.identity, store.selected()?.identity)
+                        assertEquals(urlA, prefs.getString("home_last_selected_subscription", null))
+                        await("Retired source stopped") {
+                            !hasTun() && !VentoVpnService.serviceLive &&
+                                !status.getBoolean(VentoVpnService.KEY_DESIRED, false)
+                        }
+                        await("AUTO lease released") { !autoRuns.busy() }
+                        Log.i("AutoVerifiedFixture", "STALE_WINNER_REJECTED_STOPPED_BROWSE_A")
+                    } else {
                     assertTrue("Actual strict proof expected: ${result.second}", result.first)
                     assertEquals(urlB, choice.get()?.sourceUrl)
                     assertTrue(hasTun())
@@ -133,7 +164,9 @@ class AutoVerifiedRuntimeFixtureTest {
                     Log.i("AutoVerifiedFixture", "VERIFIED_WINNER iteration=$iteration browse=${if (iteration == 0) "B" else "C"}")
                     // The coordinator releases its lease after delivering the callback.
                     await("AUTO lease released") { !autoRuns.busy() }
+                    }
                 } finally {
+                    AutoVerifiedRuntimeBoundary.onVerified = null
                     cancelled.set(true)
                     stop()
                 }

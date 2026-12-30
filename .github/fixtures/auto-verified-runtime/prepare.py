@@ -17,11 +17,27 @@ new = '''            "fixture.vento.invalid" to "/proof"'''
 source = probe.read_text()
 assert source.count(old) == 1
 probe.write_text(source.replace(old, new))
+# Deterministic isolated test synchronization immediately after real verified
+# runtime acceptance, before publication. No status, TLS, or authority logic
+# is replaced. The hook exists only in this disposable CI test build.
+coordinator = Path("app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt")
+assert subprocess.check_output(["git", "hash-object", str(coordinator)], text=True).strip() == "66307225db67abc26448c64276f0655574c46f58"
+boundary = "                        winner = profile\n"
+source = coordinator.read_text()
+assert source.count(boundary) == 1
+coordinator.write_text(source.replace(boundary, boundary + "                        AutoVerifiedRuntimeBoundary.onVerified?.invoke()\n"))
+coordinator.with_name("AutoVerifiedRuntimeBoundary.kt").write_text("""
+package com.vento.vpn.platform
+object AutoVerifiedRuntimeBoundary {
+    @Volatile var onVerified: (() -> Unit)? = null
+}
+""")
 shutil.copyfile(here / "AutoVerifiedRuntimeFixtureTest.kt",
     Path("app/src/androidTest/java/com/vento/vpn/platform/AutoVerifiedRuntimeFixtureTest.kt"))
 with Path("app/proguard-runtime-smoke.pro").open("a") as out:
     out.write("""
 -keep class com.vento.vpn.platform.AutoConnectCoordinator** { *; }
+-keep class com.vento.vpn.platform.AutoVerifiedRuntimeBoundary { *; }
 -keep class com.vento.vpn.platform.AutoRunRegistry** { *; }
 -keep class com.vento.vpn.platform.AutoRunRegistryKt { *; }
 -keep class com.vento.vpn.platform.SubscriptionMutationLock { *; }
