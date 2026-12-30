@@ -107,7 +107,7 @@ class AutoVerifiedRuntimeFixtureTest {
                 }
                 check(e.putString("runtime_policy_$keyB", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
             }
-            await("Controlled Wi-Fi before AUTO") {
+            await("Controlled Wi-Fi before AUTO", 60000) {
                 AndroidDefaultNetworkMonitor.autoUpstream(app, AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)) == AutoUpstream.WIFI
             }
             repeat(4) { iteration ->

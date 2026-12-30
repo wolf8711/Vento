@@ -102,9 +102,34 @@ jobs:
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$FIXTURE_API"
           test "${GITHUB_ACTIONS:-}" = true
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          # Boot completion may precede the package/Wi-Fi binder services being
+          # ready, particularly API29. Keep all retries before instrumentation.
+          # Never skip the real Network-handle check in the fixture.
+          boot_ready=false
+          for i in {1..30}; do
+            kill -0 "$ep" "$hp"
+            if timeout 10 adb shell service check wifi | tr -d '\r' | grep -Fx 'Service wifi: found' >/dev/null &&
+               timeout 10 adb shell cmd package list packages android | tr -d '\r' | grep -Fx 'package:android' >/dev/null; then
+              boot_ready=true
+              break
+            fi
+            sleep 2
+          done
+          test "$boot_ready" = true
+          echo "AVD_BINDERS_READY" | tee "$fix/readiness.txt"
           # Disposable AVD only: isolate Wi-Fi so the last case can replace its actual Network handle.
-          adb shell svc data disable
-          adb shell svc wifi enable
+          wifi_ready=false
+          for i in {1..5}; do
+            kill -0 "$ep" "$hp"
+            if timeout 15 adb shell svc data disable && timeout 15 adb shell svc wifi enable; then
+              wifi_ready=true
+              break
+            fi
+            echo "AVD_WIFI_COMMAND_RETRY attempt=$i" | tee -a "$fix/readiness.txt"
+            sleep 3
+          done
+          test "$wifi_ready" = true
+          echo "AVD_WIFI_COMMANDS_READY" | tee -a "$fix/readiness.txt"
           adb shell getprop ro.product.cpu.abilist | tr -d '\r' | tee "$fix/abi.txt"
           grep -Eq '(^|,)x86_64(,|$)' "$fix/abi.txt"
           adb shell input keyevent 82
