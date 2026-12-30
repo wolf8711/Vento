@@ -17,6 +17,7 @@ import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.VpnSubscriptionParser
 import com.vento.vpn.core.protocol.TunnelOptions
 import com.vento.vpn.core.routing.AppRoutingSettings
+import com.vento.vpn.core.routing.AppRoutingMode
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -84,8 +85,49 @@ class NativeProviderRuntimeFixtureTest {
         }
         val capture=NativeProviderSourceSnapshotStore(app)
         fun stage()=capture.capture(url,displayed,AppRoutingSettings(),TunnelOptions())
+        val original=checkNotNull(stage())
+        assertEquals(displayed.memberTags,original.plan.membersByTag.values.toList())
+        // Exact same stored inputs must use the SAME sealed staged plan,
+        // not rebuild native outbounds every 100ms during flow verification.
+        val started=SystemClock.elapsedRealtimeNanos()
+        repeat(100) { assertSame(original,stage()) }
+        val elapsedMs=(SystemClock.elapsedRealtimeNanos()-started)/1_000_000
+        Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_CACHE exact_hits=100 elapsed_ms=$elapsedMs")
+        // A raw profile store write must invalidate the cache even when
+        // the additional node is unrelated and the selected plan is equal.
+        val extra=VpnSubscriptionParser.parseDetailed(
+            (1..500).joinToString("\n") { "socks://192.0.2.3:${10000+it}#fixture-$it" })
+        assertEquals(500,extra.entries.size)
+        synchronized(SubscriptionMutationLock.lock) {
+            assertEquals(502,store.saveAllAndGetProfiles(extra.entries).size)
+        }
+        val afterRawWrite=checkNotNull(stage())
+        assertNotSame(original,afterRawWrite)
+        assertTrue(original.matches(afterRawWrite))
+        val largeStarted=SystemClock.elapsedRealtimeNanos()
+        repeat(100) { assertSame(afterRawWrite,stage()) }
+        val largeElapsedMs=(SystemClock.elapsedRealtimeNanos()-largeStarted)/1_000_000
+        Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_CACHE_LARGE stored_profiles=502 exact_hits=100 elapsed_ms=$largeElapsedMs")
+        val changedOptions=checkNotNull(capture.capture(url,displayed,AppRoutingSettings(),TunnelOptions(mtu=1400)))
+        assertFalse(afterRawWrite.matches(changedOptions))
+        assertNull(capture.capture(url,displayed,AppRoutingSettings(mode=AppRoutingMode.EXCLUDE,
+            packages=setOf("example.fixture")),TunnelOptions()))
         val snapshot=checkNotNull(stage())
-        assertEquals(displayed.memberTags,snapshot.plan.membersByTag.values.toList())
+        assertTrue(original.matches(snapshot))
+        assertSame(snapshot,stage())
+        // Change source raw policy even without incrementing its revision.
+        synchronized(SubscriptionMutationLock.lock) {
+            assertTrue(prefs.edit().putString("runtime_policy_$key","""{"route":{}}""").commit())
+        }
+        assertNull(stage())
+        synchronized(SubscriptionMutationLock.lock) {
+            assertTrue(prefs.edit().putString("runtime_policy_$key","").commit())
+        }
+        val restored=checkNotNull(stage())
+        assertNotSame(snapshot,restored)
+        assertTrue(snapshot.matches(restored))
+        assertSame(restored,stage())
+        Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_CACHE_INVALIDATION raw_profiles=true options=true routing=true raw_source=true")
         val guard=NativeProviderStartupGuard(snapshot,1,{1},{false},::stage)
         val intent=Intent(app,NativeProviderFixtureService::class.java).setAction("vento.fixture.NATIVE_PROVIDER")
         val cert=CertificateFactory.getInstance("X.509").generateCertificate(

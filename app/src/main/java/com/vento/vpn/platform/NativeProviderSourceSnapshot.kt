@@ -87,13 +87,33 @@ internal object NativeProviderSourceSnapshot {
     }.getOrNull()
 }
 
-/** Optional worker-side read adapter; does not initialize, migrate, or select a source.
- * A future start operation must re-read under the same mutation lock and independently
- * validate actual transport and lockdown; never use a cached match as authorization.
+/** Worker-side snapshot adapter. Re-read the exact persisted inputs under the
+ * mutation lock on EVERY check. A per-instance one-entry cache avoids rebuilding
+ * dozens of JSON outbounds during repeated native flow witness validation.
+ * A hit is an inert plan, not permission to publish/transfer traffic.
  */
 internal class NativeProviderSourceSnapshotStore(context: Context) {
     private val profiles = VpnProfileStore(context)
+    private val profilePreferences = context.getSharedPreferences("vento_profiles", Context.MODE_PRIVATE)
     private val subscriptions = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+
+    // Raw profile serialization is part of the key, NOT only connection identity
+    // or a refresh counter. Store the immutable strings already read from prefs.
+    // Never log a key (it may contain credentials).
+    private data class Input(
+        val sourceUrl: String,
+        val displayed: String,
+        val values: Map<String, *>,
+        val rawProfiles: String,
+        val routing: AppRoutingSettings,
+        val options: TunnelOptions
+    ) {
+        override fun toString() = "NativeProviderSourceInput(redacted)"
+    }
+
+    private class Cached(val input: Input, val staged: NativeProviderSourceSnapshot.Staged)
+    // Access only under SubscriptionMutationLock.lock. No extra lifecycle lock.
+    private var cached: Cached? = null
 
     fun capture(
         sourceUrl: String,
@@ -104,14 +124,30 @@ internal class NativeProviderSourceSnapshotStore(context: Context) {
         val key = SubscriptionKey.stable(sourceUrl)
         val fields = setOf("urls", "subscription_key_migrated_$key", "presentation_schema_$key",
             "runtime_policy_$key", "updated_$key", "refresh_generation_$key", "profiles_$key", "groups_$key")
-        val (values, members) = synchronized(SubscriptionMutationLock.lock) {
-            val snapshot = subscriptions.all.filterKeys { it in fields }
+        val displayed = SingBoxConfigImporter.encodeGroups(listOf(displayedGroup))
+        // Copy caller-owned collection inputs so mutation cannot change a cache key.
+        val routingSnapshot = routing.copy(packages = routing.packages.toSet(),
+            directCidrs = routing.directCidrs.toList(), proxyCidrs = routing.proxyCidrs.toList())
+        val (input, members) = synchronized(SubscriptionMutationLock.lock) {
+            val values = subscriptions.all.filterKeys { it in fields }
                 .mapValues { (_, value) -> if (value is Set<*>) value.toSet() else value }
-            val ids = displayedGroup.memberTags.toSet()
-            snapshot to profiles.nativePlanProfileSnapshot().filter { it.identity in ids }
+            val exact = Input(sourceUrl, displayed, values,
+                profilePreferences.getString("profiles", "").orEmpty(), routingSnapshot, options)
+            cached?.let { if (it.input == exact) return it.staged }
+            cached = null
+            val group = SingBoxConfigImporter.decodeGroups(displayed).singleOrNull() ?: return null
+            // Do not turn malformed/display-only declarations into usable groups.
+            if (SingBoxConfigImporter.encodeGroups(listOf(group)) != displayed) return null
+            val ids = group.memberTags.toSet()
+            exact to profiles.nativePlanProfileSnapshot().filter { it.identity in ids }
         }
-        // Keep configuration generation off the shared mutation lock. This
-        // is an inert snapshot of a point in time, not an atomic start permit.
-        return NativeProviderSourceSnapshot.create(sourceUrl, displayedGroup, values, members, routing, options)
+        // Build outside the shared mutation lock. Any later call (even a cache
+        // hit) re-reads all fields before returning; a concurrent refresh cannot
+        // turn this point-in-time snapshot into publication authority.
+        val group = SingBoxConfigImporter.decodeGroups(input.displayed).singleOrNull() ?: return null
+        val staged = NativeProviderSourceSnapshot.create(input.sourceUrl, group, input.values,
+            members, input.routing, input.options) ?: return null
+        synchronized(SubscriptionMutationLock.lock) { cached = Cached(input, staged) }
+        return staged
     }
 }
