@@ -265,8 +265,11 @@ public final class LabInstrumentation extends Instrumentation {
         }
         require(allowed.get()>=4&&denied.get()>0,"Missing actual pre-connect endpoint evidence");
         line("NATIVE_PROBE_ENDPOINT_BINDING_PASS allowed="+allowed.get()+" denied="+denied.get());
-        TestProfiles.Row ws=TestProfiles.parse("vless://"+UUID+"@10.0.2.2:18450?encryption=none&type=ws&path=%2Ffixture&security=tls#Unsupported").rows.get(0);
-        require(!TestHttpsProbe.eligible(ws),"Unsupported transport admitted");
+        // WS/TLS is now part of the exact-probe allowlist. XHTTP still is not.
+        TestProfiles.Row ws=TestProfiles.parse("vless://"+UUID+"@10.0.2.2:18450?encryption=none&type=ws&path=%2Ffixture&security=tls#Supported").rows.get(0);
+        require(TestHttpsProbe.eligible(ws),"Supported WS transport rejected");
+        TestProfiles.Row xhttp=TestProfiles.parse("vless://"+UUID+"@10.0.2.2:18448?encryption=none&type=xhttp&path=%2Ffixture&security=tls#Unsupported").rows.get(0);
+        require(!TestHttpsProbe.eligible(xhttp),"Unsupported XHTTP transport admitted");
         require(!TestHttpsProbe.eligible(new TestProfiles.Row("unsupported","WIREGUARD","PROTOCOL")),"Unsupported row admitted");
         for(boolean cancel:new boolean[]{true,false}){
             TestHttpsProbe.Control control=new TestHttpsProbe.Control();TestHttpsProbe.Credentials auth=TestHttpsProbe.Credentials.create();
