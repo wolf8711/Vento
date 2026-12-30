@@ -108,9 +108,12 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
     // Persist only the requested identity/source, not endpoint credentials.
     var pendingManualProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingManualSourceKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var autoConnectPending by remember { mutableStateOf(false) }
+    // Keep ownership of an outstanding system dialog through recreation, even
+    // after cancellation. AUTO's in-memory candidate scope is deliberately not
+    // serialized; a restored dialog must not start a replacement scope.
+    var permissionStage by rememberSaveable { mutableStateOf(VpnPermissionStage.NONE) }
     var pendingAutoMode by remember { mutableStateOf(AutoConnectMode.FAST) }
-    var pendingAutoScope by remember { mutableStateOf(AutoCandidateScope(emptyMap())) }
+    var pendingAutoScope by remember { mutableStateOf<AutoCandidateScope?>(null) }
     var autoConnectRunning by remember { mutableStateOf(false) }
     var autoConnectCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var vpnMessage by rememberSaveable {
@@ -172,7 +175,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         // Keep the actual active status. A refused switch is not a disconnect or
         // a new successful connection.
         autoConnectRunning = false
-        autoConnectPending = false
+        pendingAutoScope = null
         vpnState = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
             .getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
             ?: VentoVpnService.STATUS_DISCONNECTED
@@ -227,6 +230,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                 Handler(Looper.getMainLooper()).post {
                     autoConnectRunning = false
                     autoConnectCancel = null
+                    pendingAutoScope = null
                     vpnState = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
                         .getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                         ?: VentoVpnService.STATUS_DISCONNECTED
@@ -264,7 +268,8 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
     fun reportCommandFailure(error: Throwable) {
         clearPendingManualTarget()
         TransitionProtection.endHandover(context, TransitionProtection.MANUAL)
-        autoConnectPending = false
+        permissionStage = VpnPermissionStage.NONE
+        pendingAutoScope = null
         autoConnectRunning = false
         vpnState = VentoVpnService.STATUS_FAILED
         vpnMessage = "Не удалось запустить VPN: ${error.message.orEmpty()}"
@@ -291,29 +296,61 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         }.onFailure(::reportCommandFailure)
     }
 
+    fun restoreActualVpnStatus(message: String) {
+        autoConnectRunning = false
+        pendingAutoScope = null
+        vpnState = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+            .getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+            ?: VentoVpnService.STATUS_DISCONNECTED
+        vpnMessage = message
+    }
+
+    fun cancelAuto(message: String) {
+        if (permissionStage == VpnPermissionStage.AUTO_VPN) {
+            // Reserve the launcher until its own result arrives; no other
+            // request may inherit a canceled consent or a restored AUTO scope.
+            permissionStage = VpnPermissionStage.CANCELED_AUTO_VPN
+            restoreActualVpnStatus(message)
+        } else if (autoConnectRunning) {
+            autoConnectCancel?.set(true)
+            vpnMessage = message
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (autoConnectPending) {
-            autoConnectPending = false
-            if (result.resultCode == Activity.RESULT_OK) launchAutoCoordinator(pendingAutoMode, pendingAutoScope)
-            else {
-                autoConnectRunning = false
-                vpnState = VentoVpnService.STATUS_FAILED
-                vpnMessage = "Разрешение VPN отклонено"
+        val target = pendingManualTarget()
+        val scope = pendingAutoScope
+        val disposition = permissionStage.vpnResult(
+            approved = result.resultCode == Activity.RESULT_OK,
+            hasManualTarget = target != null,
+            hasAutoScope = scope != null
+        )
+        if (disposition != VpnPermissionDisposition.IGNORE) {
+            permissionStage = VpnPermissionStage.NONE
+            when (disposition) {
+                VpnPermissionDisposition.START_AUTO -> launchAutoCoordinator(pendingAutoMode, checkNotNull(scope))
+                VpnPermissionDisposition.START_MANUAL -> requestVpnStart(checkNotNull(target))
+                VpnPermissionDisposition.DENIED -> {
+                    clearPendingManualTarget()
+                    restoreActualVpnStatus("Разрешение VPN отклонено")
+                    android.widget.Toast.makeText(context, vpnMessage, android.widget.Toast.LENGTH_SHORT).show()
+                    logUiEvent("UI_ACTION vpn_permission_denied")
+                }
+                VpnPermissionDisposition.DISCARD -> {
+                    clearPendingManualTarget()
+                    restoreActualVpnStatus("Запрос подключения отменён или устарел")
+                    android.widget.Toast.makeText(context, vpnMessage, android.widget.Toast.LENGTH_SHORT).show()
+                    logUiEvent("UI_ACTION vpn_permission_discarded")
+                }
+                VpnPermissionDisposition.IGNORE -> Unit
             }
-        } else if (result.resultCode == Activity.RESULT_OK) {
-            val target = pendingManualTarget()
-            if (target != null) requestVpnStart(target)
-            else reportCommandFailure(IllegalStateException("Запрос подключения устарел. Выберите сервер."))
-        } else {
-            clearPendingManualTarget()
-            vpnState = VentoVpnService.STATUS_FAILED
-            vpnMessage = "Разрешение VPN отклонено"
         }
     }
 
     fun beginVpnConnection(expectedProfileId: String? = null, usePending: Boolean = false) {
+        if (permissionStage != VpnPermissionStage.NONE) return
         logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} connect")
         runCatching {
             val target = if (usePending) checkNotNull(pendingManualTarget()) {
@@ -321,11 +358,15 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
             } else captureManualTarget(expectedProfileId)
             rememberManualTarget(target)
             val permission = VpnService.prepare(context)
-            if (permission == null) requestVpnStart(target) else permissionLauncher.launch(permission)
+            if (permission == null) requestVpnStart(target) else {
+                permissionStage = VpnPermissionStage.MANUAL_VPN
+                permissionLauncher.launch(permission)
+            }
         }.onFailure(::reportCommandFailure)
     }
 
     val beginAutoConnection: (AutoConnectMode, AutoCandidateScope) -> Unit = beginAuto@{ mode, scope ->
+        if (permissionStage != VpnPermissionStage.NONE) return@beginAuto
         if (TransitionProtection.blocksTransition(context)) {
             showTransitionRefused()
             return@beginAuto
@@ -334,31 +375,39 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         clearPendingManualTarget()
         pendingAutoMode = mode
         pendingAutoScope = scope
-        autoConnectPending = true
         autoConnectRunning = true
         runCatching {
             val permission = VpnService.prepare(context)
             if (permission == null) {
-                autoConnectPending = false
                 launchAutoCoordinator(mode, scope)
-            } else permissionLauncher.launch(permission)
+            } else {
+                permissionStage = VpnPermissionStage.AUTO_VPN
+                permissionLauncher.launch(permission)
+            }
         }.onFailure(::reportCommandFailure)
     }
     val autoConnectAction: (AutoConnectMode, AutoCandidateScope) -> Unit = { mode, scope ->
-        if (autoConnectRunning) {
-            autoConnectCancel?.set(true)
-            vpnMessage = "Auto: запрошена отмена…"
-        } else beginAutoConnection(mode, scope)
+        if (autoConnectRunning || permissionStage == VpnPermissionStage.AUTO_VPN) {
+            cancelAuto("Auto: запрошена отмена…")
+        } else if (permissionStage == VpnPermissionStage.NONE) beginAutoConnection(mode, scope)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         // VPN connection itself is still allowed if notifications are denied.
-        if (autoConnectPending) beginAutoConnection(pendingAutoMode, pendingAutoScope) else beginVpnConnection(usePending = true)
+        if (permissionStage == VpnPermissionStage.MANUAL_NOTIFICATION) {
+            permissionStage = VpnPermissionStage.NONE
+            beginVpnConnection(usePending = true)
+        }
     }
 
     val onServerSelected: (VpnProfile) -> Unit = serverSelected@{ profile ->
+        if (autoConnectRunning || permissionStage == VpnPermissionStage.AUTO_VPN) {
+            cancelAuto("AUTO отменён: выбран другой сервер")
+            return@serverSelected
+        }
+        if (permissionStage != VpnPermissionStage.NONE) return@serverSelected
         if (TransitionProtection.blocksProfileSelection(context, profile.identity)) {
             showTransitionRefused()
             return@serverSelected
@@ -388,13 +437,13 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
     }
 
     val toggleVpn = {
-        if (autoConnectRunning) {
-            // The central power button is also the visible Cancel control while AUTO is running.
-            // Signal the coordinator instead of stopping only the current tunnel and allowing
-            // the candidate loop to continue with the next server.
-            autoConnectCancel?.set(true)
-            vpnMessage = "Auto: запрошена отмена…"
+        if (autoConnectRunning || permissionStage == VpnPermissionStage.AUTO_VPN) {
+            // Cancel either the permission-stage request or the running coordinator.
+            cancelAuto("Auto: запрошена отмена…")
             logUiEvent("AUTO: отмена запрошена центральной кнопкой")
+        } else if (permissionStage != VpnPermissionStage.NONE) {
+            // An outstanding system callback still owns its launcher.
+            Unit
         } else if (connected) {
             clearPendingManualTarget()
             // Reflect the user's OFF request immediately; native libbox shutdown continues in the service worker.
@@ -411,6 +460,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
             if (needsNotificationPermission) {
                 runCatching {
                     rememberManualTarget(captureManualTarget())
+                    permissionStage = VpnPermissionStage.MANUAL_NOTIFICATION
                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }.onFailure(::reportCommandFailure)
             } else {
@@ -423,7 +473,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
     var validatingChanges by remember { mutableStateOf(false) }
     // Validate the effective profile before asking the service to tear down a working TUN.
     val applyVpnChanges: (() -> Unit)? = if (vpnState !in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) ||
-        autoConnectRunning || validatingChanges || library.pending != null) null else ({
+        autoConnectRunning || permissionStage != VpnPermissionStage.NONE || validatingChanges || library.pending != null) null else ({
         if (TransitionProtection.blocksTransition(context)) {
             showTransitionRefused()
         } else if (!validatingChanges) {
@@ -444,7 +494,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                             SingBoxConfigValidator.requireValid(context.tunnelOptions().applyTo(config))
                         }.isSuccess
                     }
-                    if (!ready || autoConnectRunning || library.pending != null ||
+                    if (!ready || autoConnectRunning || permissionStage != VpnPermissionStage.NONE || library.pending != null ||
                         status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != generation ||
                         active == null || activeSource == null ||
                         status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != active ||
@@ -479,7 +529,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         // Recheck after the system unlock/activity launch and use the exact
         // central button action. Never turn OFF into ON because state changed.
         val current = com.vento.vpn.platform.QuickTileCommands.current(context).action
-        if (permitted && !autoConnectRunning && !autoConnectPending && action == current) {
+        if (permitted && !autoConnectRunning && permissionStage == VpnPermissionStage.NONE && action == current) {
             when (action) {
                 com.vento.vpn.platform.QuickTileAction.START -> if (!connected) toggleVpn()
                 com.vento.vpn.platform.QuickTileAction.STOP -> if (connected) toggleVpn()
@@ -573,9 +623,9 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                             onOpenSettings = { tab = VentoTab.MORE },
                             onSelectServer = onServerSelected,
                             onSubscriptionScopeChanged = {
-                                if (autoConnectRunning && pendingAutoScope.subscriptionUrl != null) {
-                                    autoConnectCancel?.set(true)
-                                    vpnMessage = "AUTO отменён: выбрана другая подписка"
+                                if (pendingAutoScope?.subscriptionUrl != null &&
+                                    (autoConnectRunning || permissionStage == VpnPermissionStage.AUTO_VPN)) {
+                                    cancelAuto("AUTO отменён: выбрана другая подписка")
                                     logUiEvent("AUTO: отмена из-за смены выбранной подписки")
                                 }
                             }

@@ -75,6 +75,29 @@ class VentoVpnLifecycleFixtureTest {
                 store.select(originalManualProfile)
                 app.startActivity(Intent(app, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                // Exercise AUTO consent separately from the later manual request.
+                // No provider traffic can be started while permission is outstanding.
+                await("Initial catalog ready for AUTO", 15_000) {
+                    journal.read().contains("catalog_ready sources=0")
+                }
+                val autoButton = device.wait(Until.findObject(By.desc("АВТО · WI-FI / LTE")), 10_000)
+                assertNotNull("AUTO control missing", autoButton)
+                assertNotNull("Disposable device must begin without VPN permission", VpnService.prepare(app))
+                autoButton!!.click()
+                val deny = device.wait(Until.findObject(By.res("android", "button2").pkg("com.android.vpndialogs")), 10_000)
+                assertNotNull("Actual AUTO VPN consent dialog missing", deny)
+                assertFalse("AUTO cannot start TUN before consent", hasTun())
+                assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                deny!!.click()
+                await("Denied AUTO result must be consumed by AUTO only", 8_000) {
+                    journal.read().contains("UI_ACTION vpn_permission_denied") &&
+                        !hasTun() && !VentoVpnService.serviceLive &&
+                        !status.getBoolean(VentoVpnService.KEY_DESIRED, false)
+                }
+                assertNotNull("Denied AUTO must not grant consent", VpnService.prepare(app))
+                assertTrue(device.wait(Until.hasObject(By.desc("Подключить VPN")), 8_000))
+                android.util.Log.i("VentoFixture", "auto_permission_denied_no_manual_fallback=true")
+
                 repeat(2) { attempt ->
                     val button = device.wait(Until.findObject(By.desc("Подключить VPN")), 15_000)
                     assertNotNull(button)
