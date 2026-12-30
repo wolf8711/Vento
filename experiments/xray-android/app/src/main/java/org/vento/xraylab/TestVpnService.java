@@ -61,6 +61,7 @@ public final class TestVpnService extends VpnService {
     private volatile ParcelFileDescriptor tun;
     private volatile boolean startedCore=false;
     private TestNativeLease nativeLease; // only the serial worker owns this reservation
+    private volatile boolean awaitProbeRelease;
     private boolean cleanupPoisoned;
 
     private static final java.util.concurrent.atomic.AtomicLong tileRevision=new java.util.concurrent.atomic.AtomicLong();
@@ -196,6 +197,7 @@ public final class TestVpnService extends VpnService {
                 startForeground(9,notification(status));
             }else{
                 waitingForSystem=true;
+                TestProbeAuthority.revoke();
                 String value=lockdownConfirmed()?"Блокировка Android · выберите сервер":"VPN ожидает выбора сервера · блокировка не подтверждена";
                 startForeground(9,notification(value));update(value,false,false);
             }
@@ -210,6 +212,7 @@ public final class TestVpnService extends VpnService {
             if(!wanted.get()&&!closed.get()){startForeground(9,notification("Подключение"));finishConnection("Нет запроса AUTO");}
             return START_NOT_STICKY;
         }
+        awaitProbeRelease=TestProbeAuthority.revoke();
         waitingForSystem=false;
         // A single immutable preference for this start, including AUTO retries,
         // widget and quick-tile starts. A settings edit never restarts a VPN.
@@ -290,7 +293,7 @@ public final class TestVpnService extends VpnService {
     }
     // Package-private native fixture only; no exported entry point.
     static boolean invalidProtectForFixture(){TestVpnService s=owner.get();return s!=null&&!s.protectOutbound(-1);}
-    static boolean hasTunnelingPolicy(){return busy||active||owner.get()!=null||TestNativeLease.heldInProcess();}
+    static boolean hasTunnelingPolicy(){TestVpnService s=live.get();return busy||active||owner.get()!=null||TestNativeLease.heldInProcess()||(s!=null&&s.wanted.get());}
     static boolean matchesVpn(ConnectivityManager manager,Network network){
         if(manager==null||network==null||!network.equals(manager.getActiveNetwork()))return false;
         NetworkCapabilities caps=manager.getNetworkCapabilities(network);
@@ -780,7 +783,18 @@ public final class TestVpnService extends VpnService {
         if(nativeLease!=null)return owner.get()==this&&!cleanupPoisoned;
         if(!wanted.get()||closed.get()||live.get()!=this)return false;
         TestNativeLease lease=TestNativeLease.tryAcquire(getNoBackupFilesDir());
+        if(lease==null&&awaitProbeRelease){
+            // Only a main-issued reservation is eligible for this bounded
+            // wait, on the serial VPN worker. The OS file lease is the proof.
+            long deadline=SystemClock.elapsedRealtime()+2000;
+            while(lease==null&&wanted.get()&&!closed.get()&&live.get()==this&&SystemClock.elapsedRealtime()<deadline){
+                try{Thread.sleep(25);}catch(InterruptedException e){Thread.currentThread().interrupt();return false;}
+                lease=TestNativeLease.tryAcquire(getNoBackupFilesDir());
+            }
+        }
+        awaitProbeRelease=false;
         if(lease==null)return false;
+        if(!wanted.get()||closed.get()||live.get()!=this){lease.close();return false;}
         if(!owner.compareAndSet(null,this)){
             lease.close();return false;
         }
@@ -859,4 +873,5 @@ public final class TestVpnService extends VpnService {
         super.onDestroy();
     }
 }
+
 

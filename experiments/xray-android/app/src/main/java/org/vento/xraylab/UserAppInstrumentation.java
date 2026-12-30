@@ -789,10 +789,23 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,a).status==TestProbeReservationService.BUSY,"Stale token released successor");
                     require(TestNativeLease.tryAcquire(directory)==null,"Stale release exposed successor");
                     require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,b).status==TestProbeReservationService.OK,"Successor failed to release");
-                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN failed after remote release");
-                    require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.BUSY,"Remote owner overlapped live VPN");
-                    http("198.18.0.1","10.78.0.2");
-                    stopped();
+                    require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,a).status==TestProbeReservationService.BUSY,"Unauthenticated probe permit accepted");
+                    TestProbeAuthority.Permit permit=TestProbeAuthority.issue(cm);
+                    require(permit!=null,"Main physical authority unavailable");
+                    try{
+                        require(TestProbeAuthority.issue(cm)==null,"Second main permit issued");
+                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,permit).status==TestProbeReservationService.OK,"Authorized remote reservation failed");
+                        require(TestNativeLease.tryAcquire(directory)==null,"Authorized reservation not exclusive");
+                        clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN did not revoke and await remote permit");
+                        require(TestProbeAuthority.issue(cm)==null,"Main issued permission during live VPN");
+                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,permit).status==TestProbeReservationService.BUSY,"Revoked permit overlapped VPN");
+                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.BUSY,"Remote owner overlapped live VPN");
+                        http("198.18.0.1","10.78.0.2");
+                        stopped();
+                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,permit).status==TestProbeReservationService.BUSY,"Revoked permit became valid again");
+                        report.append("MAIN_PROBE_AUTHORITY_VPN_START_PASS\n");
+                    }finally{permit.close();}
+
                     require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.OK,"Remote could not acquire after VPN stop");
                     require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,a).status==TestProbeReservationService.OK,"Final remote release failed");
                     require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.OK,"Remote teardown fixture unavailable");
