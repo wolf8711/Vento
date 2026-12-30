@@ -57,7 +57,10 @@ object LaunchRefreshFixtureBridge {
         val positive="https://1.1.1.1:38094/refresh-success/"+java.util.UUID.randomUUID()
         val heldNonce=java.util.UUID.randomUUID().toString()
         val held="https://1.1.1.1:38094/refresh-hold/$heldNonce"
-        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held)
+        val periodicPositive="https://1.1.1.1:38094/refresh-success/"+java.util.UUID.randomUUID()
+        val periodicNonce=java.util.UUID.randomUUID().toString()
+        val periodicHeld="https://1.1.1.1:38094/refresh-hold/$periodicNonce"
+        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held,periodicPositive,periodicHeld)
         val store=com.vento.vpn.core.profile.VpnProfileStore(context)
         val beforeIds=store.profiles().map{it.identity}.toSet()
         val keys=urls.map(SubscriptionKey::stable)
@@ -66,13 +69,15 @@ object LaunchRefreshFixtureBridge {
         try {
             val editor=prefs.edit().putStringSet("urls",urls.toSet())
             keys.forEachIndexed { index,k ->
-                editor.putBoolean("auto_refresh_$k",index!=1 && index!=5)
-                    .putLong("updated_$k",when(index){2->now-1000;3->now-7*3600_000L;else->now-3600_000L})
+                editor.putBoolean("auto_refresh_$k",index!=1 && index<5)
+                    .putLong("updated_$k",when(index){2->now-1000;3,6,7->now-7*3600_000L;else->now-3600_000L})
                     .putLong("interval_hours_$k",6L)
             }
             val positiveKey=keys[4]
             editor.putString("client_mode_$positiveKey","@vento")
             editor.putString("client_mode_${keys[5]}","@vento")
+            editor.putString("client_mode_${keys[6]}","@vento")
+            editor.putString("client_mode_${keys[7]}","@vento")
             check(editor.commit())
             SubscriptionAutoRefresh.setLaunchEnabled(context,true)
             SubscriptionAutoRefresh.syncOnLaunch(context)
@@ -218,6 +223,65 @@ object LaunchRefreshFixtureBridge {
             check(prefs.getString("title_$positiveKey",null)=="Launch provider")
             android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_HELD_SOURCE_CANCEL_PASS nonce=$heldNonce ms="+(SystemClock.elapsedRealtime()-started))
             check(SubscriptionAutoRefresh.setLaunchEnabled(context,false))
+            // Actual due periodic WorkManager requests created by the production
+            // schedule helper, with launch refresh disabled throughout.
+            val periodicKey=keys[6]
+            val periodicHeldKey=keys[7]
+            val periodicOldUpdate=prefs.getLong("updated_$periodicKey",0L)
+            val periodicHeldUpdate=prefs.getLong("updated_$periodicHeldKey",0L)
+            fun periodicJobs(url:String)=manager.getWorkInfosForUniqueWork(SubscriptionAutoRefresh.uniqueName(url)).get(5,TimeUnit.SECONDS)
+            SubscriptionAutoRefresh.applySourceSettings(context,periodicPositive,true,6L,false)
+            val periodicSuccessDeadline=SystemClock.elapsedRealtime()+25_000L
+            while(prefs.getLong("updated_$periodicKey",0L)==periodicOldUpdate &&
+                SystemClock.elapsedRealtime()<periodicSuccessDeadline)Thread.sleep(100)
+            check(prefs.getLong("updated_$periodicKey",0L)>=now) {"Due periodic WorkManager did not commit"}
+            check(periodicJobs(periodicPositive).any{!it.state.isFinished})
+            check(!prefs.contains("launch_attempt_$periodicKey"))
+            check(prefs.getString("title_$periodicKey",null)=="Launch provider")
+            val periodicIds=prefs.getStringSet("profiles_$periodicKey",emptySet()).orEmpty().toSet()
+            check(periodicIds.size==2&&periodicIds.intersect(savedIds+beforeIds).isEmpty())
+            check(store.profiles().filter{it.identity in periodicIds}.map{it.name}.toSet()==setOf("Launch A","Launch B"))
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_PERIODIC_REAL_HTTPS_COMMIT_PASS "+periodicPositive.substringAfterLast('/'))
+            SubscriptionAutoRefresh.applySourceSettings(context,periodicHeld,true,6L,false)
+            val periodicReadyDeadline=SystemClock.elapsedRealtime()+25_000L
+            var periodicReady=false
+            while(!periodicReady&&SystemClock.elapsedRealtime()<periodicReadyDeadline) {
+                val status=runCatching {
+                    val connection=java.net.URL("https://10.0.2.2:38094/refresh-ready/$periodicNonce")
+                        .openConnection(java.net.Proxy.NO_PROXY) as javax.net.ssl.HttpsURLConnection
+                    try {
+                        connection.connectTimeout=1000
+                        connection.readTimeout=1000
+                        connection.instanceFollowRedirects=false
+                        connection.responseCode
+                    } finally { connection.disconnect() }
+                }.getOrDefault(0)
+                periodicReady=status==204
+                if(!periodicReady)Thread.sleep(150)
+            }
+            check(periodicReady) {"Due periodic WorkManager never reached actual held HTTPS body"}
+            val periodicWork=periodicJobs(periodicHeld).single{it.state==WorkInfo.State.RUNNING}
+            check(!prefs.contains("launch_attempt_$periodicHeldKey"))
+            val periodicStarted=SystemClock.elapsedRealtime()
+            val periodicRevision=SubscriptionAutoRefresh.sourceRevision(prefs,periodicHeldKey)
+            SubscriptionAutoRefresh.applySourceSettings(context,periodicHeld,false,6L,false)
+            // Seven hours old, so after resume with a 24h interval the next
+            // periodic request is not due and must not reopen the retired body.
+            SubscriptionAutoRefresh.applySourceSettings(context,periodicHeld,true,24L,true)
+            check(SubscriptionAutoRefresh.sourceRevision(prefs,periodicHeldKey)==periodicRevision+2L)
+            val periodicEndDeadline=SystemClock.elapsedRealtime()+5_000L
+            var periodicState=manager.getWorkInfoById(periodicWork.id).get(5,TimeUnit.SECONDS)?.state
+            while(periodicState!=WorkInfo.State.CANCELLED&&SystemClock.elapsedRealtime()<periodicEndDeadline) {
+                Thread.sleep(100)
+                periodicState=manager.getWorkInfoById(periodicWork.id).get(5,TimeUnit.SECONDS)?.state
+            }
+            check(periodicState==WorkInfo.State.CANCELLED)
+            check(prefs.getLong("updated_$periodicHeldKey",0L)==periodicHeldUpdate)
+            check(!prefs.contains("profiles_$periodicHeldKey")&&!prefs.contains("title_$periodicHeldKey"))
+            check(prefs.getStringSet("profiles_$periodicKey",emptySet()).orEmpty()==periodicIds)
+            check(prefs.getStringSet("profiles_$positiveKey",emptySet()).orEmpty()==savedIds)
+            check(!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,true))
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_PERIODIC_HELD_SOURCE_CANCEL_PASS nonce=$periodicNonce ms="+(SystemClock.elapsedRealtime()-periodicStarted))
             return true
         } finally {
             SubscriptionAutoRefresh.setLaunchEnabled(context,false)
