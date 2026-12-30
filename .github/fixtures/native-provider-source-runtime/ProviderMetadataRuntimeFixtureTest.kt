@@ -1,0 +1,62 @@
+package com.vento.vpn.platform
+
+import android.content.Context
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.vento.vpn.core.profile.VlessSubscriptionClient
+import okhttp3.Headers
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+/** Actual Android SharedPreferences transaction, not a mock editor. No network. */
+@RunWith(AndroidJUnit4::class)
+class ProviderMetadataRuntimeFixtureTest {
+    @Test fun replacementIsAtomicAndDoesNotOverrideOtherSubscriptions() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
+        val context = instrumentation.targetContext
+        val name = "provider_metadata_fixture_${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val link = "vless://11111111-1111-4111-8111-111111111111@example.invalid:443?security=tls#AUTO"
+        val client = VlessSubscriptionClient()
+        try {
+            assertTrue(prefs.edit().putString("custom_title_A", "User title")
+                .putLong("custom_interval_hours_A", 12L)
+                .putString("source_A", "https://source.example.invalid")
+                .putString("selected_profile_A", "old-id")
+                .putString("title_B", "Provider B")
+                .putString("support_B", "https://another.example.invalid").commit())
+            val base = prefs.all.toMap()
+            val old = client.metadataFromPayload("#profile-title: body\n#support-url: https://support.example.invalid\n$link",
+                Headers.Builder().add("profile-title", "Provider A").add("subscription-userinfo", "upload=3; download=4; total=100")
+                    .add("sub-expire", "0").build())
+            val first = prefs.edit().putStringSet("profiles_A", setOf("old-id"))
+            writeProviderMetadata(first, "A", old)
+            assertEquals(base, prefs.all)
+            assertTrue(first.commit())
+            assertEquals("Provider A", prefs.getString("title_A", null))
+            assertEquals("https://support.example.invalid", prefs.getString("support_A", null))
+            assertEquals(3L, prefs.getLong("upload_A", -1L))
+            assertFalse(prefs.getBoolean("sub_expire_A", true))
+            val saved = prefs.all.toMap()
+            val fresh = client.metadataFromPayload(link)
+            // The product caller may abandon an unaccepted/stale editor.
+            val abandoned = prefs.edit().putStringSet("profiles_A", setOf("rejected"))
+            writeProviderMetadata(abandoned, "A", fresh)
+            assertEquals(saved, prefs.all)
+            // A different accepted editor must replace catalog and metadata together.
+            val next = prefs.edit().putStringSet("profiles_A", setOf("new-id"))
+            writeProviderMetadata(next, "A", fresh)
+            assertEquals(saved, prefs.all)
+            assertTrue(next.commit())
+            val expected = base.toMutableMap().apply { put("profiles_A", setOf("new-id")) }
+            assertEquals(expected, prefs.all)
+            assertEquals(expected, context.getSharedPreferences(name, Context.MODE_PRIVATE).all)
+            android.util.Log.i("ProviderMetadataFixture", "METADATA_SHARED_PREFS_TRANSACTION_PASS")
+        } finally {
+            assertTrue(context.deleteSharedPreferences(name))
+        }
+    }
+}

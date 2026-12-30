@@ -7,6 +7,7 @@ here=Path(__file__).parent
 platform=root/"java/com/vento/vpn/platform"
 shutil.copyfile(here/"NativeProviderFixtureService.kt",platform/"NativeProviderFixtureService.kt")
 shutil.copyfile(here/"NativeProviderRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/NativeProviderRuntimeFixtureTest.kt"))
+shutil.copyfile(here/"ProviderMetadataRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/ProviderMetadataRuntimeFixtureTest.kt"))
 p=root/"AndroidManifest.xml"
 s=p.read_text()
 s,n=re.subn(r'<service\s+android:name="\.platform\.VentoVpnService"[^>]*>.*?</service>',"",s,flags=re.S)
@@ -32,5 +33,8 @@ with p.open("a") as f:f.write("""
 -keep class com.vento.vpn.platform.SingBoxEngine$StagedGroupProbe { *; }
 -keep class com.vento.vpn.platform.SubscriptionMutationLock { *; }
 -keep class com.vento.vpn.core.profile.VpnSubscriptionParser { *; }
+-keep class com.vento.vpn.core.profile.VlessSubscriptionClient { *; }
+-keep class com.vento.vpn.core.profile.SubscriptionFetchResult { *; }
+-keep class com.vento.vpn.platform.SubscriptionMetadataPersistenceKt { *; }
 -keep class com.vento.vpn.core.protocol.TunnelOptions { *; }
 """)
