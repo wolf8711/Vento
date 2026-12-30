@@ -6,6 +6,7 @@
 #include <fwpmu.h>
 #include <objbase.h>
 #include <cstdio>
+#include <cstddef>
 #include <stdexcept>
 #pragma comment(lib,"fwpuclnt.lib")
 #pragma comment(lib,"ole32.lib")
@@ -26,6 +27,22 @@ static bool matches(const FWPM_FILTER0& f, UINT64 id, const GUID& key, const GUI
 }
 int wmain() {
  try {
+    // Native SDK layout witness. No product code is included here.
+#define SIZE(T) std::printf("ABI size %s %zu\n", #T, sizeof(T))
+#define OFFSET(T,F) std::printf("ABI offset %s.%s %zu\n", #T, #F, offsetof(T,F))
+    SIZE(FWPM_FILTER0); OFFSET(FWPM_FILTER0,filterKey); OFFSET(FWPM_FILTER0,displayData); OFFSET(FWPM_FILTER0,flags);
+    OFFSET(FWPM_FILTER0,providerKey); OFFSET(FWPM_FILTER0,providerData); OFFSET(FWPM_FILTER0,layerKey);
+    OFFSET(FWPM_FILTER0,subLayerKey); OFFSET(FWPM_FILTER0,weight); OFFSET(FWPM_FILTER0,numFilterConditions);
+    OFFSET(FWPM_FILTER0,filterCondition); OFFSET(FWPM_FILTER0,action); OFFSET(FWPM_FILTER0,providerContextKey);
+    OFFSET(FWPM_FILTER0,reserved); OFFSET(FWPM_FILTER0,filterId); OFFSET(FWPM_FILTER0,effectiveWeight);
+    SIZE(FWPM_ACTION0); OFFSET(FWPM_ACTION0,type); OFFSET(FWPM_ACTION0,filterType);
+    SIZE(FWP_BYTE_BLOB); OFFSET(FWP_BYTE_BLOB,data);
+    SIZE(FWP_VALUE0); OFFSET(FWP_VALUE0,type); OFFSET(FWP_VALUE0,uint64);
+    SIZE(FWPM_FILTER_CONDITION0); OFFSET(FWPM_FILTER_CONDITION0,fieldKey); OFFSET(FWPM_FILTER_CONDITION0,matchType); OFFSET(FWPM_FILTER_CONDITION0,conditionValue);
+    SIZE(FWPM_SESSION0); OFFSET(FWPM_SESSION0,sessionKey); OFFSET(FWPM_SESSION0,displayData); OFFSET(FWPM_SESSION0,flags); OFFSET(FWPM_SESSION0,txnWaitTimeoutInMSec); OFFSET(FWPM_SESSION0,processId); OFFSET(FWPM_SESSION0,sid); OFFSET(FWPM_SESSION0,username); OFFSET(FWPM_SESSION0,kernelMode);
+    SIZE(FWPM_SUBLAYER0); OFFSET(FWPM_SUBLAYER0,subLayerKey); OFFSET(FWPM_SUBLAYER0,displayData); OFFSET(FWPM_SUBLAYER0,flags); OFFSET(FWPM_SUBLAYER0,providerKey); OFFSET(FWPM_SUBLAYER0,providerData); OFFSET(FWPM_SUBLAYER0,weight);
+#undef SIZE
+#undef OFFSET
     Engine owner, observer;
     FWPM_SESSION0 session{}; session.flags=FWPM_SESSION_FLAG_DYNAMIC; session.sessionKey=guid();
     wchar_t sessionName[]=L"Disposable inventory API test"; session.displayData.name=sessionName;
