@@ -5,6 +5,39 @@ import shutil
 root=Path("app/src/main")
 here=Path(__file__).parent
 platform=root/"java/com/vento/vpn/platform"
+# The instrumentation APK is compiled separately from the optimized target APK.
+# Put WorkManager calls in a fixture-only target-side bridge, so R8 can optimize
+# WorkManager normally without breaking an external Kotlin Companion reference.
+(platform/"ScheduledWarningFixtureBridge.kt").write_text("""package com.vento.vpn.platform
+import android.content.Context
+import android.os.SystemClock
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
+object ScheduledWarningFixtureBridge {
+    fun hasActivePeriodic(context: Context): Boolean = WorkManager.getInstance(context)
+        .getWorkInfosForUniqueWork(SubscriptionWarningScheduler.WORK).get(10, TimeUnit.SECONDS)
+        .any { !it.state.isFinished }
+    fun awaitPeriodicCancellation(context: Context): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        while (hasActivePeriodic(context) && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
+        return !hasActivePeriodic(context)
+    }
+    fun runWorker(context: Context): Boolean {
+        val manager = WorkManager.getInstance(context)
+        val work = OneTimeWorkRequestBuilder<SubscriptionWarningWorker>().build()
+        manager.enqueue(work).result.get(10, TimeUnit.SECONDS)
+        val deadline = SystemClock.elapsedRealtime() + 20_000
+        var state = manager.getWorkInfoById(work.id).get(5, TimeUnit.SECONDS)?.state
+        while (state?.isFinished != true && SystemClock.elapsedRealtime() < deadline) {
+            Thread.sleep(100)
+            state = manager.getWorkInfoById(work.id).get(5, TimeUnit.SECONDS)?.state
+        }
+        return state == WorkInfo.State.SUCCEEDED
+    }
+}
+""")
 shutil.copyfile(here/"NativeProviderFixtureService.kt",platform/"NativeProviderFixtureService.kt")
 shutil.copyfile(here/"NativeProviderRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/NativeProviderRuntimeFixtureTest.kt"))
 shutil.copyfile(here/"ProviderMetadataRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/ProviderMetadataRuntimeFixtureTest.kt"))
@@ -51,6 +84,7 @@ with p.open("a") as f:f.write("""
 -keep class com.vento.vpn.ui.SubscriptionWarningPolicy** { *; }
 -keep class com.vento.vpn.platform.SubscriptionWarningScheduler** { *; }
 -keep class com.vento.vpn.platform.SubscriptionWarningWorker { *; }
+-keep class com.vento.vpn.platform.ScheduledWarningFixtureBridge { *; }
 -keep class com.vento.vpn.platform.SubscriptionRefreshPermit** { *; }
 -keep class com.vento.vpn.platform.SubscriptionNetworkBinding** { *; }
 -keep class com.vento.vpn.core.profile.SubscriptionHttpBinding** { *; }

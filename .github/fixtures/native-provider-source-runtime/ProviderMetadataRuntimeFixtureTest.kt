@@ -26,23 +26,12 @@ class ProviderMetadataRuntimeFixtureTest {
         val context = instrumentation.targetContext
         val scheduler = SubscriptionWarningScheduler
         val manager = checkNotNull(context.getSystemService(android.app.NotificationManager::class.java))
-        val wm = androidx.work.WorkManager.getInstance(context)
         val prefs = context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE)
         val oldUrls = prefs.getStringSet("urls",null)?.toSet()
         val url = "https://warning-fixture.example.invalid/"+UUID.randomUUID()
         val key = SubscriptionKey.stable(url)
         val id=7411
-        fun runWorker() {
-            val work = androidx.work.OneTimeWorkRequestBuilder<SubscriptionWarningWorker>().build()
-            wm.enqueue(work).result.get(10,TimeUnit.SECONDS)
-            val deadline=android.os.SystemClock.elapsedRealtime()+20_000
-            var state=wm.getWorkInfoById(work.id).get(5,TimeUnit.SECONDS)?.state
-            while(state?.isFinished!=true && android.os.SystemClock.elapsedRealtime()<deadline){
-                Thread.sleep(100)
-                state=wm.getWorkInfoById(work.id).get(5,TimeUnit.SECONDS)?.state
-            }
-            assertEquals(androidx.work.WorkInfo.State.SUCCEEDED,state)
-        }
+        fun runWorker() { assertTrue(ScheduledWarningFixtureBridge.runWorker(context)) }
         fun awaitNotice(expected: Boolean) {
             val deadline=android.os.SystemClock.elapsedRealtime()+4000
             while(manager.activeNotifications.any{it.id==id}!=expected && android.os.SystemClock.elapsedRealtime()<deadline) Thread.sleep(100)
@@ -54,7 +43,7 @@ class ProviderMetadataRuntimeFixtureTest {
                 .putLong("expire_$key",System.currentTimeMillis()/1000L+3600)
                 .putLong("total_$key",100).putLong("upload_$key",91).commit())
             assertTrue(scheduler.setEnabled(context,true))
-            assertTrue(wm.getWorkInfosForUniqueWork(scheduler.WORK).get(10,TimeUnit.SECONDS).any{!it.state.isFinished})
+            assertTrue(ScheduledWarningFixtureBridge.hasActivePeriodic(context))
             runWorker();awaitNotice(true)
             val notice=manager.activeNotifications.first{it.id==id}.notification
             assertEquals(android.app.Notification.VISIBILITY_PRIVATE,notice.visibility)
@@ -65,8 +54,7 @@ class ProviderMetadataRuntimeFixtureTest {
             assertTrue(prefs.edit().putLong("upload_$key",100).commit())
             runWorker();awaitNotice(true)
             assertTrue(scheduler.setEnabled(context,false));awaitNotice(false)
-            wm.cancelUniqueWork(scheduler.WORK).result.get(10,TimeUnit.SECONDS)
-            assertTrue(wm.getWorkInfosForUniqueWork(scheduler.WORK).get(10,TimeUnit.SECONDS).all{it.state.isFinished})
+            assertTrue(ScheduledWarningFixtureBridge.awaitPeriodicCancellation(context))
             runWorker();awaitNotice(false)
             android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_SCHEDULED_WARNING_WORKER_PASS")
         } finally {

@@ -83,8 +83,7 @@ jobs:
           mkdir -p "$fix"
           fixtures="$PWD/.github/fixtures/native-provider-source-runtime"
           export ANDROID_SERIAL=emulator-5580
-          emulator -avd provider-runtime -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -wipe-data > "$fix/emulator.log" 2>&1 &
-          ep=$!
+          ep=""
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
           CERT="$(openssl x509 -in "$fix/cert.pem" -outform DER | base64 -w0)"
           python -u "$fixtures/peer.py" "$fix/peer.jsonl" "$fix/cert.pem" "$fix/key.pem" > "$fix/peer.log" 2>&1 &
@@ -96,10 +95,20 @@ jobs:
             fi
             if [[ "${stage_created:-false}" == true ]]; then timeout 10 adb shell "rm -rf '$stage'" || true; fi
             timeout 10 adb emu kill || true
-            kill "$ep" "$hp" 2>/dev/null || true
+            if [[ -n "$ep" ]]; then kill "$ep" 2>/dev/null || true; fi
+            kill "$hp" 2>/dev/null || true
             rm -f "$fix/key.pem"
           }
           trap cleanup EXIT
+          # Reserve all fixed local fixture listener ports before starting the emulator.
+          for i in {1..50}; do
+            kill -0 "$hp"
+            if grep -Fxq READY "$fix/peer.log"; then break; fi
+            sleep 0.1
+          done
+          grep -Fx READY "$fix/peer.log"
+          emulator -avd provider-runtime -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -wipe-data > "$fix/emulator.log" 2>&1 &
+          ep=$!
           timeout 240 adb wait-for-device
           for i in {1..100}; do
             kill -0 "$ep" "$hp"
