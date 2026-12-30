@@ -39,6 +39,12 @@ internal class AutoRunRegistry {
         owner?.let { it.id == id && !it.revoked && !it.cancelled.get() } == true
     }
 
+    /** Serialize the final accepted winner's UI metadata with external OFF/revocation.
+     * The block must be bounded and must not invoke callbacks or native/network operations. */
+    fun withStartAuthority(lease: Lease, block: () -> Boolean): Boolean = synchronized(lock) {
+        owner === lease && !lease.revoked && !lease.cancelled.get() && block()
+    }
+
     fun mayStop(id: String): Boolean = synchronized(lock) {
         owner?.let { it.id == id && !it.revoked } == true
     }

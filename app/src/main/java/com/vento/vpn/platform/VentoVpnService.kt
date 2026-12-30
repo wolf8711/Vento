@@ -287,6 +287,13 @@ class VentoVpnService : VpnService() {
                 Thread({
                     val diagnostics = DiagnosticsStore(this)
                     var groupPublication: ProviderAutoGroupPublication? = null
+                    fun currentSourceContains(profileId: String): Boolean {
+                        if ((!reconnect && autoRunId == null) || sourceKey.isBlank()) return true
+                        val subscriptions = getSharedPreferences("vento_subscriptions", MODE_PRIVATE)
+                        return subscriptions.getStringSet("urls", emptySet()).orEmpty()
+                            .any { SubscriptionKey.stable(it) == sourceKey } &&
+                            profileId in subscriptions.getStringSet("profiles_$sourceKey", emptySet()).orEmpty()
+                    }
                     fun timing(stage: String) {
                         diagnostics.add("CONNECT_TIMING stage=$stage ms=${android.os.SystemClock.elapsedRealtime() - acceptedAt}")
                     }
@@ -300,20 +307,23 @@ class VentoVpnService : VpnService() {
                                 handleUnexpectedEngineStop(requestGeneration, candidate, protectionFailed = true)
                                 return@post
                             }
-                            if (groupTarget != null) {
+                            if (groupTarget != null || autoRunId != null || reconnect) {
                                 // A handler callback carries the exact worker-prepared
                                 // source snapshot, not mutable selection or decoded catalog.
                                 // Serialize source validation and status publication with
                                 // provider refresh; do not authorize a changed logical row.
                                 val published = synchronized(SubscriptionMutationLock.lock) {
-                                    if (publication?.matchesCurrent(this) != true) false
+                                    if ((groupTarget != null && publication?.matchesCurrent(this) != true) ||
+                                        !currentSourceContains(profile.identity)) false
                                     else {
                                         publishStatus(state, message, profile, sourceKey, groupTarget)
                                         true
                                     }
                                 }
                                 if (!published) {
-                                    handleStartupFailure(requestGeneration, "Группа AUTO изменилась. Выберите её заново.")
+                                    handleStartupFailure(requestGeneration, if (groupTarget != null)
+                                        "Группа AUTO изменилась. Выберите её заново."
+                                    else "Сервер больше не принадлежит исходной подписке. Выберите сервер.")
                                     return@post
                                 }
                             } else publishStatus(state, message, profile, sourceKey)
@@ -367,12 +377,13 @@ class VentoVpnService : VpnService() {
                         timing("probe_released")
                         val profileStore = VpnProfileStore(this)
                         // selected() already performs the required schema migration under the store lock.
-                        val selectedProfile = if (reconnect) {
-                            check(!expectedProfileId.isNullOrBlank() && reconnectPairHasSource) {
-                                "Сервер для переподключения не подтверждён. Выберите сервер."
+                        val selectedProfile = if (reconnect || autoRunId != null) {
+                            check(!expectedProfileId.isNullOrBlank() &&
+                                (if (reconnect) reconnectPairHasSource else intent?.hasExtra(EXTRA_POLICY_SOURCE_KEY) == true)) {
+                                "Сервер для переподключения или AUTO не подтверждён. Выберите сервер."
                             }
                             profileStore.profiles().firstOrNull { it.identity == expectedProfileId }
-                                ?: throw IllegalStateException("Сервер для переподключения больше недоступен. Выберите сервер.")
+                                ?: throw IllegalStateException("Сервер для переподключения или AUTO больше недоступен. Выберите сервер.")
                         } else {
                             val selected = profileStore.selected()
                                 ?: throw IllegalStateException("Не выбран профиль VPN")
@@ -386,6 +397,10 @@ class VentoVpnService : VpnService() {
                             check(groupTokenComplete && (groupTarget == null || requestedProbeSessionId == null)) {
                                 "Группа AUTO изменилась. Выберите её заново."
                             }
+                            check(synchronized(SubscriptionMutationLock.lock) { currentSourceContains(selectedProfile.identity) }) {
+                                if (autoRunId != null) diagnostics.add("VPN_ACTION auto_source_membership_missing")
+                                "Сервер больше не принадлежит исходной подписке. Выберите сервер."
+                            }
                             if (groupTarget != null) {
                                 // First check decodes once; subsequent checks compare
                                 // the exact serialized publication without rebuilding it.
@@ -398,15 +413,6 @@ class VentoVpnService : VpnService() {
                         }
                         val runtimePolicy = synchronized(SubscriptionMutationLock.lock) {
                             requireCurrentGroup()
-                            if (reconnect && sourceKey.isNotBlank()) {
-                                val subscriptions = getSharedPreferences("vento_subscriptions", MODE_PRIVATE)
-                                val knownSource = subscriptions.getStringSet("urls", emptySet()).orEmpty()
-                                    .any { SubscriptionKey.stable(it) == sourceKey }
-                                check(knownSource && selectedProfile.identity in
-                                    subscriptions.getStringSet("profiles_$sourceKey", emptySet()).orEmpty()) {
-                                    "Сервер больше не принадлежит исходной подписке. Выберите сервер."
-                                }
-                            }
                             com.vento.vpn.core.profile.XrayRuntimePolicyStore(this)
                                 .forProfile(selectedProfile, sourceKey.ifBlank { null })
                         }

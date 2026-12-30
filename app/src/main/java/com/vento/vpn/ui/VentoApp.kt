@@ -227,28 +227,9 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
             scope = scope,
             switchFromActive = true,
             onProgress = { /* Process state supplies progress to any composition. */ },
-            onFinished = { success, _, winnerChoice ->
-                // The service-confirmed active identity is authoritative. Record its actual
-                // source, not the last manually clicked subscription; keep folder visibility independent.
-                val status = appContext.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
-                if (success) {
-                    val activeId = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
-                    if (activeId != null && activeId in scope.candidates) {
-                        val source = winnerChoice?.sourceUrl
-                        val prefs = appContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
-                        val editor = prefs.edit()
-                        if (source != null) {
-                            editor.putString("home_last_selected_subscription", source)
-                            editor.putString("selected_profile_${com.vento.vpn.platform.SubscriptionKey.key(prefs, source)}", activeId)
-                        } else editor.remove("home_last_selected_subscription")
-                        val title = winnerChoice?.title
-                        if (!title.isNullOrBlank()) {
-                            editor.putString("home_auto_title_id", activeId).putString("home_auto_title", title)
-                        } else editor.remove("home_auto_title_id").remove("home_auto_title")
-                        editor.apply()
-                    }
-                }
-            }
+            // The coordinator commits the verified winner under its process lease;
+            // this UI callback must not re-select a profile after external OFF.
+            onFinished = { _, _, _ -> }
         )
     }
 

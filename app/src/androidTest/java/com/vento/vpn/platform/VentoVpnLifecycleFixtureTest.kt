@@ -410,6 +410,9 @@ class VentoVpnLifecycleFixtureTest {
                             fun failAutoAndWait(refreshOriginal: Boolean): String {
                                 val completed = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String>?>(null)
                                 val candidateAttempted = AtomicBoolean(false)
+                                val expectedBrowse = store.selected()?.identity
+                                val witness = if (refreshOriginal) "fixture_auto_exact_b_stale_rollback" else "fixture_auto_exact_b_rollback"
+                                check(subscriptions.edit().putString("runtime_policy_$keyB", """{"warnings":["$witness"]}""").commit())
                                 val candidateScope = com.vento.vpn.core.profile.AutoCandidateScope(
                                     candidates = mapOf(browsedProfile.identity to
                                         com.vento.vpn.core.profile.AutoCandidateChoice(urlB, "Fixture B")),
@@ -422,8 +425,11 @@ class VentoVpnLifecycleFixtureTest {
                                     }, onFinished = { success, message, _ -> completed.set(success to message) })
                                 try {
                                     await("Actual AUTO must finish the failed candidate and consider rollback", 55_000) {
+                                        assertEquals("AUTO attempts must not select the candidate in the UI store", expectedBrowse, store.selected()?.identity)
                                         completed.get() != null
                                     }
+                                    assertEquals(expectedBrowse, store.selected()?.identity)
+                                    assertTrue("Service must load the candidate's actual source B policy", journal.read().contains(witness))
                                     assertTrue("Actual strict candidate must have been attempted", candidateAttempted.get())
                                     val result = checkNotNull(completed.get())
                                     assertFalse("Excluded Vento candidate must not verify internet", result.first)
@@ -459,6 +465,8 @@ class VentoVpnLifecycleFixtureTest {
                             assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_TAG))
                             assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT))
                             android.util.Log.i("VentoFixture", "auto_rollback_stale_group_refused=true")
+                            assertEquals(acceptedId, store.selected()?.identity)
+                            android.util.Log.i("VentoFixture", "auto_pinned_candidate_preserves_browse=true")
                             nextNoBindingPhase()
                         } finally {
                             val edit = transitionSettings.edit()
@@ -491,6 +499,40 @@ class VentoVpnLifecycleFixtureTest {
                         assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
                         assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_TAG))
                         android.util.Log.i("VentoFixture", "provider_group_stale_reconnect_rejected=true")
+                        nextNoBindingPhase()
+
+                        // Remove the candidate from its original source after ranking but
+                        // before dispatch. It remains saved in another provider. A source
+                        // mismatch must fail before engine startup, never borrow another source.
+                        store.select(acceptedProfile)
+                        val removedDone = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String>?>(null)
+                        val removedOnce = AtomicBoolean(false)
+                        val removedScope = com.vento.vpn.core.profile.AutoCandidateScope(
+                            candidates = mapOf(browsedProfile.identity to
+                                com.vento.vpn.core.profile.AutoCandidateChoice(urlB, "Removed B")),
+                            subscriptionUrl = urlB, filterByUpstream = false, orderedFallback = true)
+                        val removedCancel = AutoConnectCoordinator.start(app, scope = removedScope,
+                            onProgress = { message ->
+                                if (message.contains("подключаю") && removedOnce.compareAndSet(false, true)) {
+                                    check(subscriptions.edit().putStringSet("profiles_$keyB", setOf(acceptedId)).commit())
+                                }
+                            }, onFinished = { success, message, _ -> removedDone.set(success to message) })
+                        try {
+                            await("AUTO must finish after source membership was removed", 45_000) {
+                                assertEquals(acceptedId, store.selected()?.identity)
+                                assertFalse("Removed source candidate must not establish a TUN", hasTun())
+                                removedDone.get() != null
+                            }
+                            assertTrue(removedOnce.get())
+                            assertEquals(false, removedDone.get()?.first)
+                            assertTrue("Actual service refused original membership", journal.read().contains("auto_source_membership_missing"))
+                            assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                            assertFalse(hasTun())
+                            android.util.Log.i("VentoFixture", "auto_removed_source_no_tun=true")
+                        } finally {
+                            removedCancel.set(true)
+                            check(subscriptions.edit().putStringSet("profiles_$keyB", setOf(acceptedId, browsedProfile.identity)).commit())
+                        }
                         nextNoBindingPhase()
 
                         // Start a real AUTO worker from OFF and hold it at the

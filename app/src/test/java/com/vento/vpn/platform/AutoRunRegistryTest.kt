@@ -50,4 +50,19 @@ class AutoRunRegistryTest {
         assertFalse(registry.mayStop(lease.id))
         assertFalse(registry.cancel("late"))
     }
+    @Test fun winnerMetadataCannotRunUnderRevokedOrReleasedAuthority() {
+        val registry = AutoRunRegistry()
+        val lease = requireNotNull(registry.acquire(AtomicBoolean(false), scoped = true))
+        var persisted = 0
+        assertTrue(registry.withStartAuthority(lease) { persisted++; true })
+        assertEquals(1, persisted)
+        registry.revoke()
+        assertFalse(registry.withStartAuthority(lease) { persisted++; true })
+        assertTrue(registry.release(lease, "revoked"))
+        val next = requireNotNull(registry.acquire(AtomicBoolean(false), scoped = false))
+        assertFalse(registry.withStartAuthority(lease) { persisted++; true })
+        assertTrue(registry.cancel("cancelled"))
+        assertFalse(registry.withStartAuthority(next) { persisted++; true })
+        assertEquals(1, persisted)
+    }
 }

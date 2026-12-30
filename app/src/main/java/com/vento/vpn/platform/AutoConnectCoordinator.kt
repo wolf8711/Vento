@@ -80,6 +80,9 @@ class AutoConnectCoordinator private constructor(
             val originalGroupFingerprint = initialStatus[VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT] as? String
             val originalGroup = if (originalGroupTag != null && originalGroupFingerprint != null)
                 ProviderAutoGroupTarget(originalGroupTag, originalGroupFingerprint) else null
+            // The currently browsed profile/source are not the engine's rollback target.
+            val initialBrowseId = store.selected()?.identity
+            val initialBrowseSource = policyStore.selectedSourceKey().orEmpty()
             val original = runCatching {
                 if (initiallyActive) store.profiles().singleOrNull { it.identity == activeId }
                 else store.selected()
@@ -101,7 +104,6 @@ class AutoConnectCoordinator private constructor(
                         VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, VentoVpnService.KEY_MANUAL_COMMAND_GENERATION)
                         .all { current[it] == initialStatus[it] }
             }
-            var lastAttemptedIdentity: String? = null
             var switchedFromActive = false
             var ownsAttempt = false
             try {
@@ -321,15 +323,6 @@ class AutoConnectCoordinator private constructor(
                 var lastFailure = "Подключение не удалось"
                 var budgetExpired = false
                 var networkChanged = false
-                fun restoreOriginalSelectionIfUnchanged(): Boolean {
-                    if (!autoRuns.owns(lease)) return false
-                    val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
-                    if (autoRuns.owns(lease) && (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity)) {
-                        return original?.let { runCatching { store.select(it); store.selected()?.identity == it.identity }.getOrDefault(false) } ?: false
-                    }
-                    log("Выбор пользователя изменён во время AUTO; сохраняю новый профиль вместо восстановления старого")
-                    return false
-                }
                 for ((index, profile) in ranked.withIndex()) {
                     if (isCancelled()) break
                     if (!sameUpstream()) {
@@ -349,9 +342,8 @@ class AutoConnectCoordinator private constructor(
                         if (ping.isNotBlank()) " · $ping" else "")
                     log("Попытка ${index + 1}/${ranked.size}: ${profile.name}, savedPing=$ping")
                     if (isCancelled()) break
-                    lastAttemptedIdentity = profile.identity
-                    store.select(profile)
-                    check(store.selected()?.identity == profile.identity) { "Не удалось закрепить выбранный AUTO сервер" }
+                    // The service resolves the explicit token-bound candidate. Never
+                    // change the user's persisted selection during a probe or failed start.
                     // Ignore a terminal state left by the previous candidate. The service
                     // publishes a fresh status timestamp when it accepts this start request.
                     val statusUpdatedAtBeforeStart = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
@@ -427,15 +419,56 @@ class AutoConnectCoordinator private constructor(
                     winner = null
                 }
                 if (winner != null) {
-                    val choice = effectiveCandidates[winner!!.identity]
-                    finish(true, "Авто подключил сервер: ${choice?.title ?: winner!!.name}.", choice)
+                    val acceptedWinner = checkNotNull(winner)
+                    val choice = effectiveCandidates[acceptedWinner.identity]
+                    // Publish UI selection only for a still-authorized, verified
+                    // winner. If the user browsed elsewhere, leave that choice intact.
+                    val retained = autoRuns.withStartAuthority(lease) {
+                        synchronized(SubscriptionMutationLock.lock) {
+                            val source = choice?.sourceUrl
+                            val sourceKey = source?.let(SubscriptionKey::stable).orEmpty()
+                            val active = statusPrefs.all
+                            if (active[VentoVpnService.KEY_STATE] != VentoVpnService.STATUS_CONNECTED ||
+                                active[VentoVpnService.KEY_ACTIVE_PROFILE_ID] != acceptedWinner.identity ||
+                                active[VentoVpnService.KEY_ACTIVE_SOURCE_KEY] != sourceKey ||
+                                active[VentoVpnService.KEY_DESIRED] != true) false
+                            else {
+                                requireCurrentProviderGroup(acceptedWinner.identity)
+                                val preferences = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                                if (source != null && (!preferences.getStringSet("urls", emptySet()).orEmpty().any { SubscriptionKey.stable(it) == sourceKey } ||
+                                    acceptedWinner.identity !in preferences.getStringSet("profiles_$sourceKey", emptySet()).orEmpty())) false
+                                else {
+                                    if (store.selected()?.identity == initialBrowseId &&
+                                        policyStore.selectedSourceKey().orEmpty() == initialBrowseSource) {
+                                        store.select(acceptedWinner)
+                                        val editor = preferences.edit()
+                                        if (source != null) editor.putString("home_last_selected_subscription", source)
+                                            .putString("selected_profile_${SubscriptionKey.key(preferences, source)}", acceptedWinner.identity)
+                                        else editor.remove("home_last_selected_subscription")
+                                        val title = choice?.title
+                                        if (!title.isNullOrBlank()) editor.putString("home_auto_title_id", acceptedWinner.identity)
+                                            .putString("home_auto_title", title)
+                                        else editor.remove("home_auto_title_id").remove("home_auto_title")
+                                        editor.apply()
+                                    }
+                                    true
+                                }
+                            }
+                        }
+                    }
+                    if (retained) finish(true, "Авто подключил сервер: ${choice?.title ?: acceptedWinner.name}.", choice)
+                    else {
+                        stopAndWait()
+                        finish(false, "Запрос AUTO или исходная подписка изменились. Подключение отменено.")
+                    }
                 } else {
                     if (statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
                         !in setOf(VentoVpnService.STATUS_DISCONNECTED, VentoVpnService.STATUS_FAILED)) {
                         stopAndWait()
                     }
-                    val restored = restoreOriginalSelectionIfUnchanged()
-                    if (switchedFromActive && restored && !isCancelled() && !networkChanged && sameUpstream() &&
+                    // Rollback uses the previously accepted engine identity/source,
+                    // not the current browsing selection. No UI mutation is needed.
+                    if (switchedFromActive && original != null && !isCancelled() && !networkChanged && sameUpstream() &&
                         statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) == VentoVpnService.STATUS_DISCONNECTED) {
                         // Never downgrade the previous logical provider row into an
                         // ordinary leaf, including when a refresh changed its declaration.
@@ -483,12 +516,6 @@ class AutoConnectCoordinator private constructor(
             } catch (error: Throwable) {
                 log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
                 if (ownsAttempt || switchedFromActive) runCatching { stopAndWait() }
-                val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
-                if (autoRuns.owns(lease) && (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity)) {
-                    original?.let { runCatching { store.select(it) } }
-                } else {
-                    log("Выбор пользователя изменён во время AUTO; сохраняю новый профиль вместо восстановления старого")
-                }
                 finish(false, "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}")
             }
           } catch (error: Throwable) {
