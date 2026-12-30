@@ -145,6 +145,18 @@ for mode in range(3):
             peer["tag"]="fragment-transport-"+str(front)
             server["inbounds"].append(peer)
             fragment_targets[front]=back
+# VLESS XHTTP explicit modes with explicit TCP HTTP negotiation.
+fragment_xhttp=[(xmode,alpn,chrome) for xmode in ("stream-one","stream-up","packet-up") for alpn in ("h2","http/1.1") for chrome in (False,True)]
+for mode in range(3):
+    for i,(xmode,alpn,chrome) in enumerate(fragment_xhttp):
+        front=19000+mode*12+i
+        back=19100+mode*12+i
+        peer=inbound(back,"xhttp","tls")
+        peer["streamSettings"]["xhttpSettings"]["mode"]=xmode
+        peer["streamSettings"]["tlsSettings"]={**tls,"alpn":[alpn]}
+        peer["tag"]="fragment-transport-"+str(front)
+        server["inbounds"].append(peer)
+        fragment_targets[front]=back
 class TLSRecordObserver:
     def __init__(self,port):
         self.port=port;self.pending=b"";self.hello=b"";self.records=0;self.done=False

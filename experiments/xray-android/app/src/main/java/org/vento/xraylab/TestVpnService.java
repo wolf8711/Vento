@@ -466,6 +466,14 @@ public final class TestVpnService extends VpnService {
             if(!java.util.Arrays.asList("vless","vmess","trojan").contains(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings",network+"Settings")||
                 !onlyFragmentKeys(stream.optJSONObject(network+"Settings"),"host","path"))return canonical;
             break;
+        case "xhttp":
+            // Only the explicit, locally verified TCP modes; auto/extra and
+            // split download configurations are not a single proof scope.
+            JSONObject xhttp=stream.optJSONObject("xhttpSettings");
+            if(!"vless".equals(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings","xhttpSettings")||
+                !onlyFragmentKeys(xhttp,"host","path","mode")||
+                !java.util.Arrays.asList("stream-one","stream-up","packet-up").contains(xhttp.optString("mode")))return canonical;
+            break;
         case "grpc":
             if(!java.util.Arrays.asList("vless","vmess","trojan").contains(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings","grpcSettings")||
                 !onlyFragmentKeys(stream.optJSONObject("grpcSettings"),"serviceName","multiMode")||
@@ -487,6 +495,16 @@ public final class TestVpnService extends VpnService {
             "pinnedPeerCertSha256","verifyPeerCertByName","minVersion","maxVersion")||
             (!tls.optString("fingerprint").isEmpty()&&!(java.util.Arrays.asList("vless","vmess","trojan").contains(protocol)&&"chrome".equals(tls.optString("fingerprint"))))||
             !java.util.Arrays.asList("false","0").contains(tls.optString("allowInsecure","false")))return canonical;
+        if(tls.has("alpn")){
+            JSONArray alpns=tls.optJSONArray("alpn");
+            if(alpns==null||alpns.length()==0)return canonical;
+            for(int i=0;i<alpns.length();i++)
+                if(!java.util.Arrays.asList("h2","http/1.1").contains(alpns.optString(i)))return canonical;
+        }
+        if("xhttp".equals(network)){
+            JSONArray alpns=tls.optJSONArray("alpn");
+            if(alpns==null||alpns.length()!=1)return canonical;
+        }
         JSONObject runtime=new JSONObject(canonical.toString());
         runtime.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")
             .put("finalmask",new JSONObject().put("tcp",new JSONArray().put(new JSONObject()

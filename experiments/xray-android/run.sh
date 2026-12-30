@@ -72,11 +72,12 @@ test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 43
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 44
 grep -Fx 'PASS Provider sorting UI, stable source row IDs and encrypted local override' "$LAB/user-app.log"
 grep -Fx 'PASS Authenticated simple proxies import and real TUN traffic' "$LAB/user-app.log"
 grep -Fx 'PASS TLS fragment preference exact scope, protected TUN and peer payload' "$LAB/user-app.log"
 grep -Fx 'PASS TLS fragment VLESS Chrome and transport matrix with pinned peer' "$LAB/user-app.log"
+grep -Fx 'PASS TLS fragment VLESS explicit XHTTP mode and ALPN matrix with pinned peer' "$LAB/user-app.log"
 python3 - "$LAB/http.log" "$LAB/server.log" "$LAB/user-app.log" <<'FRAGMENT_WITNESS'
 import re,sys
 from collections import defaultdict
@@ -93,8 +94,8 @@ for port in range(18464,18473):
     print("FRAGMENT_WIRE_PASS",port,values,flush=True)
 server=open(sys.argv[2]).read()
 app=open(sys.argv[3]).read()
-for port in list(range(18500,18521))+list(range(18800,18842)):
-    mode=(port-18500)//7 if port<18800 else (port-18800)//14
+for port in list(range(18500,18521))+list(range(18800,18842))+list(range(19000,19036)):
+    mode=(port-18500)//7 if port<18800 else (port-18800)//14 if port<19000 else (port-19000)//12
     values=records[port]
     assert values,(port,"no independent ClientHello")
     assert all(v==1 if mode==0 else v==2 for v in values),(port,values)
