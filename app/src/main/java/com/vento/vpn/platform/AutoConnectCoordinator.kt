@@ -200,9 +200,15 @@ class AutoConnectCoordinator private constructor(
                     finish(false, missingPoolMessage(upstream))
                     return@Thread
                 }
-                fun sameUpstream(): Boolean =
-                    AndroidDefaultNetworkMonitor.autoUpstream(context,
-                        AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)) == upstream
+                // Transport class alone is insufficient: a new Wi-Fi/LTE
+                // Network handle may replace the old one without changing type.
+                // All pre-scan evidence and the eventual winner belong to the
+                // exact physical network captured for this run.
+                fun sameUpstream(): Boolean {
+                    val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+                    return current == scanNetwork &&
+                        AndroidDefaultNetworkMonitor.autoUpstream(context, current) == upstream
+                }
 
                 val networkLabel = when (upstream) {
                     AutoUpstream.WIFI -> "Wi-Fi"
@@ -374,7 +380,7 @@ class AutoConnectCoordinator private constructor(
                     log("Таймаут для ${profile.name}: ${attemptTimeout / 1000} с; proxyOk=$proxyOk; httpsOk=$httpsOk; общий лимит=${AUTO_TOTAL_BUDGET_MS / 1000} с")
                     log("CONNECT_TIMING stage=auto_full_tun_request mode=$mode ms=${SystemClock.elapsedRealtime() - autoStarted} attempt=${index + 1}")
                     val result = awaitAttempt(attemptTimeout, statusUpdatedAtBeforeStart, profile.identity, upstream,
-                        expectedSourceKey = effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty())
+                        expectedSourceKey = effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty(), expectedPhysical = scanNetwork)
                     if (SystemClock.elapsedRealtime() >= autoDeadline) budgetExpired = true
                     log("Результат ${profile.name}: $result")
                     if (isCancelled()) {
@@ -417,6 +423,12 @@ class AutoConnectCoordinator private constructor(
                     log("Отмена получена сразу после успешного статуса; закрываю туннель")
                     stopAndWait()
                     winner = null
+                }
+                if (winner != null && !sameUpstream()) {
+                    log("AUTO_NETWORK_CHANGED_BEFORE_PUBLICATION")
+                    stopAndWait()
+                    finish(false, "Сеть изменилась во время AUTO. Нажмите AUTO снова для новой сети.")
+                    return@Thread
                 }
                 if (winner != null) {
                     val acceptedWinner = checkNotNull(winner)
@@ -498,8 +510,8 @@ class AutoConnectCoordinator private constructor(
                             }
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                         val rollback = awaitAttempt(UNVERIFIED_ATTEMPT_TIMEOUT_MS, stamp, original?.identity, upstream,
-                            allowUnverified = !originalWasVerified, expectedSourceKey = originalSourceKey)
-                        if (!isCancelled() && rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
+                            allowUnverified = !originalWasVerified, expectedSourceKey = originalSourceKey, expectedPhysical = scanNetwork)
+                        if (!isCancelled() && sameUpstream() && rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)) {
                             finish(false, if (rollback == VentoVpnService.STATUS_CONNECTED)
                                 "AUTO не нашёл рабочий сервер. Прежнее соединение восстановлено."
                             else "AUTO не нашёл рабочий сервер. Прежний туннель восстановлен, HTTPS не проверен.")
@@ -566,7 +578,8 @@ class AutoConnectCoordinator private constructor(
     }
 
     private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long, expectedIdentity: String?,
-                             expectedUpstream: AutoUpstream? = null, allowUnverified: Boolean = false, expectedSourceKey: String): String {
+                             expectedUpstream: AutoUpstream? = null, allowUnverified: Boolean = false, expectedSourceKey: String,
+                             expectedPhysical: android.net.Network? = null): String {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         var nextNetworkCheck = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -574,7 +587,8 @@ class AutoConnectCoordinator private constructor(
             val now = SystemClock.elapsedRealtime()
             if (expectedUpstream != null && now >= nextNetworkCheck) {
                 val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                if (AndroidDefaultNetworkMonitor.autoUpstream(context, current) != expectedUpstream) return NETWORK_CHANGED_STATUS
+                if ((expectedPhysical != null && current != expectedPhysical) ||
+                    AndroidDefaultNetworkMonitor.autoUpstream(context, current) != expectedUpstream) return NETWORK_CHANGED_STATUS
                 nextNetworkCheck = now + 1000L
             }
             val state = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)

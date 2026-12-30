@@ -15,6 +15,7 @@ import com.vento.vpn.MainActivity
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.profile.AutoCandidateChoice
 import com.vento.vpn.core.profile.AutoCandidateScope
+import com.vento.vpn.core.profile.AutoUpstream
 import com.vento.vpn.core.profile.VpnProfileStore
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
@@ -44,6 +45,10 @@ class AutoVerifiedRuntimeFixtureTest {
         }
         journal.read().lineSequence().filter { it.isNotBlank() }.forEach { Log.i("AutoVerifiedJournal", it) }
         fail("$label state=${status.getString(VentoVpnService.KEY_STATE, null)}")
+    }
+    private fun shell(command: String) {
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
     }
     private fun stop() {
         app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
@@ -97,7 +102,10 @@ class AutoVerifiedRuntimeFixtureTest {
                 }
                 check(e.putString("runtime_policy_$keyB", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
             }
-            repeat(3) { iteration ->
+            await("Controlled Wi-Fi before AUTO") {
+                AndroidDefaultNetworkMonitor.autoUpstream(app, AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)) == AutoUpstream.WIFI
+            }
+            repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)
                     check(prefs.edit().putString("home_last_selected_subscription", urlA).commit())
@@ -106,6 +114,36 @@ class AutoVerifiedRuntimeFixtureTest {
                 val choice = AtomicReference<AutoCandidateChoice?>(null)
                 val attempted = AtomicBoolean(false)
                 val retiredAfterProof = AtomicBoolean(false)
+                val networkReplacedAfterProof = AtomicBoolean(false)
+                if (iteration == 3) {
+                    // Restore fixture membership (retired by the prior case).
+                    synchronized(SubscriptionMutationLock.lock) {
+                        check(prefs.edit().putStringSet("profiles_$keyB", setOf(b.identity)).commit())
+                    }
+                    val originalPhysical = checkNotNull(AndroidDefaultNetworkMonitor.findPhysicalNetwork(app))
+                    assertEquals(AutoUpstream.WIFI, AndroidDefaultNetworkMonitor.autoUpstream(app, originalPhysical))
+                    AutoVerifiedRuntimeBoundary.onVerified = {
+                        // Only disposable CI emulator. Real proof happened before
+                        // this replacement, and the next physical network is Wi-Fi
+                        // again, but with a genuinely different Network handle.
+                        check(hasTun())
+                        check(status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_CONNECTED)
+                        check(AndroidDefaultNetworkMonitor.findPhysicalNetwork(app) == originalPhysical)
+                        shell("svc wifi disable")
+                        try {
+                            await("Old physical Wi-Fi disappeared", 20000) {
+                                cm.getNetworkCapabilities(originalPhysical) == null
+                            }
+                        } finally { shell("svc wifi enable") }
+                        await("New Wi-Fi handle", 30000) {
+                            val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
+                            current != null && current != originalPhysical &&
+                                AndroidDefaultNetworkMonitor.autoUpstream(app, current) == AutoUpstream.WIFI
+                        }
+                        networkReplacedAfterProof.set(true)
+                        Log.i("AutoVerifiedFixture", "SAME_TRANSPORT_REPLACED_AFTER_REAL_PROOF")
+                    }
+                }
                 if (iteration == 2) {
                     AutoVerifiedRuntimeBoundary.onVerified = {
                         synchronized(SubscriptionMutationLock.lock) {
@@ -135,7 +173,7 @@ class AutoVerifiedRuntimeFixtureTest {
                     },
                     onFinished = { success, message, winner -> choice.set(winner); done.set(success to message) })
                 try {
-                    await("AUTO verified result", 65000) { done.get() != null }
+                    await("AUTO verified result", 110000) { done.get() != null }
                     assertTrue("Actual candidate attempted", attempted.get())
                     val result = checkNotNull(done.get())
                     if (iteration == 2) {
@@ -151,6 +189,18 @@ class AutoVerifiedRuntimeFixtureTest {
                         }
                         await("AUTO lease released") { !autoRuns.busy() }
                         Log.i("AutoVerifiedFixture", "STALE_WINNER_REJECTED_STOPPED_BROWSE_A")
+                    } else if (iteration == 3) {
+                        assertTrue("Same-transport physical replacement performed", networkReplacedAfterProof.get())
+                        assertFalse("Stale physical winner must be rejected", result.first)
+                        assertNull(choice.get())
+                        assertEquals(a.identity, store.selected()?.identity)
+                        assertEquals(urlA, prefs.getString("home_last_selected_subscription", null))
+                        await("Replaced network winner stopped") {
+                            !hasTun() && !VentoVpnService.serviceLive && !status.getBoolean(VentoVpnService.KEY_DESIRED, false)
+                        }
+                        await("AUTO lease released") { !autoRuns.busy() }
+                        assertTrue(journal.read().contains("AUTO_NETWORK_CHANGED_BEFORE_PUBLICATION"))
+                        Log.i("AutoVerifiedFixture", "STALE_NETWORK_WINNER_REJECTED_STOPPED_BROWSE_A")
                     } else {
                     assertTrue("Actual strict proof expected: ${result.second}", result.first)
                     assertEquals(urlB, choice.get()?.sourceUrl)

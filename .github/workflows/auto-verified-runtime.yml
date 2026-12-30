@@ -1,10 +1,11 @@
-name: Actual AUTO verified winner, browse and stale-source retirement
+name: Actual AUTO verified winner, stale-source and same-transport handover
 
 on:
   push:
     branches: [experiment/native-provider-catalog-plan-2122]
     paths:
       - '.github/fixtures/auto-verified-runtime/**'
+      - 'app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt'
       - '.github/workflows/auto-verified-runtime.yml'
   workflow_dispatch:
 
@@ -101,6 +102,9 @@ jobs:
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$FIXTURE_API"
           test "${GITHUB_ACTIONS:-}" = true
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          # Disposable AVD only: isolate Wi-Fi so the last case can replace its actual Network handle.
+          adb shell svc data disable
+          adb shell svc wifi enable
           adb shell getprop ro.product.cpu.abilist | tr -d '\r' | tee "$fix/abi.txt"
           grep -Eq '(^|,)x86_64(,|$)' "$fix/abi.txt"
           adb shell input keyevent 82
@@ -178,7 +182,7 @@ jobs:
           adb shell appops set com.vento.vpn ACTIVATE_VPN allow
           if (( FIXTURE_API >= 33 )); then adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS; fi
           adb logcat -c
-          timeout 210 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoVerifiedRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
+          timeout 360 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoVerifiedRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           adb logcat -d -s AutoVerifiedFixture:I > "$fix/fixture-log.txt"
           grep -Fx 'OK (1 test)' "$fix/instrument.txt"
           python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"

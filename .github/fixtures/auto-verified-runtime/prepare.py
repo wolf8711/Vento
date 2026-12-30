@@ -21,7 +21,7 @@ probe.write_text(source.replace(old, new))
 # runtime acceptance, before publication. No status, TLS, or authority logic
 # is replaced. The hook exists only in this disposable CI test build.
 coordinator = Path("app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt")
-assert subprocess.check_output(["git", "hash-object", str(coordinator)], text=True).strip() == "66307225db67abc26448c64276f0655574c46f58"
+assert subprocess.check_output(["git", "hash-object", str(coordinator)], text=True).strip() == "ce2c052ec1c75fe05a03812e14143c504ca9114e"
 boundary = "                        winner = profile\n"
 source = coordinator.read_text()
 assert source.count(boundary) == 1
@@ -41,6 +41,8 @@ with Path("app/proguard-runtime-smoke.pro").open("a") as out:
 -keep class com.vento.vpn.platform.AutoRunRegistry** { *; }
 -keep class com.vento.vpn.platform.AutoRunRegistryKt { *; }
 -keep class com.vento.vpn.platform.SubscriptionMutationLock { *; }
+-keep class com.vento.vpn.platform.AndroidDefaultNetworkMonitor { *; }
+-keep class com.vento.vpn.core.profile.AutoUpstream { *; }
 -keep class com.vento.vpn.core.profile.AutoCandidate** { *; }
 -keep class com.vento.vpn.core.diagnostics.DiagnosticsStore { *; }
 """)
