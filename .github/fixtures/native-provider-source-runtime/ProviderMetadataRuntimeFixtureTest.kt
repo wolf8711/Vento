@@ -20,6 +20,33 @@ import java.util.UUID
 /** Actual Android SharedPreferences transaction, not a mock editor. No network. */
 @RunWith(AndroidJUnit4::class)
 class ProviderMetadataRuntimeFixtureTest {
+    @Test fun subscriptionNotificationUsesPrivateLockscreenSummary() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
+        val context = instrumentation.targetContext
+        val manager = checkNotNull(context.getSystemService(android.app.NotificationManager::class.java))
+        val notifier = com.vento.vpn.ui.SubscriptionAlertNotifier
+        val secret = "Disposable provider test detail"
+        val id = 7410
+        try {
+            assertTrue(notifier.canPost(context))
+            assertTrue(manager.areNotificationsEnabled())
+            assertTrue(notifier.post(context, "Vento: private test", secret))
+            val deadline = android.os.SystemClock.elapsedRealtime() + 4000L
+            var posted = manager.activeNotifications.firstOrNull { it.id == id }?.notification
+            while (posted == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(100)
+                posted = manager.activeNotifications.firstOrNull { it.id == id }?.notification
+            }
+            val notification = checkNotNull(posted)
+            assertEquals(android.app.Notification.VISIBILITY_PRIVATE, notification.visibility)
+            assertEquals(secret, notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+            val publicSummary = checkNotNull(notification.publicVersion)
+            assertFalse(publicSummary.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains(secret))
+            assertEquals("Vento", publicSummary.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
+            android.util.Log.i("ProviderMetadataFixture", "SUBSCRIPTION_NOTIFICATION_PRIVATE_PASS")
+        } finally { manager.cancel(id) }
+    }
     @Test fun replacementIsAtomicAndDoesNotOverrideOtherSubscriptions() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))

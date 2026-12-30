@@ -2733,10 +2733,14 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
     val profileUiScope = rememberCoroutineScope()
     var profileSettingsRevision by remember { mutableStateOf(0) }
     var pendingAlertText by remember { mutableStateOf("") }
+    var subscriptionAlertFeedback by remember { mutableStateOf("") }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && pendingAlertText.isNotBlank()) {
-            SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", pendingAlertText)
-        }
+        val pending = pendingAlertText
+        pendingAlertText = ""
+        if (granted && pending.isNotBlank()) {
+            subscriptionAlertFeedback = if (SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", pending))
+                "Уведомление отправлено" else "Уведомления Vento отключены в настройках Android"
+        } else if (pending.isNotBlank()) subscriptionAlertFeedback = "Разрешение на уведомления не получено"
     }
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
@@ -2968,11 +2972,14 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                     }
                     OutlinedButton(
                         onClick = {
+                            subscriptionAlertFeedback = ""
                             pendingAlertText = subscriptionAlertText
                             if (Build.VERSION.SDK_INT >= 33 && !SubscriptionAlertNotifier.canPost(context)) {
                                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
-                                SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", subscriptionAlertText)
+                                pendingAlertText = ""
+                                subscriptionAlertFeedback = if (SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", subscriptionAlertText))
+                                    "Уведомление отправлено" else "Уведомления Vento отключены в настройках Android"
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -2981,6 +2988,8 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                         Spacer(Modifier.width(6.dp))
                         Text("Отправить системное уведомление")
                     }
+                    if (subscriptionAlertFeedback.isNotBlank()) Text(subscriptionAlertFeedback,
+                        color = Color.White, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

@@ -191,10 +191,12 @@ jobs:
           grep -Fx 'INSTRUMENTATION_RESULT: vpn=NONE' "$fix/owner-readback.txt"
           grep -Fx 'INSTRUMENTATION_RESULT: lockdown=false' "$fix/owner-readback.txt"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$fix/owner-readback.txt"
+          if (( FIXTURE_API >= 33 )); then adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS; fi
           adb logcat -c
           timeout 90 adb shell am instrument -w -r -e class com.vento.vpn.platform.ProviderMetadataRuntimeFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/metadata-instrument.txt"
-          grep -Fx 'OK (1 test)' "$fix/metadata-instrument.txt"
+          grep -Fx 'OK (2 tests)' "$fix/metadata-instrument.txt"
           adb logcat -d -s ProviderMetadataFixture:I | tee "$fix/metadata-fixture-log.txt"
+          grep -F 'SUBSCRIPTION_NOTIFICATION_PRIVATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'METADATA_SHARED_PREFS_TRANSACTION_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PAUSE_PREFS_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PAUSE_HTTPS_CANCEL_PASS' "$fix/metadata-fixture-log.txt"

@@ -18,13 +18,15 @@ object SubscriptionAlertNotifier {
 
     fun post(context: Context, title: String, message: String): Boolean {
         if (!canPost(context)) return false
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        if (!manager.areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Подписки Vento", NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "Предупреждения об окончании подписок и остатке трафика"
                 }
             )
+            if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         }
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             Notification.Builder(context, CHANNEL_ID)
@@ -32,14 +34,29 @@ object SubscriptionAlertNotifier {
             @Suppress("DEPRECATION")
             Notification.Builder(context)
         }
+        // Provider names and traffic details should not appear on the lock screen.
+        val publicSummary = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL_ID)
+            else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            })
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("Vento")
+            .setContentText("Проверьте подписки в приложении")
+            .build()
         val notification = builder
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(Notification.BigTextStyle().bigText(message))
             .setAutoCancel(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicSummary)
             .build()
-        manager.notify(NOTIFICATION_ID, notification)
-        return true
+        return try {
+            // Permission may change between the checks and the IPC.
+            if (!canPost(context) || !manager.areNotificationsEnabled()) false
+            else { manager.notify(NOTIFICATION_ID, notification); true }
+        } catch (_: SecurityException) { false }
     }
 }
