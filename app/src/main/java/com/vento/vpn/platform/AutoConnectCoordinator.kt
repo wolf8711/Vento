@@ -228,7 +228,7 @@ class AutoConnectCoordinator private constructor(
                 requireCurrentProviderGroup()
                 val scanStarted = SystemClock.elapsedRealtime()
                 val tcpLatencies = if (scope.orderedFallback) emptyMap()
-                    else scanTcpCandidates(all.filterNot { isUdpAutoProtocol(it.protocol) }, scanNetwork)
+                    else scanTcpCandidates(all.filterNot { isUdpAutoProtocol(it.protocol) }, scanNetwork, ::sameUpstream)
                 log("CONNECT_TIMING stage=auto_tcp_scan mode=$mode ms=${SystemClock.elapsedRealtime() - scanStarted} completed=${tcpLatencies.size}")
 
                 if (isCancelled()) {
@@ -556,7 +556,8 @@ class AutoConnectCoordinator private constructor(
 
     private fun scanTcpCandidates(
         profiles: List<VpnProfile>,
-        network: android.net.Network
+        network: android.net.Network,
+        sameUpstream: () -> Boolean
     ): Map<String, Long> {
         if (profiles.isEmpty()) return emptyMap()
         val fast = mode == AutoConnectMode.FAST
@@ -564,27 +565,58 @@ class AutoConnectCoordinator private constructor(
             spreadAutoTcpCandidates(profiles, TCP_SCAN_WORKERS, (SystemClock.elapsedRealtime() % profiles.size).toInt())
         } else profiles
         val budget = if (fast) FAST_TCP_SCAN_BUDGET_MS else TCP_SCAN_TOTAL_TIMEOUT_MS
-        val reachable = collectAutoTcpEvidence(
-            scanOrder, TCP_SCAN_WORKERS, budget, ::isCancelled
-        ) { profile, expired ->
-            try {
-                val address = network.getAllByName(profile.server).firstOrNull()
-                    ?: return@collectAutoTcpEvidence null
-                if (expired()) return@collectAutoTcpEvidence null
-                val started = SystemClock.elapsedRealtime()
-                network.socketFactory.createSocket().use { socket ->
-                    if (expired()) return@collectAutoTcpEvidence null
-                    socket.tcpNoDelay = true
-                    socket.connect(
-                        java.net.InetSocketAddress(address, profile.port),
-                        TCP_CONNECT_TIMEOUT_MS
-                    )
+        val activeSockets = mutableSetOf<java.net.Socket>()
+        val socketLock = Any()
+        val closed = AtomicBoolean(false)
+        val networkLock = Any()
+        var nextNetworkCheck = 0L
+        var networkRetired = false
+        fun retired(): Boolean {
+            if (isCancelled() || closed.get()) return true
+            return synchronized(networkLock) {
+                val now = SystemClock.elapsedRealtime()
+                if (!networkRetired && now >= nextNetworkCheck) {
+                    networkRetired = !sameUpstream()
+                    nextNetworkCheck = now + 100L
                 }
-                (profile.identity to (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L))
-            } catch (_: Throwable) {
-                null
+                networkRetired
             }
-        }.toMap()
+        }
+        val dns = androidAutoScanDns(network)
+        val reachable = try {
+            collectAutoTcpEvidence(scanOrder, TCP_SCAN_WORKERS, budget, ::retired) { profile, expired ->
+                try {
+                    if (expired() || !sameUpstream()) return@collectAutoTcpEvidence null
+                    val address = dns.resolve(profile.server, expired).firstOrNull()
+                        ?: return@collectAutoTcpEvidence null
+                    if (expired()) return@collectAutoTcpEvidence null
+                    val socket = network.socketFactory.createSocket()
+                    val registered = synchronized(socketLock) {
+                        if (expired()) false else activeSockets.add(socket)
+                    }
+                    if (!registered) {
+                        socket.close()
+                        return@collectAutoTcpEvidence null
+                    }
+                    try {
+                        if (expired() || !sameUpstream()) return@collectAutoTcpEvidence null
+                        socket.tcpNoDelay = true
+                        val started = SystemClock.elapsedRealtime()
+                        socket.connect(java.net.InetSocketAddress(address, profile.port), TCP_CONNECT_TIMEOUT_MS)
+                        (profile.identity to (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L))
+                    } finally {
+                        synchronized(socketLock) { activeSockets.remove(socket) }
+                        runCatching { socket.close() }
+                    }
+                } catch (_: Exception) { null }
+            }.toMap()
+        } finally {
+            closed.set(true)
+            val active = synchronized(socketLock) { activeSockets.toList().also { activeSockets.clear() } }
+            active.forEach { runCatching { it.close() } }
+            dns.close()
+        }
+        if (!sameUpstream()) return emptyMap()
         log("TCP pre-scan completed: ${reachable.size}/${profiles.size} reachable")
         return reachable
     }
@@ -713,3 +745,4 @@ internal fun autoAcceptedState(
         snapshot[VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT] != expectedGroup?.fingerprint) return null
     return state
 }
+

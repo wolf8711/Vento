@@ -7,6 +7,10 @@ on:
       - 'app/src/main/java/com/vento/vpn/platform/SingBoxEngine.kt'
       - 'app/src/main/java/com/vento/vpn/platform/NativeGroupDiagnostics.kt'
       - 'app/src/main/java/com/vento/vpn/platform/NativeProvider*.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/AutoStartupPolicy.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/AutoScanDnsBatch.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/AndroidAutoScanDns.kt'
       - '.github/fixtures/native-provider-source-runtime/**'
       - '.github/workflows/native-provider-source-runtime.yml'
   workflow_dispatch:
@@ -192,6 +196,10 @@ jobs:
           grep -Fx 'OK (1 test)' "$fix/metadata-instrument.txt"
           adb logcat -d -s ProviderMetadataFixture:I | tee "$fix/metadata-fixture-log.txt"
           grep -F 'METADATA_SHARED_PREFS_TRANSACTION_PASS' "$fix/metadata-fixture-log.txt"
+          timeout 90 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoScanDnsRuntimeFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/auto-dns-instrument.txt"
+          grep -Fx 'OK (1 test)' "$fix/auto-dns-instrument.txt"
+          adb logcat -d -s AutoScanDnsFixture:I | tee "$fix/auto-dns-fixture-log.txt"
+          grep -F 'AUTO_DNS_CANCELLATION_SIGNAL_PASS' "$fix/auto-dns-fixture-log.txt"
           adb logcat -c
           timeout 180 adb shell am instrument -w -r -e class com.vento.vpn.platform.NativeProviderRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           adb logcat -d -s ProviderRuntimeFixture:I > "$fix/fixture-log.txt"
@@ -207,3 +215,4 @@ jobs:
             ${{ runner.temp }}/provider-runtime-evidence/*.log
           if-no-files-found: warn
           retention-days: 7
+
