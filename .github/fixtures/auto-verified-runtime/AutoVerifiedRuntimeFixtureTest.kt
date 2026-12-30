@@ -17,6 +17,8 @@ import com.vento.vpn.core.profile.AutoCandidateChoice
 import com.vento.vpn.core.profile.AutoCandidateScope
 import com.vento.vpn.core.profile.AutoUpstream
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.SingBoxConfigImporter
+import com.vento.vpn.core.profile.ProviderAutoGroupTarget
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.concurrent.atomic.AtomicBoolean
@@ -236,6 +238,79 @@ class AutoVerifiedRuntimeFixtureTest {
                     cancelled.set(true)
                     stop()
                 }
+            }
+            // True verified-to-verified rollback through an exact logical provider
+            // group, not a TUN_READY-only restoration. This emulator deliberately
+            // opts out of Android-lockdown-required switching; no real user
+            // device settings are touched and no lockdown claim is made.
+            val group = SingBoxConfigImporter.Group("fixture-verified-group", "AUTO Fixture", "fallback:ordered",
+                listOf(b.identity, a.identity), b.identity)
+            val declaration = SingBoxConfigImporter.encodeGroups(listOf(group))
+            val target = ProviderAutoGroupTarget(group.tag, java.security.MessageDigest.getInstance("SHA-256")
+                .digest(declaration.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) })
+            synchronized(SubscriptionMutationLock.lock) {
+                check(prefs.edit().putStringSet("profiles_$keyB", setOf(a.identity, b.identity))
+                    .putString("groups_$keyB", declaration)
+                    .putString("runtime_policy_$keyA", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
+                store.select(a)
+                check(prefs.edit().putString("home_last_selected_subscription", urlA).commit())
+            }
+            val verifiedGroupScope = AutoCandidateScope(mapOf(b.identity to AutoCandidateChoice(urlB, "Fixture B logical group")),
+                subscriptionUrl = urlB, filterByUpstream = false, orderedFallback = true, providerGroup = target)
+            val established = AtomicReference<Pair<Boolean, String>?>(null)
+            val start = AutoConnectCoordinator.start(app, scope = verifiedGroupScope, onProgress = {},
+                onFinished = { success, message, _ -> established.set(success to message) })
+            try {
+                await("Strict original provider group verified", 110000) { established.get() != null }
+                assertTrue(checkNotNull(established.get()).second, checkNotNull(established.get()).first)
+                await("Original AUTO lease released") { !autoRuns.busy() }
+                assertEquals(VentoVpnService.STATUS_CONNECTED, status.getString(VentoVpnService.KEY_STATE, null))
+                assertEquals(b.identity, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                assertEquals(keyB, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null))
+                assertEquals(target.tag, status.getString(VentoVpnService.KEY_DESIRED_GROUP_TAG, null))
+                assertEquals(target.fingerprint, status.getString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT, null))
+                assertTrue(hasTun())
+                Log.i("AutoVerifiedFixture", "VERIFIED_GROUP_ORIGINAL")
+            } finally { start.set(true) }
+            synchronized(SubscriptionMutationLock.lock) {
+                store.select(c)
+                check(prefs.edit().putString("home_last_selected_subscription", urlC).commit())
+            }
+            val protection = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
+            val existing = protection.contains("protect_active_transitions")
+            val old = protection.getBoolean("protect_active_transitions", true)
+            check(protection.edit().putBoolean("protect_active_transitions", false).commit())
+            try {
+                val returned = AtomicReference<Pair<Boolean, String>?>(null)
+                val attempted = AtomicBoolean(false)
+                val scope = AutoCandidateScope(mapOf(a.identity to AutoCandidateChoice(urlA, "Rejected A")),
+                    subscriptionUrl = urlA, filterByUpstream = false, orderedFallback = true)
+                val cancel = AutoConnectCoordinator.start(app, scope = scope, switchFromActive = true,
+                    onProgress = { if (it.contains("подключаю")) attempted.set(true) },
+                    onFinished = { success, message, winner -> assertNull(winner); returned.set(success to message) })
+                try {
+                    await("Failed candidate and verified exact rollback", 110000) { returned.get() != null }
+                    val result = checkNotNull(returned.get())
+                    assertTrue("Actual failed candidate was attempted", attempted.get())
+                    assertFalse(result.first)
+                    assertTrue("Rollback must be genuinely verified: ${result.second}", result.second.contains("Прежнее соединение восстановлено"))
+                    assertTrue(hasTun())
+                    assertEquals(VentoVpnService.STATUS_CONNECTED, status.getString(VentoVpnService.KEY_STATE, null))
+                    assertEquals(b.identity, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                    assertEquals(keyB, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null))
+                    assertEquals(b.identity, status.getString(VentoVpnService.KEY_DESIRED_PROFILE_ID, null))
+                    assertEquals(keyB, status.getString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, null))
+                    assertEquals(target.tag, status.getString(VentoVpnService.KEY_DESIRED_GROUP_TAG, null))
+                    assertEquals(target.fingerprint, status.getString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT, null))
+                    assertEquals(c.identity, store.selected()?.identity)
+                    assertEquals(urlC, prefs.getString("home_last_selected_subscription", null))
+                    await("Rollback AUTO lease released") { !autoRuns.busy() }
+                    Log.i("AutoVerifiedFixture", "VERIFIED_GROUP_ROLLBACK_RETAINED_BROWSE_C")
+                } finally { cancel.set(true); stop() }
+            } finally {
+                val edit = protection.edit()
+                if (existing) edit.putBoolean("protect_active_transitions", old) else edit.remove("protect_active_transitions")
+                check(edit.commit())
             }
         } finally {
             if (hasTun() || VentoVpnService.serviceLive) stop()

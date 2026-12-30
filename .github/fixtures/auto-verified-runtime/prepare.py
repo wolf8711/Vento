@@ -44,5 +44,7 @@ with Path("app/proguard-runtime-smoke.pro").open("a") as out:
 -keep class com.vento.vpn.platform.AndroidDefaultNetworkMonitor { *; }
 -keep class com.vento.vpn.core.profile.AutoUpstream { *; }
 -keep class com.vento.vpn.core.profile.AutoCandidate** { *; }
+-keep class com.vento.vpn.core.profile.ProviderAutoGroupTarget** { *; }
+-keep class com.vento.vpn.core.profile.SingBoxConfigImporter** { *; }
 -keep class com.vento.vpn.core.diagnostics.DiagnosticsStore { *; }
 """)
