@@ -18,7 +18,8 @@ internal class NativeProviderStartupGuard(
     private val generation: Long,
     private val currentGeneration: () -> Long,
     private val cancelled: () -> Boolean,
-    private val recapture: () -> NativeProviderSourceSnapshot.Staged?
+    private val recapture: () -> NativeProviderSourceSnapshot.Staged?,
+    private val publicationRecaptureCached: () -> NativeProviderSourceSnapshot.Staged?
 ) {
     private val used = AtomicBoolean(false)
     private val opened = AtomicBoolean(false)
@@ -26,9 +27,11 @@ internal class NativeProviderStartupGuard(
 
     init { require(generation > 0) }
 
-    fun isCurrent(): Boolean = try {
+    fun isCurrent(): Boolean = currentUsing(recapture)
+
+    private fun currentUsing(read: () -> NativeProviderSourceSnapshot.Staged?): Boolean = try {
         !Thread.currentThread().isInterrupted && !cancelled() && currentGeneration() == generation &&
-            request.matches(recapture()) &&
+            request.matches(read()) &&
             !Thread.currentThread().isInterrupted && !cancelled() && currentGeneration() == generation
     } catch (_: Exception) {
         false
@@ -75,7 +78,8 @@ internal class NativeProviderStartupGuard(
     fun publishSourceBoundOnce(publish: () -> Unit): Boolean {
         if (!opened.get() || !publicationClaimed.compareAndSet(false, true)) return false
         return synchronized(SubscriptionMutationLock.lock) {
-            if (!isCurrent()) false
+            // Never call the worker rebuild path under the lifecycle lock.
+            if (!currentUsing(publicationRecaptureCached)) false
             else {
                 publish()
                 true

@@ -39,7 +39,7 @@ class NativeProviderStartupGuardTest {
     private var generation = 11L
     private var cancelled = false
     private fun guard(recapture: () -> NativeProviderSourceSnapshot.Staged? = { current }) =
-        NativeProviderStartupGuard(initial, 11L, { generation }, { cancelled }, recapture)
+        NativeProviderStartupGuard(initial, 11L, { generation }, { cancelled }, recapture, { current })
     private fun rejected(action: () -> Unit): Throwable = try {
         action()
         throw AssertionError("Unexpected successful start")
@@ -173,6 +173,22 @@ class NativeProviderStartupGuardTest {
         assertFalse(gate.isCurrent())
     }
 
+    @Test fun publicationCacheMissDoesNotRebuildAndConsumesClaim() {
+        var workerReads = 0
+        var cachedReads = 0
+        var cached: NativeProviderSourceSnapshot.Staged? = null
+        val gate = NativeProviderStartupGuard(initial, 11L, { generation }, { cancelled },
+            { workerReads++; initial }, { cachedReads++; cached })
+        gate.startProvisional({ "TUN" }, { fail("Unexpected cleanup") })
+        val before = workerReads
+        assertFalse(gate.publishSourceBoundOnce { fail("Cold cache published") })
+        assertEquals(before, workerReads)
+        assertEquals(1, cachedReads)
+        cached = initial
+        assertFalse(gate.publishSourceBoundOnce { fail("Retried rejected publication") })
+        assertEquals(1, cachedReads)
+    }
+
     @Test fun failedPublicationCannotBeRetried() {
         val gate=guard()
         gate.startProvisional({ "TUN" }, { fail("Unexpected dispose") })
@@ -184,3 +200,4 @@ class NativeProviderStartupGuardTest {
         assertFalse(failed.publishSourceBoundOnce { fail("Published failed startup") })
     }
 }
+

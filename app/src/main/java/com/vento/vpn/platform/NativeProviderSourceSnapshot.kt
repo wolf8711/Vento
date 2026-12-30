@@ -120,6 +120,25 @@ internal class NativeProviderSourceSnapshotStore(context: Context) {
         displayedGroup: SingBoxConfigImporter.Group,
         routing: AppRoutingSettings,
         options: TunnelOptions
+    ): NativeProviderSourceSnapshot.Staged? = read(sourceUrl, displayedGroup, routing, options, allowRebuild = true)
+
+    /** Source-only publication lookup: exact persisted input comparison, never
+     * decode profiles or build JSON on the lifecycle owner's publication path.
+     * A cold or changed input denies publication even if rebuilding might
+     * eventually produce an equivalent plan. The worker must prepare the cache. */
+    fun captureCached(
+        sourceUrl: String,
+        displayedGroup: SingBoxConfigImporter.Group,
+        routing: AppRoutingSettings,
+        options: TunnelOptions
+    ): NativeProviderSourceSnapshot.Staged? = read(sourceUrl, displayedGroup, routing, options, allowRebuild = false)
+
+    private fun read(
+        sourceUrl: String,
+        displayedGroup: SingBoxConfigImporter.Group,
+        routing: AppRoutingSettings,
+        options: TunnelOptions,
+        allowRebuild: Boolean
     ): NativeProviderSourceSnapshot.Staged? {
         val key = SubscriptionKey.stable(sourceUrl)
         val fields = setOf("urls", "subscription_key_migrated_$key", "presentation_schema_$key",
@@ -134,6 +153,7 @@ internal class NativeProviderSourceSnapshotStore(context: Context) {
             val exact = Input(sourceUrl, displayed, values,
                 profilePreferences.getString("profiles", "").orEmpty(), routingSnapshot, options)
             cached?.let { if (it.input == exact) return it.staged }
+            if (!allowRebuild) return null
             cached = null
             val group = SingBoxConfigImporter.decodeGroups(displayed).singleOrNull() ?: return null
             // Do not turn malformed/display-only declarations into usable groups.

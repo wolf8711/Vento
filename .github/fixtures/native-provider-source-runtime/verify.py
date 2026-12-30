@@ -7,6 +7,7 @@ assert "PROVIDER_RUNTIME_CA_PRESENT" in log
 assert re.search(r"PROVIDER_RUNTIME_CACHE exact_hits=100 elapsed_ms=\d+",log),log
 assert re.search(r"PROVIDER_RUNTIME_CACHE_LARGE stored_profiles=502 exact_hits=100 elapsed_ms=\d+",log),log
 assert "PROVIDER_RUNTIME_CACHE_INVALIDATION raw_profiles=true options=true routing=true raw_source=true" in log
+assert "PROVIDER_RUNTIME_PUBLICATION_CACHE cold_miss=true raw_profiles_miss=true raw_policy_miss=true restored_hit=true" in log
 assert "PROVIDER_RUNTIME_ACTIVE source_exact=true no_single_authority=true" in log
 assert "PROVIDER_RUNTIME_RETIRED refresh=true lockdown=true no_fallback=true" in log
 assert "PROVIDER_RUNTIME_PASS" in log

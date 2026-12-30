@@ -85,7 +85,10 @@ class NativeProviderRuntimeFixtureTest {
         }
         val capture=NativeProviderSourceSnapshotStore(app)
         fun stage()=capture.capture(url,displayed,AppRoutingSettings(),TunnelOptions())
+        fun publicationStage()=capture.captureCached(url,displayed,AppRoutingSettings(),TunnelOptions())
+        assertNull(publicationStage())
         val original=checkNotNull(stage())
+        assertSame(original,publicationStage())
         assertEquals(displayed.memberTags,original.plan.membersByTag.values.toList())
         // Exact same stored inputs must use the SAME sealed staged plan,
         // not rebuild native outbounds every 100ms during flow verification.
@@ -101,7 +104,9 @@ class NativeProviderRuntimeFixtureTest {
         synchronized(SubscriptionMutationLock.lock) {
             assertEquals(502,store.saveAllAndGetProfiles(extra.entries).size)
         }
+        assertNull(publicationStage())
         val afterRawWrite=checkNotNull(stage())
+        assertSame(afterRawWrite,publicationStage())
         assertNotSame(original,afterRawWrite)
         assertTrue(original.matches(afterRawWrite))
         val largeStarted=SystemClock.elapsedRealtimeNanos()
@@ -112,6 +117,7 @@ class NativeProviderRuntimeFixtureTest {
         assertFalse(afterRawWrite.matches(changedOptions))
         assertNull(capture.capture(url,displayed,AppRoutingSettings(mode=AppRoutingMode.EXCLUDE,
             packages=setOf("example.fixture")),TunnelOptions()))
+        assertNull(publicationStage())
         val snapshot=checkNotNull(stage())
         assertTrue(original.matches(snapshot))
         assertSame(snapshot,stage())
@@ -119,16 +125,20 @@ class NativeProviderRuntimeFixtureTest {
         synchronized(SubscriptionMutationLock.lock) {
             assertTrue(prefs.edit().putString("runtime_policy_$key","""{"route":{}}""").commit())
         }
+        assertNull(publicationStage())
         assertNull(stage())
         synchronized(SubscriptionMutationLock.lock) {
             assertTrue(prefs.edit().putString("runtime_policy_$key","").commit())
         }
+        assertNull(publicationStage())
         val restored=checkNotNull(stage())
         assertNotSame(snapshot,restored)
         assertTrue(snapshot.matches(restored))
         assertSame(restored,stage())
         Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_CACHE_INVALIDATION raw_profiles=true options=true routing=true raw_source=true")
-        val guard=NativeProviderStartupGuard(snapshot,1,{1},{false},::stage)
+        assertSame(restored,publicationStage())
+        Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PUBLICATION_CACHE cold_miss=true raw_profiles_miss=true raw_policy_miss=true restored_hit=true")
+        val guard=NativeProviderStartupGuard(snapshot,1,{1},{false},::stage,::publicationStage)
         val intent=Intent(app,NativeProviderFixtureService::class.java).setAction("vento.fixture.NATIVE_PROVIDER")
         val cert=CertificateFactory.getInstance("X.509").generateCertificate(
             Base64.decode(checkNotNull(InstrumentationRegistry.getArguments().getString("fixtureCert")),Base64.DEFAULT).inputStream())
