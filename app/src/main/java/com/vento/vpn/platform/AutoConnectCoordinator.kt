@@ -6,6 +6,7 @@ import android.os.SystemClock
 import com.vento.vpn.core.profile.AutoCandidateChoice
 import com.vento.vpn.core.profile.AutoCandidateScope
 import com.vento.vpn.core.profile.AutoUpstream
+import com.vento.vpn.core.profile.ProviderAutoGroupTarget
 import com.vento.vpn.core.profile.VpnProfile
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.matchesAnyStoredIdentity
@@ -56,16 +57,40 @@ class AutoConnectCoordinator private constructor(
             VentoVpnService.reconcileOrphanedStatus(context)
             log("Запуск AUTO mode=$mode scope_count=${scope.identities.size} ordered_fallback=${scope.orderedFallback}")
             val policyStore = com.vento.vpn.core.profile.XrayRuntimePolicyStore(context)
-            val initialState = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
-            val activeId = statusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+            // Capture the engine's accepted pair and logical AUTO row atomically.
+            // A browsed row is never a substitute for an active endpoint that
+            // disappeared from storage, nor for a missing publication source.
+            val initialStatus = statusPrefs.all
+            val initialState = initialStatus[VentoVpnService.KEY_STATE] as? String
+                ?: VentoVpnService.STATUS_DISCONNECTED
+            val initiallyActive = initialState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)
+            val activeId = initialStatus[VentoVpnService.KEY_ACTIVE_PROFILE_ID] as? String
+            val acceptedSource = initialStatus[VentoVpnService.KEY_ACTIVE_SOURCE_KEY] as? String
+            val originalGroupTag = initialStatus[VentoVpnService.KEY_DESIRED_GROUP_TAG] as? String
+            val originalGroupFingerprint = initialStatus[VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT] as? String
+            val originalGroup = if (originalGroupTag != null && originalGroupFingerprint != null)
+                ProviderAutoGroupTarget(originalGroupTag, originalGroupFingerprint) else null
             val original = runCatching {
-                if (initialState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) && activeId != null)
-                    store.profiles().firstOrNull { it.identity == activeId } ?: store.selected()
+                if (initiallyActive) store.profiles().singleOrNull { it.identity == activeId }
                 else store.selected()
             }.getOrNull()
-            val originalSourceKey = if (initialState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY))
-                statusPrefs.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) ?: policyStore.selectedSourceKey().orEmpty()
-            else policyStore.selectedSourceKey().orEmpty()
+            val originalSourceKey = if (initiallyActive) acceptedSource.orEmpty()
+                else policyStore.selectedSourceKey().orEmpty()
+            fun acceptedPairStillCurrent(): Boolean {
+                val current = statusPrefs.all
+                return initiallyActive && original != null && acceptedSource != null &&
+                    initialStatus[VentoVpnService.KEY_DESIRED] == true &&
+                    initialStatus[VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID] == null &&
+                    initialStatus[VentoVpnService.KEY_DESIRED_PROFILE_ID] == activeId &&
+                    initialStatus[VentoVpnService.KEY_DESIRED_SOURCE_KEY] == acceptedSource &&
+                    (originalGroupTag == null) == (originalGroupFingerprint == null) &&
+                    listOf(VentoVpnService.KEY_STATE, VentoVpnService.KEY_ACTIVE_PROFILE_ID,
+                        VentoVpnService.KEY_ACTIVE_SOURCE_KEY, VentoVpnService.KEY_DESIRED,
+                        VentoVpnService.KEY_DESIRED_PROFILE_ID, VentoVpnService.KEY_DESIRED_SOURCE_KEY,
+                        VentoVpnService.KEY_DESIRED_GROUP_TAG, VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT,
+                        VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, VentoVpnService.KEY_MANUAL_COMMAND_GENERATION)
+                        .all { current[it] == initialStatus[it] }
+            }
             var lastAttemptedIdentity: String? = null
             var switchedFromActive = false
             var ownsAttempt = false
@@ -112,6 +137,17 @@ class AutoConnectCoordinator private constructor(
                     }
                     if (TransitionProtection.blocksTransition(context)) {
                         finish(false, TransitionProtection.BLOCKED_MESSAGE)
+                        return@Thread
+                    }
+                    // Do not tear down a session that changed while preparing AUTO,
+                    // or one whose accepted profile/source cannot be restored.
+                    if (!acceptedPairStillCurrent()) {
+                        finish(false, "Текущее подключение изменилось. Повторите AUTO.")
+                        return@Thread
+                    }
+                    if (originalGroup != null && !providerAutoGroupCurrent(context,
+                            originalSourceKey, originalGroup, original?.identity)) {
+                        finish(false, "Исходная группа AUTO изменилась. Выберите сервер заново.")
                         return@Thread
                     }
                     // Keep the app-owned direct-IO gate closed over every native attempt.
@@ -388,6 +424,13 @@ class AutoConnectCoordinator private constructor(
                     val restored = restoreOriginalSelectionIfUnchanged()
                     if (switchedFromActive && restored && !isCancelled() && !networkChanged && sameUpstream() &&
                         statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) == VentoVpnService.STATUS_DISCONNECTED) {
+                        // Never downgrade the previous logical provider row into an
+                        // ordinary leaf, including when a refresh changed its declaration.
+                        if (originalGroup != null && !providerAutoGroupCurrent(context,
+                                originalSourceKey, originalGroup, original?.identity)) {
+                            finish(false, "AUTO не нашёл рабочий сервер. Исходная группа изменилась; восстановление отменено.")
+                            return@Thread
+                        }
                         onProgress("Auto: рабочий сервер не найден, восстанавливаю прежний…")
                         val stamp = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
                         val originalWasVerified = initialState == VentoVpnService.STATUS_CONNECTED
@@ -396,6 +439,12 @@ class AutoConnectCoordinator private constructor(
                             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, originalWasVerified)
                             .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, originalSourceKey)
                             .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, original?.identity)
+                            .apply {
+                                originalGroup?.let { target ->
+                                    putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_TAG, target.tag)
+                                    putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_FINGERPRINT, target.fingerprint)
+                                }
+                            }
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                         val rollback = awaitAttempt(UNVERIFIED_ATTEMPT_TIMEOUT_MS, stamp, original?.identity, upstream,
                             allowUnverified = !originalWasVerified, expectedSourceKey = originalSourceKey)

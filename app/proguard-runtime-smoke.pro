@@ -41,3 +41,10 @@
 -keep class com.vento.vpn.platform.VentoVpnService$Companion {
     public boolean getServiceLive*(...);
 }
+
+# Actual failed AUTO candidate + rollback exercised through the production coordinator.
+# The separate instrumentation APK calls these entry points, not a mock coordinator.
+-keep class com.vento.vpn.platform.AutoConnectCoordinator$Companion { *; }
+-keep enum com.vento.vpn.platform.AutoConnectMode { *; }
+-keep class com.vento.vpn.core.profile.AutoCandidateScope { *; }
+-keep class com.vento.vpn.core.profile.AutoCandidateChoice { *; }

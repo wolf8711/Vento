@@ -397,8 +397,75 @@ class VentoVpnLifecycleFixtureTest {
                         }
                         assertEquals(browsedProfile.identity, store.selected()?.identity)
                         android.util.Log.i("VentoFixture", "provider_group_exact_reconnect_pinned=true")
-                        stopAndWait()
+                        // Run the actual coordinator and its fallback START rather than
+                        // synthesizing a reconnect. Only this disposable fixture opts out of
+                        // the transition guard, and Vento is excluded from TUN validation:
+                        // the controlled candidate fails strict HTTPS without an outside probe.
                         val changed = SingBoxConfigImporter.encodeGroups(listOf(group.copy(memberTags = group.memberTags.reversed())))
+                        val transitionSettings = app.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
+                        val hadSetting = transitionSettings.contains("protect_active_transitions")
+                        val oldSetting = transitionSettings.getBoolean("protect_active_transitions", true)
+                        check(transitionSettings.edit().putBoolean("protect_active_transitions", false).commit())
+                        try {
+                            fun failAutoAndWait(refreshOriginal: Boolean): String {
+                                val completed = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String>?>(null)
+                                val candidateAttempted = AtomicBoolean(false)
+                                val candidateScope = com.vento.vpn.core.profile.AutoCandidateScope(
+                                    candidates = mapOf(browsedProfile.identity to
+                                        com.vento.vpn.core.profile.AutoCandidateChoice(urlB, "Fixture B")),
+                                    subscriptionUrl = urlB, filterByUpstream = false, orderedFallback = true)
+                                val cancel = AutoConnectCoordinator.start(app, scope = candidateScope,
+                                    switchFromActive = true, onProgress = { message ->
+                                        if (message.contains("подключаю") && candidateAttempted.compareAndSet(false, true) && refreshOriginal) {
+                                            check(subscriptions.edit().putString("groups_$keyA", changed).commit())
+                                        }
+                                    }, onFinished = { success, message, _ -> completed.set(success to message) })
+                                try {
+                                    await("Actual AUTO must finish the failed candidate and consider rollback", 55_000) {
+                                        completed.get() != null
+                                    }
+                                    assertTrue("Actual strict candidate must have been attempted", candidateAttempted.get())
+                                    val result = checkNotNull(completed.get())
+                                    assertFalse("Excluded Vento candidate must not verify internet", result.first)
+                                    return result.second
+                                } finally { cancel.set(true) }
+                            }
+                            nextNoBindingPhase()
+                            val rollbackResult = failAutoAndWait(refreshOriginal = false)
+                            assertTrue("Actual rollback outcome: $rollbackResult", rollbackResult.contains("Прежний туннель восстановлен"))
+                            assertTrue(hasTun())
+                            assertEquals(VentoVpnService.STATUS_TUN_READY, status.getString(VentoVpnService.KEY_STATE, null))
+                            assertEquals(acceptedId, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                            assertEquals(keyA, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null))
+                            assertEquals(group.tag, status.getString(VentoVpnService.KEY_DESIRED_GROUP_TAG, null))
+                            assertEquals(fingerprint, status.getString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT, null))
+                            android.util.Log.i("VentoFixture", "auto_rollback_exact_group_retained=true")
+                            stopAndWait()
+
+                            store.select(acceptedProfile)
+                            app.startForegroundService(groupStart)
+                            await("Restore group before stale rollback case", 12_000) {
+                                hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                                    status.getString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT, null) == fingerprint
+                            }
+                            nextNoBindingPhase()
+                            val staleRollbackResult = failAutoAndWait(refreshOriginal = true)
+                            assertTrue("Expected explicit stale rollback refusal: $staleRollbackResult",
+                                staleRollbackResult.contains("Исходная группа изменилась; восстановление отменено"))
+                            await("No stale logical group or ordinary leaf may be restarted", 12_000) {
+                                !hasTun() && !VentoVpnService.serviceLive &&
+                                    !status.getBoolean(VentoVpnService.KEY_DESIRED, true)
+                            }
+                            assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_TAG))
+                            assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT))
+                            android.util.Log.i("VentoFixture", "auto_rollback_stale_group_refused=true")
+                            nextNoBindingPhase()
+                        } finally {
+                            val edit = transitionSettings.edit()
+                            if (hadSetting) edit.putBoolean("protect_active_transitions", oldSetting)
+                            else edit.remove("protect_active_transitions")
+                            check(edit.commit())
+                        }
                         check(subscriptions.edit().putString("groups_$keyA", changed).commit())
                         store.select(acceptedProfile)
                         app.startForegroundService(groupStart)
