@@ -35,3 +35,9 @@
 # probing TLS. These two types are only kept in CI's optimized smoke target.
 -keep class com.vento.vpn.platform.TunnelPreferencesKt { *; }
 -keep class com.vento.vpn.core.protocol.TunnelOptions { *; }
+
+# Lifecycle instrumentation waits for the actual service instance to finish destruction.
+# Retain the single Kotlin companion getter across the separate optimized test APK boundary.
+-keep class com.vento.vpn.platform.VentoVpnService$Companion {
+    public boolean getServiceLive*(...);
+}
