@@ -21,11 +21,11 @@ enum class AutoConnectMode { FAST, FASTEST }
 
 class AutoConnectCoordinator private constructor(
     private val context: Context,
-    private val cancelled: AtomicBoolean,
+    private val lease: AutoRunRegistry.Lease,
     private val mode: AutoConnectMode,
     private val scope: AutoCandidateScope,
     private val switchFromActive: Boolean,
-    private val onProgress: (String) -> Unit,
+    private val progressCallback: (String) -> Unit,
     private val onFinished: (Boolean, String, AutoCandidateChoice?) -> Unit
 ) {
     private val store = VpnProfileStore(context)
@@ -33,7 +33,7 @@ class AutoConnectCoordinator private constructor(
     private val pingPrefs = context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE)
     private val diagnostics = DiagnosticsStore(context)
     @Volatile private var protectedAuto = false
-    private fun isCancelled(): Boolean = cancelled.get() || (protectedAuto &&
+    private fun isCancelled(): Boolean = lease.cancelled.get() || !autoRuns.owns(lease) || (protectedAuto &&
         !TransitionProtection.handoverOwnedBy(context, TransitionProtection.AUTO))
     private fun scopedProfiles(allowed: Set<String>): List<VpnProfile> {
         val storedProfiles = store.profiles()
@@ -52,8 +52,18 @@ class AutoConnectCoordinator private constructor(
     }
 
 
+    private var terminalMessage = "AUTO завершён"
+    private var finished = false
+    private var finishedWithSuccess = false
+
+    private fun onProgress(message: String) {
+        autoRuns.progress(lease, message)
+        if (!isCancelled()) progressCallback(message)
+    }
+
     fun run() {
         Thread({
+          try {
             VentoVpnService.reconcileOrphanedStatus(context)
             log("Запуск AUTO mode=$mode scope_count=${scope.identities.size} ordered_fallback=${scope.orderedFallback}")
             val policyStore = com.vento.vpn.core.profile.XrayRuntimePolicyStore(context)
@@ -312,8 +322,9 @@ class AutoConnectCoordinator private constructor(
                 var budgetExpired = false
                 var networkChanged = false
                 fun restoreOriginalSelectionIfUnchanged(): Boolean {
+                    if (!autoRuns.owns(lease)) return false
                     val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
-                    if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
+                    if (autoRuns.owns(lease) && (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity)) {
                         return original?.let { runCatching { store.select(it); store.selected()?.identity == it.identity }.getOrDefault(false) } ?: false
                     }
                     log("Выбор пользователя изменён во время AUTO; сохраняю новый профиль вместо восстановления старого")
@@ -337,6 +348,7 @@ class AutoConnectCoordinator private constructor(
                     onProgress("Auto: $networkLabel · подключаю ${index + 1}/${ranked.size} — $displayTitle" +
                         if (ping.isNotBlank()) " · $ping" else "")
                     log("Попытка ${index + 1}/${ranked.size}: ${profile.name}, savedPing=$ping")
+                    if (isCancelled()) break
                     lastAttemptedIdentity = profile.identity
                     store.select(profile)
                     check(store.selected()?.identity == profile.identity) { "Не удалось закрепить выбранный AUTO сервер" }
@@ -347,6 +359,7 @@ class AutoConnectCoordinator private constructor(
                     ownsAttempt = true
                     context.startService(Intent(context, VentoVpnService::class.java)
                             .setAction(VentoVpnService.ACTION_START)
+                            .putExtra(VentoVpnService.EXTRA_AUTO_RUN_ID, lease.id)
                             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, true)
                             .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty())
                             .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, profile.identity)
@@ -432,10 +445,15 @@ class AutoConnectCoordinator private constructor(
                             return@Thread
                         }
                         onProgress("Auto: рабочий сервер не найден, восстанавливаю прежний…")
+                        if (isCancelled()) {
+                            finish(false, "Автоподключение отменено.")
+                            return@Thread
+                        }
                         val stamp = statusPrefs.getLong(VentoVpnService.KEY_UPDATED_AT, 0L)
                         val originalWasVerified = initialState == VentoVpnService.STATUS_CONNECTED
                         context.startService(Intent(context, VentoVpnService::class.java)
                             .setAction(VentoVpnService.ACTION_START)
+                            .putExtra(VentoVpnService.EXTRA_AUTO_RUN_ID, lease.id)
                             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, originalWasVerified)
                             .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, originalSourceKey)
                             .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, original?.identity)
@@ -466,13 +484,22 @@ class AutoConnectCoordinator private constructor(
                 log("Исключение: ${error.javaClass.simpleName}: ${error.message ?: "без сообщения"}")
                 if (ownsAttempt || switchedFromActive) runCatching { stopAndWait() }
                 val currentIdentity = runCatching { store.selected()?.identity }.getOrNull()
-                if (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity) {
+                if (autoRuns.owns(lease) && (currentIdentity == original?.identity || currentIdentity == lastAttemptedIdentity)) {
                     original?.let { runCatching { store.select(it) } }
                 } else {
                     log("Выбор пользователя изменён во время AUTO; сохраняю новый профиль вместо восстановления старого")
                 }
                 finish(false, "Ошибка Auto: ${error.message ?: error.javaClass.simpleName}")
             }
+          } catch (error: Throwable) {
+            // Errors before the inner lifecycle try must also release the lease.
+            finish(false, "Ошибка Auto: ${error.javaClass.simpleName}")
+          } finally {
+            if (!autoRuns.release(lease, terminalMessage, successRequiresCleanup = finishedWithSuccess)) {
+                runCatching { stopAndWait() }
+                autoRuns.release(lease, "Автоподключение отменено.")
+            }
+          }
         }, "Vento-auto-connect").start()
     }
 
@@ -541,12 +568,15 @@ class AutoConnectCoordinator private constructor(
     }
 
     private fun stopAndWait(protectedTransition: Boolean = false): Boolean {
+        if (!autoRuns.mayStop(lease.id)) return false
         if (protectedTransition && TransitionProtection.blocksTransition(context)) return false
         context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
+            .putExtra(VentoVpnService.EXTRA_AUTO_RUN_ID, lease.id)
             .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, protectedTransition)
             .putExtra(VentoVpnService.EXTRA_KEEP_HANDOVER, true))
         val deadline = SystemClock.elapsedRealtime() + STOP_TIMEOUT_MS
         while (SystemClock.elapsedRealtime() < deadline) {
+            if (!autoRuns.mayStop(lease.id)) return false
             val state = statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
             if (state == VentoVpnService.STATUS_DISCONNECTED) return true
             SystemClock.sleep(POLL_MS)
@@ -555,9 +585,16 @@ class AutoConnectCoordinator private constructor(
     }
 
     private fun finish(success: Boolean, message: String, winnerChoice: AutoCandidateChoice? = null) {
+        if (finished) return
+        finished = true
+        val accepted = success && !isCancelled()
+        finishedWithSuccess = accepted
+        if (success && !accepted && autoRuns.mayStop(lease.id)) runCatching { stopAndWait() }
+        terminalMessage = if (success && !accepted) "Автоподключение отменено." else message
         if (protectedAuto) TransitionProtection.endHandover(context, TransitionProtection.AUTO)
-        log("Завершение success=$success: $message")
-        onFinished(success, message, winnerChoice)
+        log("Завершение success=$accepted: $terminalMessage")
+        val stillAccepted = accepted && autoRuns.mayStart(lease.id)
+        onFinished(stillAccepted, terminalMessage, winnerChoice.takeIf { stillAccepted })
     }
 
     companion object {
@@ -583,7 +620,17 @@ class AutoConnectCoordinator private constructor(
             onProgress: (String) -> Unit,
             onFinished: (Boolean, String, AutoCandidateChoice?) -> Unit
         ): AtomicBoolean {
-            AutoConnectCoordinator(context.applicationContext, cancelled, mode, scope, switchFromActive, onProgress, onFinished).run()
+            val lease = autoRuns.acquire(cancelled, scoped = scope.subscriptionUrl != null)
+            if (lease == null) {
+                onFinished(false, "AUTO уже выполняется или отменён.", null)
+                return AtomicBoolean(true)
+            }
+            try {
+                AutoConnectCoordinator(context.applicationContext, lease, mode, scope, switchFromActive, onProgress, onFinished).run()
+            } catch (error: Throwable) {
+                autoRuns.release(lease, "Не удалось запустить AUTO")
+                throw error
+            }
             return cancelled
         }
     }

@@ -493,6 +493,83 @@ class VentoVpnLifecycleFixtureTest {
                         android.util.Log.i("VentoFixture", "provider_group_stale_reconnect_rejected=true")
                         nextNoBindingPhase()
 
+                        // Start a real AUTO worker from OFF and hold it at the
+                        // last progress callback before candidate dispatch.
+                        // The callback is a controlled barrier, not a network peer.
+                        val oldAtCandidate = java.util.concurrent.CountDownLatch(1)
+                        val releaseOld = java.util.concurrent.CountDownLatch(1)
+                        val oldDone = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String>?>(null)
+                        val oldScope = com.vento.vpn.core.profile.AutoCandidateScope(
+                            candidates = mapOf(browsedProfile.identity to
+                                com.vento.vpn.core.profile.AutoCandidateChoice(urlB, "Fixture B")),
+                            subscriptionUrl = urlB, filterByUpstream = false, orderedFallback = true)
+                        val oldCancel = AutoConnectCoordinator.start(app, scope = oldScope,
+                            switchFromActive = true, onProgress = { message ->
+                                if (message.contains("подключаю")) {
+                                    oldAtCandidate.countDown()
+                                    check(releaseOld.await(25, java.util.concurrent.TimeUnit.SECONDS))
+                                }
+                            }, onFinished = { success, message, _ -> oldDone.set(success to message) })
+                        try {
+                            assertTrue("Actual AUTO worker must reach candidate barrier",
+                                oldAtCandidate.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                            val secondDone = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String>?>(null)
+                            val second = AutoConnectCoordinator.start(app, scope = oldScope,
+                                switchFromActive = true, onProgress = { fail("Second AUTO worker must not start") },
+                                onFinished = { success, message, _ -> secondDone.set(success to message) })
+                            assertTrue("Duplicate AUTO request must return canceled", second.get())
+                            assertEquals(false, secondDone.get()?.first)
+                            assertTrue(secondDone.get()?.second.orEmpty().contains("AUTO уже выполняется"))
+                            assertFalse("Duplicate must not cancel the original worker", oldCancel.get())
+                            android.util.Log.i("VentoFixture", "auto_second_worker_rejected=true")
+
+                            val offStamp = status.getLong(VentoVpnService.KEY_UPDATED_AT, 0)
+                            app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                            await("External OFF must revoke AUTO while no candidate TUN exists", 12_000) {
+                                oldCancel.get() && !hasTun() && !VentoVpnService.serviceLive &&
+                                    !status.getBoolean(VentoVpnService.KEY_DESIRED, true) &&
+                                    status.getLong(VentoVpnService.KEY_UPDATED_AT, 0) > offStamp
+                            }
+                            store.select(acceptedProfile)
+                            app.startForegroundService(scopedStart)
+                            await("New manual connection must be accepted while old AUTO is draining", 12_000) {
+                                hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                                    status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == acceptedId &&
+                                    status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) == keyA
+                            }
+                            val manualGeneration = status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, -1L)
+                            releaseOld.countDown()
+                            await("Revoked old AUTO must finish without resurrecting its candidate", 12_000) { oldDone.get() != null }
+                            assertEquals(false, oldDone.get()?.first)
+                            assertTrue(hasTun())
+                            assertEquals(acceptedId, store.selected()?.identity)
+                            assertEquals(acceptedId, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                            assertEquals(keyA, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null))
+                            assertEquals(manualGeneration, status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, -1L))
+                            assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                            android.util.Log.i("VentoFixture", "auto_external_off_no_resurrection=true")
+
+                            // Deliver two deliberately obsolete command tokens to
+                            // the actual service after a new manual pair is live.
+                            val staleBefore = journal.read().countOccurrences("ignored_stale_auto_command")
+                            app.startService(Intent(scopedStart).putExtra("auto_run_id", "released-fixture-token"))
+                            app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
+                                .putExtra("auto_run_id", "released-fixture-token"))
+                            await("Both stale AUTO service commands must be rejected", 6_000) {
+                                journal.read().countOccurrences("ignored_stale_auto_command") == staleBefore + 2
+                            }
+                            assertTrue(hasTun())
+                            assertEquals(acceptedId, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                            assertEquals(keyA, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null))
+                            assertEquals(manualGeneration, status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, -1L))
+                            assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                            android.util.Log.i("VentoFixture", "auto_stale_commands_preserve_manual_pair=true")
+                            stopAndWait()
+                        } finally {
+                            releaseOld.countDown()
+                            oldCancel.set(true)
+                        }
+
                     } finally {
                         check(subscriptions.edit().clear().commit())
                         store.select(acceptedProfile)

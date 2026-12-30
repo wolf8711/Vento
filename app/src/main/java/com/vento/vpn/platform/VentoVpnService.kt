@@ -41,6 +41,9 @@ class VentoVpnService : VpnService() {
     @Volatile private var stopping = false
     // Main-only. Keep the exact newest manual command until native cleanup finishes.
     private var pendingManualRestart: Intent? = null
+    // Main-thread ownership of the exact accepted candidate. A delayed cleanup
+    // STOP can only reach this same engine, not a later manual generation.
+    private var acceptedAutoRunId: String? = null
     @Volatile private var activeProbeSessionId: String? = null
     private var reconnectAttempts = 0
     // Android start IDs identify delivered service commands. A terminal cleanup
@@ -67,6 +70,23 @@ class VentoVpnService : VpnService() {
         if (requestedAction == ACTION_START || requestedAction == ACTION_STOP || requestedAction == ACTION_RECONNECT) {
             DiagnosticsStore(this).add("VPN_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} action=${requestedAction.substringAfterLast('.')} startId=$startId gen=${startGeneration.get()} stopping=$stopping")
         }
+        val autoRunId = intent?.getStringExtra(EXTRA_AUTO_RUN_ID)
+        if (intent?.hasExtra(EXTRA_AUTO_RUN_ID) == true &&
+            (autoRunId == null || when (requestedAction) {
+                ACTION_START -> !autoRuns.mayStart(autoRunId)
+                ACTION_STOP -> !autoRuns.mayStop(autoRunId) &&
+                    !(acceptedAutoRunId == autoRunId && !userRequestedStop && (starting || engine != null) &&
+                        intent?.getBooleanExtra(EXTRA_KEEP_HANDOVER, false) == true)
+                else -> true
+            })) {
+            // A released/revoked/cancelled AUTO cannot mutate a new service
+            // generation or stop another user's accepted connection.
+            DiagnosticsStore(this).add("VPN_ACTION ignored_stale_auto_command action=${requestedAction?.substringAfterLast('.')}")
+            if (engine == null && !starting && !stopping &&
+                !getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).getBoolean(KEY_DESIRED, false))
+                stopOwnedServiceCommand()
+            return if (engine != null || starting || stopping) START_STICKY else START_NOT_STICKY
+        }
         when (requestedAction) {
             ACTION_STOP -> {
                 // User OFF is always allowed. An internally requested active
@@ -90,6 +110,10 @@ class VentoVpnService : VpnService() {
                     DiagnosticsStore(this).add("VPN: отклонена остановка устаревшей probe-сессии")
                     return START_NOT_STICKY
                 }
+                // The notification, widget, or other explicit external STOP
+                // revokes the process worker even while no candidate TUN exists.
+                if (autoRunId == null && stopProbeSessionId == null) autoRuns.revoke()
+                if (stopProbeSessionId == null) acceptedAutoRunId = null
                 LanSharing.stop("VPN меняется · раздача выключена")
                 if (stopProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
@@ -124,7 +148,7 @@ class VentoVpnService : VpnService() {
             ACTION_START, ACTION_RECONNECT -> {
                 // A background reconnect cannot revive an explicit OFF or
                 // overwrite the pending manual command during shutdown.
-                if (requestedAction == ACTION_RECONNECT && (stopping || userRequestedStop))
+                if (requestedAction == ACTION_RECONNECT && (stopping || userRequestedStop || autoRuns.hasAuthority()))
                     return START_NOT_STICKY
                 // If a guarded STOP was rejected, the queued START must also
                 // preserve the live engine and republish its actual state.
@@ -144,6 +168,11 @@ class VentoVpnService : VpnService() {
                     activeProbeSessionId == null && !stopping && (starting || engine != null)) {
                     DiagnosticsStore(this).add("VPN_ACTION ignored_duplicate_start")
                     return START_STICKY
+                }
+                if (requestedAction == ACTION_START && requestedProbeSessionId == null && autoRunId == null) {
+                    autoRuns.revoke()
+                    acceptedAutoRunId = null
+                    TransitionProtection.endHandover(this, TransitionProtection.AUTO)
                 }
                 if (requestedAction == ACTION_START && (engine == null || stopping))
                     TransitionProtection.ensureManualHandover(this, intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true)
@@ -245,6 +274,7 @@ class VentoVpnService : VpnService() {
                 }
                 if (userRequestedStop || starting || engine != null) return START_STICKY
                 cancelReconnect()
+                acceptedAutoRunId = autoRunId
                 starting = true
                 val requireVerified = requestedProbeSessionId != null ||
                     getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).getBoolean(KEY_REQUIRE_VERIFIED, false)
@@ -625,6 +655,16 @@ class VentoVpnService : VpnService() {
             NativeStopNext.RESTART_MANUAL -> {
                 // A manual START received during native shutdown takes precedence over reconnect.
                 activeProbeSessionId = null
+                val retainedAutoId = restart?.getStringExtra(EXTRA_AUTO_RUN_ID)
+                if (retainedAutoId != null && !autoRuns.mayStart(retainedAutoId)) {
+                    // This is the actual retained command after its engine was
+                    // released, not an arbitrary stale intent. No restart.
+                    getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
+                    publishStatus(STATUS_DISCONNECTED, "AUTO отменён")
+                    removeForegroundNotification()
+                    stopOwnedServiceCommand()
+                    return
+                }
                 // Continue on the serialized command path, not through an
                 // asynchronous self-intent that could arrive after a later OFF.
                 // Keep the actual delivered startId for eventual stopSelfResult.
@@ -807,6 +847,7 @@ class VentoVpnService : VpnService() {
     override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
 
     override fun onRevoke() {
+        autoRuns.revoke()
         LanSharing.stop("VPN отозван · раздача выключена")
         // Android has already deactivated the interface. Invalidate the current
         // generation immediately, then serialize flags with onStartCommand.
@@ -817,6 +858,7 @@ class VentoVpnService : VpnService() {
             userRequestedStop = true
             starting = false
             pendingManualRestart = null
+            acceptedAutoRunId = null
             getSharedPreferences(STATUS_PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DESIRED, false).apply()
             TransitionProtection.endHandover(this)
             cancelReconnect()
@@ -931,6 +973,7 @@ class VentoVpnService : VpnService() {
         const val EXTRA_PROBE_SESSION_ID = "probe_session_id"
         const val EXTRA_START_REQUEST_ELAPSED = "start_request_elapsed"
         const val EXTRA_REQUIRE_VERIFIED = "require_verified"
+        internal const val EXTRA_AUTO_RUN_ID = "auto_run_id"
         const val EXTRA_PROTECTED_TRANSITION = "protected_transition"
         const val EXTRA_KEEP_HANDOVER = "keep_route_handover"
         private const val KEY_REQUIRE_VERIFIED = "require_verified"
