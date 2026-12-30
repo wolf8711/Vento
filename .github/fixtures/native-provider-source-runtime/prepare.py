@@ -39,6 +39,13 @@ with p.open("a") as f:f.write("""
 # Headers are constructed by the separate release instrumentation APK.
 -keep class okhttp3.Headers { *; }
 -keep class okhttp3.Headers$Builder { *; }
+-keep class okhttp3.OkHttpClient { *; }
+-keep class okhttp3.OkHttpClient$Builder { *; }
+-keep class okhttp3.Request { *; }
+-keep class okhttp3.Request$Builder { *; }
+-keep interface okhttp3.Call { *; }
+-keep class okhttp3.Response { *; }
+-keep class okhttp3.ResponseBody { *; }
 -keep class com.vento.vpn.platform.SubscriptionMetadataPersistenceKt { *; }
 -keep class com.vento.vpn.platform.SubscriptionRefreshPermit** { *; }
 -keep class com.vento.vpn.platform.SubscriptionNetworkBinding** { *; }

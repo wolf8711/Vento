@@ -5,6 +5,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.vento.vpn.core.profile.VlessSubscriptionClient
 import okhttp3.Headers
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.io.IOException
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -75,6 +82,48 @@ class ProviderMetadataRuntimeFixtureTest {
                     assertTrue(runCatching { binding.requireCurrent() }.isFailure)
                 }
                 android.util.Log.i("ProviderMetadataFixture", "SUBSCRIPTION_PAUSE_PREFS_CANCEL_PASS")
+                // A fresh permit can start a *new* guarded request. Exercise the
+                // actual binding and OkHttp cancellation against a disposable
+                // local TLS peer, without changing production public-only DNS.
+                val freshPermit = SubscriptionRefreshPermit { sourcePrefs.getBoolean(gateKey, false) }
+                val guarded = SubscriptionNetworkBinding.capture(context, freshPermit)
+                val nonce = UUID.randomUUID().toString().replace("-", "")
+                val http = OkHttpClient.Builder().socketFactory(guarded.socketFactory)
+                    .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+                    .retryOnConnectionFailure(false).connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS).build()
+                val call = http.newCall(Request.Builder()
+                    .url("https://10.0.2.2:38094/refresh-cancel/$nonce").build())
+                val reader = Executors.newSingleThreadExecutor()
+                try {
+                    guarded.observe(call::cancel).use {
+                        call.execute().use { response ->
+                            assertEquals(200, response.code)
+                            val stream = checkNotNull(response.body).byteStream()
+                            assertEquals('X'.code, stream.read())
+                            val waiting = CountDownLatch(1)
+                            val read = reader.submit<Boolean> {
+                                try { waiting.countDown(); stream.read(); false }
+                                catch (_: IOException) { true }
+                            }
+                            assertTrue(waiting.await(3, TimeUnit.SECONDS))
+                            Thread.sleep(200)
+                            assertFalse("Peer body must still be stalled", read.isDone)
+                            val started = android.os.SystemClock.elapsedRealtime()
+                            assertTrue(sourcePrefs.edit().putBoolean(gateKey, false).commit())
+                            assertTrue("Active HTTPS body must fail after source pause", read.get(5, TimeUnit.SECONDS))
+                            assertTrue(call.isCanceled())
+                            assertTrue(sourcePrefs.edit().putBoolean(gateKey, true).commit())
+                            assertFalse(freshPermit.isCurrent())
+                            assertTrue(runCatching { guarded.requireCurrent() }.isFailure)
+                            android.util.Log.i("ProviderMetadataFixture",
+                                "SUBSCRIPTION_PAUSE_HTTPS_CANCEL_PASS nonce=$nonce ms=${android.os.SystemClock.elapsedRealtime()-started}")
+                        }
+                    }
+                } finally {
+                    call.cancel()
+                    reader.shutdownNow()
+                }
             } finally {
                 assertTrue(sourcePrefs.edit().remove(gateKey).commit())
             }

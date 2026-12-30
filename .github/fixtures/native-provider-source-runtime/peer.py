@@ -1,5 +1,5 @@
 """Controlled CI-only SOCKS/TLS peer. No external forwarding or DNS."""
-import json, socket, socketserver, ssl, threading, select, sys
+import json, socket, socketserver, ssl, threading, select, sys, time
 from pathlib import Path
 out, cert, key = sys.argv[1:]
 lock = threading.Lock()
@@ -30,7 +30,22 @@ class Origin(socketserver.BaseRequestHandler):
             self.request.settimeout(4)
             with tls.wrap_socket(self.request,server_side=True) as s:
                 p=path(s)
-                if p=="/health":
+                if self.server.leaf=="REFRESH":
+                    if not p.startswith("/refresh-cancel/") or len(p)!=48 or not p[16:].isalnum():return
+                    nonce=p[16:]
+                    s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 32768\r\nConnection: close\r\n\r\nX")
+                    log(kind="refresh_prefix",nonce=nonce)
+                    start=time.monotonic()
+                    s.settimeout(15)
+                    try:
+                        data=s.recv(1)
+                        if data:log(kind="refresh_unexpected_data",nonce=nonce)
+                        else:log(kind="refresh_closed",nonce=nonce,ms=round(1000*(time.monotonic()-start)))
+                    except (ssl.SSLEOFError,ConnectionResetError):
+                        log(kind="refresh_closed",nonce=nonce,ms=round(1000*(time.monotonic()-start)))
+                    except OSError:
+                        log(kind="refresh_close_failed",nonce=nonce)
+                elif p=="/health":
                     log(kind="health",leaf=self.server.leaf)
                     s.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 elif p.startswith("/traffic/") and len(p)==41 and p[9:].isalnum():
@@ -71,8 +86,9 @@ class Socks(socketserver.BaseRequestHandler):
                         (dst if src is s else s).sendall(data)
         except (OSError,EOFError,ValueError):pass
 servers=[]
-for port,handler,leaf in [(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38081,Socks,"A"),(38082,Socks,"B")]:
+for port,handler,leaf in [(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
     s=Server(("127.0.0.1",port),handler);s.leaf=leaf;servers.append(s)
     threading.Thread(target=s.serve_forever,daemon=True).start()
 print("READY",flush=True)
 threading.Event().wait()
+
