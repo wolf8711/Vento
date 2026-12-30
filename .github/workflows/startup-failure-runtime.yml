@@ -8,6 +8,9 @@ on:
       - 'app/src/androidTest/java/com/vento/vpn/platform/VentoVpnLifecycleFixtureTest.kt'
       - '.github/workflows/startup-failure-runtime.yml'
       - 'app/build.gradle.kts'
+      - 'app/proguard-runtime-smoke.pro'
+      - 'app/proguard-test.pro'
+      - 'app/proguard-rules.pro'
   workflow_dispatch:
 
 permissions:
