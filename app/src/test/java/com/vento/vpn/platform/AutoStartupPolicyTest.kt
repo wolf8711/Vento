@@ -5,6 +5,8 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class AutoStartupPolicyTest {
     @Test fun fastStopsOnlyAfterVerifiedProxySuccessAndExactContinues() {
@@ -30,13 +32,46 @@ class AutoStartupPolicyTest {
         val blocked = CountDownLatch(1)
         try {
             val start = System.nanoTime()
-            val evidence = collectAutoTcpEvidence(listOf(1, 2), 2, 200, { false }) { candidate, _ ->
+            val evidence = collectAutoTcpEvidence(listOf(1, 2), 2, 750, { false }) { candidate, _ ->
                 if (candidate == 1) 42 else { blocked.await(5, TimeUnit.SECONDS); null }
             }
             val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
             assertEquals(listOf(42), evidence)
-            assertTrue("bounded scan took ${elapsed}ms", elapsed < 1500)
+            assertTrue("bounded scan took ${elapsed}ms", elapsed < 2500)
         } finally { blocked.countDown() }
+    }
+
+    @Test fun completedEvidenceSurvivesCollectorSchedulingDelayButLateResultsDoNot() {
+        val now = AtomicLong(0)
+        val collector = Thread.currentThread()
+        val calls = AtomicInteger()
+        val secondEntered = CountDownLatch(1)
+        val blocked = CountDownLatch(1)
+        try {
+            val evidence = collectAutoTcpEvidence(listOf(1, 2), 1, 100, {
+                // Initial check, two submissions, then the collector loop.
+                // One worker entering candidate 2 proves the first result is queued.
+                if (Thread.currentThread() === collector && calls.incrementAndGet() == 4) {
+                    check(secondEntered.await(5, TimeUnit.SECONDS))
+                    now.set(TimeUnit.MILLISECONDS.toNanos(101))
+                }
+                false
+            }, now::get) { candidate, _ ->
+                if (candidate == 1) 42 else {
+                    secondEntered.countDown()
+                    blocked.await(5, TimeUnit.SECONDS)
+                    99
+                }
+            }
+            assertEquals(listOf(42), evidence)
+        } finally { blocked.countDown() }
+
+        now.set(0)
+        val late = collectAutoTcpEvidence(listOf(1), 1, 100, { false }, now::get) { _, _ ->
+            now.set(TimeUnit.MILLISECONDS.toNanos(101))
+            99
+        }
+        assertTrue(late.isEmpty())
     }
 
     @Test fun cancellingScanDoesNotWaitForFullBudget() {
@@ -69,3 +104,4 @@ class AutoStartupPolicyTest {
         assertEquals(candidates, result.sorted())
     }
 }
+

@@ -47,6 +47,7 @@ internal fun <T, R : Any> collectAutoTcpEvidence(
     workerCount: Int,
     budgetMillis: Long,
     cancelled: () -> Boolean,
+    nanoTime: () -> Long = System::nanoTime,
     probe: (T, expired: () -> Boolean) -> R?
 ): List<R> {
     require(workerCount > 0)
@@ -55,27 +56,43 @@ internal fun <T, R : Any> collectAutoTcpEvidence(
     val workers = Executors.newFixedThreadPool(minOf(workerCount, candidates.size)) { task ->
         Thread(task, "Vento-auto-tcp").apply { isDaemon = true }
     }
-    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis)
-    val expired = { cancelled() || System.nanoTime() >= deadline || Thread.currentThread().isInterrupted }
+    val deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis)
+    val expired = { cancelled() || nanoTime() >= deadline || Thread.currentThread().isInterrupted }
     val completion = ExecutorCompletionService<R?>(workers)
     val futures = mutableListOf<java.util.concurrent.Future<R?>>()
     return try {
         for (candidate in candidates) {
             if (expired()) break
-            futures += completion.submit(Callable { if (expired()) null else probe(candidate, expired) })
+            futures += completion.submit(Callable {
+                if (expired()) null else {
+                    val evidence = probe(candidate, expired)
+                    // A worker must return evidence inside the common budget.
+                    // A late DNS/connect answer is not useful for this scan.
+                    if (expired()) null else evidence
+                }
+            })
         }
         val results = ArrayList<R>()
         var remaining = futures.size
         while (remaining > 0 && !expired()) {
-            val left = deadline - System.nanoTime()
+            val left = deadline - nanoTime()
             if (left <= 0L) break
             val completed = completion.poll(minOf(left, TimeUnit.MILLISECONDS.toNanos(50L)), TimeUnit.NANOSECONDS) ?: continue
             remaining--
             runCatching { completed.get() }.getOrNull()?.let(results::add)
         }
-        if (cancelled()) emptyList() else results
+        // The collector may be descheduled at the deadline even though a
+        // worker has already completed. Drain only queued, budget-checked
+        // results without waiting for any still-running DNS workers.
+        while (remaining > 0 && !cancelled() && !Thread.currentThread().isInterrupted) {
+            val completed = completion.poll() ?: break
+            remaining--
+            runCatching { completed.get() }.getOrNull()?.let(results::add)
+        }
+        if (cancelled() || Thread.currentThread().isInterrupted) emptyList() else results
     } finally {
         futures.forEach { it.cancel(true) }
         workers.shutdownNow()
     }
 }
+
