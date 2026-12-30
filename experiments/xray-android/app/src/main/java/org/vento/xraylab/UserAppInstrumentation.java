@@ -1076,6 +1076,31 @@ public final class UserAppInstrumentation extends Instrumentation {
                 TestPing.Check aborted=new TestPing.Check(cm,physical);aborted.cancel();
                 TestPing.Batch stoppedBatch=aborted.run(dup.rows,null);
                 require(stoppedBatch.cancelled&&stoppedBatch.eligible==1&&stoppedBatch.values.isEmpty(),"Cancelled/deduplicated check was not safe");
+                // Inject a deliberately parked resolver, then cancel while its
+                // callback is outstanding. No external DNS or socket is needed.
+                java.util.concurrent.CountDownLatch dnsEntered=new java.util.concurrent.CountDownLatch(1);
+                AtomicReference<CancellationSignal> dnsSignal=new AtomicReference<>();
+                AtomicReference<DnsResolver.Callback<java.util.List<InetAddress>>> dnsCallback=new AtomicReference<>();
+                AtomicReference<TestPing.Batch> dnsBatch=new AtomicReference<>();
+                AtomicReference<Throwable> dnsFailure=new AtomicReference<>();
+                TestPing.Check dnsCheck=new TestPing.Check(cm,physical,(network,host,signal,callback)->{
+                    require(network.equals(physical)&&host.equals("parked.invalid"),"Wrong DNS binding");
+                    dnsSignal.set(signal);dnsCallback.set(callback);dnsEntered.countDown();
+                });
+                TestProfiles.Result dnsRows=TestProfiles.parse(first().replace("10.0.2.2","parked.invalid"));
+                Thread dnsThread=new Thread(()->{
+                    try{dnsBatch.set(dnsCheck.run(dnsRows.rows,null));}catch(Throwable e){dnsFailure.set(e);}
+                },"fixture-ping-dns-cancel");
+                dnsThread.start();
+                try{
+                    require(dnsEntered.await(5,java.util.concurrent.TimeUnit.SECONDS),"DNS lookup not dispatched");
+                    dnsCheck.cancel();
+                    require(dnsSignal.get().isCanceled(),"Android DNS cancellation signal not set");
+                    dnsCallback.get().onAnswer(java.util.Collections.singletonList(InetAddress.getByAddress(new byte[]{10,0,2,2})),0);
+                    dnsThread.join(5000);
+                    require(!dnsThread.isAlive()&&dnsFailure.get()==null&&dnsBatch.get()!=null&&dnsBatch.get().cancelled&&dnsBatch.get().values.isEmpty()&&dnsCheck.open.isEmpty(),"Late DNS answer survived cancellation");
+                    report.append("PING_DNS_CANCELLATION_PASS").append('\n');
+                }finally{dnsCheck.cancel();dnsThread.join(5000);}
                 selectGroup(1,11);
                 runOnMainSync(()->ui.findViewById(TestActivity.PING_ID).performClick());
                 waitFor(()->importReady(),"TCP check did not finish");

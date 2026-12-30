@@ -1,6 +1,9 @@
 package org.vento.xraylab;
 
 import android.net.ConnectivityManager;
+import android.net.DnsResolver;
+import android.net.InetAddresses;
+import android.os.CancellationSignal;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.SystemClock;
@@ -16,9 +19,6 @@ final class TestPing {
     static final int TIME_BUDGET_MS=25_000, PER_ENDPOINT_MS=2500;
     private static final ExecutorService sockets=Executors.newFixedThreadPool(8,r->{
         Thread t=new Thread(r,"vento-tcp-check");t.setDaemon(true);return t;
-    });
-    private static final ExecutorService resolver=Executors.newFixedThreadPool(4,r->{
-        Thread t=new Thread(r,"vento-tcp-resolver");t.setDaemon(true);return t;
     });
     static Network physical(ConnectivityManager cm){
         return TestVpnService.systemWaiting()||TestVpnService.lockdownConfirmed()?null:connectionPhysical(cm);
@@ -80,26 +80,59 @@ final class TestPing {
         final Network network;
         final AtomicBoolean cancelled=new AtomicBoolean();
         final Set<Socket> open=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
-        final ConcurrentHashMap<String,FutureTask<InetAddress[]>> lookups=new ConcurrentHashMap<>();
-        Check(ConnectivityManager cm,Network network){this.cm=cm;this.network=network;}
+        final ConcurrentHashMap<String,Lookup> lookups=new ConcurrentHashMap<>();
+        // Android 10+ offers a network-scoped, explicitly cancellable resolver.
+        // Future.cancel alone does not stop Network.getAllByName.
+        static final class Lookup {
+            final CancellationSignal signal=new CancellationSignal();
+            final CompletableFuture<InetAddress[]> result=new CompletableFuture<>();
+            void cancel(){signal.cancel();result.cancel(false);}
+        }
+        interface Resolver {
+            void query(Network network,String host,CancellationSignal signal,DnsResolver.Callback<List<InetAddress>> callback);
+        }
+        private final Resolver resolver;
+        Check(ConnectivityManager cm,Network network){
+            this(cm,network,(n,host,signal,callback)->DnsResolver.getInstance().query(n,host,
+                DnsResolver.FLAG_NO_CACHE_LOOKUP|DnsResolver.FLAG_NO_CACHE_STORE,Runnable::run,signal,callback));
+        }
+        // Fixture seam; production always uses Android's network-bound resolver.
+        Check(ConnectivityManager cm,Network network,Resolver resolver){this.cm=cm;this.network=network;this.resolver=resolver;}
         void cancel(){
             cancelled.set(true);
-            for(FutureTask<InetAddress[]> task:lookups.values())task.cancel(true);
             for(Socket s:open)try{s.close();}catch(Exception ignored){}
+            for(Lookup task:lookups.values())task.cancel();
         }
         private boolean valid(){return !cancelled.get()&&network.equals(physical(cm));}
         private InetAddress[] resolve(String host,long deadline)throws Exception{
             if(!valid())throw new CancellationException();
-            FutureTask<InetAddress[]> candidate=new FutureTask<>(()->{
-                if(!valid())throw new CancellationException();
-                return network.getAllByName(host);
-            });
-            FutureTask<InetAddress[]> shared=lookups.putIfAbsent(host,candidate);
-            if(shared==null){shared=candidate;resolver.execute(candidate);}
-            if(!valid()){shared.cancel(true);throw new CancellationException();}
+            if(InetAddresses.isNumericAddress(host))return new InetAddress[]{InetAddresses.parseNumericAddress(host)};
+            Lookup candidate=new Lookup();
+            Lookup shared=lookups.putIfAbsent(host,candidate);
+            if(shared==null){
+                shared=candidate;
+                // Published before query: cancellation can close even a lookup
+                // racing its initial dispatch. Never retry through default DNS.
+                if(!valid()){candidate.cancel();throw new CancellationException();}
+                try{
+                    resolver.query(network,host,candidate.signal,new DnsResolver.Callback<List<InetAddress>>(){
+                            @Override public void onAnswer(List<InetAddress> answer,int rcode){
+                                if(!valid()||candidate.signal.isCanceled()){candidate.cancel();return;}
+                                if(rcode!=0||answer.isEmpty())candidate.result.completeExceptionally(new UnknownHostException());
+                                else candidate.result.complete(answer.toArray(new InetAddress[0]));
+                            }
+                            @Override public void onError(DnsResolver.DnsException error){candidate.result.completeExceptionally(error);}
+                        });
+                }catch(RuntimeException e){candidate.result.completeExceptionally(e);}
+            }
+            if(!valid()){shared.cancel();throw new CancellationException();}
             long left=deadline-SystemClock.elapsedRealtime();
-            if(left<=0)throw new TimeoutException();
-            return shared.get(left,TimeUnit.MILLISECONDS);
+            if(left<=0){shared.cancel();throw new TimeoutException();}
+            try {
+                InetAddress[] addresses=shared.result.get(left,TimeUnit.MILLISECONDS);
+                if(!valid())throw new CancellationException();
+                return addresses;
+            }catch(TimeoutException|InterruptedException e){shared.cancel();throw e;}
         }
         private Measurement measure(Endpoint ep,long deadline){
             if(!valid()||Thread.currentThread().isInterrupted()||SystemClock.elapsedRealtime()>=deadline)return null;
