@@ -50,12 +50,17 @@ class AutoVerifiedRuntimeFixtureTest {
         android.os.ParcelFileDescriptor.AutoCloseInputStream(
             instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
     }
+    private fun fullyStopped() = !hasTun() && !VentoVpnService.serviceLive &&
+        !status.getBoolean(VentoVpnService.KEY_DESIRED, false) &&
+        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED
+
     private fun stop() {
+        // A retired winner has already completed its own STOP and destroyed
+        // the service. Sending another STOP to an idle service queues a new
+        // lifecycle that can cancel the following AUTO attempt.
+        if (fullyStopped()) return
         app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-        await("Stop confirmed") {
-            !hasTun() && !VentoVpnService.serviceLive &&
-                !status.getBoolean(VentoVpnService.KEY_DESIRED, false)
-        }
+        await("Stop confirmed") { fullyStopped() }
     }
 
     @Test fun verifiedWinnerRetainsCorrectSourceAndNewBrowse() {
