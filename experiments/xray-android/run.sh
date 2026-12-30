@@ -73,6 +73,7 @@ grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 24
 grep -Fx 'PASS Native lease exclusive and stale close harmless' "$LAB/instrumentation.log"
 grep -Fx 'PASS Isolated authenticated HTTPS GET HEAD with strict certificates and cancellation' "$LAB/instrumentation.log"
+grep -E '^NATIVE_PROBE_ENDPOINT_BINDING_PASS allowed=[1-9][0-9]* denied=[1-9][0-9]*$' "$LAB/instrumentation.log"
 python3 - "$LAB/http.log" "$LAB/server.log" <<'PROBE_WITNESS'
 import sys
 http=open(sys.argv[1]).read().splitlines(); peer=open(sys.argv[2]).read().splitlines()

@@ -203,6 +203,25 @@ public final class LabInstrumentation extends Instrumentation {
         TestHttpsProbe.Target head=new TestHttpsProbe.Target("198.18.0.1",18456,"/probe-head");
         TestHttpsProbe.Target forbidden=new TestHttpsProbe.Target("198.18.0.1",18456,"/probe-forbidden");
         InetAddress peer=InetAddress.getByAddress(new byte[]{10,0,2,2});
+        // Fixture-only pass-through outside this isolated probe section.
+        // Production will register solely in the private worker and fail closed
+        // whenever no exact authorized probe generation exists.
+        AtomicInteger allowedPort=new AtomicInteger(0), allowed=new AtomicInteger(), denied=new AtomicInteger();
+        ConnectivityManager manager=getTargetContext().getSystemService(ConnectivityManager.class);
+        LibXray.registerProbeEndpointController((network,ip,remotePort,fd)->{
+            int expected=allowedPort.get();
+            if(expected==0)return true;
+            if(!network.startsWith("tcp")||!peer.getHostAddress().equals(ip)||remotePort!=expected||
+                !before.equals(manager.getActiveNetwork())){denied.incrementAndGet();return false;}
+            NetworkCapabilities caps=manager.getNetworkCapabilities(before);
+            if(caps==null||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){denied.incrementAndGet();return false;}
+            try(android.os.ParcelFileDescriptor duplicate=android.os.ParcelFileDescriptor.fromFd((int)fd)){
+                before.bindSocket(duplicate.getFileDescriptor());
+                if(!before.equals(manager.getActiveNetwork())||allowedPort.get()!=expected){denied.incrementAndGet();return false;}
+                allowed.incrementAndGet();return true;
+            }catch(Exception e){denied.incrementAndGet();return false;}
+        });
         String[] links={"vless://"+UUID+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#Probe",
             "socks5://fixture:test%3Asecret@10.0.2.2:18461#Probe"};
         for(int i=0;i<links.length;i++){
@@ -212,7 +231,19 @@ public final class LabInstrumentation extends Instrumentation {
             JSONObject cfg=TestHttpsProbe.configuration(row,peer,port,auth);
             try{
                 require(!invoke("getXrayState",null).optBoolean("running",false),"Worker not exclusive");
+                allowedPort.set(i==0?18443:18461);
                 run(cfg);
+                if(i==0){
+                    // Actual native dial: reject exact peer due to wrong expected port.
+                    // Verify callback observed rejection and no affirmative result.
+                    int rejectedBefore=denied.get(), acceptedBefore=allowed.get();
+                    allowedPort.set(18444);
+                    TestHttpsProbe.Result blocked=TestHttpsProbe.measure(port,auth,forbidden,TestHttpsProbe.Method.GET,new TestHttpsProbe.Control(),1500,factory);
+                    require(!blocked.ok&&denied.get()>rejectedBefore&&allowed.get()==acceptedBefore,"Wrong native endpoint was not blocked");
+                    stop(); // no retry from the denied generation may survive
+                    allowedPort.set(18443);
+                    run(cfg);
+                }
                 for(TestHttpsProbe.Method method:TestHttpsProbe.Method.values()){
                     TestHttpsProbe.Result r=TestHttpsProbe.measure(port,auth,method==TestHttpsProbe.Method.GET?get:head,method,new TestHttpsProbe.Control(),5000,factory);
                     require(r.ok&&r.ms>=0&&"OK".equals(r.stage),row.protocol+" "+method+" stage="+r.stage);
@@ -230,8 +261,10 @@ public final class LabInstrumentation extends Instrumentation {
                         require(!status.ok&&"STATUS".equals(status.stage),"Invalid HTTPS result accepted: "+status.stage);
                     }
                 }
-            }finally{stop();}
+            }finally{stop();allowedPort.set(0);}
         }
+        require(allowed.get()>=4&&denied.get()>0,"Missing actual pre-connect endpoint evidence");
+        line("NATIVE_PROBE_ENDPOINT_BINDING_PASS allowed="+allowed.get()+" denied="+denied.get());
         TestProfiles.Row ws=TestProfiles.parse("vless://"+UUID+"@10.0.2.2:18450?encryption=none&type=ws&path=%2Ffixture&security=tls#Unsupported").rows.get(0);
         require(!TestHttpsProbe.eligible(ws),"Unsupported transport admitted");
         require(!TestHttpsProbe.eligible(new TestProfiles.Row("unsupported","WIREGUARD","PROTOCOL")),"Unsupported row admitted");
