@@ -20,6 +20,64 @@ import java.util.UUID
 /** Actual Android SharedPreferences transaction, not a mock editor. No network. */
 @RunWith(AndroidJUnit4::class)
 class ProviderMetadataRuntimeFixtureTest {
+    @Test fun scheduledWarningRunsLocallyAndDeduplicates() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
+        val context = instrumentation.targetContext
+        val scheduler = SubscriptionWarningScheduler
+        val manager = checkNotNull(context.getSystemService(android.app.NotificationManager::class.java))
+        val wm = androidx.work.WorkManager.getInstance(context)
+        val prefs = context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE)
+        val oldUrls = prefs.getStringSet("urls",null)?.toSet()
+        val url = "https://warning-fixture.example.invalid/"+UUID.randomUUID()
+        val key = SubscriptionKey.stable(url)
+        val id=7411
+        fun runWorker() {
+            val work = androidx.work.OneTimeWorkRequestBuilder<SubscriptionWarningWorker>().build()
+            wm.enqueue(work).result.get(10,TimeUnit.SECONDS)
+            val deadline=android.os.SystemClock.elapsedRealtime()+20_000
+            var state=wm.getWorkInfoById(work.id).get(5,TimeUnit.SECONDS)?.state
+            while(state?.isFinished!=true && android.os.SystemClock.elapsedRealtime()<deadline){
+                Thread.sleep(100)
+                state=wm.getWorkInfoById(work.id).get(5,TimeUnit.SECONDS)?.state
+            }
+            assertEquals(androidx.work.WorkInfo.State.SUCCEEDED,state)
+        }
+        fun awaitNotice(expected: Boolean) {
+            val deadline=android.os.SystemClock.elapsedRealtime()+4000
+            while(manager.activeNotifications.any{it.id==id}!=expected && android.os.SystemClock.elapsedRealtime()<deadline) Thread.sleep(100)
+            assertEquals(expected,manager.activeNotifications.any{it.id==id})
+        }
+        assertFalse(scheduler.enabled(context))
+        try {
+            assertTrue(prefs.edit().putStringSet("urls",setOf(url))
+                .putLong("expire_$key",System.currentTimeMillis()/1000L+3600)
+                .putLong("total_$key",100).putLong("upload_$key",91).commit())
+            assertTrue(scheduler.setEnabled(context,true))
+            assertTrue(wm.getWorkInfosForUniqueWork(scheduler.WORK).get(10,TimeUnit.SECONDS).any{!it.state.isFinished})
+            runWorker();awaitNotice(true)
+            val notice=manager.activeNotifications.first{it.id==id}.notification
+            assertEquals(android.app.Notification.VISIBILITY_PRIVATE,notice.visibility)
+            val message=notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString()
+            assertTrue(message.contains("1"));assertFalse(message.contains(url))
+            manager.cancel(id);awaitNotice(false)
+            runWorker();awaitNotice(false)
+            assertTrue(prefs.edit().putLong("upload_$key",100).commit())
+            runWorker();awaitNotice(true)
+            assertTrue(scheduler.setEnabled(context,false));awaitNotice(false)
+            wm.cancelUniqueWork(scheduler.WORK).result.get(10,TimeUnit.SECONDS)
+            assertTrue(wm.getWorkInfosForUniqueWork(scheduler.WORK).get(10,TimeUnit.SECONDS).all{it.state.isFinished})
+            runWorker();awaitNotice(false)
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_SCHEDULED_WARNING_WORKER_PASS")
+        } finally {
+            scheduler.setEnabled(context,false)
+            manager.cancel(id)
+            assertTrue(prefs.edit().remove("expire_$key").remove("total_$key").remove("upload_$key")
+                .remove("subscription_key_migrated_$key").apply {
+                    if(oldUrls==null)remove("urls") else putStringSet("urls",oldUrls)
+                }.commit())
+        }
+    }
     @Test fun expiryThresholdPersistsAndQuotaRefreshIsFresh() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))

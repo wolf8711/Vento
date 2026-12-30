@@ -11,12 +11,19 @@ import android.os.Build
 object SubscriptionAlertNotifier {
     private const val CHANNEL_ID = "vento_subscription_alerts"
     private const val NOTIFICATION_ID = 7410
+    internal const val SCHEDULED_ID = 7411
 
     fun canPost(context: Context): Boolean =
         Build.VERSION.SDK_INT < 33 ||
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun post(context: Context, title: String, message: String): Boolean {
+    fun post(context: Context, title: String, message: String): Boolean =
+        postWithId(context,title,message,NOTIFICATION_ID)
+
+    internal fun postScheduled(context: Context, title: String, message: String): Boolean =
+        postWithId(context,title,message,SCHEDULED_ID)
+
+    private fun postWithId(context: Context, title: String, message: String, id: Int): Boolean {
         if (!canPost(context)) return false
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         if (!manager.areNotificationsEnabled()) return false
@@ -56,7 +63,7 @@ object SubscriptionAlertNotifier {
         return try {
             // Permission may change between the checks and the IPC.
             if (!canPost(context) || !manager.areNotificationsEnabled()) false
-            else { manager.notify(NOTIFICATION_ID, notification); true }
+            else { manager.notify(id, notification); true }
         } catch (_: SecurityException) { false }
     }
 }

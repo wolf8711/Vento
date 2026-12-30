@@ -2852,6 +2852,23 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                 "Уведомление отправлено" else "Уведомления Vento отключены в настройках Android"
         } else if (requested && !granted) subscriptionAlertFeedback = "Разрешение на уведомления не получено"
     }
+    val warningScheduler = com.vento.vpn.platform.SubscriptionWarningScheduler
+    var autoWarnings by remember { mutableStateOf(warningScheduler.enabled(context)) }
+    var warningScheduling by remember { mutableStateOf(false) }
+    fun setAutoWarnings(enabled: Boolean) {
+        if (warningScheduling) return
+        warningScheduling = true
+        profileUiScope.launch {
+            val accepted = withContext(Dispatchers.IO) { warningScheduler.setEnabled(context,enabled) }
+            autoWarnings = warningScheduler.enabled(context)
+            warningScheduling = false
+            subscriptionAlertFeedback = if (accepted) "" else "Не удалось изменить автоуведомления"
+        }
+    }
+    val autoWarningPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) setAutoWarnings(true)
+        else subscriptionAlertFeedback = "Разрешение на уведомления не получено"
+    }
     val standaloneProfiles = catalog?.standalone.orEmpty()
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -3001,6 +3018,22 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                     }
                 }
             }
+        }
+        if (subscriptions.isNotEmpty() || autoWarnings) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Автоуведомления о подписках")
+                    Text("Локальная проверка примерно раз в час, без обновления подписок",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = autoWarnings, enabled = !warningScheduling, onCheckedChange = { enabled ->
+                    if (enabled && Build.VERSION.SDK_INT >= 33 && !SubscriptionAlertNotifier.canPost(context))
+                        autoWarningPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else setAutoWarnings(enabled)
+                })
+            }
+            if (subscriptionWarnings.isEmpty() && subscriptionAlertFeedback.isNotBlank())
+                Text(subscriptionAlertFeedback, style = MaterialTheme.typography.bodySmall)
         }
         if (subscriptionWarnings.isNotEmpty()) {
             Card(
