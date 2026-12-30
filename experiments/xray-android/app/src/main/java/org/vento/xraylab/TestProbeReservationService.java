@@ -1,22 +1,29 @@
 package org.vento.xraylab;
 
 import android.app.Service;
+import android.app.Application;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.*;
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.net.*;
+import java.util.concurrent.atomic.*;
+import javax.net.ssl.*;
+import org.json.*;
+import libXray.LibXray;
 import java.util.concurrent.*;
 
 /**
- * Private-process reservation for the future native HTTPS probe worker.
- * No dial, DNS, native start or routing change is performed here. The exact
- * caller token owns the shared file lease until explicit release or death.
+ * Private-process single-use HTTPS worker. The exact main-issued permit owns
+ * the shared native lease from reservation through confirmed core shutdown.
+ * The private worker can only bind its exact numeric upstream; no fallback.
  */
 public final class TestProbeReservationService extends Service {
     private static final String DESCRIPTOR="org.vento.xraylab.ProbeReservation";
-    static final int ACQUIRE=IBinder.FIRST_CALL_TRANSACTION, RELEASE=ACQUIRE+1, ACQUIRE_AUTHORIZED=ACQUIRE+2;
+    static final int ACQUIRE=IBinder.FIRST_CALL_TRANSACTION, RELEASE=ACQUIRE+1, ACQUIRE_AUTHORIZED=ACQUIRE+2, MEASURE=ACQUIRE+3, FIXTURE_MEASURE=ACQUIRE+4, FIXTURE_SENT=ACQUIRE+5;
     static final int OK=1, BUSY=0, ERROR=-1;
     private TestNativeLease lease;
     private IBinder owner;
@@ -27,16 +34,160 @@ public final class TestProbeReservationService extends Service {
         Thread t=new Thread(r,"vento-probe-authority");t.setDaemon(true);return t;
     });
     private ScheduledFuture<?> checkTask;
+    private static final AtomicReference<Worker> ACTIVE=new AtomicReference<>();
+    private static boolean controllerInstalled;
+    private static final ScheduledExecutorService deadlines=Executors.newSingleThreadScheduledExecutor(r->{
+        Thread t=new Thread(r,"vento-probe-worker-deadline");t.setDaemon(true);return t;
+    });
+    private static boolean fixtureAllowed(){
+        return BuildConfig.DEBUG&&("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE));
+    }
+    private static boolean privateProcess(){return (BuildConfig.APPLICATION_ID+":https_probe").equals(Application.getProcessName());}
+    private static void killPrivate(){
+        if(privateProcess())android.os.Process.killProcess(android.os.Process.myPid());
+    }
+    private static final class Worker {
+        final TestProbeReservationService service;final IBinder token;final Network physical;
+        final String ip;final int port;
+        final AtomicBoolean retired=new AtomicBoolean();
+        final AtomicInteger allowed=new AtomicInteger();
+        final TestHttpsProbe.Control control=new TestHttpsProbe.Control();
+        Worker(TestProbeReservationService service,IBinder token,Network physical,String ip,int port){
+            this.service=service;this.token=token;this.physical=physical;this.ip=ip;this.port=port;
+        }
+        boolean valid(){
+            return !retired.get()&&ACTIVE.get()==this&&service.validNetwork(token,physical)&&!retired.get()&&ACTIVE.get()==this;
+        }
+        void retire(){
+            if(retired.compareAndSet(false,true)){
+                control.cancel();
+                // Do not release the OS lease while native calls may still be alive.
+                deadlines.schedule(()->{if(ACTIVE.get()==this)killPrivate();},1500,TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+    private static synchronized void installController()throws Exception{
+        if(controllerInstalled)return;
+        if(!privateProcess())throw new SecurityException("Not the private process");
+        LibXray.registerProbeEndpointController((network,ip,port,fd)->{
+            Worker w=ACTIVE.get();
+            if(w==null||!("tcp".equals(network)||"tcp4".equals(network)||"tcp6".equals(network))||
+                !w.ip.equals(ip)||w.port!=port||!w.valid())return false;
+            try(ParcelFileDescriptor duplicate=ParcelFileDescriptor.fromFd((int)fd)){
+                w.physical.bindSocket(duplicate.getFileDescriptor());
+                if(!w.valid())return false;
+                w.allowed.incrementAndGet();return true;
+            }catch(Exception e){return false;}
+        });
+        controllerInstalled=true;
+    }
+    private static JSONObject invoke(String method,JSONObject payload)throws Exception{
+        JSONObject request=new JSONObject().put("apiVersion",3).put("method",method);
+        if(payload!=null)request.put("payload",payload);
+        JSONObject result=new JSONObject(LibXray.invoke(request.toString()));
+        if(!result.getBoolean("success"))throw new IOException("Native probe "+method+" failed");
+        return result.optJSONObject("data");
+    }
+    private static boolean running()throws Exception{return invoke("getXrayState",null).getBoolean("running");}
+    private static boolean stopConfirmed(){
+        try{if(running())invoke("stopXray",null);return !running();}
+        catch(Throwable e){return false;}
+    }
+    private static InetAddress numericIPv4(String ip)throws Exception{
+        String[] parts=ip.split("\\.",-1);if(parts.length!=4)throw new IOException("Numeric IPv4 only");
+        byte[] address=new byte[4];
+        for(int i=0;i<4;i++){int n=Integer.parseInt(parts[i]);if(n<0||n>255||!Integer.toString(n).equals(parts[i]))throw new IOException("Numeric IPv4 only");address[i]=(byte)n;}
+        return InetAddress.getByAddress(address);
+    }
+    private static SSLSocketFactory fixtureTrust(String cert)throws Exception{
+        byte[] der=android.util.Base64.decode(cert,android.util.Base64.DEFAULT);
+        if(der.length>8192)throw new IOException("Fixture certificate too large");
+        java.security.cert.Certificate leaf=java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(der));
+        java.security.KeyStore trust=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+        trust.load(null,null);trust.setCertificateEntry("fixture",leaf);
+        TrustManagerFactory managers=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());managers.init(trust);
+        SSLContext ssl=SSLContext.getInstance("TLS");ssl.init(null,managers.getTrustManagers(),null);return ssl.getSocketFactory();
+    }
+    private static TestHttpsProbe.Result denied(String stage){return new TestHttpsProbe.Result(false,-1,stage,false);}
+    private TestHttpsProbe.Result measure(IBinder token,String link,int method,String fixture,int timeout){
+        if(!privateProcess()||link==null||link.length()>8192||method<0||(method>=TestHttpsProbe.Method.values().length&&(fixture==null||method!=2))||
+            timeout<500||timeout>8000)return denied("INVALID");
+        TestProfiles.Row row;InetAddress address;int port;TestHttpsProbe.Target target;SSLSocketFactory factory;
+        try{
+            TestProfiles.Result parsed=TestProfiles.parse(link);
+            if(parsed.rows.size()!=1||!TestHttpsProbe.eligible(parsed.rows.get(0)))return denied("INELIGIBLE");
+            row=parsed.rows.get(0);JSONObject settings=row.profile.outbound.getJSONObject("settings");
+            address=numericIPv4(settings.getString("address"));port=settings.getInt("port");
+            if(fixture!=null){
+                if(!fixtureAllowed()||fixture.length()>12000||!"10.0.2.2".equals(address.getHostAddress())||(port!=18443&&port!=18461))return denied("FIXTURE_DENIED");
+                factory=fixtureTrust(fixture);
+                target=new TestHttpsProbe.Target("198.18.0.1",18456,method==0?"/probe-remote-get":method==1?"/probe-remote-head":"/probe-remote-hold");
+            }else{
+                factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
+                target=TestHttpsProbe.Target.production();
+            }
+        }catch(Exception e){return denied("INELIGIBLE");}
+        Worker w;
+        synchronized(this){
+            if(poisoned||destroyed||owner==null||!owner.equals(token)||ownerNetwork==null||ACTIVE.get()!=null||
+                !validNetwork(token,ownerNetwork))return denied("OWNER");
+            w=new Worker(this,token,ownerNetwork,address.getHostAddress(),port);
+            if(!ACTIVE.compareAndSet(null,w))return denied("OWNER");
+        }
+        ScheduledFuture<?> deadline=deadlines.schedule(w::retire,timeout+3000L,TimeUnit.MILLISECONDS);
+        TestHttpsProbe.Result result=denied("NATIVE");boolean clean=false;
+        try{
+            installController();
+            if(!w.valid()||running())throw new IOException("Native owner unavailable");
+            TestHttpsProbe.Credentials credentials=TestHttpsProbe.Credentials.create();int local;
+            try(ServerSocket s=new ServerSocket(0,1,InetAddress.getByAddress(new byte[]{127,0,0,1}))){local=s.getLocalPort();}
+            JSONObject config=TestHttpsProbe.configuration(row,address,local,credentials);
+            JSONObject payload=new JSONObject().put("xrayJson",config.toString());
+            invoke("testXray",payload);
+            if(!w.valid())throw new IOException("Permit retired");
+            invoke("runXray",payload);
+            if(!running()||!w.valid())throw new IOException("Permit retired");
+            result=TestHttpsProbe.measure(local,credentials,target,method==2?TestHttpsProbe.Method.GET:TestHttpsProbe.Method.values()[method],w.control,timeout,factory);
+            if(w.allowed.get()==0)result=denied("NO_ENDPOINT_WITNESS");
+        }catch(Exception e){result=denied("NATIVE");}
+        finally{
+            // Forbid further sockets even if core shutdown stalls.
+            boolean validBefore=w.valid();
+            w.retire();
+            clean=stopConfirmed();
+            synchronized(this){
+                if(clean&&ACTIVE.compareAndSet(w,null)){
+                    // The worker has ended; only now may the exact owner release.
+                    if(!validBefore||!validNetwork(token,w.physical))result=denied("RETIRED");
+                    if(release(token)!=OK)clean=false;
+                }else{clean=false;poisoned=true;}
+            }
+            deadline.cancel(false);
+            if(!clean){killPrivate();result=denied("CLEANUP");}
+        }
+        return result;
+    }
 
     private final Binder endpoint=new Binder(){
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags)throws RemoteException{
             if(code==INTERFACE_TRANSACTION){reply.writeString(DESCRIPTOR);return true;}
-            if(code!=ACQUIRE&&code!=RELEASE&&code!=ACQUIRE_AUTHORIZED)return super.onTransact(code,data,reply,flags);
+            if(code!=ACQUIRE&&code!=RELEASE&&code!=ACQUIRE_AUTHORIZED&&code!=MEASURE&&code!=FIXTURE_MEASURE&&code!=FIXTURE_SENT)return super.onTransact(code,data,reply,flags);
             if(Binder.getCallingUid()!=android.os.Process.myUid())throw new SecurityException("Private probe reservation");
             if(reply==null||(flags&IBinder.FLAG_ONEWAY)!=0)throw new IllegalArgumentException("Synchronous reservation required");
             data.enforceInterface(DESCRIPTOR);
             IBinder token=data.readStrongBinder();
-            if(token==null||data.dataAvail()!=0)throw new IllegalArgumentException("Invalid owner token");
+            if(token==null)throw new IllegalArgumentException("Invalid owner token");
+            if(code==MEASURE||code==FIXTURE_MEASURE){
+                String link=data.readString();int method=data.readInt(),timeout=data.readInt();
+                String cert=code==FIXTURE_MEASURE?data.readString():null;
+                if(data.dataAvail()!=0)throw new IllegalArgumentException("Unexpected measurement data");
+                TestHttpsProbe.Result result=code==FIXTURE_MEASURE&&(cert==null||!fixtureAllowed())?denied("FIXTURE_DENIED"):measure(token,link,method,cert,timeout);
+                reply.writeNoException();reply.writeInt(result.ok?1:0);reply.writeInt(result.ms);reply.writeString(result.stage);reply.writeInt(result.cancelled?1:0);return true;
+            }
+            if(data.dataAvail()!=0)throw new IllegalArgumentException("Invalid owner token");
+            if(code==FIXTURE_SENT){
+                Worker w=ACTIVE.get();reply.writeNoException();reply.writeInt(fixtureAllowed()&&w!=null&&w.token.equals(token)&&w.control.requestSent.get()?1:0);return true;
+            }
             int status;Network network=null;
             if(code==ACQUIRE_AUTHORIZED){
                 synchronized(TestProbeReservationService.this){
@@ -45,7 +196,7 @@ public final class TestProbeReservationService extends Service {
                 }
             }
             else if(code==RELEASE)status=release(token);
-            else if(BuildConfig.DEBUG&&("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE)))status=acquire(token);
+            else if(fixtureAllowed())status=acquire(token);
             else status=ERROR; // raw reservation is fixture-only
             reply.writeNoException();reply.writeInt(status);reply.writeInt(android.os.Process.myPid());
             reply.writeInt(network!=null?1:0);
@@ -83,9 +234,6 @@ public final class TestProbeReservationService extends Service {
         if(!validNetwork(token,expected)){release(token);return BUSY;}
         ownerNetwork=expected;
         try{
-            // This service still has NO DNS, socket or native-core operations.
-            // A future networking worker must cancel/verify cleanup BEFORE
-            // this exact lease may be released, including caller death.
             checkTask=checks.scheduleWithFixedDelay(()->{
                 synchronized(TestProbeReservationService.this){
                     if(owner!=null&&owner.equals(token)&&!validNetwork(token,expected))release(token);
@@ -110,6 +258,8 @@ public final class TestProbeReservationService extends Service {
     private synchronized int release(IBinder token){
         if(owner==null||!owner.equals(token))return BUSY;
         if(poisoned)return ERROR;
+        Worker w=ACTIVE.get();
+        if(w!=null&&w.token.equals(token)){w.retire();return BUSY;}
         try{
             if(checkTask!=null){checkTask.cancel(false);checkTask=null;}
             if(death!=null){
@@ -128,6 +278,21 @@ public final class TestProbeReservationService extends Service {
         checks.shutdownNow();
         if(owner!=null)release(owner);
         super.onDestroy();
+    }
+    static TestHttpsProbe.Result requestMeasurement(IBinder service,IBinder owner,String link,int method,int timeout,String fixtureCert)throws RemoteException{
+        Parcel data=Parcel.obtain(),reply=Parcel.obtain();
+        try{
+            data.writeInterfaceToken(DESCRIPTOR);data.writeStrongBinder(owner);data.writeString(link);data.writeInt(method);data.writeInt(timeout);
+            if(fixtureCert!=null)data.writeString(fixtureCert);
+            if(!service.transact(fixtureCert==null?MEASURE:FIXTURE_MEASURE,data,reply,0))throw new RemoteException("Measurement unavailable");
+            reply.readException();return new TestHttpsProbe.Result(reply.readInt()==1,reply.readInt(),reply.readString(),reply.readInt()==1);
+        }finally{reply.recycle();data.recycle();}
+    }
+    static boolean fixtureSent(IBinder service,IBinder owner)throws RemoteException{
+        Parcel data=Parcel.obtain(),reply=Parcel.obtain();
+        try{data.writeInterfaceToken(DESCRIPTOR);data.writeStrongBinder(owner);if(!service.transact(FIXTURE_SENT,data,reply,0))return false;
+            reply.readException();return reply.readInt()==1;
+        }finally{reply.recycle();data.recycle();}
     }
     static final class Result {
         final int status,pid;final Network physical;

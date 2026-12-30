@@ -810,6 +810,39 @@ public final class UserAppInstrumentation extends Instrumentation {
                         report.append("MAIN_PROBE_AUTHORITY_VPN_START_PASS\n");
                     }finally{permit.close();}
 
+                    String probeLink="vless://"+UUID+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#RemoteProbe";
+                    for(int method=0;method<2;method++){
+                        TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
+                        require(probe!=null,"Fresh probe permit unavailable");
+                        try{
+                            require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,probe).status==TestProbeReservationService.OK,"Remote probe reservation refused");
+                            TestHttpsProbe.Result outcome=TestProbeReservationService.requestMeasurement(service,probe,probeLink,method,6000,certDer);
+                            require(outcome.ok&&outcome.ms>=0&&"OK".equals(outcome.stage),"Remote HTTPS probe failed: "+outcome.stage);
+                            try(TestNativeLease available=TestNativeLease.tryAcquire(directory)){require(available!=null,"Remote worker leaked native lease");}
+                            require(TestProbeReservationService.requestMeasurement(service,probe,probeLink,method,6000,certDer).ok==false,"Without reservation repeated probe succeeded");
+                        }finally{probe.close();}
+                    }
+                    report.append("PRIVATE_PROBE_HTTPS_GET_HEAD_PASS\n");
+                    TestProbeAuthority.Permit hold=TestProbeAuthority.issue(cm);
+                    require(hold!=null,"Hold permission unavailable");
+                    java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+                    try{
+                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,hold).status==TestProbeReservationService.OK,"Hold reservation refused");
+                        java.util.concurrent.Future<TestHttpsProbe.Result> inFlight=worker.submit(()->TestProbeReservationService.requestMeasurement(service,hold,probeLink,2,8000,certDer));
+                        long deadline=SystemClock.elapsedRealtime()+5000;
+                        while(!TestProbeReservationService.fixtureSent(service,hold)&&SystemClock.elapsedRealtime()<deadline){require(!inFlight.isDone(),"Hold finished before request");SystemClock.sleep(30);}
+                        require(TestProbeReservationService.fixtureSent(service,hold)&&!inFlight.isDone(),"Remote TLS request never sent");
+                        SystemClock.sleep(300);
+                        require(TestNativeLease.tryAcquire(directory)==null,"Live probe released lease before VPN");
+                        clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN did not await actual probe retirement");
+                        TestHttpsProbe.Result retired=inFlight.get(5,java.util.concurrent.TimeUnit.SECONDS);
+                        require(!retired.ok,"Retired HTTPS probe reported success");
+                        require(TestProbeAuthority.issue(cm)==null,"Main issued probe while VPN active");
+                        http("198.18.0.1","10.78.0.2");
+                        stopped();
+                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,hold).status==TestProbeReservationService.BUSY,"Retired probe permit revived");
+                        report.append("PRIVATE_PROBE_HTTPS_VPN_REVOCATION_PASS\n");
+                    }finally{hold.close();worker.shutdownNow();}
                     require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.OK,"Remote could not acquire after VPN stop");
                     require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,a).status==TestProbeReservationService.OK,"Final remote release failed");
                     require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.OK,"Remote teardown fixture unavailable");

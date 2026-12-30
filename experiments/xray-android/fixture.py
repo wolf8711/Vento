@@ -309,7 +309,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     registered_hwid=None
     lock=threading.Lock()
     def do_HEAD(self):
-        if self.path=="/probe-head" and self.server.server_port==18456:
+        if self.path in ("/probe-head","/probe-remote-head") and self.server.server_port==18456:
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
         if self.path!="/auto204": self.send_error(404);return
         self.send_response(204);self.send_header("Content-Length","0");self.end_headers()
@@ -318,11 +318,19 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path)
         if path.path=="/auto204":
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
-        if self.server.server_port==18456 and path.path in ("/probe-get","/probe-forbidden","/probe-status","/probe-redirect"):
-            status=204 if path.path in ("/probe-get","/probe-forbidden") else 200 if path.path=="/probe-status" else 302
+        if self.server.server_port==18456 and path.path in ("/probe-get","/probe-remote-get","/probe-forbidden","/probe-status","/probe-redirect"):
+            status=204 if path.path in ("/probe-get","/probe-remote-get","/probe-forbidden") else 200 if path.path=="/probe-status" else 302
             self.send_response(status)
             if status==302:self.send_header("Location","/probe-forbidden")
             self.send_header("Content-Length","0");self.end_headers();return
+        if path.path=="/probe-remote-hold" and self.server.server_port==18456:
+            import time
+            self.log_message("REMOTE_PROBE_HOLD_RECEIVED")
+            time.sleep(8)
+            try:
+                self.send_response(204);self.send_header("Content-Length","0");self.end_headers()
+            except (BrokenPipeError,ConnectionResetError):pass
+            return
         if path.path=="/vision-payload" and self.server.server_port==18456:
             body=b"VENTO_VISION_PAYLOAD_0123456789\n"*16384
             self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return

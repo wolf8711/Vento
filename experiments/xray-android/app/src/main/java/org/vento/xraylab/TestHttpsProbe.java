@@ -71,6 +71,7 @@ final class TestHttpsProbe {
     /** Single-use control; cancellation closes only the owned loopback socket. */
     static final class Control {
         private final AtomicBoolean cancelled=new AtomicBoolean(),used=new AtomicBoolean();
+        final AtomicBoolean requestSent=new AtomicBoolean();
         private final AtomicReference<Socket> socket=new AtomicReference<>();
         void cancel(){cancelled.set(true);close(socket.getAndSet(null));}
         private void bind(Socket s)throws IOException{
@@ -114,6 +115,7 @@ final class TestHttpsProbe {
                 if(!HttpsURLConnection.getDefaultHostnameVerifier().verify(target.host,tls.getSession()))throw new SSLPeerUnverifiedException("Endpoint identity");
                 stage="HTTP";String host=target.host+(target.port==443?"":":"+target.port);
                 tls.getOutputStream().write((method.name()+" "+target.path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\nAccept: */*\r\n\r\n").getBytes(StandardCharsets.US_ASCII));tls.getOutputStream().flush();
+                control.requestSent.set(true);
                 InputStream in=tls.getInputStream();ByteArrayOutputStream header=new ByteArrayOutputStream();int last=0;
                 while(header.size()<16384){tls.setSoTimeout(remaining(end));int b=u8(in);header.write(b);last=(last<<8)|b;if(last==0x0d0a0d0a)break;}
                 if(last!=0x0d0a0d0a)throw new IOException("Oversize response");
