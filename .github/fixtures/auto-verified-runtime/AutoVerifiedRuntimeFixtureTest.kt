@@ -1,0 +1,147 @@
+package com.vento.vpn.platform
+
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.Build
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.vento.vpn.MainActivity
+import com.vento.vpn.core.diagnostics.DiagnosticsStore
+import com.vento.vpn.core.profile.AutoCandidateChoice
+import com.vento.vpn.core.profile.AutoCandidateScope
+import com.vento.vpn.core.profile.VpnProfileStore
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real AUTO coordinator, unmodified VPN service and strict platform TLS.
+ * Only the test destination differs in this disposable CI build. */
+@RunWith(AndroidJUnit4::class)
+class AutoVerifiedRuntimeFixtureTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val app = instrumentation.targetContext
+    private val status = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+    private val journal = DiagnosticsStore(app)
+    private val cm = app.getSystemService(ConnectivityManager::class.java)
+    private fun hasTun() = cm.allNetworks.any {
+        cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    }
+    private fun await(label: String, timeout: Long = 15000, predicate: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (predicate()) return
+            SystemClock.sleep(80)
+        }
+        journal.read().lineSequence().filter { it.isNotBlank() }.forEach { Log.i("AutoVerifiedJournal", it) }
+        fail("$label state=${status.getString(VentoVpnService.KEY_STATE, null)}")
+    }
+    private fun stop() {
+        app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+        await("Stop confirmed") {
+            !hasTun() && !VentoVpnService.serviceLive &&
+                !status.getBoolean(VentoVpnService.KEY_DESIRED, false)
+        }
+    }
+
+    @Test fun verifiedWinnerRetainsCorrectSourceAndNewBrowse() {
+        assertTrue(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"))
+        assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
+        assertFalse(hasTun())
+        assertNull("Fixture must have OS VPN permission", VpnService.prepare(app))
+        val cert = CertificateFactory.getInstance("X.509").generateCertificate(
+            Base64.decode(checkNotNull(InstrumentationRegistry.getArguments().getString("fixtureCert")), Base64.DEFAULT).inputStream())
+        val system = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val anchors = java.util.Collections.list(system.aliases()).filter {
+            system.getCertificate(it)?.encoded?.contentEquals(cert.encoded) == true
+        }
+        assertEquals(1, anchors.size)
+        assertTrue(anchors.single().startsWith("system:"))
+        Log.i("AutoVerifiedFixture", "CA_PRESENT")
+        val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        instrumentation.waitForIdleSync()
+        try {
+            await("Empty home catalog") { journal.read().contains("catalog_ready sources=0") }
+            val prefs = app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+            assertTrue(prefs.getStringSet("urls", emptySet()).orEmpty().isEmpty())
+            app.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE).edit()
+                .putBoolean("auto_ping_enabled", false).commit()
+            val store = VpnProfileStore(app)
+            val a = store.save("socks5://10.0.2.2:38082#Fixture-A")
+            val b = store.save("socks5://10.0.2.2:38081#Fixture-B")
+            val c = store.save("socks5://10.0.2.2:38083#Fixture-C")
+            val urlA = "https://fixture.vento.invalid/a"
+            val urlB = "https://fixture.vento.invalid/b"
+            val urlC = "https://fixture.vento.invalid/c"
+            val keyA = SubscriptionKey.stable(urlA)
+            val keyB = SubscriptionKey.stable(urlB)
+            val keyC = SubscriptionKey.stable(urlC)
+            val distinct = setOf(a.identity, b.identity, c.identity)
+            assertEquals(3, distinct.size)
+            synchronized(SubscriptionMutationLock.lock) {
+                val e = prefs.edit().putStringSet("urls", setOf(urlA, urlB, urlC))
+                for ((key, id) in listOf(keyA to a.identity, keyB to b.identity, keyC to c.identity)) {
+                    e.putBoolean("subscription_key_migrated_$key", true)
+                        .putStringSet("profiles_$key", setOf(id))
+                        .putLong("updated_$key", System.currentTimeMillis())
+                }
+                check(e.putString("runtime_policy_$keyB", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
+            }
+            repeat(2) { iteration ->
+                synchronized(SubscriptionMutationLock.lock) {
+                    store.select(a)
+                    check(prefs.edit().putString("home_last_selected_subscription", urlA).commit())
+                }
+                val done = AtomicReference<Pair<Boolean, String>?>(null)
+                val choice = AtomicReference<AutoCandidateChoice?>(null)
+                val attempted = AtomicBoolean(false)
+                val scope = AutoCandidateScope(candidates = mapOf(b.identity to AutoCandidateChoice(urlB, "Fixture B")),
+                    subscriptionUrl = urlB, filterByUpstream = false, orderedFallback = true)
+                val cancelled = AutoConnectCoordinator.start(app, scope = scope,
+                    onProgress = { message ->
+                        if (message.contains("подключаю") && attempted.compareAndSet(false, true) && iteration == 1) {
+                            synchronized(SubscriptionMutationLock.lock) {
+                                store.select(c)
+                                check(prefs.edit().putString("home_last_selected_subscription", urlC).commit())
+                            }
+                        }
+                    },
+                    onFinished = { success, message, winner -> choice.set(winner); done.set(success to message) })
+                try {
+                    await("AUTO verified result", 65000) { done.get() != null }
+                    assertTrue("Actual candidate attempted", attempted.get())
+                    val result = checkNotNull(done.get())
+                    assertTrue("Actual strict proof expected: ${result.second}", result.first)
+                    assertEquals(urlB, choice.get()?.sourceUrl)
+                    assertTrue(hasTun())
+                    assertEquals(VentoVpnService.STATUS_CONNECTED, status.getString(VentoVpnService.KEY_STATE, null))
+                    assertEquals(b.identity, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                    assertEquals(keyB, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null))
+                    assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                    assertEquals(if (iteration == 0) b.identity else c.identity, store.selected()?.identity)
+                    assertEquals(if (iteration == 0) urlB else urlC, prefs.getString("home_last_selected_subscription", null))
+                    Log.i("AutoVerifiedFixture", "VERIFIED_WINNER iteration=$iteration browse=${if (iteration == 0) "B" else "C"}")
+                    // The coordinator releases its lease after delivering the callback.
+                    await("AUTO lease released") { !autoRuns.busy() }
+                } finally {
+                    cancelled.set(true)
+                    stop()
+                }
+            }
+        } finally {
+            if (hasTun() || VentoVpnService.serviceLive) stop()
+            instrumentation.runOnMainSync { activity.finish() }
+            journal.read().lineSequence().filter { it.isNotBlank() }.forEach { Log.i("AutoVerifiedJournal", it) }
+        }
+    }
+}
