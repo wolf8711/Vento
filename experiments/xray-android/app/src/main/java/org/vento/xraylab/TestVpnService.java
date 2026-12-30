@@ -455,11 +455,14 @@ public final class TestVpnService extends VpnService {
         if(!onlyFragmentKeys(outbound,"protocol","tag","settings","streamSettings"))return canonical;
         JSONObject settings=outbound.optJSONObject("settings"),stream=outbound.optJSONObject("streamSettings");
         String protocol=outbound.optString("protocol");
-        if(settings==null||stream==null||!"tls".equals(stream.optString("security")))return canonical;
-        String network=stream.optString("network");
+        if(settings==null||stream==null)return canonical;
+        String network=stream.optString("network"),security=stream.optString("security");
+        boolean reality="reality".equals(security);
+        if(!reality&&!"tls".equals(security))return canonical;
+        if(reality&&(!"vless".equals(protocol)||!"tcp".equals(network)))return canonical;
         switch(network){
         case "tcp":
-            if(!onlyFragmentKeys(stream,"network","security","tlsSettings"))return canonical;
+            if(!onlyFragmentKeys(stream,"network","security",reality?"realitySettings":"tlsSettings"))return canonical;
             break;
         case "ws":
         case "httpupgrade":
@@ -484,14 +487,25 @@ public final class TestVpnService extends VpnService {
         boolean supported;
         switch(protocol){
         case "vless":supported=onlyFragmentKeys(settings,"address","port","id","encryption","flow","level","email")&&
-            "none".equals(settings.optString("encryption","none"))&&settings.optString("flow").isEmpty();break;
+            "none".equals(settings.optString("encryption","none"))&&
+            (settings.optString("flow").isEmpty()||("tcp".equals(network)&&"xtls-rprx-vision".equals(settings.optString("flow"))));break;
         case "vmess":supported=onlyFragmentKeys(settings,"address","port","id","security","alterId","level","email");break;
         case "trojan":supported=onlyFragmentKeys(settings,"address","port","password","level","email");break;
         case "http":supported=onlyFragmentKeys(settings,"address","port","user","pass","level","email");break;
         default:supported=false;
         }
+        if(!supported)return canonical;
+        if(reality){
+            JSONObject r=stream.optJSONObject("realitySettings");
+            // Single audited TCP REALITY peer, Chrome only. No replacement
+            // of key, SNI, short ID, custom spider path, or provider config.
+            if(!onlyFragmentKeys(r,"serverName","fingerprint","password","shortId")||
+                !"chrome".equals(r.optString("fingerprint"))||r.optString("serverName").isEmpty()||
+                r.optString("password").isEmpty()||!r.optString("shortId").matches("(?i)[0-9a-f]{16}"))return canonical;
+            return fragmentClone(canonical);
+        }
         JSONObject tls=stream.optJSONObject("tlsSettings");
-        if(!supported||!onlyFragmentKeys(tls,"serverName","fingerprint","alpn","allowInsecure",
+        if(!onlyFragmentKeys(tls,"serverName","fingerprint","alpn","allowInsecure",
             "pinnedPeerCertSha256","verifyPeerCertByName","minVersion","maxVersion")||
             (!tls.optString("fingerprint").isEmpty()&&!(java.util.Arrays.asList("vless","vmess","trojan").contains(protocol)&&"chrome".equals(tls.optString("fingerprint"))))||
             !java.util.Arrays.asList("false","0").contains(tls.optString("allowInsecure","false")))return canonical;
@@ -505,6 +519,11 @@ public final class TestVpnService extends VpnService {
             JSONArray alpns=tls.optJSONArray("alpn");
             if(alpns==null||alpns.length()!=1)return canonical;
         }
+        if("xtls-rprx-vision".equals(settings.optString("flow"))&&
+            (tls.has("alpn")||tls.has("minVersion")||tls.has("maxVersion")))return canonical;
+        return fragmentClone(canonical);
+    }
+    private static JSONObject fragmentClone(JSONObject canonical)throws Exception{
         JSONObject runtime=new JSONObject(canonical.toString());
         runtime.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")
             .put("finalmask",new JSONObject().put("tcp",new JSONArray().put(new JSONObject()

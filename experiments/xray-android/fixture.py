@@ -157,6 +157,21 @@ for mode in range(3):
         peer["tag"]="fragment-transport-"+str(front)
         server["inbounds"].append(peer)
         fragment_targets[front]=back
+# Separate TCP VLESS Vision/TLS and REALITY peers, including TLS-only
+# standard/Chrome and REALITY Chrome with/without Vision. Each positive or
+# negative authentication case has a distinct routing witness.
+fragment_vision=(("tls",True,False),("tls",True,True),("reality",False,True),("reality",True,True))
+for mode in range(3):
+    for i,(security,vision,chrome) in enumerate(fragment_vision):
+        front=19200+mode*4+i
+        back=19300+mode*4+i
+        peer=inbound(back,"tcp",security)
+        client={**user}
+        if vision:client["flow"]="xtls-rprx-vision"
+        peer["settings"]["clients"]=[client]
+        peer["tag"]="fragment-transport-"+str(front)
+        server["inbounds"].append(peer)
+        fragment_targets[front]=back
 class TLSRecordObserver:
     def __init__(self,port):
         self.port=port;self.pending=b"";self.hello=b"";self.records=0;self.done=False
@@ -301,6 +316,9 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path)
         if path.path=="/auto204":
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
+        if path.path=="/vision-payload" and self.server.server_port==18456:
+            body=b"VENTO_VISION_PAYLOAD_0123456789\n"*16384
+            self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if path.path=="/lan-share-ok" and self.server.server_port==18456:
             self.send_response(204);self.send_header("X-Vento-Lan-Fixture","yes");self.send_header("Content-Length","0");self.end_headers();return
         if path.path=="/lan-hold" and self.server.server_port==18456:

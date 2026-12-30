@@ -63,6 +63,23 @@ public final class UserAppInstrumentation extends Instrumentation {
             FixtureHttp.requireResponse(s.getInputStream(),MARKER);
         }
     }
+    private void visionPayload()throws Exception{
+        try(Socket raw=new Socket(java.net.Proxy.NO_PROXY)){
+            raw.connect(new InetSocketAddress("198.18.0.1",18456),10000);
+            require(InetAddress.getByName("10.78.0.2").equals(raw.getLocalAddress()),"Vision payload outside TUN");
+            raw.setSoTimeout(15000);
+            try(javax.net.ssl.SSLSocket tls=(javax.net.ssl.SSLSocket)fixtureTls().createSocket(raw,"198.18.0.1",18456,true)){
+                tls.setEnabledProtocols(new String[]{"TLSv1.3"});
+                javax.net.ssl.SSLParameters params=tls.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");tls.setSSLParameters(params);
+                tls.startHandshake();require("TLSv1.3".equals(tls.getSession().getProtocol()),"Vision inner TLS version");
+                tls.getOutputStream().write("GET /vision-payload HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                tls.getOutputStream().flush();String response=readFixtureText(tls.getInputStream());int body=response.indexOf("\r\n\r\n");
+                require(body>=0&&(response.startsWith("HTTP/1.0 200 ")||response.startsWith("HTTP/1.1 200 ")),"Vision payload HTTP status");
+                StringBuilder expected=new StringBuilder();for(int i=0;i<16384;i++)expected.append("VENTO_VISION_PAYLOAD_0123456789\n");
+                require(expected.toString().equals(response.substring(body+4)),"Vision inner TLS payload mismatch");
+            }
+        }
+    }
     private String readFixtureText(InputStream in)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[4096];int n;
         while((n=in.read(buffer))!=-1){if(out.size()+n>1000000)throw new IOException("Fixture output too large");out.write(buffer,0,n);}
@@ -1830,6 +1847,79 @@ public final class UserAppInstrumentation extends Instrumentation {
                     stopped();runOnMainSync(()->ui.manualTaskForTest=null);
                     setFragmentPreference(false);
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove transport fragment");}
+                }
+            });
+            check("TLS fragment VLESS Vision and REALITY matrix with exact inner TLS payload",()->{
+                int before=groups();
+                String badPin="0000000000000000000000000000000000000000000000000000000000000000";
+                String badKey="hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo";
+                try{
+                    for(int mode=0;mode<3;mode++)for(int variant=0;variant<4;variant++){
+                        boolean enabled=mode!=0,negative=mode==2,reality=variant>=2,vision=variant!=2;
+                        int port=19200+mode*4+variant;
+                        JSONObject streamConfig=new JSONObject().put("network","tcp").put("security",reality?"reality":"tls");
+                        if(reality)streamConfig.put("realitySettings",new JSONObject().put("serverName","fixture.test").put("fingerprint","chrome")
+                            .put("password",negative?badKey:key).put("shortId","0123456789abcdef"));
+                        else{
+                            JSONObject tlsConfig=new JSONObject().put("serverName","fixture.test").put("pinnedPeerCertSha256",negative?badPin:pin);
+                            if(variant==1)tlsConfig.put("fingerprint","chrome");
+                            streamConfig.put("tlsSettings",tlsConfig);
+                        }
+                        JSONObject credentials=new JSONObject().put("address","10.0.2.2").put("port",port).put("id",UUID).put("encryption","none");
+                        if(vision)credentials.put("flow","xtls-rprx-vision");
+                        String profile=new JSONObject().put("remarks","Fragment-Vision-"+port).put("outbounds",new JSONArray().put(new JSONObject()
+                            .put("protocol","vless").put("settings",credentials).put("streamSettings",streamConfig))).toString();
+                        TestProfiles.Result parsed=TestProfiles.parse(profile);
+                        require(parsed.profiles.size()==1,"Vision fragment import "+port);
+                        JSONObject canonical=new JSONObject().put("outbounds",new JSONArray().put(parsed.profiles.get(0).outbound));
+                        String original=canonical.toString();
+                        require(TestVpnService.withFragmentPreference(canonical,false)==canonical,"OFF changed Vision "+port);
+                        JSONObject altered=TestVpnService.withFragmentPreference(canonical,true);
+                        require(altered!=canonical&&original.equals(canonical.toString()),"ON changed canonical "+port);
+                        JSONObject stream=altered.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings");
+                        require(stream.has("finalmask"),"Missing native fragment "+port);stream.remove("finalmask");
+                        require(original.equals(altered.toString()),"Changed provider settings "+port);
+                        if(mode==0){
+                            for(String excluded:new String[]{"mask","flow","custom-security","network"}){
+                                JSONObject untested=new JSONObject(original);JSONObject uo=untested.getJSONArray("outbounds").getJSONObject(0),us=uo.getJSONObject("streamSettings");
+                                if("mask".equals(excluded))us.put("finalmask",new JSONObject());
+                                if("flow".equals(excluded))uo.getJSONObject("settings").put("flow","xtls-rprx-vision-udp443");
+                                if("custom-security".equals(excluded)){
+                                    if(reality)us.getJSONObject("realitySettings").put("spiderX","/custom");
+                                    else us.getJSONObject("tlsSettings").put("maxVersion","1.2");
+                                }
+                                if("network".equals(excluded))us.put("network","xhttp").put("xhttpSettings",new JSONObject().put("mode","stream-one"));
+                                require(TestVpnService.withFragmentPreference(untested,true)==untested,"Untested Vision/REALITY modified "+excluded);
+                            }
+                        }
+                        setFragmentPreference(enabled);
+                        paste(profile);waitFor(()->groups()==before+1&&count()==1&&importReady(),"Import Vision fragment "+port);
+                        String stored=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0).profile.serialized().toString();
+                        clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Vision fragment TUN "+port);
+                        require(TestVpnService.fragmentActive()==enabled,"Runtime Vision fragmentation "+port);
+                        if(negative){
+                            boolean blocked=false;
+                            try{http("198.18.0.1","10.78.0.2");}catch(IOException expected){blocked=true;}
+                            require(blocked&&!TestVpnService.status.endsWith("HTTPS доступен"),"Vision/REALITY authentication bypass "+port);
+                        }else{
+                            http("198.18.0.1","10.78.0.2");visionPayload();
+                            javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                            runOnMainSync(()->{
+                                ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust,"HEAD");
+                                ui.findViewById(TestActivity.PROBE_HEAD_ID).performClick();
+                            });
+                            AtomicReference<String> result=new AtomicReference<>("");
+                            waitFor(()->{runOnMainSync(()->result.set(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString()));return result.get().startsWith("HTTPS доступен через VPN:");},"Protected Vision HEAD "+port);
+                            report.append("FRAGMENT_VISION_PAYLOAD_PASS port=").append(port).append('\n');
+                        }
+                        stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                        require(stored.equals(TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0).profile.serialized().toString()),"Stored Vision profile modified "+port);
+                        runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove Vision fragment "+port);
+                        report.append("FRAGMENT_TRANSPORT_PASS port=").append(port).append(" mode=").append(mode).append('\n');
+                    }
+                }finally{
+                    stopped();runOnMainSync(()->ui.manualTaskForTest=null);setFragmentPreference(false);
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove Vision fragment");}
                 }
             });
             check("Exact APK version and explicit diagnostic TXT export",()->{

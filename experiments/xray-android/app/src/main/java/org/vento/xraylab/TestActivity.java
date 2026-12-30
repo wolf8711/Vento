@@ -960,7 +960,7 @@ public final class TestActivity extends Activity {
         CheckBox fragment=new CheckBox(this);fragment.setId(FRAGMENT_ID);
         fragment.setText("TLS-фрагментация");fragment.setChecked(TestVpnService.fragmentEnabled(this));
         content.addView(fragment);
-        content.addView(label("Совместимые TLS-серверы: TCP, WS, gRPC, HTTPUpgrade (VLESS, VMess, Trojan); XHTTP (VLESS, явный режим TCP). Изменение действует при следующем подключении.",13,MUTED));
+        content.addView(label("Совместимые TLS-серверы: TCP, WS, gRPC, HTTPUpgrade (VLESS, VMess, Trojan); XHTTP (VLESS, явный режим TCP); VLESS TCP Vision/TLS и REALITY (Chrome). Изменение действует при следующем подключении.",13,MUTED));
         if(TestVpnService.active&&!TestVpnService.busy)
             content.addView(label(TestVpnService.fragmentActive()?"В текущем соединении: применяется":"В текущем соединении: не применяется",13,ACCENT));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Настройки соединения").setView(content)
