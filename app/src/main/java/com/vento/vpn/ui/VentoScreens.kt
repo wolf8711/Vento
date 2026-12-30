@@ -703,7 +703,10 @@ internal fun HomeDashboard(
             subscriptionUrls, savedExpandedSubscription, lastSelectedSubscription ?: selectedSubscription,
             subscriptionPrefs.getBoolean("home_all_subscriptions_collapsed", false)
         )
-        withContext(Dispatchers.IO) { com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context.applicationContext) }
+        withContext(Dispatchers.IO) {
+            com.vento.vpn.platform.SubscriptionAutoRefresh.syncAll(context.applicationContext)
+            com.vento.vpn.platform.SubscriptionAutoRefresh.syncOnLaunch(context.applicationContext)
+        }
     }
     LaunchedEffect(selectionRevision) {
         if (selectionRevision > 0) {
@@ -2543,7 +2546,7 @@ internal fun HomeDashboard(
                                 "total_", "expire_", "title_", "description_", "support_", "support_email_", "announce_url_", "webpage_", "renew_",
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
-                                "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
+                                "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_", "launch_attempt_",
                                 "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
                             ).forEach { prefix -> editor.remove(prefix + currentDeleteKey) }
                             if (subscriptionPrefs.getString("home_expanded_subscription", null) == deleteUrl) {
@@ -3506,7 +3509,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                     "total_", "expire_", "title_", "description_", "support_", "support_email_", "announce_url_", "webpage_", "renew_",
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
-                                    "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_",
+                                    "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_", "launch_attempt_",
                                     "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
                                 ).forEach { prefix -> editor.remove(prefix + key) }
                                 if (subscriptionPrefs.getString("home_expanded_subscription", null) == url) {
@@ -3846,6 +3849,9 @@ fun SettingsHub(
     var autoPingEnabled by remember {
         mutableStateOf(pingPrefs.getBoolean("auto_ping_enabled", true))
     }
+    val startupSubscriptionPrefs = remember(context) { context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE) }
+    var refreshOnLaunch by remember { mutableStateOf(startupSubscriptionPrefs.getBoolean(
+        com.vento.vpn.platform.SubscriptionAutoRefresh.LAUNCH_ENABLED,false)) }
     val connectionPrefs = remember(context) {
         context.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
     }
@@ -4177,6 +4183,15 @@ fun SettingsHub(
         }
         item {
             SettingsGroup(title = "ПРОФИЛИ И ПОДПИСКИ") {
+                SettingsSwitchRow(
+                    title = "Обновлять при запуске",
+                    detail = "Фоновое обновление включённых подписок при новом запуске. Не чаще 15 минут; плановое обновление не дублируется.",
+                    checked = refreshOnLaunch,
+                    onCheckedChange = { enabled ->
+                        refreshOnLaunch = enabled
+                        com.vento.vpn.platform.SubscriptionAutoRefresh.setLaunchEnabled(context.applicationContext,enabled)
+                    }
+                )
                 SettingsActionRow(
                     icon = Icons.Default.Folder,
                     title = "Профили и подписки",

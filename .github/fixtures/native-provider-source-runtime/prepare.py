@@ -38,6 +38,60 @@ object ScheduledWarningFixtureBridge {
     }
 }
 """)
+(platform/"LaunchRefreshFixtureBridge.kt").write_text("""package com.vento.vpn.platform
+import android.content.Context
+import android.os.SystemClock
+import androidx.work.WorkManager
+import androidx.work.WorkInfo
+import java.util.concurrent.TimeUnit
+object LaunchRefreshFixtureBridge {
+    fun check(context: Context): Boolean {
+        val prefs=context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE)
+        val oldUrls=prefs.getStringSet("urls",null)?.toSet()
+        check(!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,false))
+        val now=System.currentTimeMillis()
+        val stem="https://10.0.2.2:38094/refresh-launch/"+java.util.UUID.randomUUID()
+        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due")
+        val keys=urls.map(SubscriptionKey::stable)
+        val manager=WorkManager.getInstance(context)
+        fun jobs(url:String)=manager.getWorkInfosForUniqueWork(SubscriptionAutoRefresh.launchName(url)).get(5,TimeUnit.SECONDS)
+        try {
+            val editor=prefs.edit().putStringSet("urls",urls.toSet())
+            keys.forEachIndexed { index,k ->
+                editor.putBoolean("auto_refresh_$k",index!=1)
+                    .putLong("updated_$k",when(index){2->now-1000;3->now-7*3600_000L;else->now-3600_000L})
+                    .putLong("interval_hours_$k",6L)
+            }
+            check(editor.commit())
+            SubscriptionAutoRefresh.setLaunchEnabled(context,true)
+            SubscriptionAutoRefresh.syncOnLaunch(context)
+            val deadline=SystemClock.elapsedRealtime()+25_000
+            var eligible=jobs(urls[0])
+            while((eligible.isEmpty()||eligible.any{!it.state.isFinished})&&SystemClock.elapsedRealtime()<deadline){
+                Thread.sleep(100);eligible=jobs(urls[0])
+            }
+            // A private upstream is deliberately forbidden by the production
+            // subscription client. Admission must happen, no source changes.
+            check(eligible.size==1&&eligible[0].state.isFinished)
+            check(prefs.getLong("launch_attempt_${keys[0]}",0L)>=now)
+            check(prefs.getLong("updated_${keys[0]}",0L)==now-3600_000L)
+            for(url in urls.drop(1))check(jobs(url).isEmpty())
+            SubscriptionAutoRefresh.syncOnLaunch(context)
+            check(jobs(urls[0]).size==1)
+            SubscriptionAutoRefresh.setLaunchEnabled(context,false)
+            check(!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,true))
+            return true
+        } finally {
+            SubscriptionAutoRefresh.setLaunchEnabled(context,false)
+            urls.forEach{SubscriptionAutoRefresh.cancel(context,it)}
+            val editor=prefs.edit().remove(SubscriptionAutoRefresh.LAUNCH_ENABLED).remove(SubscriptionAutoRefresh.LAUNCH_REVISION)
+            keys.forEach{k->listOf("auto_refresh","updated","interval_hours","launch_attempt","subscription_key_migrated").forEach{editor.remove("${it}_$k")}}
+            if(oldUrls==null)editor.remove("urls") else editor.putStringSet("urls",oldUrls)
+            check(editor.commit())
+        }
+    }
+}
+""")
 shutil.copyfile(here/"NativeProviderFixtureService.kt",platform/"NativeProviderFixtureService.kt")
 shutil.copyfile(here/"NativeProviderRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/NativeProviderRuntimeFixtureTest.kt"))
 shutil.copyfile(here/"ProviderMetadataRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/ProviderMetadataRuntimeFixtureTest.kt"))
@@ -85,6 +139,7 @@ with p.open("a") as f:f.write("""
 -keep class com.vento.vpn.platform.SubscriptionWarningScheduler** { *; }
 -keep class com.vento.vpn.platform.SubscriptionWarningWorker { *; }
 -keep class com.vento.vpn.platform.ScheduledWarningFixtureBridge { *; }
+-keep class com.vento.vpn.platform.LaunchRefreshFixtureBridge { *; }
 -keep class com.vento.vpn.platform.SubscriptionRefreshPermit** { *; }
 -keep class com.vento.vpn.platform.SubscriptionNetworkBinding** { *; }
 -keep class com.vento.vpn.core.profile.SubscriptionHttpBinding** { *; }

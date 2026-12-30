@@ -3,6 +3,8 @@ package com.vento.vpn.platform
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -102,9 +104,26 @@ object SubscriptionMutationLock {
     }
 }
 
+/** Startup refresh is independent of the periodic interval, but cannot
+ * duplicate a due periodic request or repeatedly contact a provider. */
+internal object SubscriptionLaunchRefreshPolicy {
+    const val MIN_AGE_MS = 15 * 60_000L
+    const val MAX_PENDING_MS = 10 * 60_000L
+    fun eligible(now: Long, updated: Long, lastAttempt: Long, interval: Long): Boolean =
+        updated in 1..now && now - updated >= MIN_AGE_MS &&
+            (lastAttempt == 0L || lastAttempt in 1..now && now - lastAttempt >= MIN_AGE_MS) &&
+            refreshDelayMillis(now, updated, interval) > 0
+    fun freshRequest(now: Long, requested: Long): Boolean =
+        requested in 1..now && now - requested <= MAX_PENDING_MS
+}
+
 object SubscriptionAutoRefresh {
     private const val PREFS = "vento_subscriptions"
     private const val DEFAULT_INTERVAL_HOURS = 6L
+    const val LAUNCH_ENABLED = "launch_refresh_enabled"
+    internal const val LAUNCH_REVISION = "launch_refresh_revision"
+    private const val LAUNCH_TAG = "vento-subscription-launch-refresh"
+    private val launchSynced = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun schedule(context: Context, url: String, intervalHours: Long? = null) {
         if (!url.startsWith("https://", true)) return
@@ -112,6 +131,7 @@ object SubscriptionAutoRefresh {
         synchronized(SubscriptionMutationLock.lock) {
             if (url !in prefs.getStringSet("urls", emptySet()).orEmpty()) {
                 WorkManager.getInstance(context).cancelUniqueWork(uniqueName(url))
+                WorkManager.getInstance(context).cancelUniqueWork(launchName(url))
                 WorkManager.getInstance(context).cancelUniqueWork(SubscriptionKey.legacyUniqueName(url))
                 return@synchronized
             }
@@ -121,6 +141,7 @@ object SubscriptionAutoRefresh {
         val uniqueName = uniqueName(url)
         if (!enabled) {
             WorkManager.getInstance(context).cancelUniqueWork(uniqueName)
+            WorkManager.getInstance(context).cancelUniqueWork(launchName(url))
             return
         }
         val customInterval = prefs.getBoolean("custom_interval_hours_$key", false)
@@ -155,7 +176,48 @@ object SubscriptionAutoRefresh {
             .forEach { url -> schedule(context, url) }
     }
 
+    fun setLaunchEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // A pending job from a previous enabled period must never be revived
+        // by a quick off/on toggle, even if cancellation has not yet run.
+        val next = prefs.getLong(LAUNCH_REVISION,0L)+1L
+        prefs.edit().putBoolean(LAUNCH_ENABLED,enabled).putLong(LAUNCH_REVISION,next).apply()
+        if (!enabled) WorkManager.getInstance(context).cancelAllWorkByTag(LAUNCH_TAG)
+    }
+
+    /** Called once on cold process startup, after periodic scheduling. All
+     * fetches still use the existing protected background Worker. */
+    fun syncOnLaunch(context: Context) {
+        if (!launchSynced.compareAndSet(false,true)) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        synchronized(SubscriptionMutationLock.lock) {
+            if (!prefs.getBoolean(LAUNCH_ENABLED,false)) return
+            val now = System.currentTimeMillis()
+            val revision = prefs.getLong(LAUNCH_REVISION,0L)
+            prefs.getStringSet("urls",emptySet()).orEmpty().filter { it.startsWith("https://",true) }.forEach { url ->
+                val key = SubscriptionKey.key(prefs,url)
+                val updated = prefs.getLong("updated_$key",0L)
+                val interval = prefs.getLong("interval_hours_$key",DEFAULT_INTERVAL_HOURS).coerceIn(1L,720L)
+                if (prefs.getBoolean("auto_refresh_$key",true) &&
+                    SubscriptionLaunchRefreshPolicy.eligible(now,updated,prefs.getLong("launch_attempt_$key",0L),interval)) {
+                    val request = OneTimeWorkRequestBuilder<SubscriptionRefreshWorker>()
+                        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                        .setInputData(workDataOf(SubscriptionRefreshWorker.KEY_URL to url,
+                            SubscriptionRefreshWorker.KEY_LAUNCH_AT to now,
+                            SubscriptionRefreshWorker.KEY_LAUNCH_REVISION to revision,
+                            SubscriptionRefreshWorker.KEY_LAUNCH_UPDATED to updated,
+                            SubscriptionRefreshWorker.KEY_LAUNCH_GENERATION to SubscriptionMutationLock.generation(prefs,url)))
+                        .addTag(LAUNCH_TAG).build()
+                    WorkManager.getInstance(context).enqueueUniqueWork(launchName(url),ExistingWorkPolicy.KEEP,request)
+                }
+            }
+        }
+    }
+
+    fun launchName(url: String): String = "vento-subscription-launch-${SubscriptionKey.stable(url)}"
+
     fun cancel(context: Context, url: String) {
+        WorkManager.getInstance(context).cancelUniqueWork(launchName(url))
         WorkManager.getInstance(context).cancelUniqueWork(uniqueName(url))
         WorkManager.getInstance(context).cancelUniqueWork(SubscriptionKey.legacyUniqueName(url))
     }
@@ -188,14 +250,40 @@ class SubscriptionRefreshWorker(
             if (url !in prefs.getStringSet("urls", emptySet()).orEmpty() ||
                 !prefs.getBoolean("auto_refresh_$key", true)) return Result.success()
             val interval = prefs.getLong("interval_hours_$key", DEFAULT_REFRESH_HOURS).coerceIn(1L, 720L)
-            if (refreshDelayMillis(System.currentTimeMillis(), previousUpdate, interval) > 0L)
+            val launchAt = inputData.getLong(KEY_LAUNCH_AT,0L)
+            val launching = launchAt != 0L
+            val launchRevision = inputData.getLong(KEY_LAUNCH_REVISION,-1L)
+            var admittedAt = 0L
+            if (launching) {
+                admittedAt = synchronized(SubscriptionMutationLock.lock) {
+                    val now = System.currentTimeMillis()
+                    if (!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,false) ||
+                        prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L) != launchRevision ||
+                        url !in prefs.getStringSet("urls",emptySet()).orEmpty() ||
+                        !prefs.getBoolean("auto_refresh_$key",true) ||
+                        inputData.getLong(KEY_LAUNCH_UPDATED,-1L) != prefs.getLong("updated_$key",0L) ||
+                        inputData.getLong(KEY_LAUNCH_GENERATION,-1L) != SubscriptionMutationLock.generation(prefs,url) ||
+                        !SubscriptionLaunchRefreshPolicy.freshRequest(now,launchAt) ||
+                        !SubscriptionLaunchRefreshPolicy.eligible(now,previousUpdate,prefs.getLong("launch_attempt_$key",0L),interval))
+                        0L
+                    else if (prefs.edit().putLong("launch_attempt_$key",now).commit()) now else 0L
+                }
+                if (admittedAt == 0L) return Result.success()
+            } else if (refreshDelayMillis(System.currentTimeMillis(), previousUpdate, interval) > 0L)
                 return Result.success()
             val permit = SubscriptionRefreshPermit {
                 !isStopped && url in prefs.getStringSet("urls", emptySet()).orEmpty() &&
                     prefs.getLong("refresh_generation_$key", 0L) == generation &&
                     prefs.getLong("updated_$key", 0L) == previousUpdate &&
                     prefs.getBoolean("auto_refresh_$key", true) &&
-                    refreshDelayMillis(System.currentTimeMillis(), previousUpdate,
+                    if (launching) {
+                        prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,false) &&
+                            prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L) == launchRevision &&
+                            prefs.getLong("launch_attempt_$key",0L) == admittedAt &&
+                            SubscriptionLaunchRefreshPolicy.freshRequest(System.currentTimeMillis(),launchAt) &&
+                            refreshDelayMillis(System.currentTimeMillis(),previousUpdate,
+                                prefs.getLong("interval_hours_$key",DEFAULT_REFRESH_HOURS).coerceIn(1L,720L)) > 0L
+                    } else refreshDelayMillis(System.currentTimeMillis(), previousUpdate,
                         prefs.getLong("interval_hours_$key", DEFAULT_REFRESH_HOURS).coerceIn(1L, 720L)) == 0L
             }
             check(activePermit.compareAndSet(null, permit)) { "Обновление уже выполняется" }
@@ -245,12 +333,17 @@ class SubscriptionRefreshWorker(
             }
         }.getOrElse { error ->
             if (error is StaleSubscriptionRefreshException || activePermit.get()?.isCurrent() == false || isStopped) Result.success()
-            else if (runAttemptCount < 5) Result.retry() else Result.failure()
+            // One startup attempt only: no repeated provider requests on failure.
+            else if (inputData.getLong(KEY_LAUNCH_AT,0L)==0L && runAttemptCount < 5) Result.retry() else Result.failure()
         } } finally { activePermit.getAndSet(null)?.retire() }
     }
 
     companion object {
         const val KEY_URL = "subscription_url"
+        const val KEY_LAUNCH_AT = "subscription_launch_at"
+        const val KEY_LAUNCH_REVISION = "subscription_launch_revision"
+        const val KEY_LAUNCH_UPDATED = "subscription_launch_updated"
+        const val KEY_LAUNCH_GENERATION = "subscription_launch_generation"
         private const val DEFAULT_REFRESH_HOURS = 6L
     }
 }

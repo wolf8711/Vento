@@ -31,6 +31,9 @@ class Origin(socketserver.BaseRequestHandler):
             with tls.wrap_socket(self.request,server_side=True) as s:
                 p=path(s)
                 if self.server.leaf=="REFRESH":
+                    if p.startswith("/refresh-launch/"):
+                        log(kind="launch_forbidden_request")
+                        return
                     if not p.startswith("/refresh-cancel/") or len(p)!=48 or not p[16:].isalnum():return
                     nonce=p[16:]
                     s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 32768\r\nConnection: close\r\n\r\nX")

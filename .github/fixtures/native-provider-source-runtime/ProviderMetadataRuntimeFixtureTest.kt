@@ -20,6 +20,12 @@ import java.util.UUID
 /** Actual Android SharedPreferences transaction, not a mock editor. No network. */
 @RunWith(AndroidJUnit4::class)
 class ProviderMetadataRuntimeFixtureTest {
+    @Test fun startupRefreshSchedulesOnlyEligibleSource() {
+        assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
+        assertTrue(LaunchRefreshFixtureBridge.check(InstrumentationRegistry.getInstrumentation().targetContext))
+        android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_WORKER_ADMISSION_PASS")
+    }
+
     @Test fun scheduledWarningRunsLocallyAndDeduplicates() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
