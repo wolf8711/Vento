@@ -1679,6 +1679,84 @@ public final class UserAppInstrumentation extends Instrumentation {
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove transport fragment");}
                 }
             });
+            check("TLS fragment VMess and Trojan Chrome and transport matrix with pinned peer",()->{
+                int before=groups();
+                String tls="&security=tls&sni=fixture.test&pinSHA256=";
+                String badPin="0000000000000000000000000000000000000000000000000000000000000000";
+                String[] variants={
+                    "type=tcp&fp=chrome",
+                    "type=ws&path=%2Ffixture",
+                    "type=ws&path=%2Ffixture&fp=chrome",
+                    "type=grpc&serviceName=fixture&alpn=h2",
+                    "type=grpc&serviceName=fixture&alpn=h2&fp=chrome",
+                    "type=httpupgrade&host=fixture.test&path=%2Ffixture",
+                    "type=httpupgrade&host=fixture.test&path=%2Ffixture&fp=chrome"
+                };
+                try{
+                    // Ports unique by case and mode. Mode 0=OFF, 1=ON, 2=ON
+                    // with a wrong pin. The peer records all ClientHellos.
+                    for(int mode=0;mode<3;mode++)for(int pi=0;pi<2;pi++)for(int i=0;i<variants.length;i++){
+                        boolean enabled=mode!=0,negative=mode==2;
+                        int port=18800+mode*14+pi*variants.length+i;
+                        String protocol=pi==0?"vmess":"trojan";
+                        String network=i==0?"tcp":i<=2?"ws":i<=4?"grpc":"httpupgrade";
+                        JSONObject tlsConfig=new JSONObject().put("serverName","fixture.test").put("pinnedPeerCertSha256",negative?badPin:pin);
+                        if(variants[i].contains("fp=chrome"))tlsConfig.put("fingerprint","chrome");
+                        JSONObject streamConfig=new JSONObject().put("network",network).put("security","tls").put("tlsSettings",tlsConfig);
+                        if("ws".equals(network)||"httpupgrade".equals(network))
+                            streamConfig.put(network+"Settings",new JSONObject().put("host","fixture.test").put("path","/fixture"));
+                        if("grpc".equals(network)){
+                            streamConfig.put("grpcSettings",new JSONObject().put("serviceName","fixture").put("multiMode",false));
+                            tlsConfig.put("alpn",new JSONArray().put("h2"));
+                        }
+                        JSONObject credentials=new JSONObject().put("address","10.0.2.2").put("port",port);
+                        if(pi==0)credentials.put("id",UUID).put("security","auto");else credentials.put("password","fixture-password");
+                        String profile=new JSONObject().put("remarks","Fragment-Transport-"+port)
+                            .put("outbounds",new JSONArray().put(new JSONObject().put("protocol",protocol).put("settings",credentials).put("streamSettings",streamConfig))).toString();
+                        TestProfiles.Result parsed=TestProfiles.parse(profile);
+                        require(parsed.profiles.size()==1,"Transport fragment import "+port);
+                        JSONObject canonical=new JSONObject().put("outbounds",new JSONArray().put(parsed.profiles.get(0).outbound));
+                        String original=canonical.toString();
+                        require(TestVpnService.withFragmentPreference(canonical,false)==canonical,"OFF changed transport "+port);
+                        JSONObject altered=TestVpnService.withFragmentPreference(canonical,true);
+                        require(altered!=canonical&&original.equals(canonical.toString()),"ON changed canonical "+port);
+                        JSONObject stream=altered.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings");
+                        require(stream.has("finalmask"),"Missing native fragment "+port);
+                        stream.remove("finalmask");
+                        require(original.equals(altered.toString()),"Changed provider transport "+port);
+                        JSONObject unknown=new JSONObject(original);
+                        unknown.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings").put("finalmask",new JSONObject());
+                        require(TestVpnService.withFragmentPreference(unknown,true)==unknown,"Existing mask overridden "+port);
+                        setFragmentPreference(enabled);
+                        paste(profile);waitFor(()->groups()==before+1&&count()==1&&importReady(),"Import transport fragment "+port);
+                        String stored=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0).profile.serialized().toString();
+                        clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Transport fragment TUN "+port);
+                        require(TestVpnService.fragmentActive()==enabled,"Runtime transport fragmentation "+port);
+                        if(negative){
+                            boolean blocked=false;
+                            try{http("198.18.0.1","10.78.0.2");}catch(IOException expected){blocked=true;}
+                            require(blocked&&!TestVpnService.status.endsWith("HTTPS доступен"),"Transport pin bypass "+port);
+                        }else{
+                            http("198.18.0.1","10.78.0.2");
+                            javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                            runOnMainSync(()->{
+                                ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust,"HEAD");
+                                ui.findViewById(TestActivity.PROBE_HEAD_ID).performClick();
+                            });
+                            AtomicReference<String> result=new AtomicReference<>("");
+                            waitFor(()->{runOnMainSync(()->result.set(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString()));return result.get().startsWith("HTTPS доступен через VPN:");},"Protected transport HEAD "+port);
+                        }
+                        stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                        require(stored.equals(TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0).profile.serialized().toString()),"Stored transport modified "+port);
+                        runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove transport fragment "+port);
+                        report.append("FRAGMENT_TRANSPORT_PASS port=").append(port).append(" mode=").append(mode).append('\n');
+                    }
+                }finally{
+                    stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                    setFragmentPreference(false);
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove transport fragment");}
+                }
+            });
             check("Exact APK version and explicit diagnostic TXT export",()->{
                 android.content.pm.PackageInfo packageInfo=getTargetContext().getPackageManager().getPackageInfo(getTargetContext().getPackageName(),0);
                 String actual=packageInfo.versionName.replaceFirst("-test$","");

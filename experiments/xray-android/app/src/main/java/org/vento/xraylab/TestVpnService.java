@@ -463,11 +463,11 @@ public final class TestVpnService extends VpnService {
             break;
         case "ws":
         case "httpupgrade":
-            if(!"vless".equals(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings",network+"Settings")||
+            if(!java.util.Arrays.asList("vless","vmess","trojan").contains(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings",network+"Settings")||
                 !onlyFragmentKeys(stream.optJSONObject(network+"Settings"),"host","path"))return canonical;
             break;
         case "grpc":
-            if(!"vless".equals(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings","grpcSettings")||
+            if(!java.util.Arrays.asList("vless","vmess","trojan").contains(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings","grpcSettings")||
                 !onlyFragmentKeys(stream.optJSONObject("grpcSettings"),"serviceName","multiMode")||
                 stream.optJSONObject("grpcSettings").optBoolean("multiMode",false))return canonical;
             break;
@@ -485,7 +485,7 @@ public final class TestVpnService extends VpnService {
         JSONObject tls=stream.optJSONObject("tlsSettings");
         if(!supported||!onlyFragmentKeys(tls,"serverName","fingerprint","alpn","allowInsecure",
             "pinnedPeerCertSha256","verifyPeerCertByName","minVersion","maxVersion")||
-            (!tls.optString("fingerprint").isEmpty()&&!("vless".equals(protocol)&&"chrome".equals(tls.optString("fingerprint"))))||
+            (!tls.optString("fingerprint").isEmpty()&&!(java.util.Arrays.asList("vless","vmess","trojan").contains(protocol)&&"chrome".equals(tls.optString("fingerprint"))))||
             !java.util.Arrays.asList("false","0").contains(tls.optString("allowInsecure","false")))return canonical;
         JSONObject runtime=new JSONObject(canonical.toString());
         runtime.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")

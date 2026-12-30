@@ -64,7 +64,7 @@ adb shell am force-stop org.vento.xraylab.safety
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 900 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
+timeout 1200 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/user-android.log"
 set -e
@@ -72,7 +72,7 @@ test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 42
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 43
 grep -Fx 'PASS Provider sorting UI, stable source row IDs and encrypted local override' "$LAB/user-app.log"
 grep -Fx 'PASS Authenticated simple proxies import and real TUN traffic' "$LAB/user-app.log"
 grep -Fx 'PASS TLS fragment preference exact scope, protected TUN and peer payload' "$LAB/user-app.log"
@@ -93,8 +93,8 @@ for port in range(18464,18473):
     print("FRAGMENT_WIRE_PASS",port,values,flush=True)
 server=open(sys.argv[2]).read()
 app=open(sys.argv[3]).read()
-for port in range(18500,18521):
-    mode=(port-18500)//7
+for port in list(range(18500,18521))+list(range(18800,18842)):
+    mode=(port-18500)//7 if port<18800 else (port-18800)//14
     values=records[port]
     assert values,(port,"no independent ClientHello")
     assert all(v==1 if mode==0 else v==2 for v in values),(port,values)

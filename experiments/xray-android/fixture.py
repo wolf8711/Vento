@@ -132,6 +132,19 @@ for mode in range(3):
         peer["tag"]="fragment-transport-"+str(front)
         server["inbounds"].append(peer)
         fragment_targets[front]=back
+# VMess and Trojan dedicated protocol/transport peers with separate tags.
+fragment_extra=(("tcp",True),("ws",False),("ws",True),("grpc",False),("grpc",True),("httpupgrade",False),("httpupgrade",True))
+for mode in range(3):
+    for pi,protocol in enumerate(("vmess","trojan")):
+        for i,(network,chrome) in enumerate(fragment_extra):
+            front=18800+mode*14+pi*7+i
+            back=18900+mode*14+pi*7+i
+            peer=inbound(back,network,"tls")
+            peer["protocol"]=protocol
+            peer["settings"]={"clients":[user if protocol=="vmess" else {"password":"fixture-password"}]}
+            peer["tag"]="fragment-transport-"+str(front)
+            server["inbounds"].append(peer)
+            fragment_targets[front]=back
 class TLSRecordObserver:
     def __init__(self,port):
         self.port=port;self.pending=b"";self.hello=b"";self.records=0;self.done=False
