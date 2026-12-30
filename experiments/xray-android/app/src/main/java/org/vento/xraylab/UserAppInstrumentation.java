@@ -772,7 +772,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(bound.await(10,java.util.concurrent.TimeUnit.SECONDS)&&remote.get()!=null,"Private process bind timed out");
                     IBinder service=remote.get();
                     TestProbeReservationService.Result acquired=TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a);
-                    require(acquired.status==TestProbeReservationService.OK&&acquired.pid!=android.os.Process.myPid(),"Remote reservation was not in a different process");
+                    require(acquired.status==TestProbeReservationService.OK&&acquired.pid!=android.os.Process.myPid()&&acquired.physical==null,"Remote reservation was not in a different process");
                     require(!TestNativeLease.heldInProcess()&&TestNativeLease.tryAcquire(directory)==null,"Cross-process lease not exclusive");
                     require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,b).status==TestProbeReservationService.BUSY,"Competing token got lease");
                     require(TestProbeReservationService.request(service,TestProbeReservationService.RELEASE,b).status==TestProbeReservationService.BUSY,"Wrong token released lease");
@@ -794,11 +794,15 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(permit!=null,"Main physical authority unavailable");
                     try{
                         require(TestProbeAuthority.issue(cm)==null,"Second main permit issued");
-                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,permit).status==TestProbeReservationService.OK,"Authorized remote reservation failed");
+                        TestProbeReservationService.Result captured=TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,permit);
+                        require(captured.status==TestProbeReservationService.OK&&captured.pid!=android.os.Process.myPid(),"Authorized remote reservation failed");
+                        require(permit.physical.equals(captured.physical)&&permit.physical.equals(cm.getActiveNetwork()),"Remote did not receive exact main physical Network");
+                        report.append("PRIVATE_PROBE_NETWORK_CAPTURE_PASS\n");
                         require(TestNativeLease.tryAcquire(directory)==null,"Authorized reservation not exclusive");
                         clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN did not revoke and await remote permit");
                         require(TestProbeAuthority.issue(cm)==null,"Main issued permission during live VPN");
-                        require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,permit).status==TestProbeReservationService.BUSY,"Revoked permit overlapped VPN");
+                        TestProbeReservationService.Result revoked=TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,permit);
+                        require(revoked.status==TestProbeReservationService.BUSY&&revoked.physical==null,"Revoked permit overlapped VPN");
                         require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE,a).status==TestProbeReservationService.BUSY,"Remote owner overlapped live VPN");
                         http("198.18.0.1","10.78.0.2");
                         stopped();

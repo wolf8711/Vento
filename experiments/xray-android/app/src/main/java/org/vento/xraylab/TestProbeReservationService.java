@@ -2,6 +2,9 @@ package org.vento.xraylab;
 
 import android.app.Service;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.*;
 import java.io.IOException;
 import java.util.concurrent.*;
@@ -17,6 +20,7 @@ public final class TestProbeReservationService extends Service {
     static final int OK=1, BUSY=0, ERROR=-1;
     private TestNativeLease lease;
     private IBinder owner;
+    private Network ownerNetwork;
     private IBinder.DeathRecipient death;
     private boolean poisoned,destroyed;
     private final ScheduledExecutorService checks=Executors.newSingleThreadScheduledExecutor(r->{
@@ -33,28 +37,59 @@ public final class TestProbeReservationService extends Service {
             data.enforceInterface(DESCRIPTOR);
             IBinder token=data.readStrongBinder();
             if(token==null||data.dataAvail()!=0)throw new IllegalArgumentException("Invalid owner token");
-            int status;
-            if(code==ACQUIRE_AUTHORIZED)status=acquireAuthorized(token);
+            int status;Network network=null;
+            if(code==ACQUIRE_AUTHORIZED){
+                synchronized(TestProbeReservationService.this){
+                    status=acquireAuthorized(token);
+                    if(status==OK)network=ownerNetwork;
+                }
+            }
             else if(code==RELEASE)status=release(token);
             else if(BuildConfig.DEBUG&&("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE)))status=acquire(token);
             else status=ERROR; // raw reservation is fixture-only
             reply.writeNoException();reply.writeInt(status);reply.writeInt(android.os.Process.myPid());
+            reply.writeInt(network!=null?1:0);
+            if(network!=null)network.writeToParcel(reply,0);
             return true;
         }
     };
     @Override public IBinder onBind(Intent intent){return endpoint;}
 
+    // The main process supplies the Network. Independently reject it if the
+    // remote process no longer observes that same current physical network.
+    private boolean currentPhysical(Network expected){
+        if(expected==null)return false;
+        try{
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        if(manager==null||!expected.equals(manager.getActiveNetwork()))return false;
+        NetworkCapabilities caps=manager.getNetworkCapabilities(expected);
+        return caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            &&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            &&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            &&expected.equals(manager.getActiveNetwork());
+        }catch(RuntimeException denied){return false;}
+    }
+    private boolean validNetwork(IBinder token,Network expected){
+        Network captured=TestProbeAuthority.capture(token);
+        boolean valid=expected!=null&&expected.equals(captured)&&currentPhysical(expected);
+        if(!valid)TestProbeAuthority.retire(token);
+        return valid;
+    }
     private synchronized int acquireAuthorized(IBinder token){
-        if(!TestProbeAuthority.authorized(token))return BUSY;
+        Network expected=TestProbeAuthority.capture(token);
+        if(!currentPhysical(expected)){if(expected!=null)TestProbeAuthority.retire(token);return BUSY;}
         int result=acquire(token);
         if(result!=OK)return result;
-        if(!TestProbeAuthority.authorized(token)){release(token);return BUSY;}
+        if(!validNetwork(token,expected)){release(token);return BUSY;}
+        ownerNetwork=expected;
         try{
             // This service still has NO DNS, socket or native-core operations.
             // A future networking worker must cancel/verify cleanup BEFORE
             // this exact lease may be released, including caller death.
             checkTask=checks.scheduleWithFixedDelay(()->{
-                if(!TestProbeAuthority.authorized(token))release(token);
+                synchronized(TestProbeReservationService.this){
+                    if(owner!=null&&owner.equals(token)&&!validNetwork(token,expected))release(token);
+                }
             },0,50,TimeUnit.MILLISECONDS);
         }catch(RejectedExecutionException e){release(token);return ERROR;}
         return OK;
@@ -81,7 +116,7 @@ public final class TestProbeReservationService extends Service {
                 try{owner.unlinkToDeath(death,0);}catch(java.util.NoSuchElementException ignored){}
             }
             lease.close();
-            lease=null;owner=null;death=null;
+            lease=null;owner=null;ownerNetwork=null;death=null;
             return OK;
         }catch(IOException|RuntimeException e){
             // Do not admit a successor if the cleanup was not confirmed.
@@ -95,15 +130,18 @@ public final class TestProbeReservationService extends Service {
         super.onDestroy();
     }
     static final class Result {
-        final int status,pid;
-        Result(int status,int pid){this.status=status;this.pid=pid;}
+        final int status,pid;final Network physical;
+        Result(int status,int pid,Network physical){this.status=status;this.pid=pid;this.physical=physical;}
     }
     static Result request(IBinder service,int command,IBinder owner)throws RemoteException{
         Parcel data=Parcel.obtain(),reply=Parcel.obtain();
         try{
             data.writeInterfaceToken(DESCRIPTOR);data.writeStrongBinder(owner);
             if(!service.transact(command,data,reply,0))throw new RemoteException("Reservation unavailable");
-            reply.readException();return new Result(reply.readInt(),reply.readInt());
+            reply.readException();int status=reply.readInt(),pid=reply.readInt();
+            Network physical=reply.readInt()==1?Network.CREATOR.createFromParcel(reply):null;
+            if(reply.dataAvail()!=0)throw new RemoteException("Unexpected reservation result");
+            return new Result(status,pid,physical);
         }finally{reply.recycle();data.recycle();}
     }
 }

@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * The remote worker never reads TestVpnService's process-local flags. */
 final class TestProbeAuthority {
     private static final String DESCRIPTOR="org.vento.xraylab.ProbeAuthority";
-    private static final int CHECK=IBinder.FIRST_CALL_TRANSACTION;
+    private static final int CHECK=IBinder.FIRST_CALL_TRANSACTION, RETIRE=CHECK+1;
     private static final AtomicReference<Permit> current=new AtomicReference<>();
     private static final AtomicLong lastRetired=new AtomicLong(Long.MIN_VALUE/2);
 
@@ -51,29 +51,42 @@ final class TestProbeAuthority {
         }
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags)throws RemoteException{
             if(code==INTERFACE_TRANSACTION){reply.writeString(DESCRIPTOR);return true;}
-            if(code!=CHECK)return super.onTransact(code,data,reply,flags);
+            if(code!=CHECK&&code!=RETIRE)return super.onTransact(code,data,reply,flags);
             if(Binder.getCallingUid()!=android.os.Process.myUid()||Binder.getCallingPid()==android.os.Process.myPid())
                 throw new SecurityException("Private remote authority only");
             if(reply==null||(flags&IBinder.FLAG_ONEWAY)!=0)throw new IllegalArgumentException("Synchronous check required");
             data.enforceInterface(DESCRIPTOR);
             if(data.dataAvail()!=0)throw new IllegalArgumentException("Unexpected authority data");
+            if(code==RETIRE){close();reply.writeNoException();return true;}
             boolean valid=valid();
             if(!valid)revoked.set(true); // sticky, even if the same Network later returns
             reply.writeNoException();reply.writeInt(valid?1:0);
+            if(valid)physical.writeToParcel(reply,0);
             return true;
         }
     }
 
     /** Remote side consults exactly the main-issued Binder, not static flags
      * inherited by a separate app process. Failure is denial. */
-    static boolean authorized(IBinder permit){
+    static Network capture(IBinder permit){
+        if(permit==null)return null;
         Parcel data=Parcel.obtain(),reply=Parcel.obtain();
         try{
             data.writeInterfaceToken(DESCRIPTOR);
-            if(!permit.transact(CHECK,data,reply,0))return false;
+            if(!permit.transact(CHECK,data,reply,0))return null;
             reply.readException();
-            return reply.readInt()==1;
-        }catch(RemoteException|RuntimeException e){return false;}
+            if(reply.readInt()!=1)return null;
+            Network network=Network.CREATOR.createFromParcel(reply);
+            return reply.dataAvail()==0?network:null;
+        }catch(RemoteException|RuntimeException e){return null;}
+        finally{reply.recycle();data.recycle();}
+    }
+    static boolean authorized(IBinder permit){return capture(permit)!=null;}
+    static void retire(IBinder permit){
+        if(permit==null)return;
+        Parcel data=Parcel.obtain(),reply=Parcel.obtain();
+        try{data.writeInterfaceToken(DESCRIPTOR);if(permit.transact(RETIRE,data,reply,0))reply.readException();}
+        catch(RemoteException|RuntimeException ignored){}
         finally{reply.recycle();data.recycle();}
     }
 }

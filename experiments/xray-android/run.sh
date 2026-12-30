@@ -88,6 +88,7 @@ grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumen
 test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 47
 grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"
+grep -Fx 'PRIVATE_PROBE_NETWORK_CAPTURE_PASS' "$LAB/user-app.log"
 grep -Fx 'PING_DNS_CANCELLATION_PASS' "$LAB/user-app.log"
 grep -Fx 'PASS Private probe process excludes actual VPN and stale token cannot release successor' "$LAB/user-app.log"
 grep -Fx 'NATIVE_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
