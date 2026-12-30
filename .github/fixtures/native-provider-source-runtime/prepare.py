@@ -51,7 +51,13 @@ object LaunchRefreshFixtureBridge {
         check(!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,false))
         val now=System.currentTimeMillis()
         val stem="https://10.0.2.2:38094/refresh-launch/"+java.util.UUID.randomUUID()
-        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due")
+        // A public-shaped literal is redirected exclusively to a local TLS
+        // origin by the isolated runner firewall; the production SSRF check,
+        // TLS trust and system-network binding remain unchanged.
+        val positive="https://1.1.1.1:38094/refresh-success/"+java.util.UUID.randomUUID()
+        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive)
+        val store=com.vento.vpn.core.profile.VpnProfileStore(context)
+        val beforeIds=store.profiles().map{it.identity}.toSet()
         val keys=urls.map(SubscriptionKey::stable)
         val manager=WorkManager.getInstance(context)
         fun jobs(url:String)=manager.getWorkInfosForUniqueWork(SubscriptionAutoRefresh.launchName(url)).get(5,TimeUnit.SECONDS)
@@ -62,6 +68,8 @@ object LaunchRefreshFixtureBridge {
                     .putLong("updated_$k",when(index){2->now-1000;3->now-7*3600_000L;else->now-3600_000L})
                     .putLong("interval_hours_$k",6L)
             }
+            val positiveKey=keys[4]
+            editor.putString("client_mode_$positiveKey","@vento")
             check(editor.commit())
             SubscriptionAutoRefresh.setLaunchEnabled(context,true)
             SubscriptionAutoRefresh.syncOnLaunch(context)
@@ -75,7 +83,26 @@ object LaunchRefreshFixtureBridge {
             check(eligible.size==1&&eligible[0].state.isFinished)
             check(prefs.getLong("launch_attempt_${keys[0]}",0L)>=now)
             check(prefs.getLong("updated_${keys[0]}",0L)==now-3600_000L)
-            for(url in urls.drop(1))check(jobs(url).isEmpty())
+            for(url in urls.subList(1,4))check(jobs(url).isEmpty())
+            var positiveJobs=jobs(positive)
+            val successDeadline=SystemClock.elapsedRealtime()+25_000
+            while((positiveJobs.isEmpty()||positiveJobs.any{!it.state.isFinished})&&SystemClock.elapsedRealtime()<successDeadline){
+                Thread.sleep(100);positiveJobs=jobs(positive)
+            }
+            check(positiveJobs.size==1&&positiveJobs[0].state==WorkInfo.State.SUCCEEDED)
+            check(prefs.getLong("launch_attempt_$positiveKey",0L)>=now)
+            check(prefs.getLong("updated_$positiveKey",0L)>=now)
+            check(prefs.getString("title_$positiveKey",null)=="Launch provider")
+            check(prefs.getLong("upload_$positiveKey",-1L)==3L)
+            check(prefs.getLong("download_$positiveKey",-1L)==4L)
+            check(prefs.getLong("total_$positiveKey",-1L)==100L)
+            val savedIds=prefs.getStringSet("profiles_$positiveKey",emptySet()).orEmpty()
+            check(savedIds.size==2&&savedIds.intersect(beforeIds).isEmpty())
+            val stored=store.profiles().filter{it.identity in savedIds}
+            check(stored.map{it.name}.toSet()==setOf("Launch A","Launch B"))
+            val names=com.vento.vpn.core.profile.decodeSubscriptionProfileNames(prefs.getString("profile_names_$positiveKey",null))
+            check(names.values.toSet()==setOf("Launch A","Launch B"))
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_REAL_HTTPS_COMMIT_PASS "+positive.substringAfterLast('/'))
             SubscriptionAutoRefresh.syncOnLaunch(context)
             check(jobs(urls[0]).size==1)
             val oldRevision=prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L)
@@ -111,8 +138,9 @@ object LaunchRefreshFixtureBridge {
         } finally {
             SubscriptionAutoRefresh.setLaunchEnabled(context,false)
             urls.forEach{SubscriptionAutoRefresh.cancel(context,it)}
+            store.removeAll(store.profiles().filter{it.identity !in beforeIds})
             val editor=prefs.edit().remove(SubscriptionAutoRefresh.LAUNCH_ENABLED).remove(SubscriptionAutoRefresh.LAUNCH_REVISION)
-            keys.forEach{k->listOf("auto_refresh","updated","interval_hours","launch_attempt","subscription_key_migrated").forEach{editor.remove("${it}_$k")}}
+            keys.forEach{k->prefs.all.keys.filter{it.endsWith("_$k")}.forEach{editor.remove(it)}}
             if(oldUrls==null)editor.remove("urls") else editor.putStringSet("urls",oldUrls)
             check(editor.commit())
         }

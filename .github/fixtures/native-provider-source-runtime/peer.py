@@ -31,6 +31,20 @@ class Origin(socketserver.BaseRequestHandler):
             with tls.wrap_socket(self.request,server_side=True) as s:
                 p=path(s)
                 if self.server.leaf=="REFRESH":
+                    if p.startswith("/refresh-success/"):
+                        import uuid
+                        nonce=str(uuid.UUID(p.rsplit("/",1)[1]))
+                        if p!="/refresh-success/"+nonce:return
+                        # Two independent credentials; no provider/network contact.
+                        a=uuid.uuid5(uuid.UUID(nonce),"launch-a")
+                        b=uuid.uuid5(uuid.UUID(nonce),"launch-b")
+                        body=(f"vless://{a}@192.0.2.10:443?security=tls&type=tcp#Launch%20A\n"
+                              f"vless://{b}@192.0.2.11:443?security=tls&type=tcp#Launch%20B\n").encode()
+                        s.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\n"
+                                   "profile-title: Launch provider\r\nsubscription-userinfo: upload=3; download=4; total=100\r\n"
+                                   "Connection: close\r\n\r\n").encode()+body)
+                        log(kind="launch_success",nonce=nonce,bytes=len(body))
+                        return
                     if p.startswith("/refresh-launch/"):
                         log(kind="launch_forbidden_request")
                         return

@@ -84,7 +84,7 @@ jobs:
           fixtures="$PWD/.github/fixtures/native-provider-source-runtime"
           export ANDROID_SERIAL=emulator-5580
           ep=""
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2,IP:1.1.1.1' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
           CERT="$(openssl x509 -in "$fix/cert.pem" -outform DER | base64 -w0)"
           python -u "$fixtures/peer.py" "$fix/peer.jsonl" "$fix/cert.pem" "$fix/key.pem" > "$fix/peer.log" 2>&1 &
           hp=$!
@@ -97,9 +97,19 @@ jobs:
             timeout 10 adb emu kill || true
             if [[ -n "$ep" ]]; then kill "$ep" 2>/dev/null || true; fi
             kill "$hp" 2>/dev/null || true
+            # Keep reject rules until emulator is stopped; no public traffic.
+            sudo iptables -t nat -D OUTPUT -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-launch-fixture -j DNAT --to-destination 127.0.0.1:38094 2>/dev/null || true
+            sudo iptables -D OUTPUT -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-launch-deny -j REJECT 2>/dev/null || true
+            sudo iptables -D FORWARD -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-launch-deny -j REJECT 2>/dev/null || true
             rm -f "$fix/key.pem"
           }
           trap cleanup EXIT
+          # CI-only host mapping of the exact high port to the controlled
+          # listener. Guard both host traffic and forwarding before mapping.
+          # The production APK receives no test exception for private IPs.
+          sudo iptables -I OUTPUT 1 -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-launch-deny -j REJECT
+          sudo iptables -I FORWARD 1 -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-launch-deny -j REJECT
+          sudo iptables -t nat -I OUTPUT 1 -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-launch-fixture -j DNAT --to-destination 127.0.0.1:38094
           # Reserve all fixed local fixture listener ports before starting the emulator.
           for i in {1..50}; do
             kill -0 "$hp"
@@ -210,6 +220,22 @@ jobs:
           grep -F 'SUBSCRIPTION_LAUNCH_WORKER_ADMISSION_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_LAUNCH_STALE_REVISION_PASS' "$fix/metadata-fixture-log.txt"
           ! grep -F 'launch_forbidden_request' "$fix/peer.jsonl"
+          grep -F 'SUBSCRIPTION_LAUNCH_REAL_HTTPS_COMMIT_PASS' "$fix/metadata-fixture-log.txt"
+          sudo iptables -t nat -L OUTPUT -nvx | grep 'vento-launch-fixture' | tee "$fix/launch-local-nat.txt"
+          sudo iptables -L OUTPUT -nvx | grep 'vento-launch-deny' | tee "$fix/launch-no-egress.txt"
+          sudo iptables -L FORWARD -nvx | grep 'vento-launch-deny' | tee -a "$fix/launch-no-egress.txt"
+          python - "$fix/metadata-fixture-log.txt" "$fix/peer.jsonl" "$fix/launch-local-nat.txt" "$fix/launch-no-egress.txt" <<'PY_CHECK'
+          import json,re,sys
+          from pathlib import Path
+          marker=re.findall(r"SUBSCRIPTION_LAUNCH_REAL_HTTPS_COMMIT_PASS ([0-9a-f-]{36})",Path(sys.argv[1]).read_text())
+          records=[json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()]
+          events=[r for r in records if r.get("kind")=="launch_success"]
+          assert len(marker)==len(events)==1 and events[0]["nonce"]==marker[0] and events[0]["bytes"]>100
+          assert int(Path(sys.argv[3]).read_text().split()[0])>=1
+          deny=Path(sys.argv[4]).read_text().splitlines()
+          assert len(deny)==2 and all(int(line.split()[0])==0 for line in deny),deny
+          print("REAL_LAUNCH_HTTPS_PEER_AND_LOCAL_ROUTE_PASS")
+          PY_CHECK
           grep -F 'SUBSCRIPTION_NOTIFICATION_PRIVATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'METADATA_SHARED_PREFS_TRANSACTION_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PAUSE_PREFS_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
