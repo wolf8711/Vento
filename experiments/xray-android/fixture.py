@@ -31,7 +31,7 @@ vmess={"listen":"127.0.0.1","port":18452,"protocol":"vmess","settings":{"clients
 trojan={"listen":"127.0.0.1","port":18453,"protocol":"trojan","settings":{"clients":[{"password":"fixture-password"}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}}
 ss={"listen":"127.0.0.1","port":18454,"protocol":"shadowsocks","settings":{"method":"aes-256-gcm","password":"fixture:password","network":"tcp,udp"}}
 ss2022={"listen":"127.0.0.1","port":18455,"protocol":"shadowsocks","settings":{"method":"2022-blake3-aes-128-gcm","password":base64.b64encode(b"fixture-key-1234").decode(),"network":"tcp,udp"}}
-server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out,https_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.1/32","93.184.216.34/32"],"network":"tcp","port":"18456","outboundTag":"https-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"tcp,udp","port":"53","outboundTag":"dns-fixture"}]}}
+server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(18444,"xhttp"),inbound(18446,"tcp","reality"),inbound(18447,"xhttp","reality"),inbound(18448,"xhttp","tls"),hy,inbound(18450,"ws","tls"),inbound(18451,"grpc","tls"),vmess,trojan,ss,ss2022,inbound(18457,"httpupgrade","tls")],"outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},http_out,dns_out,https_out],"routing":{"rules":[{"type":"field","ip":["198.18.0.1/32","2001:db8:78::1/128"],"network":"tcp","port":"18080","outboundTag":"http-fixture"},{"type":"field","ip":["198.18.0.1/32","93.184.216.34/32","198.18.0.7/32"],"network":"tcp","port":"18456","outboundTag":"https-fixture"},{"type":"field","ip":["198.18.0.53/32","1.1.1.1/32","2606:4700:4700::1111/128"],"network":"tcp,udp","port":"53","outboundTag":"dns-fixture"}]}}
 
 # Chain hop listens separately and can reach only dedicated synthetic final
 # proxy endpoints. It cannot reach the HTTP test marker directly.
@@ -309,6 +309,8 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     registered_hwid=None
     lock=threading.Lock()
     def do_HEAD(self):
+        if self.path=="/probe-head" and self.server.server_port==18456:
+            self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
         if self.path!="/auto204": self.send_error(404);return
         self.send_response(204);self.send_header("Content-Length","0");self.end_headers()
     def do_GET(self):
@@ -316,6 +318,11 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
         path=urlsplit(self.path)
         if path.path=="/auto204":
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
+        if self.server.server_port==18456 and path.path in ("/probe-get","/probe-forbidden","/probe-status","/probe-redirect"):
+            status=204 if path.path in ("/probe-get","/probe-forbidden") else 200 if path.path=="/probe-status" else 302
+            self.send_response(status)
+            if status==302:self.send_header("Location","/probe-forbidden")
+            self.send_header("Content-Length","0");self.end_headers();return
         if path.path=="/vision-payload" and self.server.server_port==18456:
             body=b"VENTO_VISION_PAYLOAD_0123456789\n"*16384
             self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return

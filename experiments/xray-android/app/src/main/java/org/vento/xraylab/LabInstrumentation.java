@@ -31,9 +31,9 @@ public final class LabInstrumentation extends Instrumentation {
     private int failures = 0;
     private final AtomicBoolean protectEnabled = new AtomicBoolean(false);
     private final AtomicInteger protectedCount = new AtomicInteger(0);
-    private String realityKey, certPin;
+    private String realityKey, certPin, probeCertDer;
     private interface Step { void run() throws Exception; }
-    @Override public void onCreate(Bundle args) { super.onCreate(args); realityKey=args.getString("realityKey", ""); certPin=args.getString("certPin", ""); start(); }
+    @Override public void onCreate(Bundle args) { super.onCreate(args); realityKey=args.getString("realityKey", ""); certPin=args.getString("certPin", ""); probeCertDer=args.getString("probeCertDer", ""); start(); }
     private void check(String name, Step step) {
         try { step.run(); line("PASS " + name); }
         catch(Throwable e) { failures++; line("FAIL " + name + ": " + e); }
@@ -184,6 +184,79 @@ public final class LabInstrumentation extends Instrumentation {
             try { stop(); } finally { vpn.closeTun(); protectEnabled.set(false); awaitNetwork(false); }
         }
     }
+    private static int freeProbePort()throws Exception{
+        try(ServerSocket listener=new ServerSocket(0,1,InetAddress.getByAddress(new byte[]{127,0,0,1}))){return listener.getLocalPort();}
+    }
+    private void isolatedHttpsProbe()throws Exception{
+        Network before=awaitNetwork(false);
+        require(!protectEnabled.get(),"VPN controller still active");
+        java.security.cert.Certificate certificate=java.security.cert.CertificateFactory.getInstance("X.509")
+            .generateCertificate(new ByteArrayInputStream(java.util.Base64.getDecoder().decode(probeCertDer)));
+        java.security.KeyStore trust=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+        trust.load(null,null);trust.setCertificateEntry("fixture",certificate);
+        javax.net.ssl.TrustManagerFactory managers=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        managers.init(trust);
+        javax.net.ssl.SSLContext context=javax.net.ssl.SSLContext.getInstance("TLS");
+        context.init(null,managers.getTrustManagers(),null);
+        javax.net.ssl.SSLSocketFactory factory=context.getSocketFactory();
+        TestHttpsProbe.Target get=new TestHttpsProbe.Target("198.18.0.1",18456,"/probe-get");
+        TestHttpsProbe.Target head=new TestHttpsProbe.Target("198.18.0.1",18456,"/probe-head");
+        TestHttpsProbe.Target forbidden=new TestHttpsProbe.Target("198.18.0.1",18456,"/probe-forbidden");
+        InetAddress peer=InetAddress.getByAddress(new byte[]{10,0,2,2});
+        String[] links={"vless://"+UUID+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#Probe",
+            "socks5://fixture:test%3Asecret@10.0.2.2:18461#Probe"};
+        for(int i=0;i<links.length;i++){
+            TestProfiles.Row row=TestProfiles.parse(links[i]).rows.get(0);
+            require(TestHttpsProbe.eligible(row),"Canonical probe ineligible: "+row.protocol);
+            TestHttpsProbe.Credentials auth=TestHttpsProbe.Credentials.create();int port=freeProbePort();
+            JSONObject cfg=TestHttpsProbe.configuration(row,peer,port,auth);
+            try{
+                require(!invoke("getXrayState",null).optBoolean("running",false),"Worker not exclusive");
+                run(cfg);
+                for(TestHttpsProbe.Method method:TestHttpsProbe.Method.values()){
+                    TestHttpsProbe.Result r=TestHttpsProbe.measure(port,auth,method==TestHttpsProbe.Method.GET?get:head,method,new TestHttpsProbe.Control(),5000,factory);
+                    require(r.ok&&r.ms>=0&&"OK".equals(r.stage),row.protocol+" "+method+" stage="+r.stage);
+                    line("ISOLATED_PROBE_OK "+row.protocol+" "+method+" "+r.ms+" ms");
+                }
+                if(i==0){
+                    TestHttpsProbe.Result wrongAuth=TestHttpsProbe.measure(port,TestHttpsProbe.Credentials.create(),forbidden,TestHttpsProbe.Method.GET,new TestHttpsProbe.Control(),3000,factory);
+                    require(!wrongAuth.ok&&"SOCKS".equals(wrongAuth.stage),"Wrong local auth accepted");
+                    TestHttpsProbe.Result untrusted=TestHttpsProbe.measure(port,auth,forbidden,TestHttpsProbe.Method.GET,new TestHttpsProbe.Control(),5000);
+                    require(!untrusted.ok&&"TLS".equals(untrusted.stage),"Untrusted certificate accepted");
+                    TestHttpsProbe.Result wrongName=TestHttpsProbe.measure(port,auth,new TestHttpsProbe.Target("198.18.0.7",18456,"/probe-forbidden"),TestHttpsProbe.Method.GET,new TestHttpsProbe.Control(),5000,factory);
+                    require(!wrongName.ok&&"TLS".equals(wrongName.stage),"Wrong certificate identity accepted");
+                    for(String path:new String[]{"/probe-status","/probe-redirect"}){
+                        TestHttpsProbe.Result status=TestHttpsProbe.measure(port,auth,new TestHttpsProbe.Target("198.18.0.1",18456,path),TestHttpsProbe.Method.GET,new TestHttpsProbe.Control(),5000,factory);
+                        require(!status.ok&&"STATUS".equals(status.stage),"Invalid HTTPS result accepted: "+status.stage);
+                    }
+                }
+            }finally{stop();}
+        }
+        TestProfiles.Row ws=TestProfiles.parse("vless://"+UUID+"@10.0.2.2:18450?encryption=none&type=ws&path=%2Ffixture&security=tls#Unsupported").rows.get(0);
+        require(!TestHttpsProbe.eligible(ws),"Unsupported transport admitted");
+        require(!TestHttpsProbe.eligible(new TestProfiles.Row("unsupported","WIREGUARD","PROTOCOL")),"Unsupported row admitted");
+        for(boolean cancel:new boolean[]{true,false}){
+            TestHttpsProbe.Control control=new TestHttpsProbe.Control();TestHttpsProbe.Credentials auth=TestHttpsProbe.Credentials.create();
+            CountDownLatch greeting=new CountDownLatch(1);
+            ExecutorService threads=Executors.newFixedThreadPool(2);
+            try(ServerSocket listener=new ServerSocket(0,1,InetAddress.getByAddress(new byte[]{127,0,0,1}))){
+                listener.setSoTimeout(2000);
+                Future<?> peerSocket=threads.submit(()->{try(Socket socket=listener.accept()){
+                    socket.setSoTimeout(2500);InputStream in=socket.getInputStream();
+                    for(int j=0;j<3;j++)require(in.read()!=-1,"Missing SOCKS greeting");
+                    greeting.countDown();require(in.read()==-1,"Cancelled/deadline socket not closed");
+                }catch(Exception e){throw new RuntimeException(e);}});
+                Future<TestHttpsProbe.Result> measurement=threads.submit(()->TestHttpsProbe.measure(listener.getLocalPort(),auth,forbidden,TestHttpsProbe.Method.GET,control,cancel?5000:600,factory));
+                require(greeting.await(2,TimeUnit.SECONDS),"No greeting");
+                if(cancel)control.cancel();
+                TestHttpsProbe.Result result=measurement.get(2,TimeUnit.SECONDS);
+                require(!result.ok&&result.cancelled==cancel,"Cancellation/deadline outcome");
+                peerSocket.get(2,TimeUnit.SECONDS);
+            }finally{control.cancel();threads.shutdownNow();require(threads.awaitTermination(2,TimeUnit.SECONDS),"Worker stuck");}
+        }
+        require(before.equals(awaitNetwork(false)),"Physical network changed");
+        line("ISOLATED_PROBE_NEGATIVES_PASS auth trust hostname status redirect cancellation deadline");
+    }
     @Override public void onStart() {
         Context ctx = getTargetContext();
         AtomicReference<LabVpn> vpn = new AtomicReference<>();
@@ -331,6 +404,7 @@ public final class LabInstrumentation extends Instrumentation {
             check("VPN default route after another reconnect", () -> tunTraffic(vpn.get(),config("vless","tcp",18443,true),true));
             check("Dual-stack VPN lifecycle", () -> dnsIpv6Traffic(vpn.get()));
             // No VPN during isolated SOCKS probes; the single callback is now in pass-through mode.
+            if(!probeCertDer.isEmpty())check("Isolated authenticated HTTPS GET HEAD with strict certificates and cancellation", () -> isolatedHttpsProbe());
             check("VLESS TCP SOCKS traffic and stop", () -> {
                 try { run(config("vless","tcp",18443,false)); request(true); } finally { stop(); }
             });

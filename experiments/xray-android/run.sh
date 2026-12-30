@@ -40,7 +40,7 @@ adb install -r experiments/xray-android/app/build/outputs/apk/debug/app-debug.ap
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 300 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" org.vento.xraylab.safety/org.vento.xraylab.LabInstrumentation | tee "$LAB/instrumentation.log"
+timeout 300 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e probeCertDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.LabInstrumentation | tee "$LAB/instrumentation.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/android.log"
 set -e
@@ -70,7 +70,18 @@ adb logcat -d > "$LAB/user-android.log"
 set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
-test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
+test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 23
+grep -Fx 'PASS Isolated authenticated HTTPS GET HEAD with strict certificates and cancellation' "$LAB/instrumentation.log"
+python3 - "$LAB/http.log" "$LAB/server.log" <<'PROBE_WITNESS'
+import sys
+http=open(sys.argv[1]).read().splitlines(); peer=open(sys.argv[2]).read().splitlines()
+for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1)]:
+    n=sum(f'"{method} {path} HTTP/1.1"' in l for l in http)
+    assert n==count,(method,path,n,count)
+assert not any('/probe-forbidden' in l for l in http),'unexpected payload or followed redirect'
+assert sum('accepted tcp:198.18.0.1:18456' in l for l in peer)>=6, 'missing controlled Xray accepted routes'
+print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
+PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
 test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 45
 grep -Fx 'PASS Provider sorting UI, stable source row IDs and encrypted local override' "$LAB/user-app.log"
