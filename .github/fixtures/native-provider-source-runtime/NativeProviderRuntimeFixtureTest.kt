@@ -164,6 +164,8 @@ class NativeProviderRuntimeFixtureTest {
             val service=checkNotNull(NativeProviderFixtureService.instance)
             assertTrue(NativeProviderFixtureService.sourcePublished)
             assertTrue(service.isAlwaysOn && service.isLockdownEnabled && service.noGroupAuthority())
+            assertNotNull("Public prestart flags must be sampled before native start",NativeProviderFixtureService.prestartPublicPolicy)
+            service.observePublicPolicy("active")
             val network=checkNotNull(service.network())
             assertTrue(guard.isCurrent())
             Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_ACTIVE source_exact=true no_single_authority=true")
@@ -218,6 +220,11 @@ class NativeProviderRuntimeFixtureTest {
             await("VPN not removed"){noVpn()}
             assertTrue(policy("READ"))
             assertNull(service.network())
+            // The same attached service remains alive after the exact TUN
+            // has been removed. The independent policy is still ON.
+            // Observe rather than assume that Android's public booleans
+            // diagnose the pre-establish / detached interval.
+            service.observePublicPolicy("after_park")
             assertFalse(guard.publishSourceBoundOnce { fail("stale publication") })
             Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_RETIRED refresh=true lockdown=true no_fallback=true")
         } finally {

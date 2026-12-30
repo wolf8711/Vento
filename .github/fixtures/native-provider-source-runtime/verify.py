@@ -11,6 +11,16 @@ assert "PROVIDER_RUNTIME_PUBLICATION_CACHE cold_miss=true raw_profiles_miss=true
 assert "PROVIDER_RUNTIME_ACTIVE source_exact=true no_single_authority=true" in log
 assert "PROVIDER_RUNTIME_RETIRED refresh=true lockdown=true no_fallback=true" in log
 assert "PROVIDER_RUNTIME_PASS" in log
+# A running VPN's public flags must not be used as evidence of a detached
+# interval without measuring those intervals independently. Preserve the
+# exact per-API observations rather than expecting detached flags to be true.
+observed=re.findall(r"PUBLIC_LOCKDOWN phase=(before_establish|active|after_park) always_on=(true|false|unknown) lockdown=(true|false|unknown)",log)
+assert [phase for phase,_,_ in observed]==["before_establish","active","after_park"],observed
+assert observed[1]==("active","true","true"),observed
+assert "LOCKDOWN_READBACK mode=ON valid=true" in log
+assert "LOCKDOWN_READBACK mode=READ valid=true" in log
+assert "LOCKDOWN_READBACK mode=OFF valid=true" in log
+print("PUBLIC_LOCKDOWN_OBSERVATIONS",*observed)
 w=re.findall(r"PROVIDER_RUNTIME_PAYLOAD nonce=([a-f0-9]{32}) peer=([AB]) exact_terminal=true",log)
 assert len(w)==2 and [leaf for _,leaf in w]==["A","B"] and len({nonce for nonce,_ in w})==2,w
 payload=[e for e in events if e["kind"]=="payload"]

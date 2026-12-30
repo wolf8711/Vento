@@ -36,6 +36,12 @@ class NativeProviderFixtureService : VpnService() {
         request=null
         Thread({
             try {
+                // Capture public VpnService policy flags before starting any
+                // native engine. The device owner independently confirms
+                // package, lockdown and empty exemption list; these readings
+                // must not be conflated with a running TUN.
+                check(source.readback()) { "Independent prestart policy missing" }
+                prestartPublicPolicy=observePublicPolicy("before_establish")
                 val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                 engine=owner
                 val stream=owner.startStagedProviderPlan(source.guard,source.readback)
@@ -77,8 +83,18 @@ class NativeProviderFixtureService : VpnService() {
     internal fun terminal(tuple:NativeGroupTerminalWitness.Tuple)=checkNotNull(telemetry).awaitClosed(tuple)
     fun requestStop(){cancelling.set(true)}
     override fun onDestroy(){requestStop();instance=null;super.onDestroy()}
+    internal fun observePublicPolicy(phase:String):PublicPolicy {
+        val observation=PublicPolicy(
+            runCatching { isAlwaysOn }.getOrNull(),
+            runCatching { isLockdownEnabled }.getOrNull())
+        android.util.Log.i("ProviderRuntimeFixture",
+            "PUBLIC_LOCKDOWN phase=$phase always_on=${observation.alwaysOn ?: "unknown"} lockdown=${observation.lockdown ?: "unknown"}")
+        return observation
+    }
     internal class Request(val guard:NativeProviderStartupGuard,val readback:()->Boolean)
+    internal data class PublicPolicy(val alwaysOn:Boolean?,val lockdown:Boolean?)
     companion object {
+        @Volatile internal var prestartPublicPolicy:PublicPolicy?=null
         @Volatile internal var request:Request?=null
         @Volatile var instance:NativeProviderFixtureService?=null
         @Volatile var sourcePublished=false
