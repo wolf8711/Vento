@@ -3852,6 +3852,9 @@ fun SettingsHub(
     val startupSubscriptionPrefs = remember(context) { context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE) }
     var refreshOnLaunch by remember { mutableStateOf(startupSubscriptionPrefs.getBoolean(
         com.vento.vpn.platform.SubscriptionAutoRefresh.LAUNCH_ENABLED,false)) }
+    val startupSettingScope = rememberCoroutineScope()
+    var launchSettingSaving by remember { mutableStateOf(false) }
+    var launchSettingError by remember { mutableStateOf(false) }
     val connectionPrefs = remember(context) {
         context.getSharedPreferences("vento_connection_settings", Context.MODE_PRIVATE)
     }
@@ -4185,11 +4188,28 @@ fun SettingsHub(
             SettingsGroup(title = "ПРОФИЛИ И ПОДПИСКИ") {
                 SettingsSwitchRow(
                     title = "Обновлять при запуске",
-                    detail = "Фоновое обновление включённых подписок при новом запуске. Не чаще 15 минут; плановое обновление не дублируется.",
+                    detail = when {
+                        launchSettingSaving -> "Сохраняется…"
+                        launchSettingError -> "Не удалось сохранить настройку. Повторите."
+                        else -> "Фоновое обновление включённых подписок при новом запуске. Не чаще 15 минут; плановое обновление не дублируется."
+                    },
                     checked = refreshOnLaunch,
+                    enabled = !launchSettingSaving,
                     onCheckedChange = { enabled ->
-                        refreshOnLaunch = enabled
-                        com.vento.vpn.platform.SubscriptionAutoRefresh.setLaunchEnabled(context.applicationContext,enabled)
+                        if (!launchSettingSaving) {
+                            launchSettingSaving = true
+                            launchSettingError = false
+                            startupSettingScope.launch {
+                                val accepted = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                                    runCatching { com.vento.vpn.platform.SubscriptionAutoRefresh.setLaunchEnabled(context.applicationContext,enabled) }
+                                        .getOrDefault(false)
+                                }
+                                refreshOnLaunch = startupSubscriptionPrefs.getBoolean(
+                                    com.vento.vpn.platform.SubscriptionAutoRefresh.LAUNCH_ENABLED,false)
+                                launchSettingError = !accepted
+                                launchSettingSaving = false
+                            }
+                        }
                     }
                 )
                 SettingsActionRow(
@@ -4323,12 +4343,13 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Default.Tune,
-    iconTint: Color = Accent
+    iconTint: Color = Accent,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 4.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp)
@@ -4343,7 +4364,7 @@ private fun SettingsSwitchRow(
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

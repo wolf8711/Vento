@@ -78,8 +78,35 @@ object LaunchRefreshFixtureBridge {
             for(url in urls.drop(1))check(jobs(url).isEmpty())
             SubscriptionAutoRefresh.syncOnLaunch(context)
             check(jobs(urls[0]).size==1)
-            SubscriptionAutoRefresh.setLaunchEnabled(context,false)
+            val oldRevision=prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L)
+            check(SubscriptionAutoRefresh.setLaunchEnabled(context,false))
             check(!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,true))
+            check(SubscriptionAutoRefresh.setLaunchEnabled(context,true))
+            check(prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L)>oldRevision)
+            // Submit an old-revision queued job after re-enable. This source
+            // now qualifies by time and availability, so only the stale
+            // revision can prevent admission.
+            val staleUrl=urls[1];val staleKey=keys[1]
+            check(prefs.edit().putBoolean("auto_refresh_$staleKey",true).commit())
+            val stale=androidx.work.OneTimeWorkRequest.Builder(SubscriptionRefreshWorker::class.java)
+                .setInputData(androidx.work.Data.Builder()
+                    .putString(SubscriptionRefreshWorker.KEY_URL,staleUrl)
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_AT,System.currentTimeMillis())
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_REVISION,oldRevision)
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_UPDATED,prefs.getLong("updated_$staleKey",0L))
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_GENERATION,SubscriptionMutationLock.generation(prefs,staleUrl)).build())
+                .build()
+            manager.enqueue(stale).result.get(5,TimeUnit.SECONDS)
+            val staleDeadline=SystemClock.elapsedRealtime()+15_000
+            var staleState=manager.getWorkInfoById(stale.id).get(5,TimeUnit.SECONDS)?.state
+            while(staleState?.isFinished!=true&&SystemClock.elapsedRealtime()<staleDeadline){
+                Thread.sleep(100);staleState=manager.getWorkInfoById(stale.id).get(5,TimeUnit.SECONDS)?.state
+            }
+            check(staleState==WorkInfo.State.SUCCEEDED)
+            check(!prefs.contains("launch_attempt_$staleKey"))
+            check(prefs.getLong("updated_$staleKey",0L)==now-3600_000L)
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_STALE_REVISION_PASS")
+            check(SubscriptionAutoRefresh.setLaunchEnabled(context,false))
             return true
         } finally {
             SubscriptionAutoRefresh.setLaunchEnabled(context,false)

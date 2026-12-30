@@ -208,6 +208,7 @@ jobs:
           grep -F 'SUBSCRIPTION_WARNING_POLICY_PERSIST_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_SCHEDULED_WARNING_WORKER_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_LAUNCH_WORKER_ADMISSION_PASS' "$fix/metadata-fixture-log.txt"
+          grep -F 'SUBSCRIPTION_LAUNCH_STALE_REVISION_PASS' "$fix/metadata-fixture-log.txt"
           ! grep -F 'launch_forbidden_request' "$fix/peer.jsonl"
           grep -F 'SUBSCRIPTION_NOTIFICATION_PRIVATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'METADATA_SHARED_PREFS_TRANSACTION_PASS' "$fix/metadata-fixture-log.txt"

@@ -176,13 +176,17 @@ object SubscriptionAutoRefresh {
             .forEach { url -> schedule(context, url) }
     }
 
-    fun setLaunchEnabled(context: Context, enabled: Boolean) {
+    fun setLaunchEnabled(context: Context, enabled: Boolean): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // A pending job from a previous enabled period must never be revived
-        // by a quick off/on toggle, even if cancellation has not yet run.
-        val next = prefs.getLong(LAUNCH_REVISION,0L)+1L
-        prefs.edit().putBoolean(LAUNCH_ENABLED,enabled).putLong(LAUNCH_REVISION,next).apply()
-        if (!enabled) WorkManager.getInstance(context).cancelAllWorkByTag(LAUNCH_TAG)
+        // Linearize the switch with refresh commit, scheduling and admission.
+        // Persist the revision before acknowledging: off/on must not revive
+        // a queued job even across a process restart. Called from IO.
+        return synchronized(SubscriptionMutationLock.lock) {
+            val next = prefs.getLong(LAUNCH_REVISION,0L)+1L
+            val saved = prefs.edit().putBoolean(LAUNCH_ENABLED,enabled).putLong(LAUNCH_REVISION,next).commit()
+            if (!enabled) WorkManager.getInstance(context).cancelAllWorkByTag(LAUNCH_TAG)
+            saved
+        }
     }
 
     /** Called once on cold process startup, after periodic scheduling. All
