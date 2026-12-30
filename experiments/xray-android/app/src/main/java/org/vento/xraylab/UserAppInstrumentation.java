@@ -815,10 +815,23 @@ public final class UserAppInstrumentation extends Instrumentation {
                     String socksProbe="socks5://fixture:test%3Asecret@10.0.2.2:18461#SOCKS";
                     String httpProbe="http://fixture:test%3Asecret@10.0.2.2:18462#HTTP";
                     String httpsProbe="https://fixture:test%3Asecret@10.0.2.2:18463?sni=fixture.test&pinSHA256="+pin+"#HTTPS";
-                    String[] probeNames={"VLESS","VLESS-REALITY","VMess","Trojan","Shadowsocks","Shadowsocks-2022","SOCKS5","HTTP","HTTPS"};
-                    String[] probeLinks={probeLink,ext[1],ext[6],ext[7],ext[8],ext[9],socksProbe,httpProbe,httpsProbe};
+                    String[] probeNames={"VLESS","VLESS-REALITY","VMess","Trojan","Shadowsocks","Shadowsocks-2022","SOCKS5","HTTP","HTTPS","VLESS-WS-TLS","VLESS-gRPC-TLS","VLESS-HTTPUpgrade-TLS"};
+                    String[] probeLinks={probeLink,ext[1],ext[6],ext[7],ext[8],ext[9],socksProbe,httpProbe,httpsProbe,ext[4],ext[5],ext[10]};
                     for(int branch=0;branch<probeLinks.length;branch++){
                         String candidate=probeLinks[branch];
+                        if(branch>=9){
+                            TestProfiles.Result parsed=TestProfiles.parse(candidate);
+                            require(parsed.rows.size()==1,"Transport import failed");
+                            candidate=TestHttpsBatch.serialized(parsed.rows.get(0));
+                            require(candidate!=null,"Transport row not eligible for HTTPS UI");
+                            require(TestProfiles.parse(candidate).rows.size()==1,"Canonical transport row not reparsed");
+                            // An unrecognized transport option must not turn
+                            // into a different, apparently successful check.
+                            JSONObject stream=parsed.rows.get(0).profile.outbound.getJSONObject("streamSettings");
+                            JSONObject options=stream.getJSONObject(stream.getString("network")+"Settings");
+                            options.put("unexpectedProbeOption",true);
+                            require(TestHttpsBatch.serialized(parsed.rows.get(0))==null,"Unknown transport option admitted");
+                        }
                         for(int method=0;method<2;method++){
                             TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
                             require(probe!=null,"Fresh probe permit unavailable");
@@ -874,8 +887,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                         report.append("PRIVATE_PROBE_PHYSICAL_DNS_PASS GET HEAD NXDOMAIN REVOKE\n");
                     }
                     String wrongPin=(pin.charAt(0)=='0'?"1":"0")+pin.substring(1);
-                    String[] rejected={socksProbe.replace("test%3Asecret","wrong"),httpProbe.replace("test%3Asecret","wrong"),httpsProbe.replace(pin,wrongPin)};
-                    String[] rejectedNames={"SOCKS5-AUTH","HTTP-AUTH","HTTPS-PIN"};
+                    String[] rejected={socksProbe.replace("test%3Asecret","wrong"),httpProbe.replace("test%3Asecret","wrong"),httpsProbe.replace(pin,wrongPin),ext[4].replace(pin,wrongPin),ext[5].replace(pin,wrongPin),ext[10].replace(pin,wrongPin)};
+                    String[] rejectedNames={"SOCKS5-AUTH","HTTP-AUTH","HTTPS-PIN","VLESS-WS-PIN","VLESS-gRPC-PIN","VLESS-HTTPUpgrade-PIN"};
                     for(int n=0;n<rejected.length;n++){
                         TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
                         require(probe!=null,"Negative probe permit unavailable");

@@ -27,15 +27,41 @@ final class TestHttpsProbe {
         static Credentials create(){byte[] a=new byte[18],b=new byte[24];random.nextBytes(a);random.nextBytes(b);return new Credentials(hex(a),hex(b));}
         private static String hex(byte[] data){StringBuilder s=new StringBuilder();for(byte b:data)s.append(Character.forDigit((b&255)>>>4,16)).append(Character.forDigit(b&15,16));return s.toString();}
     }
-    /** Exact single canonical TCP leaf only. Chains/groups/other transports
-     * remain explicitly unavailable for this first worker capability. */
+    private static boolean onlyKeys(JSONObject o,String... allowed){
+        if(o==null)return false;
+        List<String> keys=Arrays.asList(allowed);
+        for(Iterator<String> it=o.keys();it.hasNext();)if(!keys.contains(it.next()))return false;
+        return true;
+    }
+    /** Exact single canonical leaf, using only TCP socket transports with
+     * explicitly supported settings. XHTTP, UDP, nested/alternate destinations
+     * and untested protocol/transport combinations stay unmeasured. */
     static boolean eligible(TestProfiles.Row row){
         if(row==null||!TestNetworkRows.connectable(row))return false;
         TestProfiles.Profile p=row.profile;
         if(p.group!=null||p.dependencies.length()!=0)return false;
         JSONObject out=p.outbound,stream=out.optJSONObject("streamSettings"),settings=out.optJSONObject("settings");
-        if(stream==null||settings==null||!"tcp".equals(stream.optString("network")))return false;
-        if(!Arrays.asList("vless","vmess","trojan","shadowsocks","socks","http").contains(out.optString("protocol")))return false;
+        if(stream==null||settings==null)return false;
+        String network=stream.optString("network"),protocol=out.optString("protocol");
+        if(!Arrays.asList("vless","vmess","trojan","shadowsocks","socks","http").contains(protocol))return false;
+        if(!"tcp".equals(network)){
+            if(!"vless".equals(protocol)||!"tls".equals(stream.optString("security")))return false;
+            if(!onlyKeys(settings,"address","port","id","encryption"))return false;
+            if(!onlyKeys(stream,"network","security","tlsSettings",network+"Settings"))return false;
+            JSONObject tls=stream.optJSONObject("tlsSettings");
+            if(!onlyKeys(tls,"serverName","fingerprint","alpn","pinnedPeerCertSha256","verifyPeerCertByName","allowInsecure")||
+                (tls.has("allowInsecure")&&!Boolean.FALSE.equals(tls.opt("allowInsecure"))))return false;
+            JSONObject transport=stream.optJSONObject(network+"Settings");
+            switch(network){
+                case "ws":case "httpupgrade":
+                    if(!onlyKeys(transport,"path","host"))return false;
+                    break;
+                case "grpc":
+                    if(!onlyKeys(transport,"serviceName","multiMode")||transport.optBoolean("multiMode",false))return false;
+                    break;
+                default:return false;
+            }
+        }
         if(out.has("proxySettings")||stream.has("sockopt"))return false;
         for(Iterator<String> keys=out.keys();keys.hasNext();)if(!Arrays.asList("protocol","tag","settings","streamSettings").contains(keys.next()))return false;
         return !settings.optString("address","").isEmpty()&&settings.optInt("port",0)>0&&settings.optInt("port",0)<=65535;

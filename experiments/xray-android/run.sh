@@ -82,12 +82,15 @@ python3 - "$LAB/http.log" "$LAB/server.log" "$PHYSICAL_DNS_TEST" <<'PROBE_WITNES
 import sys
 http=open(sys.argv[1]).read().splitlines(); peer=open(sys.argv[2]).read().splitlines()
 named=2 if sys.argv[3]=='1' else 0
-for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',11+named),('HEAD','/probe-remote-head',10+named)]:
+for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',14+named),('HEAD','/probe-remote-head',13+named)]:
     n=sum(f'"{method} {path} HTTP/1.1"' in l for l in http)
     assert n==count,(method,path,n,count)
 assert sum('REMOTE_PROBE_HOLD_RECEIVED' in l for l in http)==1,'missing or repeated held peer request'
 assert not any('/probe-forbidden' in l for l in http),'unexpected payload or followed redirect'
 assert sum('accepted tcp:198.18.0.1:18456' in l for l in peer)>=6, 'missing controlled Xray accepted routes'
+for transport in ('ws','grpc','httpupgrade'):
+    n=sum('accepted tcp:198.18.0.1:18456' in l and f'[probe-transport-{transport} -> https-fixture]' in l for l in peer)
+    assert n==2,(transport,n)
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
@@ -104,10 +107,10 @@ if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
     grep -Fx 'PHYSICAL_DNS probe-missing 1 ANSWER' "$LAB/physical-dns.log"
     grep -Fx 'PHYSICAL_DNS probe-hold 1 HOLD' "$LAB/physical-dns.log"
 fi
-for protocol in VLESS VLESS-REALITY VMess Trojan Shadowsocks Shadowsocks-2022 SOCKS5 HTTP HTTPS; do
+for protocol in VLESS VLESS-REALITY VMess Trojan Shadowsocks Shadowsocks-2022 SOCKS5 HTTP HTTPS VLESS-WS-TLS VLESS-gRPC-TLS VLESS-HTTPUpgrade-TLS; do
     grep -Fx "PRIVATE_PROBE_PROTOCOL_PASS $protocol GET HEAD" "$LAB/user-app.log"
 done
-for control in SOCKS5-AUTH HTTP-AUTH HTTPS-PIN; do
+for control in SOCKS5-AUTH HTTP-AUTH HTTPS-PIN VLESS-WS-PIN VLESS-gRPC-PIN VLESS-HTTPUpgrade-PIN; do
     grep -Fx "PRIVATE_PROBE_REJECT_PASS $control" "$LAB/user-app.log"
 done
 grep -Fx 'PRIVATE_PROBE_HTTPS_VPN_REVOCATION_PASS' "$LAB/user-app.log"

@@ -22,7 +22,9 @@ def inbound(port, network, security="none"):
     if security=="reality":
         stream["realitySettings"]={"target":"127.0.0.1:18445","serverNames":["fixture.test"],"privateKey":private_key,"shortIds":["0123456789abcdef"]}
     elif security=="tls": stream["tlsSettings"]=tls
-    return {"listen":"127.0.0.1","port":port,"protocol":"vless","settings":{"clients":[user],"decryption":"none"},"streamSettings":stream}
+    result={"listen":"127.0.0.1","port":port,"protocol":"vless","settings":{"clients":[user],"decryption":"none"},"streamSettings":stream}
+    if port in (18450,18451,18457):result["tag"]="probe-transport-"+network
+    return result
 hy={"listen":"127.0.0.1","port":18449,"protocol":"hysteria","settings":{"version":2,"users":[{"auth":"fixture-password"}]},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":tls,"hysteriaSettings":{"version":2}}}
 http_out={"tag":"http-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18080","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18080"},{"action":"block"}]}}
 https_out={"tag":"https-fixture","protocol":"freedom","settings":{"redirect":"127.0.0.1:18456","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"18456"},{"action":"block"}]}}
