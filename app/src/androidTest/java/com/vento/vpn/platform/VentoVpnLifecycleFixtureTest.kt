@@ -551,12 +551,23 @@ class VentoVpnLifecycleFixtureTest {
 
                             // Deliver two deliberately obsolete command tokens to
                             // the actual service after a new manual pair is live.
-                            val staleBefore = journal.read().countOccurrences("ignored_stale_auto_command")
+                            // read() intentionally repeats recent VPN_ACTION entries
+                            // in the short action journal and in the rolling native
+                            // journal. Count only the action journal, which also
+                            // survives native-buffer churn, and identify each command.
+                            fun staleActionCounts(): Pair<Int, Int> {
+                                val actions = journal.read()
+                                    .substringAfter("=== Действия подключения, пинга и обновления APK ===\n", "")
+                                    .substringBefore("\n===")
+                                return actions.countOccurrences("ignored_stale_auto_command action=START_TUN") to
+                                    actions.countOccurrences("ignored_stale_auto_command action=STOP_TUN")
+                            }
+                            val staleBefore = staleActionCounts()
                             app.startService(Intent(scopedStart).putExtra("auto_run_id", "released-fixture-token"))
                             app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
                                 .putExtra("auto_run_id", "released-fixture-token"))
-                            await("Both stale AUTO service commands must be rejected", 6_000) {
-                                journal.read().countOccurrences("ignored_stale_auto_command") == staleBefore + 2
+                            await("Both distinct stale AUTO service commands must be rejected exactly once", 6_000) {
+                                staleActionCounts() == (staleBefore.first + 1 to staleBefore.second + 1)
                             }
                             assertTrue(hasTun())
                             assertEquals(acceptedId, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
