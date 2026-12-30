@@ -811,18 +811,43 @@ public final class UserAppInstrumentation extends Instrumentation {
                     }finally{permit.close();}
 
                     String probeLink="vless://"+UUID+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#RemoteProbe";
-                    for(int method=0;method<2;method++){
-                        TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
-                        require(probe!=null,"Fresh probe permit unavailable");
-                        try{
-                            require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,probe).status==TestProbeReservationService.OK,"Remote probe reservation refused");
-                            TestHttpsProbe.Result outcome=TestProbeReservationService.requestMeasurement(service,probe,probeLink,method,6000,certDer);
-                            require(outcome.ok&&outcome.ms>=0&&"OK".equals(outcome.stage),"Remote HTTPS probe failed: "+outcome.stage);
-                            try(TestNativeLease available=TestNativeLease.tryAcquire(directory)){require(available!=null,"Remote worker leaked native lease");}
-                            require(TestProbeReservationService.requestMeasurement(service,probe,probeLink,method,6000,certDer).ok==false,"Without reservation repeated probe succeeded");
-                        }finally{probe.close();}
+                    String[] ext=extended();
+                    String socksProbe="socks5://fixture:test%3Asecret@10.0.2.2:18461#SOCKS";
+                    String httpProbe="http://fixture:test%3Asecret@10.0.2.2:18462#HTTP";
+                    String httpsProbe="https://fixture:test%3Asecret@10.0.2.2:18463?sni=fixture.test&pinSHA256="+pin+"#HTTPS";
+                    String[] probeNames={"VLESS","VLESS-REALITY","VMess","Trojan","Shadowsocks","Shadowsocks-2022","SOCKS5","HTTP","HTTPS"};
+                    String[] probeLinks={probeLink,ext[1],ext[6],ext[7],ext[8],ext[9],socksProbe,httpProbe,httpsProbe};
+                    for(int branch=0;branch<probeLinks.length;branch++){
+                        String candidate=probeLinks[branch];
+                        for(int method=0;method<2;method++){
+                            TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
+                            require(probe!=null,"Fresh probe permit unavailable");
+                            try{
+                                require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,probe).status==TestProbeReservationService.OK,"Remote probe reservation refused");
+                                TestHttpsProbe.Result outcome=TestProbeReservationService.requestMeasurement(service,probe,candidate,method,6000,certDer);
+                                require(outcome.ok&&outcome.ms>=0&&"OK".equals(outcome.stage),"Remote HTTPS "+probeNames[branch]+" failed: "+outcome.stage);
+                                try(TestNativeLease available=TestNativeLease.tryAcquire(directory)){require(available!=null,"Remote worker leaked native lease");}
+                                require(!TestProbeReservationService.requestMeasurement(service,probe,candidate,method,6000,certDer).ok,"Without reservation repeated probe succeeded");
+                            }finally{probe.close();}
+                        }
+                        report.append("PRIVATE_PROBE_PROTOCOL_PASS "+probeNames[branch]+" GET HEAD\n");
                     }
                     report.append("PRIVATE_PROBE_HTTPS_GET_HEAD_PASS\n");
+                    String wrongPin=(pin.charAt(0)=='0'?"1":"0")+pin.substring(1);
+                    String[] rejected={socksProbe.replace("test%3Asecret","wrong"),httpProbe.replace("test%3Asecret","wrong"),httpsProbe.replace(pin,wrongPin)};
+                    String[] rejectedNames={"SOCKS5-AUTH","HTTP-AUTH","HTTPS-PIN"};
+                    for(int n=0;n<rejected.length;n++){
+                        TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
+                        require(probe!=null,"Negative probe permit unavailable");
+                        try{
+                            require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,probe).status==TestProbeReservationService.OK,"Negative probe reservation refused");
+                            TestHttpsProbe.Result negative=TestProbeReservationService.requestMeasurement(service,probe,rejected[n],0,6000,certDer);
+                            require(!negative.ok&&!java.util.Arrays.asList("INELIGIBLE","FIXTURE_DENIED","OWNER","INVALID","NO_ENDPOINT_WITNESS","CLEANUP").contains(negative.stage),
+                                "Negative probe did not exercise the upstream for "+rejectedNames[n]+": "+negative.stage);
+                            try(TestNativeLease available=TestNativeLease.tryAcquire(directory)){require(available!=null,"Rejected probe leaked lease");}
+                            report.append("PRIVATE_PROBE_REJECT_PASS "+rejectedNames[n]+"\n");
+                        }finally{probe.close();}
+                    }
                     TestProbeAuthority.Permit hold=TestProbeAuthority.issue(cm);
                     require(hold!=null,"Hold permission unavailable");
                     java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();

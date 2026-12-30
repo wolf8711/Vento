@@ -77,7 +77,7 @@ grep -E '^NATIVE_PROBE_ENDPOINT_BINDING_PASS allowed=[1-9][0-9]* denied=[1-9][0-
 python3 - "$LAB/http.log" "$LAB/server.log" <<'PROBE_WITNESS'
 import sys
 http=open(sys.argv[1]).read().splitlines(); peer=open(sys.argv[2]).read().splitlines()
-for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',1),('HEAD','/probe-remote-head',1)]:
+for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',9),('HEAD','/probe-remote-head',9)]:
     n=sum(f'"{method} {path} HTTP/1.1"' in l for l in http)
     assert n==count,(method,path,n,count)
 assert sum('REMOTE_PROBE_HOLD_RECEIVED' in l for l in http)==1,'missing or repeated held peer request'
@@ -91,6 +91,12 @@ grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_NETWORK_CAPTURE_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_HTTPS_GET_HEAD_PASS' "$LAB/user-app.log"
+for protocol in VLESS VLESS-REALITY VMess Trojan Shadowsocks Shadowsocks-2022 SOCKS5 HTTP HTTPS; do
+    grep -Fx "PRIVATE_PROBE_PROTOCOL_PASS $protocol GET HEAD" "$LAB/user-app.log"
+done
+for control in SOCKS5-AUTH HTTP-AUTH HTTPS-PIN; do
+    grep -Fx "PRIVATE_PROBE_REJECT_PASS $control" "$LAB/user-app.log"
+done
 grep -Fx 'PRIVATE_PROBE_HTTPS_VPN_REVOCATION_PASS' "$LAB/user-app.log"
 grep -Fx 'PING_DNS_CANCELLATION_PASS' "$LAB/user-app.log"
 grep -Fx 'PASS Private probe process excludes actual VPN and stale token cannot release successor' "$LAB/user-app.log"

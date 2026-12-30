@@ -119,7 +119,7 @@ public final class TestProbeReservationService extends Service {
             row=parsed.rows.get(0);JSONObject settings=row.profile.outbound.getJSONObject("settings");
             address=numericIPv4(settings.getString("address"));port=settings.getInt("port");
             if(fixture!=null){
-                if(!fixtureAllowed()||fixture.length()>12000||!"10.0.2.2".equals(address.getHostAddress())||(port!=18443&&port!=18461))return denied("FIXTURE_DENIED");
+                if(!fixtureAllowed()||fixture.length()>12000||!"10.0.2.2".equals(address.getHostAddress())||!java.util.Arrays.asList(18443,18446,18452,18453,18454,18455,18461,18462,18463).contains(port))return denied("FIXTURE_DENIED");
                 factory=fixtureTrust(fixture);
                 target=new TestHttpsProbe.Target("198.18.0.1",18456,method==0?"/probe-remote-get":method==1?"/probe-remote-head":"/probe-remote-hold");
             }else{
