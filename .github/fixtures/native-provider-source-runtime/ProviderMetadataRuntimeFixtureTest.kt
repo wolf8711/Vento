@@ -20,6 +20,37 @@ import java.util.UUID
 /** Actual Android SharedPreferences transaction, not a mock editor. No network. */
 @RunWith(AndroidJUnit4::class)
 class ProviderMetadataRuntimeFixtureTest {
+    @Test fun expiryThresholdPersistsAndQuotaRefreshIsFresh() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
+        val context = instrumentation.targetContext
+        val name = "warning_policy_${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val policy = com.vento.vpn.ui.SubscriptionWarningPolicy
+        val now = 1_000_000L
+        fun warning() = policy.evaluate(now, prefs.getLong("expire",0), prefs.getLong("total",0),
+            prefs.getLong("upload",0),prefs.getLong("download",0),
+            prefs.getInt(policy.KEY,policy.DEFAULT_DAYS))
+        try {
+            assertTrue(prefs.edit().putInt(policy.KEY,1).putLong("expire",now+2*86400L)
+                .putLong("total",Long.MAX_VALUE).putLong("upload",Long.MAX_VALUE-2).putLong("download",0).commit())
+            assertNull(warning().remainingSeconds)
+            assertTrue(warning().quotaLow)
+            val change = CountDownLatch(1)
+            val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if(key == policy.KEY)change.countDown()
+            }
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            try {
+                assertTrue(prefs.edit().putInt(policy.KEY,3).putLong("download",10).commit())
+                assertTrue(change.await(3,TimeUnit.SECONDS))
+                assertEquals(3,context.getSharedPreferences(name,Context.MODE_PRIVATE).getInt(policy.KEY,0))
+                assertEquals(2*86400L,warning().remainingSeconds)
+                assertTrue(warning().quotaExhausted)
+                android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_WARNING_POLICY_PERSIST_PASS")
+            } finally { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        } finally { assertTrue(context.deleteSharedPreferences(name)) }
+    }
     @Test fun subscriptionNotificationUsesPrivateLockscreenSummary() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))

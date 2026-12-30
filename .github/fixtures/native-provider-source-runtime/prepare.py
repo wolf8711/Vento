@@ -48,6 +48,7 @@ with p.open("a") as f:f.write("""
 -keep class okhttp3.ResponseBody { *; }
 -keep class com.vento.vpn.platform.SubscriptionMetadataPersistenceKt { *; }
 -keep class com.vento.vpn.ui.SubscriptionAlertNotifier { *; }
+-keep class com.vento.vpn.ui.SubscriptionWarningPolicy** { *; }
 -keep class com.vento.vpn.platform.SubscriptionRefreshPermit** { *; }
 -keep class com.vento.vpn.platform.SubscriptionNetworkBinding** { *; }
 -keep class com.vento.vpn.core.profile.SubscriptionHttpBinding** { *; }

@@ -2734,14 +2734,6 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
     var profileSettingsRevision by remember { mutableStateOf(0) }
     var pendingAlertText by remember { mutableStateOf("") }
     var subscriptionAlertFeedback by remember { mutableStateOf("") }
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val pending = pendingAlertText
-        pendingAlertText = ""
-        if (granted && pending.isNotBlank()) {
-            subscriptionAlertFeedback = if (SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", pending))
-                "Уведомление отправлено" else "Уведомления Vento отключены в настройках Android"
-        } else if (pending.isNotBlank()) subscriptionAlertFeedback = "Разрешение на уведомления не получено"
-    }
     val store = remember { VpnProfileStore(context) }
     var profiles by remember { mutableStateOf(emptyList<VpnProfile>()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
@@ -2759,10 +2751,17 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
     // Background refresh workers update SharedPreferences without a screen callback.
     // Observe source changes and reload the screen state off the main thread.
     var sourceRefreshRequest by remember { mutableStateOf(0) }
+    var warningMetadataRevision by remember { mutableStateOf(0) }
     DisposableEffect(subscriptionPrefs) {
         val handler = Handler(Looper.getMainLooper())
         val pendingReload = Runnable { sourceRefreshRequest++ }
+        val pendingWarnings = Runnable { warningMetadataRevision++ }
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "urls" || key.startsWith("expire_") || key.startsWith("total_") ||
+                key.startsWith("upload_") || key.startsWith("download_") || key.startsWith("title_")) {
+                handler.removeCallbacks(pendingWarnings)
+                handler.postDelayed(pendingWarnings, 120L)
+            }
             if (key == "urls" || key == null || key.startsWith("profiles_") ||
                 key.startsWith("profile_names_") || key.startsWith("provider_order_") || key.startsWith("provider_sort_") || key.startsWith("groups_") || key.startsWith("client_counts_")
             ) {
@@ -2773,6 +2772,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
         subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose {
             handler.removeCallbacks(pendingReload)
+            handler.removeCallbacks(pendingWarnings)
             subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener)
         }
     }
@@ -2812,23 +2812,46 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
     val profileSort = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
     val orderPrefs = remember { context.getSharedPreferences("vento_home_layout", Context.MODE_PRIVATE) }
     LaunchedEffect(library.selected) { selectedKey = library.selected }
-    val subscriptionWarnings = remember(catalog, subscriptions) { subscriptions.mapNotNull { url ->
-        val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
-        val expires = if (subscriptionPrefs.contains("expire_$key")) subscriptionPrefs.getLong("expire_$key", 0L) else 0L
-        val total = if (subscriptionPrefs.contains("total_$key")) subscriptionPrefs.getLong("total_$key", 0L) else 0L
-        val used = (subscriptionPrefs.getLong("upload_$key", 0L) + subscriptionPrefs.getLong("download_$key", 0L))
-        val remaining = expires - System.currentTimeMillis() / 1000L
-        val label = catalog?.sources?.get(url)?.title ?: android.net.Uri.parse(url).host ?: "Подписка"
-        when {
-            expires > 0L && remaining <= 0L -> "$label · срок истёк"
-            total > 0L && used >= total -> "$label · трафик закончился"
-            expires > 0L && remaining <= 604800L -> "$label · ${remainingSubscriptionTime(remaining)}"
-            total > 0L && (total - used).toDouble() / total <= 0.10 -> "$label · осталось менее 10% трафика"
-            else -> null
+    var warningDays by remember { mutableStateOf(SubscriptionWarningPolicy.days(
+        orderPrefs.getInt(SubscriptionWarningPolicy.KEY, SubscriptionWarningPolicy.DEFAULT_DAYS)
+    )) }
+    var warningMenu by remember { mutableStateOf(false) }
+    var warningNow by remember { mutableStateOf(System.currentTimeMillis() / 1000L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            warningNow = System.currentTimeMillis() / 1000L
+            delay(60_000L)
         }
     }
+    val subscriptionWarnings = remember(catalog, subscriptions, warningDays, warningMetadataRevision, warningNow) {
+        subscriptions.mapNotNull { url ->
+            val key = com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)
+            val warning = SubscriptionWarningPolicy.evaluate(
+                warningNow, subscriptionPrefs.getLong("expire_$key", 0L),
+                subscriptionPrefs.getLong("total_$key", 0L), subscriptionPrefs.getLong("upload_$key", 0L),
+                subscriptionPrefs.getLong("download_$key", 0L), warningDays
+            )
+            if (!warning.present) return@mapNotNull null
+            val label = subscriptionPrefs.getString("title_$key", null)?.takeIf { it.isNotBlank() }
+                ?: catalog?.sources?.get(url)?.title ?: android.net.Uri.parse(url).host ?: "Подписка"
+            val details = buildList {
+                if (warning.expired) add("срок истёк")
+                warning.remainingSeconds?.let { add(remainingSubscriptionTime(it)) }
+                if (warning.quotaExhausted) add("трафик закончился")
+                else if (warning.quotaLow) add("осталось не более 10% трафика")
+            }
+            "$label · ${details.joinToString(" · ")}"
+        }
     }
     val subscriptionAlertText = subscriptionWarnings.joinToString("\n")
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val requested = pendingAlertText.isNotBlank()
+        pendingAlertText = ""
+        if (granted && requested && subscriptionAlertText.isNotBlank()) {
+            subscriptionAlertFeedback = if (SubscriptionAlertNotifier.post(context, "Vento: подписки требуют внимания", subscriptionAlertText))
+                "Уведомление отправлено" else "Уведомления Vento отключены в настройках Android"
+        } else if (requested && !granted) subscriptionAlertFeedback = "Разрешение на уведомления не получено"
+    }
     val standaloneProfiles = catalog?.standalone.orEmpty()
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -2956,6 +2979,26 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                         addMenuExpanded = false
                         showExport = true
                     })
+                }
+            }
+        }
+        if (subscriptions.isNotEmpty()) {
+            Box {
+                OutlinedButton(onClick = { warningMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.NotificationsActive, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Порог предупреждения: $warningDays дн.")
+                }
+                DropdownMenu(expanded = warningMenu, onDismissRequest = { warningMenu = false }) {
+                    SubscriptionWarningPolicy.choices.forEach { days ->
+                        DropdownMenuItem(text = { Text(if (days == warningDays) "✓ $days дн." else "$days дн.") },
+                            onClick = {
+                                warningDays = days
+                                orderPrefs.edit().putInt(SubscriptionWarningPolicy.KEY, days).apply()
+                                warningMenu = false
+                                subscriptionAlertFeedback = ""
+                            })
+                    }
                 }
             }
         }
