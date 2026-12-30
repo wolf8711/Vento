@@ -167,10 +167,17 @@ class SubscriptionRefreshWorker(
     appContext: Context,
     params: WorkerParameters
 ) : Worker(appContext, params) {
+    private val activePermit = java.util.concurrent.atomic.AtomicReference<SubscriptionRefreshPermit?>(null)
+
+    override fun onStopped() {
+        activePermit.get()?.retire()
+        super.onStopped()
+    }
+
     override fun doWork(): Result {
         val url = inputData.getString(KEY_URL)?.takeIf { it.startsWith("https://", true) }
             ?: return Result.failure()
-        return runCatching {
+        return try { runCatching {
             val prefs = applicationContext.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
             val generation = SubscriptionMutationLock.generation(prefs, url)
             val key = SubscriptionKey.key(prefs, url)
@@ -183,15 +190,25 @@ class SubscriptionRefreshWorker(
             val interval = prefs.getLong("interval_hours_$key", DEFAULT_REFRESH_HOURS).coerceIn(1L, 720L)
             if (refreshDelayMillis(System.currentTimeMillis(), previousUpdate, interval) > 0L)
                 return Result.success()
-            val download = SubscriptionRequestIdentity.load(applicationContext, url, background = true)
+            val permit = SubscriptionRefreshPermit {
+                !isStopped && url in prefs.getStringSet("urls", emptySet()).orEmpty() &&
+                    prefs.getLong("refresh_generation_$key", 0L) == generation &&
+                    prefs.getLong("updated_$key", 0L) == previousUpdate &&
+                    prefs.getBoolean("auto_refresh_$key", true) &&
+                    refreshDelayMillis(System.currentTimeMillis(), previousUpdate,
+                        prefs.getLong("interval_hours_$key", DEFAULT_REFRESH_HOURS).coerceIn(1L, 720L)) == 0L
+            }
+            check(activePermit.compareAndSet(null, permit)) { "Обновление уже выполняется" }
+            if (!permit.isCurrent()) return Result.success()
+            val download = SubscriptionRequestIdentity.load(applicationContext, url, background = true, backgroundPermit = permit)
+            if (!permit.isCurrent()) return Result.success()
             val fetched = download.fetched
             val parsed = download.parsed
             SubscriptionMutationLock.withCurrent(prefs, url, generation) {
             val entries = parsed.entries
             require(entries.isNotEmpty()) { "Подписка не содержит профилей" }
             // A manual refresh may have found a larger response while this worker waited.
-            if (prefs.getLong("updated_$key", 0L) != previousUpdate ||
-                !prefs.getBoolean("auto_refresh_$key", true)) return@withCurrent Result.success()
+            if (!permit.isCurrent()) return@withCurrent Result.success()
             val store = VpnProfileStore(applicationContext)
             store.migrateSubscriptionReferences(prefs)
             val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty().toSet()
@@ -227,9 +244,9 @@ class SubscriptionRefreshWorker(
             Result.success()
             }
         }.getOrElse { error ->
-            if (error is StaleSubscriptionRefreshException) Result.success()
+            if (error is StaleSubscriptionRefreshException || activePermit.get()?.isCurrent() == false || isStopped) Result.success()
             else if (runAttemptCount < 5) Result.retry() else Result.failure()
-        }
+        } } finally { activePermit.getAndSet(null)?.retire() }
     }
 
     companion object {

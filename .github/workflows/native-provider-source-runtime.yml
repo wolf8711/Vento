@@ -196,6 +196,7 @@ jobs:
           grep -Fx 'OK (1 test)' "$fix/metadata-instrument.txt"
           adb logcat -d -s ProviderMetadataFixture:I | tee "$fix/metadata-fixture-log.txt"
           grep -F 'METADATA_SHARED_PREFS_TRANSACTION_PASS' "$fix/metadata-fixture-log.txt"
+          grep -F 'SUBSCRIPTION_PAUSE_PREFS_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
           timeout 90 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoScanDnsRuntimeFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/auto-dns-instrument.txt"
           grep -Fx 'OK (1 test)' "$fix/auto-dns-instrument.txt"
           adb logcat -d -s AutoScanDnsFixture:I | tee "$fix/auto-dns-fixture-log.txt"

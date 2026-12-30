@@ -363,7 +363,12 @@ object SubscriptionRequestIdentity {
         return { url, headers -> client.downloadWithMetadata(url, headers) }
     }
 
-    fun load(context: Context, url: String, background: Boolean = false, requestedMode: String? = null, approvedSize: Pair<Int, Int>? = null): Download {
+    fun load(context: Context, url: String, background: Boolean = false, requestedMode: String? = null, approvedSize: Pair<Int, Int>? = null): Download =
+        load(context, url, background, requestedMode, approvedSize, null)
+
+    internal fun load(context: Context, url: String, background: Boolean, requestedMode: String? = null,
+        approvedSize: Pair<Int, Int>? = null, backgroundPermit: SubscriptionRefreshPermit?): Download {
+        check(backgroundPermit == null || background && backgroundPermit.isCurrent()) { "Фоновое обновление отменено" }
         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
         val key = SubscriptionKey.key(prefs, url)
         val currentMode = sourceMode(context, url)
@@ -376,7 +381,7 @@ object SubscriptionRequestIdentity {
         val cached = options.firstOrNull { it.value == winner }
         val reuse = !needsDiscovery && cached != null
         val formats = if (reuse) options.sortedBy { it != cached } else options
-        val binding = SubscriptionNetworkBinding.capture(context)
+        val binding = SubscriptionNetworkBinding.capture(context, backgroundPermit)
         val client = VlessSubscriptionClient(binding)
         val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty()
         val previous = previousIds.size
@@ -387,6 +392,7 @@ object SubscriptionRequestIdentity {
         return choose(formats, previous, { option ->
             client.downloadWithMetadata(formatUrl(url, option.value), headers(context, option.value))
         }, { response, option ->
+            binding.requireCurrent()
             SubscriptionImportPipeline.parseDetailed(response.payload, response.effectiveUrl ?: url,
                 headers(context, option.value), client::downloadWithMetadata)
         }, reuseFirst = reuse, previousGroups = previousGroups, previousLabels = previousLabels).also { result ->

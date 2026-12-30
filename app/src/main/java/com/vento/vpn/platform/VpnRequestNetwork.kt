@@ -52,7 +52,7 @@ internal fun automaticDirectPingAllowed(context: Context): Boolean = runCatching
  * When it is off,
  * use the current system network (which may already be another VPN). */
 internal object SubscriptionNetworkBinding {
-    fun capture(context: Context): SubscriptionHttpBinding {
+    fun capture(context: Context, refreshPermit: SubscriptionRefreshPermit? = null): SubscriptionHttpBinding {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
         val cm = app.getSystemService(ConnectivityManager::class.java)
@@ -65,7 +65,7 @@ internal object SubscriptionNetworkBinding {
             else null
         val network = lease?.network ?: cm.activeNetwork
             ?: throw IllegalStateException("Нет активной системной сети для обновления")
-        fun valid(): Boolean = if (vpnRequired) {
+        fun valid(): Boolean = (refreshPermit?.isCurrent() != false) && if (vpnRequired) {
             lease?.isCurrent() == true
         } else {
             !needsVpn() && cm.activeNetwork == network
@@ -90,17 +90,25 @@ internal object SubscriptionNetworkBinding {
                         if (lost == network && !closed.get()) cancel()
                     }
                 }
+                val sourcePrefs = if (refreshPermit == null) null else
+                    app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                val permitWatcher = refreshPermit?.observe(cancel)
                 prefs.registerOnSharedPreferenceChangeListener(listener)
+                sourcePrefs?.registerOnSharedPreferenceChangeListener(listener)
                 try {
                     cm.registerDefaultNetworkCallback(callback)
                 } catch (error: Exception) {
                     prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                    sourcePrefs?.unregisterOnSharedPreferenceChangeListener(listener)
+                    permitWatcher?.close()
                     throw IllegalStateException("Не удалось контролировать смену сети при обновлении", error)
                 }
                 checkCurrent()
                 Closeable {
                     if (closed.compareAndSet(false, true)) {
                         prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                        sourcePrefs?.unregisterOnSharedPreferenceChangeListener(listener)
+                        permitWatcher?.close()
                         runCatching { cm.unregisterNetworkCallback(callback) }
                     }
                 }

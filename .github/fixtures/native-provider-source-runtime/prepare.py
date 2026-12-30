@@ -40,6 +40,9 @@ with p.open("a") as f:f.write("""
 -keep class okhttp3.Headers { *; }
 -keep class okhttp3.Headers$Builder { *; }
 -keep class com.vento.vpn.platform.SubscriptionMetadataPersistenceKt { *; }
+-keep class com.vento.vpn.platform.SubscriptionRefreshPermit** { *; }
+-keep class com.vento.vpn.platform.SubscriptionNetworkBinding** { *; }
+-keep class com.vento.vpn.core.profile.SubscriptionHttpBinding** { *; }
 -keep class com.vento.vpn.platform.AutoScanDnsBatch** { *; }
 -keep interface com.vento.vpn.platform.AutoScanDnsRequest { *; }
 -keep class com.vento.vpn.platform.Api29AutoDns** { *; }

@@ -55,6 +55,29 @@ class ProviderMetadataRuntimeFixtureTest {
             assertEquals(expected, prefs.all)
             assertEquals(expected, context.getSharedPreferences(name, Context.MODE_PRIVATE).all)
             android.util.Log.i("ProviderMetadataFixture", "METADATA_SHARED_PREFS_TRANSACTION_PASS")
+            // Exercise the product network binding with actual Android
+            // preference callbacks. No DNS/socket/HTTP request is performed.
+            val sourcePrefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+            val gateKey = "fixture_refresh_gate_$name"
+            val cancelled = java.util.concurrent.CountDownLatch(1)
+            assertFalse(sourcePrefs.contains(gateKey))
+            assertTrue(sourcePrefs.edit().putBoolean(gateKey, true).commit())
+            try {
+                val permit = SubscriptionRefreshPermit { sourcePrefs.getBoolean(gateKey, false) }
+                val binding = SubscriptionNetworkBinding.capture(context, permit)
+                binding.requireCurrent()
+                binding.observe { cancelled.countDown() }.use {
+                    assertTrue(sourcePrefs.edit().putBoolean(gateKey, false).commit())
+                    assertTrue("Actual preference listener did not cancel guarded request",
+                        cancelled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    assertTrue(sourcePrefs.edit().putBoolean(gateKey, true).commit())
+                    assertFalse(permit.isCurrent())
+                    assertTrue(runCatching { binding.requireCurrent() }.isFailure)
+                }
+                android.util.Log.i("ProviderMetadataFixture", "SUBSCRIPTION_PAUSE_PREFS_CANCEL_PASS")
+            } finally {
+                assertTrue(sourcePrefs.edit().remove(gateKey).commit())
+            }
         } finally {
             assertTrue(context.deleteSharedPreferences(name))
         }
