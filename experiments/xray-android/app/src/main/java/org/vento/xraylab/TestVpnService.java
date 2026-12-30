@@ -445,8 +445,8 @@ public final class TestVpnService extends VpnService {
         return true;
     }
     // Runtime-only, additive TLS record preference. Never mutate the canonical
-    // resolved config or the provider's stored row. Only known single TCP/TLS
-    // profiles can be transformed; complex routes and TLS variants stay intact.
+    // resolved config or the provider's stored row. Transport and fingerprint
+    // support are explicit: new combinations require independent wire tests.
     static JSONObject withFragmentPreference(JSONObject canonical,boolean enabled)throws Exception{
         if(!enabled||!onlyFragmentKeys(canonical,"log","inbounds","outbounds"))return canonical;
         JSONArray outbounds=canonical.optJSONArray("outbounds");
@@ -455,8 +455,24 @@ public final class TestVpnService extends VpnService {
         if(!onlyFragmentKeys(outbound,"protocol","tag","settings","streamSettings"))return canonical;
         JSONObject settings=outbound.optJSONObject("settings"),stream=outbound.optJSONObject("streamSettings");
         String protocol=outbound.optString("protocol");
-        if(settings==null||!onlyFragmentKeys(stream,"network","security","tlsSettings")||
-            !"tcp".equals(stream.optString("network"))||!"tls".equals(stream.optString("security")))return canonical;
+        if(settings==null||stream==null||!"tls".equals(stream.optString("security")))return canonical;
+        String network=stream.optString("network");
+        switch(network){
+        case "tcp":
+            if(!onlyFragmentKeys(stream,"network","security","tlsSettings"))return canonical;
+            break;
+        case "ws":
+        case "httpupgrade":
+            if(!"vless".equals(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings",network+"Settings")||
+                !onlyFragmentKeys(stream.optJSONObject(network+"Settings"),"host","path"))return canonical;
+            break;
+        case "grpc":
+            if(!"vless".equals(protocol)||!onlyFragmentKeys(stream,"network","security","tlsSettings","grpcSettings")||
+                !onlyFragmentKeys(stream.optJSONObject("grpcSettings"),"serviceName","multiMode")||
+                stream.optJSONObject("grpcSettings").optBoolean("multiMode",false))return canonical;
+            break;
+        default:return canonical;
+        }
         boolean supported;
         switch(protocol){
         case "vless":supported=onlyFragmentKeys(settings,"address","port","id","encryption","flow","level","email")&&
@@ -469,12 +485,12 @@ public final class TestVpnService extends VpnService {
         JSONObject tls=stream.optJSONObject("tlsSettings");
         if(!supported||!onlyFragmentKeys(tls,"serverName","fingerprint","alpn","allowInsecure",
             "pinnedPeerCertSha256","verifyPeerCertByName","minVersion","maxVersion")||
-            !tls.optString("fingerprint").isEmpty()||
+            (!tls.optString("fingerprint").isEmpty()&&!("vless".equals(protocol)&&"chrome".equals(tls.optString("fingerprint"))))||
             !java.util.Arrays.asList("false","0").contains(tls.optString("allowInsecure","false")))return canonical;
         JSONObject runtime=new JSONObject(canonical.toString());
         runtime.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")
             .put("finalmask",new JSONObject().put("tcp",new JSONArray().put(new JSONObject()
-                .put("type","fragment").put("settings",new JSONObject().put("packets","tlshello").put("length",128).put("delay",0)))));
+                .put("type","fragment").put("settings",new JSONObject().put("packets","tlshello").put("length","64").put("delay","0").put("maxSplit","2")))));
         return runtime;
     }
     private Network attempt(String raw,Network required,long deadline) {

@@ -121,6 +121,17 @@ server["inbounds"].append({"listen":"127.0.0.1","port":18474,"protocol":"vmess",
     "settings":{"clients":[user]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}})
 fragment_targets={18464:18473,18465:18474,18466:18453,18467:18463,
                   18468:18473,18469:18474,18470:18453,18471:18463,18472:18463}
+# Separate tagged Xray peers distinguish successful payloads from TLS-only
+# negative controls. All traffic stays on the loopback fixture's firewall.
+fragment_transports=("tcp","ws","ws","grpc","grpc","httpupgrade","httpupgrade")
+for mode in range(3):
+    for i,network in enumerate(fragment_transports):
+        front=18500+mode*len(fragment_transports)+i
+        back=18600+mode*len(fragment_transports)+i
+        peer=inbound(back,network,"tls")
+        peer["tag"]="fragment-transport-"+str(front)
+        server["inbounds"].append(peer)
+        fragment_targets[front]=back
 class TLSRecordObserver:
     def __init__(self,port):
         self.port=port;self.pending=b"";self.hello=b"";self.records=0;self.done=False

@@ -64,7 +64,7 @@ adb shell am force-stop org.vento.xraylab.safety
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 600 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
+timeout 900 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/user-android.log"
 set -e
@@ -72,11 +72,12 @@ test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$LAB/user-app.log"
 test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 22
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 41
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 42
 grep -Fx 'PASS Provider sorting UI, stable source row IDs and encrypted local override' "$LAB/user-app.log"
 grep -Fx 'PASS Authenticated simple proxies import and real TUN traffic' "$LAB/user-app.log"
 grep -Fx 'PASS TLS fragment preference exact scope, protected TUN and peer payload' "$LAB/user-app.log"
-python3 - "$LAB/http.log" <<'FRAGMENT_WITNESS'
+grep -Fx 'PASS TLS fragment VLESS Chrome and transport matrix with pinned peer' "$LAB/user-app.log"
+python3 - "$LAB/http.log" "$LAB/server.log" "$LAB/user-app.log" <<'FRAGMENT_WITNESS'
 import re,sys
 from collections import defaultdict
 records=defaultdict(list)
@@ -88,8 +89,22 @@ for port in range(18464,18473):
     assert values,("missing peer ClientHello",port)
     # Both positive and negative certificate handshakes must independently
     # show the native setting; OFF remains a single ClientHello record.
-    assert all(v==1 if port<18468 else v>1 for v in values),(port,values)
+    assert all(v==1 if port<18468 else v==2 for v in values),(port,values)
     print("FRAGMENT_WIRE_PASS",port,values,flush=True)
+server=open(sys.argv[2]).read()
+app=open(sys.argv[3]).read()
+for port in range(18500,18521):
+    mode=(port-18500)//7
+    values=records[port]
+    assert values,(port,"no independent ClientHello")
+    assert all(v==1 if mode==0 else v==2 for v in values),(port,values)
+    assert app.count(f"FRAGMENT_TRANSPORT_PASS port={port} mode={mode}")==1,(port,"runtime case")
+    # Independent Xray acceptance witness includes the isolated inbound tag
+    # and final target route; pin failures must never reach either target.
+    for route in ("http-fixture","https-fixture"):
+        target=re.search(r"\[fragment-transport-"+str(port)+r"\s*->\s*"+route+r"\]",server)
+        assert bool(target)==(mode!=2),(port,route,"payload mismatch")
+    print("FRAGMENT_TRANSPORT_WIRE_PASS",port,values,flush=True)
 FRAGMENT_WITNESS
 
 grep -Fx 'SIMPLE_CONNECT_AUTH_OK 18462' "$LAB/http.log"
