@@ -5,6 +5,10 @@ on:
     branches: [experiment/native-provider-catalog-plan-2122]
     paths:
       - 'app/src/main/java/com/vento/vpn/platform/VentoVpnService.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/ProviderAutoGroupStore.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt'
+      - 'app/src/main/java/com/vento/vpn/core/profile/AutoCandidateScope.kt'
+      - 'app/src/main/java/com/vento/vpn/ui/VentoApp.kt'
       - 'app/src/androidTest/java/com/vento/vpn/platform/VentoVpnLifecycleFixtureTest.kt'
       - '.github/workflows/startup-failure-runtime.yml'
       - 'app/build.gradle.kts'
@@ -143,7 +147,7 @@ jobs:
           timeout 300 adb shell am instrument -w -r -e class com.vento.vpn.platform.VentoVpnLifecycleFixtureTest -e lifecycleFixture true com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vento-smoke-gradle.txt"
           grep -Fx 'OK (1 test)' "$RUNNER_TEMP/vento-smoke-gradle.txt"
           adb logcat -d > "$RUNNER_TEMP/vento-lifecycle-logcat.txt"
-          for marker in explicit_restart_preserved_expected_profile=true explicit_final_off_retained=true startup_failure_manual_restart_retained=true duplicate_start_preserved_active_pair=true reconnect_pinned_profile_not_browsed=true reconnect_missing_source_rejected=true reconnect_scoped_source_policy_preserved=true reconnect_removed_membership_no_fallback=true permission_stale_manual_target_rejected=true; do
+          for marker in explicit_restart_preserved_expected_profile=true explicit_final_off_retained=true startup_failure_manual_restart_retained=true duplicate_start_preserved_active_pair=true reconnect_pinned_profile_not_browsed=true reconnect_missing_source_rejected=true reconnect_scoped_source_policy_preserved=true reconnect_removed_membership_no_fallback=true permission_stale_manual_target_rejected=true provider_group_exact_target_pinned=true provider_group_exact_reconnect_pinned=true provider_group_stale_start_rejected=true provider_group_stale_reconnect_rejected=true; do
             grep -F "$marker" "$RUNNER_TEMP/vento-lifecycle-logcat.txt"
           done
 

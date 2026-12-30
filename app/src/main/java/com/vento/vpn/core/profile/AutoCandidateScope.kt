@@ -17,6 +17,33 @@ internal fun autoUpstreamFromTransports(internet: Boolean, vpn: Boolean, wifi: B
  */
 data class AutoCandidateChoice(val sourceUrl: String?, val title: String?)
 
+/** Identity of an explicit provider row, independent of the leaf tried by AUTO.
+ * The source key is carried separately. The token is not permission to start
+ * a native group; it only fences the existing single-leaf startup path. */
+data class ProviderAutoGroupTarget(val tag: String, val fingerprint: String) {
+    override fun toString() = "ProviderAutoGroupTarget(redacted)"
+
+    internal fun matches(encoded: String?, storedIds: Set<String>, candidate: String? = null): Boolean =
+        runCatching {
+            require(tag.isNotBlank() && fingerprint.matches(Regex("[0-9a-f]{64}")))
+            val raw = org.json.JSONArray(requireNotNull(encoded))
+            // A malformed duplicate with the same tag is ambiguous too.
+            require((0 until raw.length()).count { raw.optJSONObject(it)?.opt("tag") == tag } == 1)
+            val group = SingBoxConfigImporter.decodeGroups(encoded).single { it.tag == tag }
+            require(group.isAutomatic() && group.memberTags.isNotEmpty())
+            require(group.memberTags.distinct().size == group.memberTags.size)
+            require(storedIds.containsAll(group.memberTags))
+            require(candidate == null || candidate in group.memberTags)
+            from(group) == this
+        }.getOrDefault(false)
+
+    companion object {
+        internal fun from(group: SingBoxConfigImporter.Group): ProviderAutoGroupTarget =
+            ProviderAutoGroupTarget(group.tag, sha256ProfileHex(SingBoxConfigImporter.encodeGroups(listOf(group))))
+    }
+}
+
+
 data class AutoCandidateScope(
     val candidates: Map<String, AutoCandidateChoice>,
     val subscriptionUrl: String? = null,
@@ -24,7 +51,8 @@ data class AutoCandidateScope(
     val cellularCandidates: Map<String, AutoCandidateChoice> = emptyMap(),
     val filterByUpstream: Boolean = subscriptionUrl == null,
     /** Explicit provider fallback is sequential, not a ping ranking. */
-    val orderedFallback: Boolean = false
+    val orderedFallback: Boolean = false,
+    val providerGroup: ProviderAutoGroupTarget? = null
 ) {
     val identities: Set<String> get() = candidates.keys
 
@@ -201,7 +229,7 @@ internal fun providerGroupAutoScope(url: String, group: PresentedSubscriptionGro
     if (!available.containsAll(ids) || (group.group.isOrderedFallback() && ids.toSet() != available))
         return subscriptionAutoScope(url, emptySet(), group.group.name)
     return subscriptionAutoScope(url, ids.toCollection(linkedSetOf()), group.group.name)
-        .copy(orderedFallback = group.group.isOrderedFallback())
+        .copy(orderedFallback = group.group.isOrderedFallback(), providerGroup = ProviderAutoGroupTarget.from(group.group))
 }
 
 /** The main button follows the currently opened subscription, never a previously selected source. */

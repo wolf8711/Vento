@@ -13,6 +13,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.vento.vpn.MainActivity
 import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -241,10 +242,13 @@ class VentoVpnLifecycleFixtureTest {
                     // Restore only the exact accepted pair into the persisted restart
                     // state to exercise the real ACTION_RECONNECT entry point of a
                     // new service. This does not claim process-death/reboot delivery.
-                    fun reconnectFixture(profileId: String, source: String) {
+                    fun reconnectFixture(profileId: String, source: String, groupTag: String? = null,
+                                         groupFingerprint: String? = null) {
                         check(status.edit().putBoolean(VentoVpnService.KEY_DESIRED, true)
                             .putString(VentoVpnService.KEY_DESIRED_PROFILE_ID, profileId)
-                            .putString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, source).commit())
+                            .putString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, source)
+                            .putString(VentoVpnService.KEY_DESIRED_GROUP_TAG, groupTag)
+                            .putString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT, groupFingerprint).commit())
                         val intent = Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_RECONNECT)
                         if (android.os.Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent)
                         else app.startService(intent)
@@ -334,6 +338,71 @@ class VentoVpnLifecycleFixtureTest {
                         assertEquals(beforeB, journal.read().countOccurrences(warningB))
                         android.util.Log.i("VentoFixture", "reconnect_removed_membership_no_fallback=true")
                         nextNoBindingPhase()
+                        // Actual service start with a logical AUTO row independent
+                        // of its selected leaf. Two sources publish the exact same
+                        // declaration, then A changes order without losing either leaf.
+                        val group = SingBoxConfigImporter.Group("fixture-auto", "AUTO fixture", "fallback:ordered",
+                            listOf(acceptedId, browsedProfile.identity), acceptedId)
+                        val declaration = SingBoxConfigImporter.encodeGroups(listOf(group))
+                        val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(declaration.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+                        check(subscriptions.edit().putStringSet("profiles_$keyA", setOf(acceptedId, browsedProfile.identity))
+                            .putString("groups_$keyA", declaration).putString("groups_$keyB", declaration).commit())
+                        store.select(acceptedProfile)
+                        val groupStart = Intent(scopedStart)
+                            .putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_TAG, group.tag)
+                            .putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_FINGERPRINT, fingerprint)
+                        app.startForegroundService(groupStart)
+                        await("Exact logical AUTO group must pin the accepted row", 12_000) {
+                            hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                                status.getString(VentoVpnService.KEY_DESIRED_GROUP_TAG, null) == group.tag &&
+                                status.getString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT, null) == fingerprint &&
+                                status.getString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, null) == keyA &&
+                                status.getString(VentoVpnService.KEY_DESIRED_PROFILE_ID, null) == acceptedId
+                        }
+                        android.util.Log.i("VentoFixture", "provider_group_exact_target_pinned=true")
+                        stopAndWait()
+                        assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_TAG))
+                        assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT))
+                        store.select(browsedProfile)
+                        reconnectFixture(acceptedId, keyA, group.tag, fingerprint)
+                        await("Unchanged group reconnect must retain source and leaf", 12_000) {
+                            hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                                status.getString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT, null) == fingerprint &&
+                                status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) == keyA &&
+                                status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == acceptedId
+                        }
+                        assertEquals(browsedProfile.identity, store.selected()?.identity)
+                        android.util.Log.i("VentoFixture", "provider_group_exact_reconnect_pinned=true")
+                        stopAndWait()
+                        val changed = SingBoxConfigImporter.encodeGroups(listOf(group.copy(memberTags = group.memberTags.reversed())))
+                        check(subscriptions.edit().putString("groups_$keyA", changed).commit())
+                        store.select(acceptedProfile)
+                        app.startForegroundService(groupStart)
+                        await("Changed group must reject obsolete start, even with same leaves", 12_000) {
+                            !hasTun() && !VentoVpnService.serviceLive &&
+                                status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED &&
+                                status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("Группа AUTO изменилась")
+                        }
+                        assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                        assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_TAG))
+                        android.util.Log.i("VentoFixture", "provider_group_stale_start_rejected=true")
+                        nextNoBindingPhase()
+                        store.select(browsedProfile)
+                        val staleStartStamp = status.getLong(VentoVpnService.KEY_UPDATED_AT, 0)
+                        reconnectFixture(acceptedId, keyA, group.tag, fingerprint)
+                        await("Changed group must reject reconnect, not select other source", 12_000) {
+                            status.getLong(VentoVpnService.KEY_UPDATED_AT, 0) > staleStartStamp &&
+                                !status.getBoolean(VentoVpnService.KEY_DESIRED, true) &&
+                                !hasTun() && !VentoVpnService.serviceLive &&
+                                status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED &&
+                                status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("Группа AUTO изменилась")
+                        }
+                        assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                        assertFalse(status.contains(VentoVpnService.KEY_DESIRED_GROUP_TAG))
+                        android.util.Log.i("VentoFixture", "provider_group_stale_reconnect_rejected=true")
+                        nextNoBindingPhase()
+
                     } finally {
                         check(subscriptions.edit().clear().commit())
                         store.select(acceptedProfile)

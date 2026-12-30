@@ -29,6 +29,31 @@ class GlobalAutoScopeTest {
         assertEquals("source-b", group.subscriptionUrl)
     }
 
+    @Test fun explicitGroupTargetRejectsChangedOrderMissingMembersAndAmbiguousTags() {
+        val a = server("a.example")
+        val b = server("b.example")
+        val declaration = SingBoxConfigImporter.Group("auto", "AUTO", "fallback:ordered",
+            listOf(a.identity, b.identity), a.identity)
+        val scope = providerGroupAutoScope("source-a", PresentedSubscriptionGroup(declaration, listOf(a, b)))
+        val token = requireNotNull(scope.providerGroup)
+        val ids = setOf(a.identity, b.identity)
+        fun encode(vararg rows: SingBoxConfigImporter.Group) = SingBoxConfigImporter.encodeGroups(rows.toList())
+        assertEquals("source-a", scope.subscriptionUrl)
+        assertTrue(scope.orderedFallback)
+        assertTrue(token.matches(encode(declaration), ids, a.identity))
+        assertTrue(token.matches(encode(declaration), ids, b.identity))
+        assertFalse(token.matches(encode(declaration), ids, "other"))
+        assertFalse(token.matches(encode(declaration), setOf(a.identity)))
+        assertFalse(token.matches(encode(declaration.copy(memberTags = declaration.memberTags.reversed())), ids))
+        assertFalse(token.matches(encode(declaration.copy(name = "AUTO Games")), ids))
+        assertFalse(token.matches(encode(declaration.copy(tag = "other")), ids))
+        assertFalse(token.matches(encode(declaration, declaration), ids))
+        assertFalse(token.matches(null, ids))
+        assertFalse(token.matches("invalid", ids))
+        assertFalse(token.toString().contains(token.fingerprint))
+        assertNull(subscriptionAutoScope("source-a", ids).providerGroup)
+    }
+
     @Test fun physicalNetworkClassificationDoesNotConfuseVpnOrHotspotWithCellular() {
         assertEquals(AutoUpstream.WIFI, autoUpstreamFromTransports(true, false, true, false))
         assertEquals(AutoUpstream.CELLULAR, autoUpstreamFromTransports(true, false, false, true))

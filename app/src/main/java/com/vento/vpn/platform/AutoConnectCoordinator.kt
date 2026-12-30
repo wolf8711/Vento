@@ -42,6 +42,14 @@ class AutoConnectCoordinator private constructor(
             .sortedBy { order[it.identity] ?: Int.MAX_VALUE }
     }
     private fun log(message: String) { diagnostics.add("AUTO: $message") }
+    private fun requireCurrentProviderGroup(candidate: String? = null) {
+        val target = scope.providerGroup ?: return
+        val source = scope.subscriptionUrl?.let(SubscriptionKey::stable).orEmpty()
+        check(providerAutoGroupCurrent(context, source, target, candidate)) {
+            "Группа AUTO изменилась. Выберите её заново."
+        }
+    }
+
 
     fun run() {
         Thread({
@@ -70,6 +78,7 @@ class AutoConnectCoordinator private constructor(
                     finish(false, "Нет серверов для AUTO в выбранной области.")
                     return@Thread
                 }
+                requireCurrentProviderGroup()
                 val autoStarted = SystemClock.elapsedRealtime()
                 val autoDeadline = autoStarted + AUTO_TOTAL_BUDGET_MS
 
@@ -106,6 +115,7 @@ class AutoConnectCoordinator private constructor(
                         return@Thread
                     }
                     // Keep the app-owned direct-IO gate closed over every native attempt.
+                    requireCurrentProviderGroup()
                     if (!TransitionProtection.beginAutoHandover(context)) {
                         finish(false, "Дождитесь завершения текущего переключения VPN.")
                         return@Thread
@@ -161,6 +171,7 @@ class AutoConnectCoordinator private constructor(
                 log("network=$upstream pool=$poolLabel eligible=${all.size} ordinary=${scope.ordinaryCandidates.size} cellular=${scope.cellularCandidates.size}")
                 val freshnessCutoff = System.currentTimeMillis() - PING_FRESHNESS_MS
                 onProgress("Auto: $networkLabel · $poolLabel · ${all.size}")
+                requireCurrentProviderGroup()
                 val scanStarted = SystemClock.elapsedRealtime()
                 val tcpLatencies = if (scope.orderedFallback) emptyMap()
                     else scanTcpCandidates(all.filterNot { isUdpAutoProtocol(it.protocol) }, scanNetwork)
@@ -203,6 +214,7 @@ class AutoConnectCoordinator private constructor(
                     for ((index, candidate) in shortlist.withIndex()) {
                         if (isCancelled() || !sameUpstream() || SystemClock.elapsedRealtime() >= probeDeadline) break
                         val profile = byIdentity[candidate.identity] ?: continue
+                        requireCurrentProviderGroup(profile.identity)
                         val displayTitle = effectiveCandidates[profile.identity]?.title ?: profile.name
                         onProgress("Auto: $networkLabel · прокси-проверка ${index + 1}/${shortlist.size} — $displayTitle")
                         // Reuse the same isolated headless libbox path as the Ping screen.
@@ -283,6 +295,7 @@ class AutoConnectCoordinator private constructor(
                         lastFailure = "Истёк общий лимит быстрого AUTO"
                         break
                     }
+                    requireCurrentProviderGroup(profile.identity)
                     val ping = pingPrefs.getString(profile.identity, "").orEmpty()
                     val displayTitle = effectiveCandidates[profile.identity]?.title ?: profile.name
                     onProgress("Auto: $networkLabel · подключаю ${index + 1}/${ranked.size} — $displayTitle" +
@@ -301,6 +314,12 @@ class AutoConnectCoordinator private constructor(
                             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, true)
                             .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, effectiveCandidates[profile.identity]?.sourceUrl?.let(SubscriptionKey::stable).orEmpty())
                             .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, profile.identity)
+                            .apply {
+                                scope.providerGroup?.let { target ->
+                                    putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_TAG, target.tag)
+                                    putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_FINGERPRINT, target.fingerprint)
+                                }
+                            }
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                     val now = System.currentTimeMillis()
                     val proxyAt = pingPrefs.getLong("${profile.identity}:outbound_probe_checked_at", 0L)
@@ -336,6 +355,7 @@ class AutoConnectCoordinator private constructor(
                         break
                     }
                     if (result == VentoVpnService.STATUS_CONNECTED) {
+                        requireCurrentProviderGroup(profile.identity)
                         winner = profile
                         log("CONNECT_TIMING stage=auto_connected mode=$mode ms=${SystemClock.elapsedRealtime() - autoStarted} attempt=${index + 1}")
                         break
