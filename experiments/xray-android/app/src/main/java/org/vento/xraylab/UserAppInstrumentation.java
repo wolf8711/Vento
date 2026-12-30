@@ -961,6 +961,18 @@ public final class UserAppInstrumentation extends Instrumentation {
                         if(choice==1)require(TestHttpsBatch.cached(snapshot,TestHttpsProbe.Method.HEAD)==null,"GET populated HEAD cache");
                         else require(TestHttpsBatch.cached(snapshot,TestHttpsProbe.Method.GET)!=batch,"Separate HTTPS method cache overwritten");
                     }
+                    // Reopen the real Activity: method preference and fresh cache
+                    // survive separately, and opening does not issue a new probe.
+                    runOnMainSync(()->ui.finish());
+                    waitFor(()->ui.isDestroyed(),"HTTPS settings Activity did not close");
+                    ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==1&&count()==2&&importReady(),"HTTPS settings Activity did not restore catalog");
+                    runOnMainSync(()->{
+                        require("Пинг HEAD".contentEquals(((Button)ui.findViewById(TestActivity.PING_ID)).getText()),"HTTPS method not restored");
+                        require(ui.pingDisplay(0).matches(".*HTTPS HEAD [0-9]+ мс$"),"Fresh HEAD cache not restored");
+                        require(ui.pingDisplay(1).contains("не применим"),"Unsupported row changed after reopen");
+                    });
+                    report.append("HTTPS_UI_METHOD_REOPEN_PASS\n");
                     captureFixture("https-ping-ui",TestActivity.PROFILES_ID);
                     ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
                     Network network=TestPing.physical(cm);

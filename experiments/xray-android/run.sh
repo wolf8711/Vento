@@ -96,6 +96,7 @@ grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_NETWORK_CAPTURE_PASS' "$LAB/user-app.log"
 grep -Fx 'HTTPS_UI_METHOD_ROW_CACHE_PASS' "$LAB/user-app.log"
+grep -Fx 'HTTPS_UI_METHOD_REOPEN_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_HTTPS_GET_HEAD_PASS' "$LAB/user-app.log"
 if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
     grep -Fx 'PRIVATE_PROBE_PHYSICAL_DNS_PASS GET HEAD NXDOMAIN REVOKE' "$LAB/user-app.log"
@@ -195,7 +196,7 @@ grep -Fx "PASS Fresh TCP measurements survive Activity reopen without another ch
 grep -Fx "PASS AUTO only selected subscription, rejects failed HTTPS, accepts local TLS 204, cancels cleanly" "$LAB/user-app.log"
 
 # Screenshots are from synthetic fixture Activity, never a user's subscriptions.
-for screen in ping-ui auto-ui provider-ui large-list-ui session-ui; do
+for screen in ping-ui https-ping-ui auto-ui provider-ui large-list-ui session-ui; do
   if ! adb exec-out run-as org.vento.xraylab.safety cat "files/$screen.png" > "$LAB/$screen.png" || ! test -s "$LAB/$screen.png"; then
     rm -f "$LAB/$screen.png"
     echo "SCREENSHOT_UNAVAILABLE $screen"

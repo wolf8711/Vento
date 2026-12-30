@@ -67,6 +67,19 @@ public final class TestActivity extends Activity {
     private boolean pingCancelled;
     private TestHttpsBatch.Check httpsCheck;
     private TestHttpsProbe.Method httpsMethod; // null = TCP, kept separate from AUTO ranking
+    private static final String PING_PREFERENCES="ping-settings",PING_METHOD="method";
+    private TestHttpsProbe.Method loadPingMethod(){
+        try{
+            String saved=getSharedPreferences(PING_PREFERENCES,MODE_PRIVATE).getString(PING_METHOD,"TCP");
+            if("GET".equals(saved))return TestHttpsProbe.Method.GET;
+            if("HEAD".equals(saved))return TestHttpsProbe.Method.HEAD;
+        }catch(ClassCastException ignored){} // legacy/corrupt preference falls back to TCP
+        return null;
+    }
+    private void savePingMethod(){
+        getSharedPreferences(PING_PREFERENCES,MODE_PRIVATE).edit()
+            .putString(PING_METHOD,httpsMethod==null?"TCP":httpsMethod.name()).apply();
+    }
     private Button pingMode;
     private AlertDialog pingModeDialog;
     String httpsFixtureCertForTest; // same-package disposable instrumentation only; no intent or subscription input
@@ -108,6 +121,7 @@ public final class TestActivity extends Activity {
     };
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        httpsMethod=loadPingMethod();
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         LinearLayout page=new LinearLayout(this);
@@ -678,7 +692,7 @@ public final class TestActivity extends Activity {
                 if(measured!=null){
                     holder.latency.setText(measured.result.ok?measured.result.ms+" мс · "+httpsMethod.name():"Нет ответа · "+httpsMethod.name());
                     holder.latency.setTextColor(measured.result.ok?ACCENT:0xffdba66c);
-                }else if(!TestHttpsProbe.eligible(row))holder.latency.setText(httpsMethod.name()+" —");
+                }else if(TestHttpsBatch.serialized(row)==null)holder.latency.setText(httpsMethod.name()+" —");
             }else if(!marker&&cached!=null&&cached.network.equals(displayNetwork)){
                 TestPing.Measurement measured=cached.lookup(row);
                 if(measured!=null){
@@ -734,7 +748,7 @@ public final class TestActivity extends Activity {
         if(pingModeDialog!=null)pingModeDialog.dismiss();
         String[] options={"TCP — доступность порта","HTTPS GET — через сервер","HTTPS HEAD — через сервер"};
         pingModeDialog=new AlertDialog.Builder(this).setTitle("Метод проверки").setSingleChoiceItems(options,httpsMethod==null?0:httpsMethod.ordinal()+1,(d,which)->{
-            httpsMethod=which==0?null:TestHttpsProbe.Method.values()[which-1];d.dismiss();refreshState();refreshCatalogOrder();showPingSummary();
+            httpsMethod=which==0?null:TestHttpsProbe.Method.values()[which-1];savePingMethod();d.dismiss();refreshState();refreshCatalogOrder();showPingSummary();
         }).setNegativeButton("Отмена",null).create();
         pingModeDialog.show();
     }
