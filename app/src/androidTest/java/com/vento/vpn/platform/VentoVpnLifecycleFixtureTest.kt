@@ -151,7 +151,27 @@ class VentoVpnLifecycleFixtureTest {
                     routingStore.save(com.vento.vpn.core.routing.AppRoutingSettings(
                         mode = com.vento.vpn.core.routing.AppRoutingMode.EXCLUDE,
                         packages = setOf(app.packageName)))
-                    val bindings = journal.read().countOccurrences("stage=probe_network_bound")
+                    // Do not compare a lifetime count in the 300-line rolling journal:
+                    // a longer fixture evicts valid earlier records. A retained phase
+                    // sentinel proves the current phase has not wrapped before we
+                    // assert zero excluded-route binding events.
+                    var phase = 0
+                    fun beginNoBindingPhase() {
+                        journal.clear()
+                        phase++
+                        journal.add("fixture_no_bound_phase=$phase")
+                    }
+                    fun assertNoBinding() {
+                        val log = journal.read()
+                        assertTrue("Excluded-route phase journal overflowed", log.contains("fixture_no_bound_phase=$phase"))
+                        assertEquals("Excluded Vento must not bind a physical diagnostic", 0,
+                            log.countOccurrences("stage=probe_network_bound"))
+                    }
+                    fun nextNoBindingPhase() {
+                        assertNoBinding()
+                        beginNoBindingPhase()
+                    }
+                    beginNoBindingPhase()
                     fun start(requireVerified: Boolean) {
                         val intent = Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
                             .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, requireVerified)
@@ -164,7 +184,7 @@ class VentoVpnLifecycleFixtureTest {
                             status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("Vento исключён")
                     }
                     assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
-                    assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
+                    assertNoBinding()
                     val acceptedProfile = checkNotNull(store.selected())
                     val acceptedId = acceptedProfile.identity
                     val acceptedSource = status.getString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, "")
@@ -195,6 +215,7 @@ class VentoVpnLifecycleFixtureTest {
                             !hasTun() && !VentoVpnService.serviceLive &&
                                 status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED
                         }
+                        nextNoBindingPhase()
                     }
                     stopAndWait()
                     // Restore only the exact accepted pair into the persisted restart
@@ -226,6 +247,7 @@ class VentoVpnLifecycleFixtureTest {
                     }
                     assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
                     android.util.Log.i("VentoFixture", "reconnect_missing_source_rejected=true")
+                    nextNoBindingPhase()
                     // The same server can occur in two providers with different policies.
                     // Exercise an actual scoped TUN, then restore its persisted pair while
                     // the UI selection and selected subscription refer to the other provider.
@@ -291,6 +313,7 @@ class VentoVpnLifecycleFixtureTest {
                         assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
                         assertEquals(beforeB, journal.read().countOccurrences(warningB))
                         android.util.Log.i("VentoFixture", "reconnect_removed_membership_no_fallback=true")
+                        nextNoBindingPhase()
                     } finally {
                         check(subscriptions.edit().clear().commit())
                         store.select(acceptedProfile)
@@ -330,6 +353,7 @@ class VentoVpnLifecycleFixtureTest {
                         }
                         assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED,true))
                         android.util.Log.i("VentoFixture","explicit_restart_preserved_expected_profile=true")
+                        nextNoBindingPhase()
                     } finally {
                         app.unregisterReceiver(staleReceiver)
                     }
@@ -363,6 +387,7 @@ class VentoVpnLifecycleFixtureTest {
                         assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED,true))
                         assertEquals(VentoVpnService.STATUS_DISCONNECTED,status.getString(VentoVpnService.KEY_STATE,null))
                         android.util.Log.i("VentoFixture","explicit_final_off_retained=true")
+                        nextNoBindingPhase()
                     }finally{app.unregisterReceiver(burstReceiver)}
 
                     start(true)
@@ -370,12 +395,13 @@ class VentoVpnLifecycleFixtureTest {
                         status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED
                     }
                     assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
-                    assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
+                    assertNoBinding()
                     android.util.Log.i("VentoFixture", "manual_unverified_retained=true strict_unverified_rejected=true")
                     // Strict failure must finish owned cleanup, and a fresh manual
                     // command must win over the old failure. The STOPPING broadcast
                     // is produced by the real service on its Main thread, not a mock.
-                    await("Strict failure must release TUN", 12_000) { !hasTun() }
+                    await("Strict failure must release TUN", 12_000) { !hasTun() && !VentoVpnService.serviceLive }
+                    nextNoBindingPhase()
                     val restartIssued = AtomicBoolean(false)
                     val receiver = object : android.content.BroadcastReceiver() {
                         override fun onReceive(context: Context, intent: Intent) {
@@ -408,7 +434,7 @@ class VentoVpnLifecycleFixtureTest {
                         assertTrue(hasTun())
                         assertEquals(VentoVpnService.STATUS_TUN_READY, status.getString(VentoVpnService.KEY_STATE, null))
                         assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
-                        assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
+                        assertNoBinding()
                         journal.read().lineSequence().filter { "VPN_ACTION" in it }.forEach {
                             android.util.Log.i("VentoFixtureJournal", it)
                         }
@@ -419,6 +445,7 @@ class VentoVpnLifecycleFixtureTest {
                         await("Manual restart cleanup must release TUN", 12_000) { !hasTun() &&
                             status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED }
                     }
+                    assertNoBinding()
 
                 } finally {
                     routingStore.save(previousRouting)
