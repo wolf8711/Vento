@@ -37,6 +37,12 @@ class AutoVerifiedRuntimeFixtureTest {
     private fun hasTun() = cm.allNetworks.any {
         cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
     }
+    private fun hasPhysicalCellular(): Boolean = cm.allNetworks.any {
+        val caps = cm.getNetworkCapabilities(it) ?: return@any false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
     private fun await(label: String, timeout: Long = 15000, predicate: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -108,8 +114,10 @@ class AutoVerifiedRuntimeFixtureTest {
                 check(e.putString("runtime_policy_$keyB", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
             }
             await("Controlled Wi-Fi before AUTO", 60000) {
-                AndroidDefaultNetworkMonitor.autoUpstream(app, AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)) == AutoUpstream.WIFI
+                AndroidDefaultNetworkMonitor.autoUpstream(app, AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)) == AutoUpstream.WIFI &&
+                    (Build.VERSION.SDK_INT != 29 || !hasPhysicalCellular())
             }
+            if (Build.VERSION.SDK_INT == 29) Log.i("AutoVerifiedFixture", "API29_CELLULAR_ABSENT_BEFORE_AUTO")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)
@@ -137,14 +145,17 @@ class AutoVerifiedRuntimeFixtureTest {
                         shell("svc wifi disable")
                         try {
                             await("Old physical Wi-Fi disappeared", 20000) {
-                                cm.getNetworkCapabilities(originalPhysical) == null
+                                cm.getNetworkCapabilities(originalPhysical) == null &&
+                                    (Build.VERSION.SDK_INT != 29 || !hasPhysicalCellular())
                             }
                         } finally { shell("svc wifi enable") }
                         await("New Wi-Fi handle", 30000) {
                             val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
                             current != null && current != originalPhysical &&
-                                AndroidDefaultNetworkMonitor.autoUpstream(app, current) == AutoUpstream.WIFI
+                                AndroidDefaultNetworkMonitor.autoUpstream(app, current) == AutoUpstream.WIFI &&
+                                (Build.VERSION.SDK_INT != 29 || !hasPhysicalCellular())
                         }
+                        if (Build.VERSION.SDK_INT == 29) Log.i("AutoVerifiedFixture", "API29_CELLULAR_ABSENT_AFTER_REPLACEMENT")
                         networkReplacedAfterProof.set(true)
                         Log.i("AutoVerifiedFixture", "SAME_TRANSPORT_REPLACED_AFTER_REAL_PROOF")
                     }

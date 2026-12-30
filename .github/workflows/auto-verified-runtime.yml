@@ -117,7 +117,15 @@ jobs:
           done
           test "$boot_ready" = true
           echo "AVD_BINDERS_READY" | tee "$fix/readiness.txt"
-          # Disposable AVD only: isolate Wi-Fi so the last case can replace its actual Network handle.
+          # Disposable AVD only. On API29 svc data disable can leave a validated
+          # cellular NetworkAgent alive; with Wi-Fi off the passive monitor then
+          # intentionally stays on that radio after Wi-Fi returns. Airplane
+          # mode + explicit Wi-Fi on isolates the actual same-transport case.
+          if [[ "$FIXTURE_API" == 29 ]]; then
+            timeout 15 adb shell cmd connectivity airplane-mode enable
+            test "$(timeout 10 adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+            echo "AVD_API29_AIRPLANE_MODE_ON" | tee -a "$fix/readiness.txt"
+          fi
           wifi_ready=false
           for i in {1..5}; do
             kill -0 "$ep" "$hp"
