@@ -226,7 +226,75 @@ class VentoVpnLifecycleFixtureTest {
                     }
                     assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
                     android.util.Log.i("VentoFixture", "reconnect_missing_source_rejected=true")
-                    store.select(acceptedProfile)
+                    // The same server can occur in two providers with different policies.
+                    // Exercise an actual scoped TUN, then restore its persisted pair while
+                    // the UI selection and selected subscription refer to the other provider.
+                    val subscriptions = app.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
+                    val urlA = "https://127.0.0.1:${listener.localPort}/fixture-a"
+                    val urlB = "https://127.0.0.1:${listener.localPort}/fixture-b"
+                    val keyA = SubscriptionKey.stable(urlA)
+                    val keyB = SubscriptionKey.stable(urlB)
+                    assertNotEquals(keyA, keyB)
+                    val warningA = "fixture_source_a_policy"
+                    val warningB = "fixture_source_b_policy"
+                    try {
+                        check(subscriptions.edit().putStringSet("urls", setOf(urlA, urlB))
+                            .putBoolean("subscription_key_migrated_$keyA", true)
+                            .putBoolean("subscription_key_migrated_$keyB", true)
+                            .putStringSet("profiles_$keyA", setOf(acceptedId))
+                            .putStringSet("profiles_$keyB", setOf(acceptedId, browsedProfile.identity))
+                            .putString("runtime_policy_$keyA", """{"warnings":["$warningA"]}""")
+                            .putString("runtime_policy_$keyB", """{"warnings":["$warningB"]}""")
+                            .putString("home_last_selected_subscription", urlA).commit())
+                        store.select(acceptedProfile)
+                        val beforeA = journal.read().countOccurrences(warningA)
+                        val beforeB = journal.read().countOccurrences(warningB)
+                        val scopedStart = Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
+                            .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, acceptedId)
+                            .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, keyA)
+                            .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, false)
+                        app.startForegroundService(scopedStart)
+                        await("Scoped start must use provider A", 12_000) {
+                            hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                                status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) == keyA &&
+                                status.getString(VentoVpnService.KEY_DESIRED_PROFILE_ID, null) == acceptedId &&
+                                status.getString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, null) == keyA
+                        }
+                        assertTrue(journal.read().countOccurrences(warningA) > beforeA)
+                        assertEquals(beforeB, journal.read().countOccurrences(warningB))
+                        stopAndWait()
+                        store.select(browsedProfile)
+                        check(subscriptions.edit().putString("home_last_selected_subscription", urlB).commit())
+                        val reconnectBeforeA = journal.read().countOccurrences(warningA)
+                        reconnectFixture(acceptedId, keyA)
+                        await("Scoped reconnect must retain provider A and its server", 12_000) {
+                            hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                                status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null) == keyA &&
+                                status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == acceptedId
+                        }
+                        assertEquals(browsedProfile.identity, store.selected()?.identity)
+                        assertEquals(urlB, subscriptions.getString("home_last_selected_subscription", null))
+                        assertTrue(journal.read().countOccurrences(warningA) > reconnectBeforeA)
+                        assertEquals(beforeB, journal.read().countOccurrences(warningB))
+                        android.util.Log.i("VentoFixture", "reconnect_scoped_source_policy_preserved=true")
+                        stopAndWait()
+                        // The source itself still exists and B still contains the
+                        // same identity. Removing A membership must not silently
+                        // route through B, even when the profile remains stored.
+                        check(subscriptions.edit().putStringSet("profiles_$keyA", emptySet()).commit())
+                        reconnectFixture(acceptedId, keyA)
+                        await("Reconnect must reject removed membership in existing source", 12_000) {
+                            !hasTun() && !VentoVpnService.serviceLive &&
+                                status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED &&
+                                status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("исходной подписке")
+                        }
+                        assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                        assertEquals(beforeB, journal.read().countOccurrences(warningB))
+                        android.util.Log.i("VentoFixture", "reconnect_removed_membership_no_fallback=true")
+                    } finally {
+                        check(subscriptions.edit().clear().commit())
+                        store.select(acceptedProfile)
+                    }
 
                     // Explicit stop followed by a manual START must retain the
                     // exact requested profile, even when the previous core is
