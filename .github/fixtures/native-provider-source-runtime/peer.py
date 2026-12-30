@@ -6,6 +6,7 @@ lock = threading.Lock()
 # First payload through A changes only the controlled peer availability.
 # Existing accepted relay stays alive until its own EOF; no replay.
 failover = threading.Event()
+launch_holds = set()
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(cert,key)
 def log(**fields):
@@ -44,6 +45,35 @@ class Origin(socketserver.BaseRequestHandler):
                                    "profile-title: Launch provider\r\nsubscription-userinfo: upload=3; download=4; total=100\r\n"
                                    "Connection: close\r\n\r\n").encode()+body)
                         log(kind="launch_success",nonce=nonce,bytes=len(body))
+                        return
+                    if p.startswith(("/refresh-hold/","/refresh-ready/")):
+                        import uuid
+                        nonce=str(uuid.UUID(p.rsplit("/",1)[1]))
+                        if p=="/refresh-ready/"+nonce:
+                            with lock:
+                                ready=nonce in launch_holds
+                            status="204 No Content" if ready else "404 Not Found"
+                            if ready:log(kind="launch_hold_ready",nonce=nonce)
+                            s.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                            return
+                        if p!="/refresh-hold/"+nonce:return
+                        s.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 32768\r\nConnection: close\r\n\r\nX")
+                        start=time.monotonic()
+                        log(kind="launch_hold_prefix",nonce=nonce)
+                        with lock:
+                            launch_holds.add(nonce)
+                        try:
+                            s.settimeout(15)
+                            data=s.recv(1)
+                            if data:log(kind="launch_hold_unexpected_data",nonce=nonce)
+                            else:log(kind="launch_hold_closed",nonce=nonce,ms=round(1000*(time.monotonic()-start)))
+                        except (ssl.SSLEOFError,ConnectionResetError):
+                            log(kind="launch_hold_closed",nonce=nonce,ms=round(1000*(time.monotonic()-start)))
+                        except OSError:
+                            log(kind="launch_hold_close_failed",nonce=nonce)
+                        finally:
+                            with lock:
+                                launch_holds.discard(nonce)
                         return
                     if p.startswith("/refresh-launch/"):
                         log(kind="launch_forbidden_request")

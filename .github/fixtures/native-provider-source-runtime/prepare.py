@@ -55,7 +55,9 @@ object LaunchRefreshFixtureBridge {
         // origin by the isolated runner firewall; the production SSRF check,
         // TLS trust and system-network binding remain unchanged.
         val positive="https://1.1.1.1:38094/refresh-success/"+java.util.UUID.randomUUID()
-        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive)
+        val heldNonce=java.util.UUID.randomUUID().toString()
+        val held="https://1.1.1.1:38094/refresh-hold/$heldNonce"
+        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held)
         val store=com.vento.vpn.core.profile.VpnProfileStore(context)
         val beforeIds=store.profiles().map{it.identity}.toSet()
         val keys=urls.map(SubscriptionKey::stable)
@@ -64,12 +66,13 @@ object LaunchRefreshFixtureBridge {
         try {
             val editor=prefs.edit().putStringSet("urls",urls.toSet())
             keys.forEachIndexed { index,k ->
-                editor.putBoolean("auto_refresh_$k",index!=1)
+                editor.putBoolean("auto_refresh_$k",index!=1 && index!=5)
                     .putLong("updated_$k",when(index){2->now-1000;3->now-7*3600_000L;else->now-3600_000L})
                     .putLong("interval_hours_$k",6L)
             }
             val positiveKey=keys[4]
             editor.putString("client_mode_$positiveKey","@vento")
+            editor.putString("client_mode_${keys[5]}","@vento")
             check(editor.commit())
             SubscriptionAutoRefresh.setLaunchEnabled(context,true)
             SubscriptionAutoRefresh.syncOnLaunch(context)
@@ -163,6 +166,57 @@ object LaunchRefreshFixtureBridge {
             check(!prefs.contains("launch_attempt_$staleKey"))
             check(prefs.getLong("updated_$staleKey",0L)==now-3600_000L)
             android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_STALE_SOURCE_REVISION_PASS")
+            // Start the actual production HTTPS Worker with an independently
+            // witnessed, stalled body; then toggle just its source off/on.
+            val heldKey=keys[5]
+            SubscriptionAutoRefresh.applySourceSettings(context,held,true,6L,false)
+            val heldUpdated=prefs.getLong("updated_$heldKey",0L)
+            val heldWork=androidx.work.OneTimeWorkRequest.Builder(SubscriptionRefreshWorker::class.java)
+                .setInputData(androidx.work.Data.Builder()
+                    .putString(SubscriptionRefreshWorker.KEY_URL,held)
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_AT,System.currentTimeMillis())
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_REVISION,prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L))
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_UPDATED,heldUpdated)
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_GENERATION,SubscriptionMutationLock.generation(prefs,held))
+                    .putLong(SubscriptionRefreshWorker.KEY_SOURCE_REVISION,SubscriptionAutoRefresh.sourceRevision(prefs,heldKey)).build())
+                .build()
+            manager.enqueueUniqueWork(SubscriptionAutoRefresh.launchName(held),androidx.work.ExistingWorkPolicy.KEEP,heldWork).result.get(5,TimeUnit.SECONDS)
+            val readyDeadline=SystemClock.elapsedRealtime()+12_000L
+            var ready=false
+            while(!ready&&SystemClock.elapsedRealtime()<readyDeadline) {
+                val status=runCatching {
+                    val connection=java.net.URL("https://10.0.2.2:38094/refresh-ready/$heldNonce")
+                        .openConnection(java.net.Proxy.NO_PROXY) as javax.net.ssl.HttpsURLConnection
+                    try {
+                        connection.connectTimeout=1000
+                        connection.readTimeout=1000
+                        connection.instanceFollowRedirects=false
+                        connection.responseCode
+                    } finally { connection.disconnect() }
+                }.getOrDefault(0)
+                ready=status==204
+                if(!ready)Thread.sleep(150)
+            }
+            check(ready) { "Actual held HTTPS prefix not witnessed" }
+            check(manager.getWorkInfoById(heldWork.id).get(5,TimeUnit.SECONDS)?.state==WorkInfo.State.RUNNING)
+            check(prefs.getLong("launch_attempt_$heldKey",0L)>=now)
+            val started=SystemClock.elapsedRealtime()
+            val heldRevision=SubscriptionAutoRefresh.sourceRevision(prefs,heldKey)
+            SubscriptionAutoRefresh.applySourceSettings(context,held,false,6L,false)
+            SubscriptionAutoRefresh.applySourceSettings(context,held,true,6L,false)
+            check(SubscriptionAutoRefresh.sourceRevision(prefs,heldKey)==heldRevision+2L)
+            val endedDeadline=SystemClock.elapsedRealtime()+5_000L
+            var ended=manager.getWorkInfoById(heldWork.id).get(5,TimeUnit.SECONDS)?.state
+            while(ended?.isFinished!=true&&SystemClock.elapsedRealtime()<endedDeadline) {
+                Thread.sleep(100)
+                ended=manager.getWorkInfoById(heldWork.id).get(5,TimeUnit.SECONDS)?.state
+            }
+            check(ended==WorkInfo.State.CANCELLED || ended==WorkInfo.State.SUCCEEDED)
+            check(prefs.getLong("updated_$heldKey",0L)==heldUpdated)
+            check(!prefs.contains("profiles_$heldKey")&&!prefs.contains("title_$heldKey"))
+            check(prefs.getStringSet("profiles_$positiveKey",emptySet()).orEmpty()==savedIds)
+            check(prefs.getString("title_$positiveKey",null)=="Launch provider")
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_HELD_SOURCE_CANCEL_PASS nonce=$heldNonce ms="+(SystemClock.elapsedRealtime()-started))
             check(SubscriptionAutoRefresh.setLaunchEnabled(context,false))
             return true
         } finally {
