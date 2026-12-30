@@ -77,8 +77,8 @@ class NativeProviderFixtureService : VpnService() {
     internal fun terminal(tuple:NativeGroupTerminalWitness.Tuple)=checkNotNull(telemetry).awaitClosed(tuple)
     fun requestStop(){cancelling.set(true)}
     override fun onDestroy(){requestStop();instance=null;super.onDestroy()}
+    internal class Request(val guard:NativeProviderStartupGuard,val readback:()->Boolean)
     companion object {
-        internal class Request(val guard:NativeProviderStartupGuard,val readback:()->Boolean)
         @Volatile internal var request:Request?=null
         @Volatile var instance:NativeProviderFixtureService?=null
         @Volatile var sourcePublished=false
