@@ -140,7 +140,7 @@ jobs:
           timeout 300 adb shell am instrument -w -r -e class com.vento.vpn.platform.VentoVpnLifecycleFixtureTest -e lifecycleFixture true com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vento-smoke-gradle.txt"
           grep -Fx 'OK (1 test)' "$RUNNER_TEMP/vento-smoke-gradle.txt"
           adb logcat -d > "$RUNNER_TEMP/vento-lifecycle-logcat.txt"
-          for marker in explicit_restart_preserved_expected_profile=true explicit_final_off_retained=true startup_failure_manual_restart_retained=true; do
+          for marker in explicit_restart_preserved_expected_profile=true explicit_final_off_retained=true startup_failure_manual_restart_retained=true duplicate_start_preserved_active_pair=true reconnect_pinned_profile_not_browsed=true reconnect_missing_source_rejected=true; do
             grep -F "$marker" "$RUNNER_TEMP/vento-lifecycle-logcat.txt"
           done
 

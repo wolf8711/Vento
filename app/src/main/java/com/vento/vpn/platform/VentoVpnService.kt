@@ -134,26 +134,48 @@ class VentoVpnService : VpnService() {
                     publishTransitionRefused()
                     return START_STICKY
                 }
-                if (requestedAction == ACTION_START && (engine == null || stopping))
-                    TransitionProtection.ensureManualHandover(this, intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true)
                 val requestedProbeSessionId = intent?.getStringExtra(EXTRA_PROBE_SESSION_ID)
                 val routePrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
+                // A duplicate START while this manual session is running has no right to
+                // rewrite the next reconnect target or verification mode. A real switch
+                // still uses the guarded STOP/START path, including a queued restart.
+                if (requestedAction == ACTION_START && requestedProbeSessionId == null &&
+                    activeProbeSessionId == null && !stopping && (starting || engine != null)) {
+                    DiagnosticsStore(this).add("VPN_ACTION ignored_duplicate_start")
+                    return START_STICKY
+                }
+                if (requestedAction == ACTION_START && (engine == null || stopping))
+                    TransitionProtection.ensureManualHandover(this, intent?.getBooleanExtra(EXTRA_PROTECTED_TRANSITION, false) == true)
+                if (requestedAction == ACTION_RECONNECT &&
+                    !routePrefs.getBoolean(KEY_DESIRED, false)) {
+                    if (engine == null && !starting && !stopping) stopOwnedServiceCommand()
+                    return START_NOT_STICKY
+                }
+                // Restore the accepted pair, never the currently browsed profile/source.
+                // For an upgrade from an older app, an actual recorded active pair is
+                // the only allowed fallback. No active ID means a fresh manual START.
+                val reconnect = requestedAction == ACTION_RECONNECT
+                val pinnedId = routePrefs.getString(KEY_DESIRED_PROFILE_ID, null)
+                val expectedProfileId = if (reconnect) {
+                    pinnedId ?: routePrefs.getString(KEY_ACTIVE_PROFILE_ID, null)
+                } else intent?.getStringExtra(EXTRA_EXPECTED_PROFILE_ID)
+                val reconnectSourcePref = if (pinnedId != null) KEY_DESIRED_SOURCE_KEY else KEY_ACTIVE_SOURCE_KEY
+                val reconnectPairHasSource = routePrefs.contains(reconnectSourcePref)
                 // Empty string means explicitly unscoped, not "read the last UI subscription".
                 val sourceKey = when {
+                    reconnect -> routePrefs.getString(reconnectSourcePref, "").orEmpty()
                     intent?.hasExtra(EXTRA_POLICY_SOURCE_KEY) == true ->
                         intent.getStringExtra(EXTRA_POLICY_SOURCE_KEY).orEmpty()
                     requestedProbeSessionId != null -> ""
-                    requestedAction == ACTION_RECONNECT && routePrefs.contains(KEY_DESIRED_SOURCE_KEY) ->
-                        routePrefs.getString(KEY_DESIRED_SOURCE_KEY, "").orEmpty()
                     else -> com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).selectedSourceKey().orEmpty()
                 }
-                val expectedProfileId = intent?.getStringExtra(EXTRA_EXPECTED_PROFILE_ID)
                 if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
                     prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
                         prefs.getLong(KEY_MANUAL_COMMAND_GENERATION, 0L) + 1L)
                         .putBoolean(KEY_REQUIRE_VERIFIED, intent?.getBooleanExtra(EXTRA_REQUIRE_VERIFIED, false) == true)
-                        .putString(KEY_DESIRED_SOURCE_KEY, sourceKey).apply()
+                        .putString(KEY_DESIRED_SOURCE_KEY, sourceKey)
+                        .remove(KEY_DESIRED_PROFILE_ID).apply()
                 }
                 if (requestedAction == ACTION_START && requestedProbeSessionId != null) {
                     val requestedGeneration = intent?.getLongExtra(EXTRA_PROBE_COMMAND_GENERATION, -1L) ?: -1L
@@ -283,13 +305,34 @@ class VentoVpnService : VpnService() {
                         timing("probe_released")
                         val profileStore = VpnProfileStore(this)
                         // selected() already performs the required schema migration under the store lock.
-                        val selectedProfile = profileStore.selected()
-                            ?: throw IllegalStateException("Не выбран профиль VPN")
-                        check(expectedProfileId == null || selectedProfile.identity == expectedProfileId) {
-                            "Выбранный сервер изменился до запуска."
+                        val selectedProfile = if (reconnect) {
+                            check(!expectedProfileId.isNullOrBlank() && reconnectPairHasSource) {
+                                "Сервер для переподключения не подтверждён. Выберите сервер."
+                            }
+                            profileStore.profiles().firstOrNull { it.identity == expectedProfileId }
+                                ?: throw IllegalStateException("Сервер для переподключения больше недоступен. Выберите сервер.")
+                        } else {
+                            val selected = profileStore.selected()
+                                ?: throw IllegalStateException("Не выбран профиль VPN")
+                            check(expectedProfileId == null || selected.identity == expectedProfileId) {
+                                "Выбранный сервер изменился до запуска."
+                            }
+                            selected
                         }
                         timing("profile_loaded")
-                        val runtimePolicy = com.vento.vpn.core.profile.XrayRuntimePolicyStore(this).forProfile(selectedProfile, sourceKey.ifBlank { null })
+                        val runtimePolicy = synchronized(SubscriptionMutationLock.lock) {
+                            if (reconnect && sourceKey.isNotBlank()) {
+                                val subscriptions = getSharedPreferences("vento_subscriptions", MODE_PRIVATE)
+                                val knownSource = subscriptions.getStringSet("urls", emptySet()).orEmpty()
+                                    .any { SubscriptionKey.stable(it) == sourceKey }
+                                check(knownSource && selectedProfile.identity in
+                                    subscriptions.getStringSet("profiles_$sourceKey", emptySet()).orEmpty()) {
+                                    "Сервер больше не принадлежит исходной подписке. Выберите сервер."
+                                }
+                            }
+                            com.vento.vpn.core.profile.XrayRuntimePolicyStore(this)
+                                .forProfile(selectedProfile, sourceKey.ifBlank { null })
+                        }
                         if (!runtimePolicy.isNullOrBlank()) {
                             val warnings = runCatching {
                                 val array = org.json.JSONObject(runtimePolicy).optJSONArray("warnings")
@@ -638,6 +681,13 @@ class VentoVpnService : VpnService() {
                     editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
                     editor.putString(KEY_ACTIVE_PROFILE_NAME, profile.name)
                     editor.putString(KEY_ACTIVE_SOURCE_KEY, activeSourceKey)
+                    // Only the explicit current engine report may pin a durable
+                    // reconnect target. Never pin a temporary HTTPS probe or a UI fallback.
+                    if (activeProbeSessionId == null && activeProfile != null &&
+                        statusPrefs.getBoolean(KEY_DESIRED, false)) {
+                        editor.putString(KEY_DESIRED_PROFILE_ID, profile.identity)
+                        editor.putString(KEY_DESIRED_SOURCE_KEY, activeSourceKey)
+                    }
                 }
                 // Keep the TUN activation timestamp across verification and UI navigation.
                 if (statusPrefs.getLong(KEY_CONNECTED_AT, 0L) <= 0L) {
@@ -648,6 +698,9 @@ class VentoVpnService : VpnService() {
                 // A failed startup has stopped the engine. Leaving desired=true here
                 // prevented subsequent headless URLTest/AUTO probes indefinitely.
                 if (state == STATUS_FAILED) editor.putBoolean(KEY_DESIRED, false)
+                    .remove(KEY_DESIRED_PROFILE_ID)
+                if (state == STATUS_DISCONNECTED && !statusPrefs.getBoolean(KEY_DESIRED, false))
+                    editor.remove(KEY_DESIRED_PROFILE_ID)
                 editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
                 editor.remove(KEY_CONNECTED_AT)
                 editor.remove(KEY_ACTIVE_PROFILE_ID)
@@ -810,7 +863,8 @@ class VentoVpnService : VpnService() {
         const val KEY_MESSAGE = "message"
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         const val KEY_ACTIVE_SOURCE_KEY = "active_policy_source"
-        private const val KEY_DESIRED_SOURCE_KEY = "desired_policy_source"
+        internal const val KEY_DESIRED_SOURCE_KEY = "desired_policy_source"
+        internal const val KEY_DESIRED_PROFILE_ID = "desired_profile_id"
         const val EXTRA_POLICY_SOURCE_KEY = "policy_source_key"
         const val EXTRA_EXPECTED_PROFILE_ID = "expected_profile_id"
         const val KEY_ACTIVE_PROBE_SESSION_ID = "active_probe_session_id"

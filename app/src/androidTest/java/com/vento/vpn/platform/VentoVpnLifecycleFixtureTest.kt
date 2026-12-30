@@ -165,10 +165,68 @@ class VentoVpnLifecycleFixtureTest {
                     }
                     assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
                     assertEquals(bindings, journal.read().countOccurrences("stage=probe_network_bound"))
-                    app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
-                    await("Manual excluded TUN must stop", 12_000) {
-                        status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED
+                    val acceptedProfile = checkNotNull(store.selected())
+                    val acceptedId = acceptedProfile.identity
+                    val acceptedSource = status.getString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, "")
+                    val currentManualGeneration = status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, -1L)
+                    assertEquals(acceptedId, status.getString(VentoVpnService.KEY_DESIRED_PROFILE_ID, null))
+                    val browsedProfile = store.save("socks5://127.0.0.2:${listener.localPort}#Other%20fixture")
+                    assertNotEquals(acceptedId, browsedProfile.identity)
+                    store.select(browsedProfile)
+                    val duplicate = Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_START)
+                        .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, browsedProfile.identity)
+                        .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, "different-source-fixture")
+                        .putExtra(VentoVpnService.EXTRA_REQUIRE_VERIFIED, true)
+                    val ignoredBefore = journal.read().countOccurrences("ignored_duplicate_start")
+                    app.startService(duplicate)
+                    await("Duplicate START delivered", 6_000) {
+                        journal.read().countOccurrences("ignored_duplicate_start") > ignoredBefore
                     }
+                    assertTrue(hasTun())
+                    assertEquals(acceptedId, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                    assertEquals(acceptedId, status.getString(VentoVpnService.KEY_DESIRED_PROFILE_ID, null))
+                    assertEquals(acceptedSource, status.getString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, ""))
+                    assertEquals(currentManualGeneration, status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, -1L))
+                    android.util.Log.i("VentoFixture", "duplicate_start_preserved_active_pair=true")
+
+                    fun stopAndWait() {
+                        app.startService(Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP))
+                        await("Manual TUN must stop and release service", 12_000) {
+                            !hasTun() && !VentoVpnService.serviceLive &&
+                                status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_DISCONNECTED
+                        }
+                    }
+                    stopAndWait()
+                    // Restore only the exact accepted pair into the persisted restart
+                    // state to exercise the real ACTION_RECONNECT entry point of a
+                    // new service. This does not claim process-death/reboot delivery.
+                    fun reconnectFixture(profileId: String, source: String) {
+                        check(status.edit().putBoolean(VentoVpnService.KEY_DESIRED, true)
+                            .putString(VentoVpnService.KEY_DESIRED_PROFILE_ID, profileId)
+                            .putString(VentoVpnService.KEY_DESIRED_SOURCE_KEY, source).commit())
+                        val intent = Intent(app, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_RECONNECT)
+                        if (android.os.Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent)
+                        else app.startService(intent)
+                    }
+                    assertEquals(browsedProfile.identity, store.selected()?.identity)
+                    reconnectFixture(acceptedId, acceptedSource.orEmpty())
+                    await("Reconnect must restore accepted profile rather than UI selection", 12_000) {
+                        hasTun() && status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_TUN_READY &&
+                            status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) == acceptedId
+                    }
+                    assertEquals(acceptedSource, status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, ""))
+                    assertEquals(browsedProfile.identity, store.selected()?.identity)
+                    android.util.Log.i("VentoFixture", "reconnect_pinned_profile_not_browsed=true")
+                    stopAndWait()
+                    reconnectFixture(acceptedId, "missing-source-fixture")
+                    await("Reconnect must not silently drop disappeared source", 12_000) {
+                        !hasTun() && !VentoVpnService.serviceLive &&
+                            status.getString(VentoVpnService.KEY_STATE, null) == VentoVpnService.STATUS_FAILED &&
+                            status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("исходной подписке")
+                    }
+                    assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                    android.util.Log.i("VentoFixture", "reconnect_missing_source_rejected=true")
+                    store.select(acceptedProfile)
 
                     // Explicit stop followed by a manual START must retain the
                     // exact requested profile, even when the previous core is
