@@ -133,6 +133,36 @@ object LaunchRefreshFixtureBridge {
             check(!prefs.contains("launch_attempt_$staleKey"))
             check(prefs.getLong("updated_$staleKey",0L)==now-3600_000L)
             android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_STALE_REVISION_PASS")
+            // Unlike the previous stale global revision, this work carries the
+            // current global revision and catalog generation, but an obsolete
+            // per-source schedule. Off/on must never resurrect that job.
+            val oldSourceRevision=SubscriptionAutoRefresh.sourceRevision(prefs,staleKey)
+            val oldGeneration=SubscriptionMutationLock.generation(prefs,staleUrl)
+            SubscriptionAutoRefresh.applySourceSettings(context,staleUrl,false,6L,false)
+            SubscriptionAutoRefresh.applySourceSettings(context,staleUrl,true,6L,false)
+            check(SubscriptionAutoRefresh.sourceRevision(prefs,staleKey)==oldSourceRevision+2L)
+            check(SubscriptionMutationLock.generation(prefs,staleUrl)==oldGeneration)
+            SubscriptionAutoRefresh.applySourceSettings(context,staleUrl,true,6L,false)
+            check(SubscriptionAutoRefresh.sourceRevision(prefs,staleKey)==oldSourceRevision+2L)
+            val staleSource=androidx.work.OneTimeWorkRequest.Builder(SubscriptionRefreshWorker::class.java)
+                .setInputData(androidx.work.Data.Builder()
+                    .putString(SubscriptionRefreshWorker.KEY_URL,staleUrl)
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_AT,System.currentTimeMillis())
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_REVISION,prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L))
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_UPDATED,prefs.getLong("updated_$staleKey",0L))
+                    .putLong(SubscriptionRefreshWorker.KEY_LAUNCH_GENERATION,oldGeneration)
+                    .putLong(SubscriptionRefreshWorker.KEY_SOURCE_REVISION,oldSourceRevision).build())
+                .build()
+            manager.enqueue(staleSource).result.get(5,TimeUnit.SECONDS)
+            val sourceDeadline=SystemClock.elapsedRealtime()+15_000
+            var sourceState=manager.getWorkInfoById(staleSource.id).get(5,TimeUnit.SECONDS)?.state
+            while(sourceState?.isFinished!=true&&SystemClock.elapsedRealtime()<sourceDeadline){
+                Thread.sleep(100);sourceState=manager.getWorkInfoById(staleSource.id).get(5,TimeUnit.SECONDS)?.state
+            }
+            check(sourceState==WorkInfo.State.SUCCEEDED)
+            check(!prefs.contains("launch_attempt_$staleKey"))
+            check(prefs.getLong("updated_$staleKey",0L)==now-3600_000L)
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_LAUNCH_STALE_SOURCE_REVISION_PASS")
             check(SubscriptionAutoRefresh.setLaunchEnabled(context,false))
             return true
         } finally {

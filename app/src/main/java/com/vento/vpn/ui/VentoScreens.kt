@@ -2387,18 +2387,7 @@ internal fun HomeDashboard(
                 subscriptionUiScope.launch {
                     val result = withContext(Dispatchers.IO) {
                         runCatching {
-                            synchronized(com.vento.vpn.platform.SubscriptionMutationLock.lock) {
-                                check(url in subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()) {
-                                    "Подписка уже удалена"
-                                }
-                                check(subscriptionPrefs.edit()
-                                    .putBoolean("auto_refresh_$key", enabled)
-                                    .putBoolean("custom_interval_hours_$key", custom)
-                                    .putLong("interval_hours_$key", hours).commit()) {
-                                    "Не удалось сохранить автообновление"
-                                }
-                                com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, hours)
-                            }
+                            com.vento.vpn.platform.SubscriptionAutoRefresh.applySourceSettings(context.applicationContext, url, enabled, hours, custom)
                         }
                     }
                     subscriptionSettingsRevision++
@@ -2555,6 +2544,7 @@ internal fun HomeDashboard(
                             if (subscriptionPrefs.getString("home_last_selected_subscription", null) == deleteUrl) {
                                 editor.remove("home_last_selected_subscription")
                             }
+                            editor.putLong("auto_refresh_revision_$currentDeleteKey",com.vento.vpn.platform.SubscriptionAutoRefresh.sourceRevision(subscriptionPrefs,currentDeleteKey)+1L)
                             check(editor.commit())
                             com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, deleteUrl)
                             store.removeAll(currentProfilesToRemove)
@@ -3265,13 +3255,13 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                             providerHours = providerHours,
                             onDismiss = { intervalMenuFor = null },
                             onApply = { enabled, hours, custom ->
-                                subscriptionPrefs.edit().putBoolean("auto_refresh_$subscriptionKey", enabled)
-                                    .putBoolean("custom_interval_hours_$subscriptionKey", custom)
-                                    .putLong("interval_hours_$subscriptionKey", hours).apply()
-                                profileSettingsRevision++
                                 intervalMenuFor = null
-                                profileUiScope.launch(Dispatchers.IO) {
-                                    com.vento.vpn.platform.SubscriptionAutoRefresh.schedule(context.applicationContext, url, hours)
+                                profileUiScope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching { com.vento.vpn.platform.SubscriptionAutoRefresh.applySourceSettings(context.applicationContext, url, enabled, hours, custom) }
+                                    }
+                                    profileSettingsRevision++
+                                    result.onFailure { message = "Ошибка автообновления: ${it.message ?: "неизвестная ошибка"}" }
                                 }
                             }
                         )
@@ -3518,6 +3508,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                 if (subscriptionPrefs.getString("home_last_selected_subscription", null) == url) {
                                     editor.remove("home_last_selected_subscription")
                                 }
+                                editor.putLong("auto_refresh_revision_$key",com.vento.vpn.platform.SubscriptionAutoRefresh.sourceRevision(subscriptionPrefs,key)+1L)
                                 check(editor.commit())
                                 com.vento.vpn.platform.SubscriptionMutationLock.invalidate(subscriptionPrefs, url)
                                 store.removeAll(currentLinked)

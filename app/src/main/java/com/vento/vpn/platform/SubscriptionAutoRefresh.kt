@@ -125,6 +125,31 @@ object SubscriptionAutoRefresh {
     private const val LAUNCH_TAG = "vento-subscription-launch-refresh"
     private val launchSynced = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    internal fun sourceRevision(prefs: android.content.SharedPreferences, key: String): Long =
+        prefs.getLong("auto_refresh_revision_$key", 0L)
+
+    /** Both settings screens use one durable mutation. Earlier background
+     * jobs cannot revive after a quick off/on or an interval change. The
+     * independent catalog generation is intentionally unchanged so manual
+     * user refreshes are not cancelled by background scheduling preferences. */
+    fun applySourceSettings(context: Context, url: String, enabled: Boolean, hours: Long, custom: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        synchronized(SubscriptionMutationLock.lock) {
+            check(url in prefs.getStringSet("urls", emptySet()).orEmpty()) { "Подписка уже удалена" }
+            val key = SubscriptionKey.key(prefs, url)
+            val interval = hours.coerceIn(1L, 720L)
+            val changed = prefs.getBoolean("auto_refresh_$key", true) != enabled ||
+                prefs.getBoolean("custom_interval_hours_$key", false) != custom ||
+                prefs.getLong("interval_hours_$key", DEFAULT_INTERVAL_HOURS) != interval
+            val editor = prefs.edit().putBoolean("auto_refresh_$key", enabled)
+                .putBoolean("custom_interval_hours_$key", custom).putLong("interval_hours_$key", interval)
+            if (changed) editor.putLong("auto_refresh_revision_$key", sourceRevision(prefs,key)+1L)
+            check(editor.commit()) { "Не удалось сохранить автообновление" }
+            if (changed) WorkManager.getInstance(context).cancelUniqueWork(launchName(url))
+            schedule(context,url,interval)
+        }
+    }
+
     fun schedule(context: Context, url: String, intervalHours: Long? = null) {
         if (!url.startsWith("https://", true)) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -158,7 +183,8 @@ object SubscriptionAutoRefresh {
             )
             .setInitialDelay(refreshDelayMillis(System.currentTimeMillis(),
                 prefs.getLong("updated_$key", 0L), interval), TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf(SubscriptionRefreshWorker.KEY_URL to url))
+            .setInputData(workDataOf(SubscriptionRefreshWorker.KEY_URL to url,
+                SubscriptionRefreshWorker.KEY_SOURCE_REVISION to sourceRevision(prefs,key)))
             .addTag("vento-subscription-refresh")
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -210,7 +236,8 @@ object SubscriptionAutoRefresh {
                             SubscriptionRefreshWorker.KEY_LAUNCH_AT to now,
                             SubscriptionRefreshWorker.KEY_LAUNCH_REVISION to revision,
                             SubscriptionRefreshWorker.KEY_LAUNCH_UPDATED to updated,
-                            SubscriptionRefreshWorker.KEY_LAUNCH_GENERATION to SubscriptionMutationLock.generation(prefs,url)))
+                            SubscriptionRefreshWorker.KEY_LAUNCH_GENERATION to SubscriptionMutationLock.generation(prefs,url),
+                            SubscriptionRefreshWorker.KEY_SOURCE_REVISION to sourceRevision(prefs,key)))
                         .addTag(LAUNCH_TAG).build()
                     WorkManager.getInstance(context).enqueueUniqueWork(launchName(url),ExistingWorkPolicy.KEEP,request)
                 }
@@ -248,11 +275,13 @@ class SubscriptionRefreshWorker(
             val generation = SubscriptionMutationLock.generation(prefs, url)
             val key = SubscriptionKey.key(prefs, url)
             val previousUpdate = prefs.getLong("updated_$key", 0L)
+            val sourceRevision = inputData.getLong(KEY_SOURCE_REVISION,0L)
             // A WorkManager retry/update can run before its intended interval.
             // Check live state again, especially after import, manual refresh,
             // deletion or an auto-refresh switch change.
             if (url !in prefs.getStringSet("urls", emptySet()).orEmpty() ||
-                !prefs.getBoolean("auto_refresh_$key", true)) return Result.success()
+                !prefs.getBoolean("auto_refresh_$key", true) ||
+                SubscriptionAutoRefresh.sourceRevision(prefs,key) != sourceRevision) return Result.success()
             val interval = prefs.getLong("interval_hours_$key", DEFAULT_REFRESH_HOURS).coerceIn(1L, 720L)
             val launchAt = inputData.getLong(KEY_LAUNCH_AT,0L)
             val launching = launchAt != 0L
@@ -265,6 +294,7 @@ class SubscriptionRefreshWorker(
                         prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L) != launchRevision ||
                         url !in prefs.getStringSet("urls",emptySet()).orEmpty() ||
                         !prefs.getBoolean("auto_refresh_$key",true) ||
+                        SubscriptionAutoRefresh.sourceRevision(prefs,key) != sourceRevision ||
                         inputData.getLong(KEY_LAUNCH_UPDATED,-1L) != prefs.getLong("updated_$key",0L) ||
                         inputData.getLong(KEY_LAUNCH_GENERATION,-1L) != SubscriptionMutationLock.generation(prefs,url) ||
                         !SubscriptionLaunchRefreshPolicy.freshRequest(now,launchAt) ||
@@ -280,6 +310,7 @@ class SubscriptionRefreshWorker(
                     prefs.getLong("refresh_generation_$key", 0L) == generation &&
                     prefs.getLong("updated_$key", 0L) == previousUpdate &&
                     prefs.getBoolean("auto_refresh_$key", true) &&
+                    SubscriptionAutoRefresh.sourceRevision(prefs,key) == sourceRevision &&
                     if (launching) {
                         prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,false) &&
                             prefs.getLong(SubscriptionAutoRefresh.LAUNCH_REVISION,0L) == launchRevision &&
@@ -344,6 +375,7 @@ class SubscriptionRefreshWorker(
 
     companion object {
         const val KEY_URL = "subscription_url"
+        const val KEY_SOURCE_REVISION = "subscription_source_revision"
         const val KEY_LAUNCH_AT = "subscription_launch_at"
         const val KEY_LAUNCH_REVISION = "subscription_launch_revision"
         const val KEY_LAUNCH_UPDATED = "subscription_launch_updated"

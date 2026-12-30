@@ -219,6 +219,7 @@ jobs:
           grep -F 'SUBSCRIPTION_SCHEDULED_WARNING_WORKER_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_LAUNCH_WORKER_ADMISSION_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_LAUNCH_STALE_REVISION_PASS' "$fix/metadata-fixture-log.txt"
+          grep -F 'SUBSCRIPTION_LAUNCH_STALE_SOURCE_REVISION_PASS' "$fix/metadata-fixture-log.txt"
           ! grep -F 'launch_forbidden_request' "$fix/peer.jsonl"
           grep -F 'SUBSCRIPTION_LAUNCH_REAL_HTTPS_COMMIT_PASS' "$fix/metadata-fixture-log.txt"
           sudo iptables -t nat -L OUTPUT -nvx | grep 'vento-launch-fixture' | tee "$fix/launch-local-nat.txt"
