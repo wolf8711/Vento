@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 LAB=/tmp/xray-lab
+PHYSICAL_DNS_TEST="${PHYSICAL_DNS_TEST:-0}"
+if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
+  grep -Fx PHYSICAL_DNS_READY "$LAB/physical-dns.log"
+fi
 python3 experiments/xray-android/fixture.py "$LAB" > "$LAB/http.log" 2>&1 &
 HTTP_PID=$!
 trap 'kill "$HTTP_PID" 2>/dev/null || true; if [[ -n "${XRAY_PID:-}" ]]; then kill "$XRAY_PID" 2>/dev/null || true; fi' EXIT
@@ -64,7 +68,7 @@ adb shell am force-stop org.vento.xraylab.safety
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 1200 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
+timeout 1200 adb shell am instrument -w -r -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e physicalDns "$([[ "$PHYSICAL_DNS_TEST" = 1 ]] && echo true || echo false)" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/user-app.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$LAB/user-android.log"
 set -e
@@ -74,10 +78,11 @@ test "$(grep -c '^PASS ' "$LAB/instrumentation.log")" = 24
 grep -Fx 'PASS Native lease exclusive and stale close harmless' "$LAB/instrumentation.log"
 grep -Fx 'PASS Isolated authenticated HTTPS GET HEAD with strict certificates and cancellation' "$LAB/instrumentation.log"
 grep -E '^NATIVE_PROBE_ENDPOINT_BINDING_PASS allowed=[1-9][0-9]* denied=[1-9][0-9]*$' "$LAB/instrumentation.log"
-python3 - "$LAB/http.log" "$LAB/server.log" <<'PROBE_WITNESS'
+python3 - "$LAB/http.log" "$LAB/server.log" "$PHYSICAL_DNS_TEST" <<'PROBE_WITNESS'
 import sys
 http=open(sys.argv[1]).read().splitlines(); peer=open(sys.argv[2]).read().splitlines()
-for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',9),('HEAD','/probe-remote-head',9)]:
+named=2 if sys.argv[3]=='1' else 0
+for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',9+named),('HEAD','/probe-remote-head',9+named)]:
     n=sum(f'"{method} {path} HTTP/1.1"' in l for l in http)
     assert n==count,(method,path,n,count)
 assert sum('REMOTE_PROBE_HOLD_RECEIVED' in l for l in http)==1,'missing or repeated held peer request'
@@ -91,6 +96,12 @@ grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_NETWORK_CAPTURE_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_HTTPS_GET_HEAD_PASS' "$LAB/user-app.log"
+if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
+    grep -Fx 'PRIVATE_PROBE_PHYSICAL_DNS_PASS GET HEAD NXDOMAIN REVOKE' "$LAB/user-app.log"
+    test "$(grep -c '^PHYSICAL_DNS probe-remote 1 ANSWER$' "$LAB/physical-dns.log")" -ge 4
+    grep -Fx 'PHYSICAL_DNS probe-missing 1 ANSWER' "$LAB/physical-dns.log"
+    grep -Fx 'PHYSICAL_DNS probe-hold 1 HOLD' "$LAB/physical-dns.log"
+fi
 for protocol in VLESS VLESS-REALITY VMess Trojan Shadowsocks Shadowsocks-2022 SOCKS5 HTTP HTTPS; do
     grep -Fx "PRIVATE_PROBE_PROTOCOL_PASS $protocol GET HEAD" "$LAB/user-app.log"
 done

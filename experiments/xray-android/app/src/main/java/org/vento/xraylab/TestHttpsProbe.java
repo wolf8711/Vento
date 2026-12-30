@@ -43,7 +43,23 @@ final class TestHttpsProbe {
     static JSONObject configuration(TestProfiles.Row row,InetAddress resolved,int localPort,Credentials auth)throws Exception{
         if(!eligible(row)||resolved==null||localPort<1024||localPort>65535||auth==null)throw new IllegalArgumentException("Ineligible probe profile");
         JSONObject out=new JSONObject(row.profile.outbound.toString());
-        out.put("tag","probe-proxy");out.getJSONObject("settings").put("address",resolved.getHostAddress());
+        out.put("tag","probe-proxy");
+        JSONObject settings=out.getJSONObject("settings"),stream=out.getJSONObject("streamSettings");
+        String original=settings.getString("address");
+        // Preserve the original TLS name before replacing a hostname with its
+        // single authorized numeric endpoint. Never invent a REALITY SNI.
+        String security=stream.optString("security","none");
+        if("tls".equals(security)){
+            JSONObject tls=stream.optJSONObject("tlsSettings");
+            if(tls==null)throw new IllegalArgumentException("Unspecified TLS settings");
+            if(tls.optString("serverName").isEmpty()&&!android.net.InetAddresses.isNumericAddress(original)){
+                tls.put("serverName",original);
+            }
+        }else if("reality".equals(security)){
+            JSONObject reality=stream.optJSONObject("realitySettings");
+            if(reality==null||reality.optString("serverName").isEmpty())throw new IllegalArgumentException("Unspecified REALITY identity");
+        }
+        settings.put("address",resolved.getHostAddress());
         JSONObject inbound=new JSONObject().put("listen","127.0.0.1").put("port",localPort).put("protocol","socks").put("tag","probe-in")
             .put("settings",new JSONObject().put("auth","password").put("udp",false).put("accounts",new JSONArray().put(new JSONObject().put("user",auth.username).put("pass",auth.password))));
         JSONObject block=new JSONObject().put("protocol","blackhole").put("tag","probe-block");

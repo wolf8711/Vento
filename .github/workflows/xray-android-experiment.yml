@@ -154,6 +154,15 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Start scoped physical DNS fixture for disposable emulator
+        run: |
+          set -eux
+          sudo env GITHUB_ACTIONS=true nohup python3 "$GITHUB_WORKSPACE/experiments/xray-android/qa/physical_dns.py" > /tmp/xray-lab/physical-dns.log 2>&1 &
+          for n in {1..20}; do
+            if grep -Fx PHYSICAL_DNS_READY /tmp/xray-lab/physical-dns.log; then break; fi
+            sleep 1
+          done
+          grep -Fx PHYSICAL_DNS_READY /tmp/xray-lab/physical-dns.log
       - name: Native runtime, side-by-side preservation, UX, transport and catalog
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -161,8 +170,8 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash experiments/xray-android/run.sh
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -dns-server 127.0.0.1
+          script: PHYSICAL_DNS_TEST=1 bash experiments/xray-android/run.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

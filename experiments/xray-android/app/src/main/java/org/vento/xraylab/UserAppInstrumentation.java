@@ -16,14 +16,14 @@ public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
     private String key,pin,certDer,transportOnly;
-    private boolean leakOnly,leakLockdownOnly,lanOnly;
+    private boolean leakOnly,leakLockdownOnly,lanOnly,physicalDns;
     private int lanPeerUser;
     private UiAutomation qaAutomation;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));lanPeerUser=Integer.parseInt(args.getString("lanPeerUser","0"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));lanPeerUser=Integer.parseInt(args.getString("lanPeerUser","0"));physicalDns="true".equals(args.getString("physicalDns",""));start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -833,6 +833,46 @@ public final class UserAppInstrumentation extends Instrumentation {
                         report.append("PRIVATE_PROBE_PROTOCOL_PASS "+probeNames[branch]+" GET HEAD\n");
                     }
                     report.append("PRIVATE_PROBE_HTTPS_GET_HEAD_PASS\n");
+                    // The emulator's actual physical DNS server serves these
+                    // names. No fake resolver or hosts-file substitution.
+                    if(physicalDns){
+                        String[] namedLinks={probeLink.replace("10.0.2.2","probe-remote.vento-fixture.test"),httpsProbe.replace("10.0.2.2","probe-remote.vento-fixture.test")};
+                        for(String named:namedLinks)for(int method=0;method<2;method++){
+                            TestProbeAuthority.Permit probe=TestProbeAuthority.issue(cm);
+                            require(probe!=null,"Named probe permit unavailable");
+                            try{
+                                require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,probe).status==TestProbeReservationService.OK,"Named probe reservation refused");
+                                TestHttpsProbe.Result outcome=TestProbeReservationService.requestMeasurement(service,probe,named,method,6000,certDer);
+                                require(outcome.ok&&"OK".equals(outcome.stage),"Named HTTPS failed: "+outcome.stage);
+                                try(TestNativeLease available=TestNativeLease.tryAcquire(directory)){require(available!=null,"Named probe leaked lease");}
+                            }finally{probe.close();}
+                        }
+                        TestProbeAuthority.Permit missing=TestProbeAuthority.issue(cm);
+                        require(missing!=null,"Missing DNS permit unavailable");
+                        try{
+                            require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,missing).status==TestProbeReservationService.OK,"Missing DNS reservation refused");
+                            TestHttpsProbe.Result result=TestProbeReservationService.requestMeasurement(service,missing,probeLink.replace("10.0.2.2","probe-missing.vento-fixture.test"),0,6000,certDer);
+                            require(!result.ok&&"DNS".equals(result.stage),"NXDOMAIN did not fail before native: "+result.stage);
+                            try(TestNativeLease available=TestNativeLease.tryAcquire(directory)){require(available!=null,"NXDOMAIN leaked lease");}
+                        }finally{missing.close();}
+                        TestProbeAuthority.Permit heldDns=TestProbeAuthority.issue(cm);
+                        require(heldDns!=null,"Held DNS permit unavailable");
+                        java.util.concurrent.ExecutorService dnsWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+                        try{
+                            require(TestProbeReservationService.request(service,TestProbeReservationService.ACQUIRE_AUTHORIZED,heldDns).status==TestProbeReservationService.OK,"Held DNS reservation refused");
+                            java.util.concurrent.Future<TestHttpsProbe.Result> pending=dnsWorker.submit(()->TestProbeReservationService.requestMeasurement(service,heldDns,probeLink.replace("10.0.2.2","probe-hold.vento-fixture.test"),0,8000,certDer));
+                            long until=SystemClock.elapsedRealtime()+1800;
+                            while(!TestProbeReservationService.fixtureDnsSent(service,heldDns)&&SystemClock.elapsedRealtime()<until){require(!pending.isDone(),"Held DNS finished before dispatch");SystemClock.sleep(20);}
+                            require(TestProbeReservationService.fixtureDnsSent(service,heldDns)&&!pending.isDone(),"Held DNS was not dispatched");
+                            SystemClock.sleep(300);
+                            require(TestNativeLease.tryAcquire(directory)==null,"DNS released native lease early");
+                            clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN failed to retire DNS worker");
+                            TestHttpsProbe.Result retired=pending.get(4,java.util.concurrent.TimeUnit.SECONDS);
+                            require(!retired.ok&&"RETIRED".equals(retired.stage),"Retired DNS did not fail closed: "+retired.stage);
+                            http("198.18.0.1","10.78.0.2");stopped();
+                        }finally{heldDns.close();dnsWorker.shutdownNow();}
+                        report.append("PRIVATE_PROBE_PHYSICAL_DNS_PASS GET HEAD NXDOMAIN REVOKE\n");
+                    }
                     String wrongPin=(pin.charAt(0)=='0'?"1":"0")+pin.substring(1);
                     String[] rejected={socksProbe.replace("test%3Asecret","wrong"),httpProbe.replace("test%3Asecret","wrong"),httpsProbe.replace(pin,wrongPin)};
                     String[] rejectedNames={"SOCKS5-AUTH","HTTP-AUTH","HTTPS-PIN"};
