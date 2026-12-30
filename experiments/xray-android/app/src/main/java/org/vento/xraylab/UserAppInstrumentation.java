@@ -731,6 +731,30 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitFor(()->count()==2&&importReady(),"UI import failed");
                 waitFor(()->TestDiagnostics.snapshot().contains("IMPORT_OK profiles=2")&&TestDiagnostics.snapshot().contains("IMPORT_DETAIL format="),"Initial import diagnostic timings missing");
             });
+            check("Native ownership refuses competing VPN start and permits next exact TUN",()->{
+                File directory=getTargetContext().getNoBackupFilesDir();
+                ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
+                try(TestNativeLease lease=TestNativeLease.tryAcquire(directory)){
+                    require(lease!=null,"Initial fixture ownership unavailable");
+                    clickConnect(0);
+                    waitFor(()->!TestVpnService.busy&&!TestVpnService.active&&TestVpnService.status.contains("ядро занято"),"Busy native owner accepted or wrong status");
+                    require(TestNativeLease.heldInProcess()&&TestNativeLease.tryAcquire(directory)==null,"Rejected VPN released another owner's lease");
+                    String history=TestDiagnostics.snapshot();int startAt=history.lastIndexOf("VPN_START");
+                    require(startAt>=0&&!history.substring(startAt).contains("VPN_TUN_OK"),"Rejected start established TUN");
+                    require(TestVpnService.ownVpn(cm)==null,"Rejected start owns VPN");
+                    stopped();
+                }
+                require(!TestNativeLease.heldInProcess(),"Fixture lease not released");
+                try{
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"VPN after exact ownership release failed");
+                    require(TestNativeLease.heldInProcess()&&TestNativeLease.tryAcquire(directory)==null,"Active VPN did not retain lease");
+                    http("198.18.0.1","10.78.0.2");
+                }finally{stopped();}
+                try(TestNativeLease next=TestNativeLease.tryAcquire(directory)){
+                    require(next!=null,"Stopped real VPN left its lease locked");
+                }
+                report.append("NATIVE_OWNER_TUN_WITNESS_PASS\n");
+            });
             check("Connect via UI full IPv4 and IPv6 TUN VLESS/TCP",()->{
                 require(ui!=null,"No Activity");
                 try{

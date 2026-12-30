@@ -28,6 +28,7 @@ public final class TestVpnService extends VpnService {
     private static final String CHANNEL="vento_xray_test";
     private static final AtomicReference<TestVpnService> owner=new AtomicReference<>();
     private static final AtomicReference<TestVpnService> live=new AtomicReference<>();
+    private static final Object lifecycleLock=new Object();
     private static final AtomicBoolean controllerInstalled=new AtomicBoolean(false);
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicBoolean wanted=new AtomicBoolean(false);
@@ -59,6 +60,8 @@ public final class TestVpnService extends VpnService {
     private String lastError="Не удалось подключиться";
     private volatile ParcelFileDescriptor tun;
     private volatile boolean startedCore=false;
+    private TestNativeLease nativeLease; // only the serial worker owns this reservation
+    private boolean cleanupPoisoned;
 
     private static final java.util.concurrent.atomic.AtomicLong tileRevision=new java.util.concurrent.atomic.AtomicLong();
     static long tileRevision(){return tileRevision.get();}
@@ -165,7 +168,7 @@ public final class TestVpnService extends VpnService {
         if(share!=null){share.close();TestDiagnostics.event("LAN_SHARE_STOP");signalLan();}
     }
     private void tileChanged(){tileRevision.incrementAndGet();XrayQuickTile.signal(this);}
-    @Override public void onCreate(){super.onCreate();live.set(this);tileChanged();}
+    @Override public void onCreate(){super.onCreate();synchronized(lifecycleLock){live.set(this);tileChanged();}}
     static boolean lockdownConfirmed(){
         TestVpnService s=live.get();
         if(s==null)return false;
@@ -219,12 +222,20 @@ public final class TestVpnService extends VpnService {
         return START_NOT_STICKY;
     }
     private void update(String value,boolean working,boolean running) {
+        synchronized(lifecycleLock){
+            if(live.get()!=this)return; // late teardown cannot publish over a successor
+            updateCurrent(value,working,running);
+        }
+    }
+    // Caller holds lifecycleLock. For a destroyed service only a final stopped
+    // notification is allowed, and only before a successor is created.
+    private void updateCurrent(String value,boolean working,boolean running){
         if(working||!running||!value.endsWith("HTTPS доступен"))stopLanInternal();
         boolean transition=busy!=working||active!=running;
         status=value;busy=working;active=running;
         if(transition)tileChanged();else XrayQuickTile.signal(this);
         sendBroadcast(new Intent(STATUS).setPackage(getPackageName()));
-        if(working||running) ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(9,notification(value));
+        if((working||running)&&live.get()==this) ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(9,notification(value));
     }
     private Notification notification(String value) {
         NotificationManager nm=getSystemService(NotificationManager.class);
@@ -244,10 +255,12 @@ public final class TestVpnService extends VpnService {
     }
     private static void ensureController() {
         if(controllerInstalled.compareAndSet(false,true)) {
-            LibXray.registerDialerController(socket -> {
-                TestVpnService service=owner.get();
-                return service!=null && service.protectOutbound((int)socket);
-            });
+            try {
+                LibXray.registerDialerController(socket -> {
+                    TestVpnService service=owner.get();
+                    return service!=null && service.protectOutbound((int)socket);
+                });
+            } catch(RuntimeException | Error e){controllerInstalled.set(false);throw e;}
         }
     }
     private boolean protectOutbound(int socket) {
@@ -266,8 +279,8 @@ public final class TestVpnService extends VpnService {
     private boolean holdAfterProtectionFailure(){
         if(!protectionFailed.get()||!wanted.get()||closed.get()||tun==null)return false;
         stopLanInternal();cancelManualHealth();invalidateProof();
-        try{if(startedCore)invoke("stopXray",null);}catch(Throwable ignored){}
-        startedCore=false;
+        // Preserve the lease and running flag if native stop cannot be proven.
+        if(!stopNativeCore())TestDiagnostics.event("VPN_NATIVE_STOP_UNCONFIRMED");
         synchronized(stateLock){
             if(!wanted.get()||closed.get()||tun==null)return false;
             if(connectedAtElapsed<=0)connectedAtElapsed=SystemClock.elapsedRealtime();
@@ -277,7 +290,7 @@ public final class TestVpnService extends VpnService {
     }
     // Package-private native fixture only; no exported entry point.
     static boolean invalidProtectForFixture(){TestVpnService s=owner.get();return s!=null&&!s.protectOutbound(-1);}
-    static boolean hasTunnelingPolicy(){TestVpnService s=owner.get();return busy||active||(s!=null&&s.wanted.get());}
+    static boolean hasTunnelingPolicy(){return busy||active||owner.get()!=null||TestNativeLease.heldInProcess();}
     static boolean matchesVpn(ConnectivityManager manager,Network network){
         if(manager==null||network==null||!network.equals(manager.getActiveNetwork()))return false;
         NetworkCapabilities caps=manager.getNetworkCapabilities(network);
@@ -547,8 +560,9 @@ public final class TestVpnService extends VpnService {
             result="Ошибка: разрешение VPN";
             if(VpnService.prepare(this)!=null)throw new IllegalStateException("VPN permission missing");
             TestDiagnostics.elapsed("VPN_PERMISSION_OK",step);phase="RESOLVE";step=TestDiagnostics.now();
+            result="Ошибка: ядро занято или завершение не подтверждено";
+            if(!acquireNative())throw new IllegalStateException("Native ownership unavailable");
             ensureController();
-            owner.set(this);
             result="Ошибка: разрешение адреса или параметры сервера";
             JSONObject cfg=resolvedConfig(raw,physical);
             lanEgressSafe=lanConfigSafe(cfg);
@@ -738,7 +752,7 @@ public final class TestVpnService extends VpnService {
                     }
                 }
                 if(protectionFailed.get()){keep=holdAfterProtectionFailure();if(keep)return;break;}
-                releaseResources();
+                if(!releaseResources(false)){outcome="Ошибка завершения ядра";break;}
             }
             if(!wanted.get())outcome="AUTO отменён";
             else outcome+=" · проверено "+attempts+" из "+request.plan.candidates.size()+(attempts<request.plan.candidates.size()?" · повтор — оставшиеся":"");
@@ -762,33 +776,78 @@ public final class TestVpnService extends VpnService {
         try {worker.execute(()->finishConnection("Отключено"));}
         catch(RejectedExecutionException ignored){}
     }
-    private void releaseResources(){
+    private boolean acquireNative() throws java.io.IOException {
+        if(nativeLease!=null)return owner.get()==this&&!cleanupPoisoned;
+        if(!wanted.get()||closed.get()||live.get()!=this)return false;
+        TestNativeLease lease=TestNativeLease.tryAcquire(getNoBackupFilesDir());
+        if(lease==null)return false;
+        if(!owner.compareAndSet(null,this)){
+            lease.close();return false;
+        }
+        nativeLease=lease;
+        TestDiagnostics.event("VPN_NATIVE_LEASE_ACQUIRED");
+        return true;
+    }
+    private boolean stopNativeCore(){
+        if(nativeLease==null||owner.get()!=this)return !startedCore;
+        if(!startedCore)return true;
+        try {
+            // Even when stop reports an error, a documented stopped state can
+            // prove cleanup. A missing state or unknown state never does.
+            try{invoke("stopXray",null);}catch(Exception ignored){}
+            JSONObject state=invoke("getXrayState",null);
+            if(state==null||!Boolean.FALSE.equals(state.opt("running")))return false;
+            startedCore=false;return true;
+        }catch(Throwable ignored){return false;}
+    }
+    private boolean releaseResources(boolean finalStop){
         stopLanInternal();lanEgressSafe=false;fragmentApplied=false;invalidateProof();
         long start=TestDiagnostics.now();
-        try {if(startedCore)invoke("stopXray",null);}
-        catch(Throwable ignored){}
-        finally{
-            startedCore=false;
-            try{LibXray.setTunFlowAdmission(null);}catch(Throwable ignored){}
-            vpnNetwork=null;
-            ParcelFileDescriptor fd=tun;tun=null;
-            if(fd!=null)try{fd.close();}catch(Exception ignored){}
-            owner.compareAndSet(this,null);
-            TestDiagnostics.elapsed("VPN_CLOSED",start);
+        // A service which never obtained the lease must not clear global
+        // admission or stop someone else's core.
+        boolean owns=nativeLease!=null&&owner.get()==this;
+        boolean clean=stopNativeCore();
+        if(owns)try{LibXray.setTunFlowAdmission(null);}catch(Throwable ignored){cleanupPoisoned=true;}
+        vpnNetwork=null;
+        ParcelFileDescriptor fd=tun;tun=null;
+        if(fd!=null)try{fd.close();}catch(Exception ignored){cleanupPoisoned=true;}
+        clean=clean&&!cleanupPoisoned&&(owns||nativeLease==null);
+        if(finalStop&&owns&&clean){
+            try{
+                // Clear the process-local owner before allowing another
+                // process/service to acquire the file lease.
+                if(!owner.compareAndSet(this,null))throw new IllegalStateException("Native owner changed");
+                nativeLease.close();nativeLease=null;
+                TestDiagnostics.event("VPN_NATIVE_LEASE_RELEASED");
+            }catch(Throwable ignored){clean=false;}
         }
+        // An unconfirmed stop leaves the exact ownership reservation in place
+        // until a verified cleanup or process death. It cannot authorize dials.
+        TestDiagnostics.elapsed(clean?"VPN_CLOSED":"VPN_NATIVE_CLEANUP_UNCONFIRMED",start);
+        return clean;
     }
     private void finishConnection(String message) {
         if(!closed.compareAndSet(false,true))return;
-        wanted.set(false);cancelManualHealth();releaseResources();autoSelected=-1;connectedAtElapsed=0;connectedName="";
-        stopForeground(true);stopSelf();
-        update(message,false,false);
+        wanted.set(false);cancelManualHealth();boolean clean=releaseResources(true);
+        synchronized(lifecycleLock){
+            TestVpnService current=live.get();
+            if(current==this||current==null){
+                autoSelected=-1;connectedAtElapsed=0;connectedName="";
+                updateCurrent(clean?message:"Ошибка завершения ядра · повторный запуск заблокирован",false,false);
+                if(current==this){stopForeground(true);stopSelf();}
+            }
+        }
     }
     @Override public void onRevoke(){cancel();super.onRevoke();}
     @Override public void onDestroy(){
         stopLanInternal();wanted.set(false);cancelManualHealth();invalidateProof();
-        try {worker.execute(()->{if(tun!=null||startedCore)finishConnection("Отключено");});}catch(RejectedExecutionException ignored){}
+        synchronized(lifecycleLock){
+            boolean removed=live.compareAndSet(this,null);
+            if(removed&&!closed.get())updateCurrent("Отключение…",true,false);
+            tileChanged();
+        }
+        try {worker.execute(()->finishConnection("Отключено"));}catch(RejectedExecutionException ignored){}
         worker.shutdown();
-        live.compareAndSet(this,null);tileChanged();
         super.onDestroy();
     }
 }

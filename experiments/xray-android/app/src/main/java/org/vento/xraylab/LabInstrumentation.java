@@ -267,6 +267,25 @@ public final class LabInstrumentation extends Instrumentation {
         };
         boolean didBind = false;
         try {
+            check("Native lease exclusive and stale close harmless", () -> {
+                File directory=ctx.getNoBackupFilesDir();
+                TestNativeLease first=TestNativeLease.tryAcquire(directory);
+                require(first!=null&&TestNativeLease.heldInProcess(),"First lease unavailable");
+                try {
+                    require(TestNativeLease.tryAcquire(directory)==null,"Overlap admitted");
+                    ExecutorService other=Executors.newSingleThreadExecutor();
+                    try{require(other.submit(()->TestNativeLease.tryAcquire(directory)).get(3,TimeUnit.SECONDS)==null,"Concurrent overlap admitted");}
+                    finally{other.shutdownNow();}
+                } finally{first.close();}
+                require(!TestNativeLease.heldInProcess(),"Lease not released");
+                try(TestNativeLease successor=TestNativeLease.tryAcquire(directory)){
+                    require(successor!=null,"Successor not admitted");
+                    first.close();
+                    require(TestNativeLease.tryAcquire(directory)==null,"Stale close released successor");
+                }
+                require(!TestNativeLease.heldInProcess(),"Successor not released");
+                require(new File(directory,"xray-native-owner.lock").isFile(),"Ownership inode removed");
+            });
             check("Provider AWG inventory and inert routing entries", () -> {
                 String vless="vless://"+UUID+"@127.0.0.1:18443#First";
                 String trojan="trojan://fixture-password@127.0.0.1:18443#Last";
