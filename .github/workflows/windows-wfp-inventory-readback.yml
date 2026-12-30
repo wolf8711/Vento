@@ -1,0 +1,45 @@
+name: Disposable Windows WFP inventory API
+on:
+  push:
+    branches: [qa/windows-wfp-inventory-readback]
+    paths: ['.github/workflows/windows-wfp-inventory-readback.yml', '.github/fixtures/windows-wfp-inventory-readback/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compile isolated native API fixture (MSVC x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC not found' }
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $src = Join-Path $pwd '.github\fixtures\windows-wfp-inventory-readback\inventory.cpp'
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          & cl.exe /nologo /EHsc /W4 /std:c++17 $src /Fe:evidence\inventory.exe 2>&1 | Tee-Object evidence\build.txt
+          if ($LASTEXITCODE -ne 0) { throw 'MSVC compile failed' }
+      - name: Native transactional readback and cleanup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-FileHash evidence\inventory.exe -Algorithm SHA256 | Format-List | Out-File evidence\sha.txt
+          & evidence\inventory.exe 2>&1 | Tee-Object evidence\native.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Native WFP inventory fixture failed' }
+          if (-not (Select-String -Quiet -SimpleMatch 'NATIVE_WFP_INVENTORY_API_PASS' evidence\native.txt)) { throw 'Missing exact pass' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: isolated-wfp-inventory-native
+          path: |
+            evidence/build.txt
+            evidence/native.txt
+            evidence/sha.txt
+          if-no-files-found: warn
