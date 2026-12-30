@@ -322,15 +322,22 @@ internal class SingBoxEngine(
      * Full OS lockdown and source/generation are rechecked before/after start.
      * No single-member transport or LAN capability is granted. */
     @Synchronized
-    internal fun startStagedProviderPlan(guard: NativeProviderStartupGuard): NativeGroupDiagnostics {
+    internal fun startStagedProviderPlan(
+        guard: NativeProviderStartupGuard,
+        independentFixtureLockdownReadback: () -> Boolean
+    ): NativeGroupDiagnostics {
         check(BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE) { "Native provider fixture disabled" }
         check(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")) {
             "Native provider fixture requires emulator"
         }
         check(!started && commandServer == null && VpnService.prepare(vpnService) == null)
-        check(stagedLockdownCurrent()) { "Native group fixture requires system lockdown" }
+        // Before establish(), the service's running-VPN flags can be false
+        // even with a device-owner lockdown policy. The disposable fixture
+        // supplies independent DPM readback (package, lockdown, empty allowlist);
+        // this callback is not a production authority and is unreachable there.
+        check(independentFixtureLockdownReadback()) { "Native group fixture requires independent lockdown readback" }
         return guard.startProvisional(open = { plan ->
-            check(stagedLockdownCurrent() && vpnProxyProofPolicy(plan.config) == null)
+            check(independentFixtureLockdownReadback() && vpnProxyProofPolicy(plan.config) == null)
             stopping = false
             upstreamProtectFailed.set(false)
             setupLibbox()
@@ -344,6 +351,15 @@ internal class SingBoxEngine(
             server.startOrReloadService(plan.config, OverrideOptions())
             started = true
             assertUpstreamSocketsProtected()
+            // Android may publish the running VPN asynchronously after
+            // establish; wait only for that exact VPN and active flags.
+            // No app-probe payload, and no "connected" publication here.
+            val deadline = SystemClock.elapsedRealtime() + 2500L
+            while (currentVpnProbeNetwork() == null || !stagedLockdownCurrent()) {
+                check(guard.isCurrent() && SystemClock.elapsedRealtime() < deadline)
+                assertUpstreamSocketsProtected()
+                Thread.sleep(50L)
+            }
             check(stagedLockdownCurrent() && guard.isCurrent())
             attachGroupDiagnostics(plan, guard)
         }, dispose = { stop() })

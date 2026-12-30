@@ -1,0 +1,169 @@
+package com.vento.vpn.platform
+
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import com.vento.vpn.core.profile.SingBoxConfigImporter
+import com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA
+import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.VpnSubscriptionParser
+import com.vento.vpn.core.protocol.TunnelOptions
+import com.vento.vpn.core.routing.AppRoutingSettings
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.net.InetAddress
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+
+@RunWith(AndroidJUnit4::class)
+class NativeProviderRuntimeFixtureTest {
+    private val instrumentation=InstrumentationRegistry.getInstrumentation()
+    private val app=instrumentation.targetContext
+    private val device=UiDevice.getInstance(instrumentation)
+    private val cm=app.getSystemService(ConnectivityManager::class.java)
+    private fun policy(mode:String):Boolean {
+        val result=device.executeShellCommand("am instrument -w -r -e mode $mode com.vento.fixture.admin/.AdminInstrumentation")
+        val fields=result.lineSequence().filter{it.startsWith("INSTRUMENTATION_RESULT: ")}
+            .map{it.removePrefix("INSTRUMENTATION_RESULT: ").split("=",limit=2)}
+            .filter{it.size==2}.associate{it[0] to it[1]}
+        val valid=result.contains("INSTRUMENTATION_CODE: -1") && fields["owner"]=="true" &&
+            if(mode=="OFF") fields["vpn"]=="NONE" && fields["lockdown"]=="false"
+            else fields["vpn"]==app.packageName && fields["lockdown"]=="true" && fields["allowlist"]=="0"
+        Log.i("ProviderRuntimeFixture","LOCKDOWN_READBACK mode=$mode valid=$valid")
+        return valid
+    }
+    private fun await(label:String,ms:Long=15000,condition:()->Boolean) {
+        val end=SystemClock.elapsedRealtime()+ms
+        while(SystemClock.elapsedRealtime()<end){if(condition())return;SystemClock.sleep(100)}
+        fail(label)
+    }
+    private fun noVpn()=cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}
+
+    @Test fun exactSourceStartFlowAndRetire() {
+        assertTrue(Build.HARDWARE.contains("ranchu")||Build.HARDWARE.contains("goldfish"))
+        assertEquals("isolated-disposable",InstrumentationRegistry.getArguments().getString("fixture"))
+        assertTrue(noVpn())
+        val prefs=app.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE)
+        assertTrue(prefs.getStringSet("urls",emptySet()).orEmpty().isEmpty())
+        val url="https://fixture.invalid/provider"
+        val key=SubscriptionKey.stable(url)
+        val json="""
+            {"outbounds":[
+              {"type":"urltest","tag":"auto","outbounds":["a","b"],"mode":"failover","url":"https://10.0.2.2:38090/health","interval":"2s"},
+              {"type":"socks","tag":"a","server":"10.0.2.2","server_port":38081},
+              {"type":"socks","tag":"b","server":"10.0.2.2","server_port":38082}
+            ]}
+        """.trimIndent()
+        val parsed=VpnSubscriptionParser.parseDetailed(json)
+        val displayed=parsed.groups.single()
+        val store=VpnProfileStore(app)
+        synchronized(SubscriptionMutationLock.lock) {
+            assertEquals(2,store.saveAllAndGetProfiles(parsed.entries).size)
+            val ids=parsed.entries.map{it.second.identity}.toSet()
+            assertTrue(prefs.edit().putStringSet("urls",setOf(url))
+                .putBoolean("subscription_key_migrated_$key",true)
+                .putInt("presentation_schema_$key",SUBSCRIPTION_PRESENTATION_SCHEMA)
+                .putStringSet("profiles_$key",ids)
+                .putString("groups_$key",SingBoxConfigImporter.encodeGroups(parsed.groups))
+                .putString("runtime_policy_$key","")
+                .putLong("updated_$key",100L).putLong("refresh_generation_$key",1L).commit())
+        }
+        val capture=NativeProviderSourceSnapshotStore(app)
+        fun stage()=capture.capture(url,displayed,AppRoutingSettings(),TunnelOptions())
+        val snapshot=checkNotNull(stage())
+        assertEquals(displayed.memberTags,snapshot.plan.membersByTag.values.toList())
+        val guard=NativeProviderStartupGuard(snapshot,1,{1},{false},::stage)
+        val intent=Intent(app,NativeProviderFixtureService::class.java).setAction("vento.fixture.NATIVE_PROVIDER")
+        val cert=CertificateFactory.getInstance("X.509").generateCertificate(
+            Base64.decode(checkNotNull(InstrumentationRegistry.getArguments().getString("fixtureCert")),Base64.DEFAULT).inputStream())
+        val system=KeyStore.getInstance("AndroidCAStore").apply{load(null)}
+        val anchors=java.util.Collections.list(system.aliases()).filter{ alias ->
+            system.getCertificate(alias)?.encoded?.contentEquals(cert.encoded)==true
+        }
+        assertEquals(1,anchors.size)
+        assertTrue(anchors.single().startsWith("system:"))
+        Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_CA_PRESENT")
+        val ks=KeyStore.getInstance(KeyStore.getDefaultType()).apply{load(null,null);setCertificateEntry("fixture",cert)}
+        val tls=SSLContext.getInstance("TLS").apply{init(null,TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply{init(ks)}.trustManagers,null)}
+        val activity=instrumentation.startActivitySync(Intent(app,NativeProviderFixtureConsentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        instrumentation.waitForIdleSync()
+        try {
+            assertTrue(policy("ON"))
+            assertTrue(noVpn())
+            assertNull(android.net.VpnService.prepare(app))
+            NativeProviderFixtureService.request=NativeProviderFixtureService.Request(guard){policy("READ")}
+            app.startForegroundService(intent)
+            assertTrue("fixture start timeout",NativeProviderFixtureService.ready.await(25,TimeUnit.SECONDS))
+            NativeProviderFixtureService.error?.let{throw AssertionError("native provider start failed",it)}
+            val service=checkNotNull(NativeProviderFixtureService.instance)
+            assertTrue(NativeProviderFixtureService.sourcePublished)
+            assertTrue(service.isAlwaysOn && service.isLockdownEnabled && service.noGroupAuthority())
+            val network=checkNotNull(service.network())
+            assertTrue(guard.isCurrent())
+            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_ACTIVE source_exact=true no_single_authority=true")
+            val target=InetAddress.getByName("10.0.2.2")
+            await("VPN route publication") {
+                val caps=cm.getNetworkCapabilities(network)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && service.network()==network
+            }
+            // The real core has time for its source-declared HTTPS health test.
+            SystemClock.sleep(2500)
+            val nonce=UUID.randomUUID().toString().replace("-","")
+            // No fallback, even if Android cannot publish a valid VPN route.
+            val probe=service.probe(network,target,38091)
+            probe.use {
+                val raw=it.socket
+                raw.soTimeout=5000
+                it.requireCurrent()
+                val leaf=(tls.socketFactory.createSocket(raw,"10.0.2.2",38091,true) as SSLSocket).use{s->
+                    s.sslParameters=s.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+                    it.requireCurrent();s.startHandshake();it.requireCurrent()
+                    s.outputStream.write("GET /traffic/$nonce HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
+                    val response=s.inputStream.bufferedReader().use{r->r.readText()}
+                    assertTrue(response.startsWith("HTTP/1.1 200"))
+                    val parts=response.substringAfter("\r\n\r\n").trim().split(":")
+                    assertEquals(2,parts.size);assertEquals(nonce,parts[1]);assertTrue(parts[0] in setOf("A","B"))
+                    parts[0]
+                }
+                val match=checkNotNull(service.terminal(it.tuple)){"No terminal native leaf witness"}
+                val expected=if(leaf=="A")"vento-member-0" else "vento-member-1"
+                assertEquals(expected,match.memberTag)
+                assertEquals(snapshot.plan.membersByTag.getValue(expected),match.profileIdentity)
+                Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PAYLOAD nonce=$nonce peer=$leaf exact_terminal=true")
+            }
+            synchronized(SubscriptionMutationLock.lock) {
+                assertTrue(prefs.edit().putLong("updated_$key",101L).putLong("refresh_generation_$key",2L).commit())
+            }
+            assertFalse(guard.isCurrent())
+            assertTrue("source refresh did not retire TUN",NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))
+            NativeProviderFixtureService.stopError?.let{throw AssertionError("retire failed",it)}
+            assertTrue(NativeProviderFixtureService.sourceRetired)
+            await("VPN not removed"){noVpn()}
+            assertTrue(policy("READ"))
+            assertNull(service.network())
+            assertFalse(guard.publishSourceBoundOnce { fail("stale publication") })
+            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_RETIRED refresh=true lockdown=true no_fallback=true")
+        } finally {
+            NativeProviderFixtureService.instance?.requestStop()
+            if(NativeProviderFixtureService.instance!=null)
+                assertTrue("fixture cleanup timeout",NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))
+            try { assertTrue(policy("OFF")) } finally {app.stopService(intent); instrumentation.runOnMainSync { activity.finish() }}
+        }
+        Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PASS")
+    }
+}

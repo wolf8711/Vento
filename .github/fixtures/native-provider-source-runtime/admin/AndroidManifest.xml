@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.vento.fixture.admin">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <application android:label="Disposable Vento test policy owner" android:allowBackup="false" android:debuggable="true" android:testOnly="true">
+        <receiver android:name=".FixtureAdmin" android:exported="true" android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/admin"/>
+            <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/></intent-filter>
+        </receiver>
+    </application>
+    <instrumentation android:name=".AdminInstrumentation" android:targetPackage="com.vento.fixture.admin" android:label="Disposable fixture policy"/>
+</manifest>

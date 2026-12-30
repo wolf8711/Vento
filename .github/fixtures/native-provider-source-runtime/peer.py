@@ -1,0 +1,70 @@
+"""Controlled CI-only SOCKS/TLS peer. No external forwarding or DNS."""
+import json, socket, socketserver, ssl, threading, select, sys
+from pathlib import Path
+out, cert, key = sys.argv[1:]
+lock = threading.Lock()
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(cert,key)
+def log(**fields):
+    with lock, open(out,"a") as f: f.write(json.dumps(fields)+"\n")
+def readn(s,n):
+    b=b""
+    while len(b)<n:
+        x=s.recv(n-len(b))
+        if not x: raise EOFError()
+        b+=x
+    return b
+def path(s):
+    b=b""
+    while b"\r\n\r\n" not in b and len(b)<8192:b+=readn(s,1)
+    return b.split(b"\r\n",1)[0].decode("ascii").split(" ")[1]
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True
+    daemon_threads=True
+class Origin(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            self.request.settimeout(4)
+            with tls.wrap_socket(self.request,server_side=True) as s:
+                p=path(s)
+                if p=="/health":
+                    log(kind="health",leaf=self.server.leaf)
+                    s.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                elif p.startswith("/traffic/") and len(p)==41 and p[9:].isalnum():
+                    nonce=p[9:];body=f"{self.server.leaf}:{nonce}".encode()
+                    log(kind="payload",leaf=self.server.leaf,nonce=nonce)
+                    s.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()+body)
+        except (OSError, EOFError, ValueError):pass
+class Socks(socketserver.BaseRequestHandler):
+    def handle(self):
+        s=self.request
+        try:
+            s.settimeout(5)
+            if readn(s,1)!=b"\x05":return
+            methods=readn(s,readn(s,1)[0])
+            if 0 not in methods:return
+            s.sendall(b"\x05\x00")
+            req=readn(s,4)
+            if req!=b"\x05\x01\x00\x01":return
+            host=socket.inet_ntoa(readn(s,4));port=int.from_bytes(readn(s,2),"big")
+            if host!="10.0.2.2" or port not in (38090,38091):
+                s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
+            origin=38092 if self.server.leaf=="A" else 38093
+            with socket.create_connection(("127.0.0.1",origin),timeout=2) as dst:
+                s.sendall(b"\x05\x00\x00\x01"+b"\x00"*6)
+                s.settimeout(None);dst.settimeout(None)
+                log(kind="socks",leaf=self.server.leaf,port=port)
+                while True:
+                    readable,_,_=select.select([s,dst],[],[],8)
+                    if not readable:return
+                    for src in readable:
+                        data=src.recv(65536)
+                        if not data:return
+                        (dst if src is s else s).sendall(data)
+        except (OSError,EOFError,ValueError):pass
+servers=[]
+for port,handler,leaf in [(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38081,Socks,"A"),(38082,Socks,"B")]:
+    s=Server(("127.0.0.1",port),handler);s.leaf=leaf;servers.append(s)
+    threading.Thread(target=s.serve_forever,daemon=True).start()
+print("READY",flush=True)
+threading.Event().wait()
