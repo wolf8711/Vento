@@ -1184,6 +1184,8 @@ public final class TestActivity extends Activity {
         dialog.show();
     }
     static final int TRAFFIC_ID=0x70000022,TRAFFIC_TEXT_ID=0x70000023,TRAFFIC_HISTORY_RECORD_ID=0x70000024,TRAFFIC_HISTORY_CLEAR_ID=0x70000025,TRAFFIC_HISTORY_TEXT_ID=0x70000026;
+    static final int TRAFFIC_ARCHIVE_SAVE_ID=0x70000027,TRAFFIC_ARCHIVE_DELETE_ID=0x70000028,TRAFFIC_ARCHIVE_TEXT_ID=0x70000029;
+    private static final ExecutorService trafficArchiveWorker=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"vento-history-archive");t.setDaemon(true);return t;});
     private AlertDialog trafficDialog;
     private Runnable trafficTick;
     private void closeTraffic(){
@@ -1197,10 +1199,10 @@ public final class TestActivity extends Activity {
         TextView measured=label("Статистика недоступна",16,FG);measured.setId(TRAFFIC_TEXT_ID);panel.addView(measured);
         panel.addView(label("Измеренные данные TUN за текущее подключение, включая TLS. Не расход по тарифу и не проверка интернета.",12,MUTED));
         panel.addView(label("История измеренных интервалов",15,FG));
-        panel.addView(label("Только по кнопке, в памяти до завершения процесса. Записывает наблюдаемый интервал текущего VPN, не весь сеанс. При разрыве запись прекращается.",12,MUTED));
+        panel.addView(label("Только по кнопке. Записывает наблюдаемый интервал текущего VPN, не весь сеанс. При разрыве запись прекращается. Без сохранения история остаётся только в памяти.",12,MUTED));
         LinearLayout actions=new LinearLayout(this);
         Button record=button("Начать запись");record.setId(TRAFFIC_HISTORY_RECORD_ID);
-        Button clear=button("Очистить");clear.setId(TRAFFIC_HISTORY_CLEAR_ID);
+        Button clear=button("Очистить память");clear.setId(TRAFFIC_HISTORY_CLEAR_ID);
         actions.addView(record,new LinearLayout.LayoutParams(0,-2,1));
         actions.addView(clear,new LinearLayout.LayoutParams(0,-2,1));panel.addView(actions);
         TextView history=label("",13,FG);history.setId(TRAFFIC_HISTORY_TEXT_ID);
@@ -1223,22 +1225,62 @@ public final class TestActivity extends Activity {
             displayHistory.run();
         });
         clear.setOnClickListener(v->{TestVpnService.clearTrafficHistory();displayHistory.run();});
+        panel.addView(label("Локальный защищённый архив",15,FG));
+        panel.addView(label("По кнопке сохраняются только завершённые интервалы. Архив заменяется новой копией, без серверов и времени суток. После перезапуска запись не продолжается.",12,MUTED));
+        LinearLayout archiveActions=new LinearLayout(this);
+        Button saveArchive=button("Сохранить копию");saveArchive.setId(TRAFFIC_ARCHIVE_SAVE_ID);
+        Button deleteArchive=button("Удалить копию");deleteArchive.setId(TRAFFIC_ARCHIVE_DELETE_ID);
+        archiveActions.addView(saveArchive,new LinearLayout.LayoutParams(0,-2,1));
+        archiveActions.addView(deleteArchive,new LinearLayout.LayoutParams(0,-2,1));panel.addView(archiveActions);
+        TextView archive=label("Чтение архива…",13,FG);archive.setId(TRAFFIC_ARCHIVE_TEXT_ID);
+        ScrollView archiveScroll=new ScrollView(this);archiveScroll.addView(archive);archiveScroll.setNestedScrollingEnabled(true);
+        panel.addView(archiveScroll,new LinearLayout.LayoutParams(-1,dp(100)));
+        saveArchive.setEnabled(false);deleteArchive.setEnabled(false);
+        final boolean[] archiveBusy={true},archiveReadable={false};
+        final AlertDialog[] archiveOwner={null};
+        Context archiveContext=getApplicationContext();
+        Runnable archiveButtons=()->saveArchive.setEnabled(!archiveBusy[0]&&archiveReadable[0]&&!TestVpnService.trafficHistory().isEmpty());
+        java.util.function.Consumer<Integer> archiveAction=operation->{
+            // Capture only a detached completed snapshot; serialized disk work cannot affect a live VPN.
+            java.util.List<TestTraffic.Interval> snapshot=operation==1?TestVpnService.trafficHistory():java.util.Collections.emptyList();
+            if(operation==1&&snapshot.isEmpty())return;
+            archiveBusy[0]=true;saveArchive.setEnabled(false);deleteArchive.setEnabled(false);
+            archive.setText(operation==1?"Сохранение…":operation==2?"Удаление…":"Чтение архива…");
+            trafficArchiveWorker.execute(()->{
+                String result;boolean readable=false;
+                try{
+                    if(operation==1)TestHistoryStore.save(archiveContext,snapshot);
+                    if(operation==2)TestHistoryStore.clear(archiveContext);
+                    java.util.List<TestHistoryCodec.Entry> saved=TestHistoryStore.read(archiveContext);
+                    StringBuilder out=new StringBuilder("Сохранено: ").append(saved.size()).append("/30");
+                    for(int i=saved.size()-1;i>=0;i--){TestHistoryCodec.Entry e=saved.get(i);out.append("\n").append(java.lang.String.format(java.util.Locale.ROOT,"%.1f с · ↑ %s · ↓ %s",e.elapsedMs/1000.0,TestTraffic.bytes(e.up),TestTraffic.bytes(e.down)));}
+                    result=out.toString();readable=true;
+                }catch(Exception unavailable){result="Архив недоступен. Удалите копию для восстановления или повторите удаление.";}
+                final String message=result;final boolean ok=readable;
+                mainHandler.post(()->{
+                    if(trafficDialog!=archiveOwner[0]||trafficDialog==null||!trafficDialog.isShowing()||isDestroyed())return;
+                    archiveBusy[0]=false;archiveReadable[0]=ok;archive.setText(message);archiveButtons.run();deleteArchive.setEnabled(true);
+                });
+            });
+        };
+        saveArchive.setOnClickListener(v->{if(!archiveBusy[0]&&archiveReadable[0])archiveAction.accept(1);});
+        deleteArchive.setOnClickListener(v->{if(!archiveBusy[0])archiveAction.accept(2);});
         ScrollView viewport=new ScrollView(this);viewport.addView(panel);
         historyScroll.setNestedScrollingEnabled(true);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Статистика трафика").setView(viewport).setPositiveButton("Закрыть",null).create();
-        trafficDialog=dialog;
+        trafficDialog=dialog;archiveOwner[0]=dialog;
         Runnable tick=new Runnable(){
             private TestTraffic.Sample previous;
             @Override public void run(){
                 if(trafficDialog!=dialog||!dialog.isShowing()||!visible||isDestroyed())return;
                 TestTraffic.Sample current=TestVpnService.trafficSample();
                 measured.setText(TestTraffic.display(current,TestTraffic.between(previous,current)));
-                previous=current;displayHistory.run();mainHandler.postDelayed(this,1000);
+                previous=current;displayHistory.run();archiveButtons.run();mainHandler.postDelayed(this,1000);
             }
         };
         trafficTick=tick;
         dialog.setOnDismissListener(d->{if(trafficDialog==dialog){mainHandler.removeCallbacks(tick);trafficTick=null;trafficDialog=null;}});
-        dialog.show();tick.run();
+        dialog.show();archiveAction.accept(0);tick.run();
     }
     AlertDialog trafficForFixture(){return trafficDialog;}
     private AlertDialog networkSettingsDialog;

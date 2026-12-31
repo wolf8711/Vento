@@ -5,6 +5,7 @@ import android.content.*;
 import android.net.*;
 import android.os.*;
 import android.widget.*;
+import android.view.View;
 import java.net.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -68,7 +69,8 @@ public final class UserAppInstrumentation extends Instrumentation {
         return sampled.get();
     }
     private void trafficDialogFixture(boolean connected)throws Exception{trafficDialogFixture(connected,null);}
-    private void trafficDialogFixture(boolean connected,Runnable action)throws Exception{
+    private void trafficDialogFixture(boolean connected,Runnable action)throws Exception{trafficDialogFixture(connected,false,action);}
+    private void trafficDialogFixture(boolean connected,boolean archiveReady,Runnable action)throws Exception{
         runOnMainSync(()->ui.findViewById(TestActivity.NETWORK_SETTINGS_ID).performClick());
         waitFor(()->{
             AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
@@ -87,6 +89,12 @@ public final class UserAppInstrumentation extends Instrumentation {
                     }
                 });return ready.get();
             },"Actual traffic dialog state missing");
+            if(archiveReady)waitFor(()->{
+                AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
+                    AlertDialog d=ui.trafficForFixture();View delete=d==null?null:d.findViewById(TestActivity.TRAFFIC_ARCHIVE_DELETE_ID);
+                    ready.set(delete!=null&&delete.isEnabled());
+                });return ready.get();
+            },"Archive operation unavailable");
             if(action!=null)runOnMainSync(action);
         }finally{
             runOnMainSync(()->{
@@ -3024,14 +3032,40 @@ public final class UserAppInstrumentation extends Instrumentation {
                             waitFor(()->!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().size()==1,"History did not retire on stop");
                             TestTraffic.Interval entry=TestVpnService.trafficHistory().get(0);
                             require(entry.down>="VENTO_VISION_PAYLOAD_0123456789\n".length()*16384L&&entry.up>0,"Retired measured interval lost payload");
-                            trafficDialogFixture(false,()->{
+                            require(TestHistoryStore.read(getTargetContext()).isEmpty(),"Archive written without opt-in");
+                            trafficDialogFixture(false,true,()->{
                                 AlertDialog d=ui.trafficForFixture();
                                 TextView history=d.findViewById(TestActivity.TRAFFIC_HISTORY_TEXT_ID);
                                 require(history!=null&&history.getText().toString().contains("Интервалы: 1/30"),"History not visible after stop");
                                 require(!d.findViewById(TestActivity.TRAFFIC_HISTORY_RECORD_ID).isEnabled(),"Stopped history record enabled");
+                                View save=d.findViewById(TestActivity.TRAFFIC_ARCHIVE_SAVE_ID);
+                                require(save.isEnabled()&&save.performClick(),"Explicit archive button unavailable");
                                 require(d.findViewById(TestActivity.TRAFFIC_HISTORY_CLEAR_ID).performClick(),"Stopped clear button");
                                 require(TestVpnService.trafficHistory().isEmpty(),"Stopped clear retained history");
                             });
+                            waitFor(()->{try{return TestHistoryStore.read(getTargetContext()).size()==1;}catch(Exception e){return false;}},"Archive not saved");
+                            TestHistoryCodec.Entry archived=TestHistoryStore.read(getTargetContext()).get(0);
+                            require(archived.elapsedMs==entry.elapsedMs&&archived.up==entry.up&&archived.down==entry.down,"Archive changed measured data");
+                            File archiveFile=new File(getTargetContext().getNoBackupFilesDir(),"measured-history-v1.enc");
+                            require(archiveFile.isFile()&&archiveFile.length()==58,"Archive ciphertext format invalid");
+                            byte[] oldArchive;try(FileInputStream source=new FileInputStream(archiveFile)){ByteArrayOutputStream data=new ByteArrayOutputStream();byte[] buf=new byte[128];int n;while((n=source.read(buf))!=-1)data.write(buf,0,n);oldArchive=data.toByteArray();}
+                            trafficDialogFixture(false,true,()->{
+                                AlertDialog d=ui.trafficForFixture();TextView saved=d.findViewById(TestActivity.TRAFFIC_ARCHIVE_TEXT_ID);
+                                require(saved.getText().toString().contains("Сохранено: 1/30"),"Saved entry unavailable after dialog reopen");
+                                require(!d.findViewById(TestActivity.TRAFFIC_ARCHIVE_SAVE_ID).isEnabled(),"Empty RAM overwrites saved archive");
+                            });
+                            // Isolated fixture only: damage ciphertext, confirm no fabricated data and explicit delete recovers.
+                            byte[] corrupted=oldArchive.clone();corrupted[corrupted.length-1]^=1;
+                            try(FileOutputStream file=new FileOutputStream(archiveFile)){file.write(corrupted);}
+                            boolean refused=false;try{TestHistoryStore.read(getTargetContext());}catch(Exception expected){refused=true;}require(refused,"Corrupted archive accepted");
+                            trafficDialogFixture(false,true,()->{
+                                AlertDialog d=ui.trafficForFixture();TextView saved=d.findViewById(TestActivity.TRAFFIC_ARCHIVE_TEXT_ID);
+                                require(saved.getText().toString().contains("Архив недоступен"),"Corrupted archive shown as valid");
+                                require(!d.findViewById(TestActivity.TRAFFIC_ARCHIVE_SAVE_ID).isEnabled(),"Corrupted archive silently overwritten");
+                                require(d.findViewById(TestActivity.TRAFFIC_ARCHIVE_DELETE_ID).performClick(),"Delete archive button unavailable");
+                            });
+                            waitFor(()->{try{return !archiveFile.exists()&&TestHistoryStore.read(getTargetContext()).isEmpty();}catch(Exception e){return false;}},"Archive not deleted");
+                            report.append("TUN_TRAFFIC_ARCHIVE_PASS explicit=1 exact=1 reopened=1 tamper_blocked=1 deleted=1\n");
                             report.append("TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1\n");
                             report.append("TUN_TRAFFIC_HISTORY_PASS background=1 payload=1 retired=1 cleared=1\n");
                         }

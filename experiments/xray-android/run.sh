@@ -100,6 +100,7 @@ grep -Fx 'TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1' "$LAB/user-app.log
 grep -Fx 'PASS Opt-in measured traffic history intervals' "$LAB/user-app.log"
 grep -Fx 'TUN_TRAFFIC_HISTORY_PASS background=1 payload=1 retired=1 cleared=1' "$LAB/user-app.log"
 grep -Fx 'TUN_TRAFFIC_HISTORY_UI_PASS manual_stop=1 cleared=1' "$LAB/user-app.log"
+grep -Fx 'TUN_TRAFFIC_ARCHIVE_PASS explicit=1 exact=1 reopened=1 tamper_blocked=1 deleted=1' "$LAB/user-app.log"
 grep -Fx 'PASS Expiry timestamp boundaries and lead policy' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh policy preserves source and complete rows' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh timing is conservative across all intervals' "$LAB/user-app.log"
