@@ -1183,7 +1183,7 @@ public final class TestActivity extends Activity {
         dialog.setOnDismissListener(d->{if(lanInfoDialog==dialog)lanInfoDialog=null;});
         dialog.show();
     }
-    static final int TRAFFIC_ID=0x70000022,TRAFFIC_TEXT_ID=0x70000023;
+    static final int TRAFFIC_ID=0x70000022,TRAFFIC_TEXT_ID=0x70000023,TRAFFIC_HISTORY_RECORD_ID=0x70000024,TRAFFIC_HISTORY_CLEAR_ID=0x70000025,TRAFFIC_HISTORY_TEXT_ID=0x70000026;
     private AlertDialog trafficDialog;
     private Runnable trafficTick;
     private void closeTraffic(){
@@ -1196,7 +1196,36 @@ public final class TestActivity extends Activity {
         panel.setPadding(dp(18),dp(10),dp(18),dp(10));
         TextView measured=label("Статистика недоступна",16,FG);measured.setId(TRAFFIC_TEXT_ID);panel.addView(measured);
         panel.addView(label("Измеренные данные TUN за текущее подключение, включая TLS. Не расход по тарифу и не проверка интернета.",12,MUTED));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Статистика трафика").setView(panel).setPositiveButton("Закрыть",null).create();
+        panel.addView(label("История измеренных интервалов",15,FG));
+        panel.addView(label("Только по кнопке, в памяти до завершения процесса. Записывает наблюдаемый интервал текущего VPN, не весь сеанс. При разрыве запись прекращается.",12,MUTED));
+        LinearLayout actions=new LinearLayout(this);
+        Button record=button("Начать запись");record.setId(TRAFFIC_HISTORY_RECORD_ID);
+        Button clear=button("Очистить");clear.setId(TRAFFIC_HISTORY_CLEAR_ID);
+        actions.addView(record,new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(clear,new LinearLayout.LayoutParams(0,-2,1));panel.addView(actions);
+        TextView history=label("",13,FG);history.setId(TRAFFIC_HISTORY_TEXT_ID);
+        ScrollView historyScroll=new ScrollView(this);historyScroll.addView(history);
+        panel.addView(historyScroll,new LinearLayout.LayoutParams(-1,dp(110)));
+        Runnable displayHistory=()->{
+            boolean recording=TestVpnService.trafficHistoryRecording();
+            record.setText(recording?"Остановить запись":"Начать запись");
+            record.setEnabled(recording||TestVpnService.active&&!TestVpnService.busy);
+            java.util.List<TestTraffic.Interval> saved=TestVpnService.trafficHistory();
+            TestTraffic.Interval observed=TestVpnService.trafficHistoryObserved();
+            StringBuilder output=new StringBuilder("Интервалы: ").append(saved.size()).append("/30");
+            if(recording)output.append("\nЗапись: ").append(observed==null?"ожидание измерения":TestTraffic.intervalLabel(observed));
+            for(int i=saved.size()-1;i>=0;i--)output.append("\n").append(TestTraffic.intervalLabel(saved.get(i)));
+            history.setText(output.toString());clear.setEnabled(recording||!saved.isEmpty());
+        };
+        record.setOnClickListener(v->{
+            if(TestVpnService.trafficHistoryRecording())TestVpnService.stopTrafficHistory();
+            else if(!TestVpnService.startTrafficHistory())Toast.makeText(this,"Измерения сейчас недоступны",Toast.LENGTH_SHORT).show();
+            displayHistory.run();
+        });
+        clear.setOnClickListener(v->{TestVpnService.clearTrafficHistory();displayHistory.run();});
+        ScrollView viewport=new ScrollView(this);viewport.addView(panel);
+        historyScroll.setNestedScrollingEnabled(true);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Статистика трафика").setView(viewport).setPositiveButton("Закрыть",null).create();
         trafficDialog=dialog;
         Runnable tick=new Runnable(){
             private TestTraffic.Sample previous;
@@ -1204,7 +1233,7 @@ public final class TestActivity extends Activity {
                 if(trafficDialog!=dialog||!dialog.isShowing()||!visible||isDestroyed())return;
                 TestTraffic.Sample current=TestVpnService.trafficSample();
                 measured.setText(TestTraffic.display(current,TestTraffic.between(previous,current)));
-                previous=current;mainHandler.postDelayed(this,1000);
+                previous=current;displayHistory.run();mainHandler.postDelayed(this,1000);
             }
         };
         trafficTick=tick;

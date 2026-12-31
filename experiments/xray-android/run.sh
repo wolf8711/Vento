@@ -94,9 +94,12 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 57
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 58
 grep -Fx 'PASS Measured traffic config and generation-safe rates' "$LAB/user-app.log"
 grep -Fx 'TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1' "$LAB/user-app.log"
+grep -Fx 'PASS Opt-in measured traffic history intervals' "$LAB/user-app.log"
+grep -Fx 'TUN_TRAFFIC_HISTORY_PASS background=1 payload=1 retired=1 cleared=1' "$LAB/user-app.log"
+grep -Fx 'TUN_TRAFFIC_HISTORY_UI_PASS manual_stop=1 cleared=1' "$LAB/user-app.log"
 grep -Fx 'PASS Expiry timestamp boundaries and lead policy' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh policy preserves source and complete rows' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh timing is conservative across all intervals' "$LAB/user-app.log"

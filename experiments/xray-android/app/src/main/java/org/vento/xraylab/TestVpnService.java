@@ -81,6 +81,34 @@ public final class TestVpnService extends VpnService {
             return s.trafficCurrent(session,revision)?TestTraffic.parse(counts,session,revision,elapsed):null;
         }catch(RuntimeException|LinkageError unavailable){return null;}
     }
+    // Explicit, current-connection recording in RAM. The main-looper sampler
+    // has no Activity reference, no network requests and no file writes. Stop
+    // on a missing/stale sample or generation change, never resume implicitly.
+    private static final TestTraffic.History measuredHistory=new TestTraffic.History();
+    private static final Handler historyHandler=new Handler(Looper.getMainLooper());
+    private static final Runnable historyTick=new Runnable(){
+        @Override public void run(){
+            if(measuredHistory.recording()&&measuredHistory.observe(trafficSample()))
+                historyHandler.postDelayed(this,1000);
+        }
+    };
+    static boolean startTrafficHistory(){
+        if(Looper.myLooper()!=Looper.getMainLooper()||!measuredHistory.start(trafficSample()))return false;
+        historyHandler.removeCallbacks(historyTick);historyHandler.postDelayed(historyTick,1000);return true;
+    }
+    static void stopTrafficHistory(){
+        if(Looper.myLooper()!=Looper.getMainLooper())return;
+        historyHandler.removeCallbacks(historyTick);
+        if(measuredHistory.recording())measuredHistory.observe(trafficSample());
+        measuredHistory.finish();
+    }
+    static void clearTrafficHistory(){
+        if(Looper.myLooper()!=Looper.getMainLooper())return;
+        historyHandler.removeCallbacks(historyTick);measuredHistory.clear();
+    }
+    static boolean trafficHistoryRecording(){return measuredHistory.recording();}
+    static java.util.List<TestTraffic.Interval> trafficHistory(){return measuredHistory.snapshot();}
+    static TestTraffic.Interval trafficHistoryObserved(){return measuredHistory.observed();}
     // Runtime-only counters for the one generated local TUN. No API/listener,
     // route or provider edits; source-proof authority stays the canonical cfg.
     static JSONObject withTrafficCounters(JSONObject original)throws JSONException{

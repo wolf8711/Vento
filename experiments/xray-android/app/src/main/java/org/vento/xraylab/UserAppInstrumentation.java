@@ -67,7 +67,8 @@ public final class UserAppInstrumentation extends Instrumentation {
         },"Native counters did not measure real TUN payload");
         return sampled.get();
     }
-    private void trafficDialogFixture(boolean connected)throws Exception{
+    private void trafficDialogFixture(boolean connected)throws Exception{trafficDialogFixture(connected,null);}
+    private void trafficDialogFixture(boolean connected,Runnable action)throws Exception{
         runOnMainSync(()->ui.findViewById(TestActivity.NETWORK_SETTINGS_ID).performClick());
         waitFor(()->{
             AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
@@ -86,6 +87,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                     }
                 });return ready.get();
             },"Actual traffic dialog state missing");
+            if(action!=null)runOnMainSync(action);
         }finally{
             runOnMainSync(()->{
                 if(ui.trafficForFixture()!=null)ui.trafficForFixture().dismiss();
@@ -788,7 +790,9 @@ public final class UserAppInstrumentation extends Instrumentation {
             int previousRow="Background-A".equals(selected)?0:1,expectedRow=1-previousRow;
             SharedPreferences prefs=context.getSharedPreferences("ui-selection",Context.MODE_PRIVATE);
             waitFor(()->source.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==previousRow,"Selection was not saved before closing Activity");
-            runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity not destroyed before schedule");
+            require(!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().isEmpty(),"Background history not opt-in");
+            runOnMainSync(()->{require(TestVpnService.startTrafficHistory(),"Background history start");ui.finish();});
+            waitFor(()->ui.isDestroyed(),"Activity not destroyed before schedule");
             require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Closing Activity interrupted VPN");
             forceRefreshJob();
             waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");if(at<0)return false;
@@ -832,6 +836,17 @@ public final class UserAppInstrumentation extends Instrumentation {
             TestTraffic.Sample counterAfter=trafficReady();
             require(counterAfter.session==counterBefore.session&&counterAfter.revision==counterBefore.revision
                 &&counterAfter.up>=counterBefore.up&&counterAfter.down>=counterBefore.down,"Recreation reset native TUN counters");
+            waitFor(()->{
+                TestTraffic.Interval observed=TestVpnService.trafficHistoryObserved();
+                return observed!=null&&observed.up>0&&observed.down>0;
+            },"Activity destruction interrupted measured background history");
+            runOnMainSync(()->TestVpnService.stopTrafficHistory());
+            java.util.List<TestTraffic.Interval> intervals=TestVpnService.trafficHistory();
+            require(!TestVpnService.trafficHistoryRecording()&&intervals.size()==1&&intervals.get(0).up>0
+                &&intervals.get(0).down>0&&intervals.get(0).elapsedMs>0,"Background measured history missing");
+            runOnMainSync(()->TestVpnService.clearTrafficHistory());
+            require(TestVpnService.trafficHistory().isEmpty(),"Background history clear");
+            report.append("TUN_TRAFFIC_HISTORY_BACKGROUND_PASS activity_destroyed=1 positive=1 stopped=1 cleared=1\n");
             report.append("TUN_TRAFFIC_BACKGROUND_PASS positive=1 same_generation=1 monotonic=1\n");
             setScheduleForFixture(false,2);
             require(scheduler.getPendingJob(TestRefreshSchedule.JOB_ID)==null,"Disabled schedule still pending");
@@ -842,6 +857,7 @@ public final class UserAppInstrumentation extends Instrumentation {
         }finally{
             TestRefreshSchedule.configure(context,false,TestRefreshTiming.DEFAULT_MS);
             TestRefreshOwnership.SHARED.retireAutomatic();stopped();
+            runOnMainSync(()->TestVpnService.clearTrafficHistory());
             javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);
             TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
             TestSubscriptions.saveIfCurrent(context,new ArrayList<>(),current.revision);
@@ -1139,6 +1155,35 @@ public final class UserAppInstrumentation extends Instrumentation {
                     &&TestTraffic.between(a,TestTraffic.parse("200:300",2,3,2000))==null
                     &&TestTraffic.between(a,TestTraffic.parse("200:300",1,3,2000))==null,"Stale/invalid speed accepted");
                 require(TestTraffic.display(null,null).equals("Статистика недоступна"),"Unavailable projected as zero");
+            });
+            check("Opt-in measured traffic history intervals",()->{
+                TestTraffic.History history=new TestTraffic.History();
+                TestTraffic.Sample a=TestTraffic.parse("100:200",1,2,1000);
+                require(!history.recording()&&history.snapshot().isEmpty()&&!history.start(null),"History default or absent sample");
+                require(history.start(a)&&!history.start(a)&&history.observe(TestTraffic.parse("101:201",1,2,1050))
+                    &&history.observed()==null,"History accepted short/repeated start");
+                require(history.observe(TestTraffic.parse("1124:2248",1,2,2000))&&history.observed().up==1024
+                    &&history.observed().down==2048&&history.snapshot().isEmpty(),"Active interval not exact");
+                require(!history.observe(TestTraffic.parse("2000:3000",2,3,3000))&&!history.recording(),"Generation switch resumed recording");
+                TestTraffic.Interval entry=history.snapshot().get(0);
+                require(entry.elapsedMs==1000&&entry.up==1024&&entry.down==2048,"Completed interval crossed generation");
+                require(history.start(a)&&history.observe(TestTraffic.parse("100:200",1,2,2000))
+                    &&!history.observe(null)&&history.snapshot().get(1).down==0,"Idle interval or retired state");
+                require(history.start(a)&&!history.observe(TestTraffic.parse("1:2",1,2,2000))
+                    &&history.snapshot().size()==2,"Counter decrease fabricated entry");
+                require(history.start(a)&&!history.observe(TestTraffic.parse("1000:2000",1,2,7000))
+                    &&history.snapshot().size()==2,"Sampling gap fabricated entry");
+                require(history.start(a)&&!history.observe(TestTraffic.parse("1000:2000",1,2,999))
+                    &&history.snapshot().size()==2,"Reordered time fabricated entry");
+                for(int i=1;i<=35;i++){
+                    require(history.start(a)&&history.observe(TestTraffic.parse((100+i)+":"+(200+i),1,2,2000)),"Bounded history insert");
+                    history.finish();
+                }
+                java.util.List<TestTraffic.Interval> saved=history.snapshot();
+                require(saved.size()==30&&saved.get(0).up==6&&saved.get(29).down==35,"History retention incorrect");
+                saved.clear();require(history.snapshot().size()==30,"History snapshot mutable");
+                require(history.start(a),"Recording restart");history.clear();
+                require(!history.recording()&&history.snapshot().isEmpty()&&!history.observe(a),"Clear left recording or history");
             });
             check("Expiry timestamp boundaries and lead policy",()->{
                 long now=2000000000000L,seconds=now/1000L;
@@ -2935,7 +2980,31 @@ public final class UserAppInstrumentation extends Instrumentation {
                             require(blocked&&!TestVpnService.status.endsWith("HTTPS доступен"),"Vision/REALITY authentication bypass "+port);
                         }else{
                             TestTraffic.Sample counters=trafficReady();
-                            http("198.18.0.1","10.78.0.2");visionPayload();
+                            http("198.18.0.1","10.78.0.2");
+                            if(port==19200||port==19201){
+                                require(!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().isEmpty(),"Recording without opt-in");
+                                trafficDialogFixture(true,()->{
+                                    AlertDialog d=ui.trafficForFixture();
+                                    require(d.findViewById(TestActivity.TRAFFIC_HISTORY_RECORD_ID).performClick(),"Record button");
+                                    require(TestVpnService.trafficHistoryRecording(),"Recording did not start");
+                                });
+                            }
+                            visionPayload();
+                            if(port==19200||port==19201){
+                                waitFor(()->{
+                                    TestTraffic.Interval observed=TestVpnService.trafficHistoryObserved();
+                                    return observed!=null&&observed.down>="VENTO_VISION_PAYLOAD_0123456789\n".length()*16384L&&observed.up>0;
+                                },"Closed dialog history did not measure TUN payload");
+                                if(port==19201){
+                                    trafficDialogFixture(true,()->{
+                                        AlertDialog d=ui.trafficForFixture();
+                                        require(d.findViewById(TestActivity.TRAFFIC_HISTORY_RECORD_ID).performClick(),"Stop recording button");
+                                        require(!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().size()==1,"Explicit stop did not retain interval");
+                                        require(d.findViewById(TestActivity.TRAFFIC_HISTORY_CLEAR_ID).performClick(),"Clear button");
+                                        require(!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().isEmpty(),"Clear did not discard interval");
+                                    });
+                                }
+                            }
                             TestTraffic.Sample after=trafficAdvance(counters,"VENTO_VISION_PAYLOAD_0123456789\n".length()*16384L);
                             require(after.elapsed>=counters.elapsed,"Traffic time decreased");
                             report.append("TUN_TRAFFIC_PAYLOAD_PASS port=").append(port).append(" measured=1\n");
@@ -2951,13 +3020,28 @@ public final class UserAppInstrumentation extends Instrumentation {
                         }
                         stopped();runOnMainSync(()->ui.manualTaskForTest=null);
                         require(TestVpnService.trafficSample()==null,"Stopped TUN exposed prior counters");
-                        if(port==19200){trafficDialogFixture(false);report.append("TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1\n");}
+                        if(port==19200){
+                            waitFor(()->!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().size()==1,"History did not retire on stop");
+                            TestTraffic.Interval entry=TestVpnService.trafficHistory().get(0);
+                            require(entry.down>="VENTO_VISION_PAYLOAD_0123456789\n".length()*16384L&&entry.up>0,"Retired measured interval lost payload");
+                            trafficDialogFixture(false,()->{
+                                AlertDialog d=ui.trafficForFixture();
+                                TextView history=d.findViewById(TestActivity.TRAFFIC_HISTORY_TEXT_ID);
+                                require(history!=null&&history.getText().toString().contains("Интервалы: 1/30"),"History not visible after stop");
+                                require(!d.findViewById(TestActivity.TRAFFIC_HISTORY_RECORD_ID).isEnabled(),"Stopped history record enabled");
+                                require(d.findViewById(TestActivity.TRAFFIC_HISTORY_CLEAR_ID).performClick(),"Stopped clear button");
+                                require(TestVpnService.trafficHistory().isEmpty(),"Stopped clear retained history");
+                            });
+                            report.append("TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1\n");
+                            report.append("TUN_TRAFFIC_HISTORY_PASS background=1 payload=1 retired=1 cleared=1\n");
+                        }
+                        if(port==19201)report.append("TUN_TRAFFIC_HISTORY_UI_PASS manual_stop=1 cleared=1\n");
                         require(stored.equals(TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0).profile.serialized().toString()),"Stored Vision profile modified "+port);
                         runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove Vision fragment "+port);
                         report.append("FRAGMENT_TRANSPORT_PASS port=").append(port).append(" mode=").append(mode).append('\n');
                     }
                 }finally{
-                    stopped();runOnMainSync(()->ui.manualTaskForTest=null);setFragmentPreference(false);
+                    stopped();runOnMainSync(()->{ui.manualTaskForTest=null;TestVpnService.clearTrafficHistory();});setFragmentPreference(false);
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove Vision fragment");}
                 }
             });

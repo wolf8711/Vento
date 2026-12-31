@@ -1,8 +1,10 @@
 package org.vento.xraylab;
 
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.List;
 
-// Process-local measured Xray TUN payload. No persistence or network requests.
+// Process-local measured Xray TUN payload and opt-in observed intervals. No persistence or network requests.
 final class TestTraffic {
     private TestTraffic(){}
     static final class Sample {
@@ -29,6 +31,53 @@ final class TestTraffic {
         long dt=after.elapsed-before.elapsed;
         if(dt<100||dt>5000)return null;
         return new Rate((after.up-before.up)*1000.0/dt,(after.down-before.down)*1000.0/dt);
+    }
+    // A completed interval contains only measured deltas, no session/revision,
+    // absolute clock, server, endpoint, or subscription metadata. An interruption
+    // ends the observed interval at its last valid sample, never across a gap.
+    static final class Interval {
+        final long elapsedMs,up,down;
+        Interval(Sample first,Sample last){
+            elapsedMs=last.elapsed-first.elapsed;up=last.up-first.up;down=last.down-first.down;
+        }
+    }
+    static final class History {
+        private static final int LIMIT=30;
+        private final ArrayList<Interval> intervals=new ArrayList<>();
+        private Sample first,last;
+        synchronized boolean start(Sample sample){
+            if(first!=null||sample==null||sample.session<=0||sample.revision<0
+                ||sample.elapsed<sample.session||sample.up<0||sample.down<0)return false;
+            first=last=sample;return true;
+        }
+        synchronized boolean recording(){return first!=null;}
+        synchronized boolean observe(Sample sample){
+            if(first==null)return false;
+            if(sample==null||sample.session!=last.session||sample.revision!=last.revision
+                ||sample.elapsed<last.elapsed||sample.up<last.up||sample.down<last.down
+                ||sample.elapsed-last.elapsed>5000){
+                finish();return false;
+            }
+            // Too-close reads are not measurement intervals. Keep the prior
+            // baseline until there is a genuine monotonic interval.
+            if(sample.elapsed-last.elapsed>=100)last=sample;
+            return true;
+        }
+        synchronized void finish(){
+            if(first!=null&&last!=null&&last.elapsed-first.elapsed>=100){
+                if(intervals.size()==LIMIT)intervals.remove(0);
+                intervals.add(new Interval(first,last));
+            }
+            first=last=null;
+        }
+        synchronized void clear(){first=last=null;intervals.clear();}
+        synchronized List<Interval> snapshot(){return new ArrayList<>(intervals);}
+        synchronized Interval observed(){
+            return first!=null&&last.elapsed-first.elapsed>=100?new Interval(first,last):null;
+        }
+    }
+    static String intervalLabel(Interval interval){
+        return String.format(Locale.ROOT,"%.1f с · ↑ %s · ↓ %s",interval.elapsedMs/1000.0,bytes(interval.up),bytes(interval.down));
     }
     static String bytes(double value){
         if(!Double.isFinite(value)||value<0)return "—";
