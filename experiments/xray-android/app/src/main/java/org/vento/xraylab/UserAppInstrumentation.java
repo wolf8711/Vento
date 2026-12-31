@@ -738,6 +738,29 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(!TestRefreshTiming.due(0,0,0,hour,0)&&!TestRefreshTiming.due(base,-1,0,hour,0),"Invalid time accepted");
                 require(TestRefreshTiming.due(base,0,0,hour,0),"Initial eligible source blocked");
             });
+            check("Refresh ownership rejects retired requests and stale finalizers",()->{
+                TestRefreshOwnership owner=new TestRefreshOwnership();
+                TestRefreshOwnership.Permit old=owner.beginAutomatic("old-source");
+                require(old!=null&&owner.beginAutomatic("other")==null,"Concurrent automatic writer admitted");
+                AtomicBoolean closed=new AtomicBoolean();
+                require(owner.attach(old,()->closed.set(true)),"Lease was not attached");
+                TestRefreshOwnership.Permit manual=owner.beginManual("different-source");
+                require(manual!=null&&closed.get()&&!owner.valid(old),"Manual action did not retire previous lease");
+                AtomicBoolean executed=new AtomicBoolean();
+                try{owner.commit(old,()->{executed.set(true);return 1;});throw new AssertionError("Retired commit accepted");}catch(IOException expected){}
+                require(!executed.get(),"Retired commit callback ran");
+                owner.finish(old);owner.retireAutomatic();
+                require(owner.valid(manual)&&owner.beginAutomatic("other")==null,"Late old finish or setting cancellation retired manual");
+                owner.finish(manual);
+                TestRefreshOwnership.Permit pending=owner.beginAutomatic("new-source");
+                owner.retireAutomatic();
+                AtomicBoolean late=new AtomicBoolean();
+                require(!owner.attach(pending,()->late.set(true))&&late.get(),"Late lease remained active");
+                TestRefreshOwnership.Permit next=owner.beginAutomatic("next-source");
+                require(next!=null&&owner.commit(next,()->7)==7,"Successor cannot commit");
+                owner.finish(pending);require(owner.valid(next),"Stale finish retired successor");
+                owner.finish(next);
+            });
             check("Provider publication subtitles and logical-row retention",()->{
                 TestProfiles.Result alias=TestProfiles.parse(first().replace("#Test-TCP","#Same?serverDescription=Games")+
                     "\n"+first().replace("#Test-TCP","#Other?serverDescription=Fast"));
@@ -1749,6 +1772,78 @@ public final class UserAppInstrumentation extends Instrumentation {
                     waitFor(()->groups()==5&&importReady(),"Remove active refresh fixture");
                     selectGroup(1,11);
                 } finally {javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);}
+            });
+            check("Scheduled refresh transfers only through verified TUN and retires held request",()->{
+                android.content.Context context=getTargetContext();
+                javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+                java.util.concurrent.ExecutorService background=java.util.concurrent.Executors.newSingleThreadExecutor();
+                final long interval=1800000L;
+                final long now=System.currentTimeMillis();
+                TestSubscriptions.Snapshot initial=TestSubscriptions.snapshot(context);
+                require(initial.groups.size()==5,"Unexpected baseline before scheduled fixture");
+                java.util.ArrayList<TestSubscriptions.Group> seeded=new java.util.ArrayList<>(initial.groups);
+                TestSubscriptions.Group[] sources=new TestSubscriptions.Group[4];
+                String[] modes={"success","partial","denied","hold"};
+                for(int i=0;i<modes.length;i++){
+                    TestProfiles.Result parsed=TestProfiles.parse(i==1?first()+"\n"+second():first());
+                    sources[i]=new TestSubscriptions.Group("Scheduled "+modes[i],"https://10.0.2.2:18456/scheduled/"+modes[i],parsed,"BASE").withSort("name");
+                    seeded.add(sources[i]);
+                }
+                TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
+                try{
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());
+                    require(TestRefreshEngine.runOne(context,sources[0].snapshotId,interval,now)==TestRefreshEngine.Outcome.NO_ROUTE,"Unconnected refresh allowed");
+                    // Select a real fixture-backed VPN using the existing guarded AUTO UI.
+                    selectGroup(0,2);
+                    javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                    runOnMainSync(()->{
+                        ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                        ui.findViewById(TestActivity.AUTO_ID).performClick();
+                    });
+                    waitFor(()->TestVpnService.active&&!TestVpnService.busy&&TestVpnService.status.endsWith("HTTPS доступен"),"Verified VPN needed for scheduled refresh");
+                    long session=TestVpnService.connectedAtElapsed;
+                    require(TestRefreshEngine.runOne(context,sources[0].snapshotId,interval,now)==TestRefreshEngine.Outcome.UPDATED,"Scheduled TLS update failed");
+                    TestSubscriptions.Snapshot updated=TestSubscriptions.snapshot(context);
+                    TestSubscriptions.Group success=updated.groups.get(5);
+                    require(success.result.rows.size()==2&&success.result.rows.get(0).name.equals("Scheduled-new")
+                        &&success.name.equals(sources[0].name)&&success.localSort.equals(sources[0].localSort),"Scheduled update lost rows, label or sort");
+                    require(TestRefreshEngine.runOne(context,success.snapshotId,interval,now+1)==TestRefreshEngine.Outcome.NOT_DUE,"Duplicate automatic request allowed");
+                    require(TestRefreshEngine.runOne(context,sources[1].snapshotId,interval,now)==TestRefreshEngine.Outcome.INCOMPLETE,"Partial scheduled response saved");
+                    require(TestRefreshEngine.runOne(context,sources[2].snapshotId,interval,now)==TestRefreshEngine.Outcome.FAILED,"Provider 429 not rejected");
+                    require(TestRefreshEngine.runOne(context,sources[2].snapshotId,interval,now+1)==TestRefreshEngine.Outcome.NOT_DUE,"Provider denial retried");
+                    String previousLog=TestDiagnostics.snapshot();
+                    int previous=previousLog.lastIndexOf("SCHEDULED_REFRESH_START");
+                    require(previous>=0,"Missing scheduled request marker");
+                    String previousLine=previousLog.substring(previousLog.lastIndexOf('\n',previous-1)+1,previousLog.indexOf('\n',previous));
+                    java.util.concurrent.Future<TestRefreshEngine.Outcome> held=background.submit(()->TestRefreshEngine.runOne(context,sources[3].snapshotId,interval,now));
+                    waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_REFRESH_START");return at>=0
+                        &&!previousLine.equals(log.substring(log.lastIndexOf('\n',at-1)+1,log.indexOf('\n',at)))
+                        &&log.substring(at).contains("FETCH_HTTP code=200");},"Held scheduled TLS headers missing");
+                    long start=SystemClock.elapsedRealtime();
+                    TestRefreshOwnership.Permit manual=TestRefreshOwnership.SHARED.beginManual(sources[3].snapshotId);
+                    require(manual!=null,"Manual writer not admitted during scheduled refresh");
+                    try{
+                        require(held.get(6,java.util.concurrent.TimeUnit.SECONDS)==TestRefreshEngine.Outcome.STALE,"Retired scheduled request committed");
+                        require(SystemClock.elapsedRealtime()-start<6000,"Held request not retired promptly");
+                        require(TestRefreshOwnership.SHARED.valid(manual),"Late automatic finish retired manual writer");
+                        TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
+                        require(current.revision==updated.revision&&current.groups.get(6).snapshotId.equals(sources[1].snapshotId)
+                            &&current.groups.get(7).snapshotId.equals(sources[2].snapshotId)&&current.groups.get(8).snapshotId.equals(sources[3].snapshotId),"Rejected request overwrote a saved catalog");
+                        for(int i=0;i<5;i++)require(initial.groups.get(i).snapshotId.equals(current.groups.get(i).snapshotId),"Sibling source changed");
+                    }finally{TestRefreshOwnership.SHARED.finish(manual);}
+                    require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Scheduled refresh disturbed active tunnel");
+                    report.append("SCHEDULED_REFRESH_ROUTE_PASS complete=1 cooldown=1 partial_preserved=1 denial_preserved=1 held_retired=1 no_route=1\n");
+                }finally{
+                    TestRefreshOwnership.SHARED.retireAutomatic();background.shutdownNow();
+                    stopped();runOnMainSync(()->ui.autoProbeForTest=null);
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);
+                    TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
+                    TestSubscriptions.saveIfCurrent(context,new java.util.ArrayList<>(current.groups.subList(0,5)),current.revision);
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Scheduled test Activity not destroyed");
+                    ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==5&&importReady(),"Catalog not restored after scheduled fixture");
+                    selectGroup(1,11);
+                }
             });
             check("Encrypted groups restore after Activity recreation",()->{
                 java.io.File file=new java.io.File(getTargetContext().getNoBackupFilesDir(),"subscriptions-v1.enc");

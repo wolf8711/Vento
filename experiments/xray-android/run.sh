@@ -94,9 +94,17 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 51
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 53
 grep -Fx 'PASS Scheduled refresh policy preserves source and complete rows' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh timing is conservative across all intervals' "$LAB/user-app.log"
+grep -Fx 'PASS Refresh ownership rejects retired requests and stale finalizers' "$LAB/user-app.log"
+grep -Fx 'PASS Scheduled refresh transfers only through verified TUN and retires held request' "$LAB/user-app.log"
+grep -Fx 'SCHEDULED_REFRESH_ROUTE_PASS complete=1 cooldown=1 partial_preserved=1 denial_preserved=1 held_retired=1 no_route=1' "$LAB/user-app.log"
+for mode in success partial denied hold; do
+  test "$(grep -c "^SCHEDULED_SUBSCRIPTION route=VPN mode=$mode$" "$LAB/http.log")" = 1
+done
+if grep -F 'SCHEDULED_SUBSCRIPTION route=DIRECT' "$LAB/http.log"; then exit 1; fi
+
 grep -Fx 'STALE_CATALOG_WRITE_REJECTED_AND_ACTIVITY_RELOADED_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"

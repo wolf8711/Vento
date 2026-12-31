@@ -630,8 +630,13 @@ public final class TestActivity extends Activity {
         final long expectedRevision=catalogRevision;
         importing=true;refreshState();
         worker.execute(()->{
+            TestRefreshOwnership.Permit permit=TestRefreshOwnership.SHARED.beginManual(group.snapshotId);
             try{
-                long savedRevision=TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
+                if(permit==null)throw new TestSubscriptions.StaleWriteException();
+                long savedRevision=TestRefreshOwnership.SHARED.commit(permit,()->{
+                    if(Thread.currentThread().isInterrupted())throw new IOException();
+                    return TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
+                });
                 runOnUiThread(()->{
                     if(isDestroyed())return;groups=next;catalogRevision=savedRevision;importing=false;refreshCatalogOrder();refreshState();
                 });
@@ -640,7 +645,7 @@ public final class TestActivity extends Activity {
                 runOnUiThread(()->{
                     if(isDestroyed())return;importing=false;info.setText("Не удалось сохранить сортировку.");refreshState();
                 });
-            }
+            }finally{TestRefreshOwnership.SHARED.finish(permit);}
         });
     }
     private final class ServerAdapter extends BaseAdapter{
@@ -880,7 +885,11 @@ public final class TestActivity extends Activity {
             long start=TestDiagnostics.now();
             TestDiagnostics.event((refresh?"REFRESH_START":"IMPORT_START")+" source="+(isUrl?"HTTPS":localFile!=null?"FILE":"PASTE"));
             String phase="FETCH";
+            TestRefreshOwnership.Permit permit=TestRefreshOwnership.SHARED.beginManual(previousSnapshot);
             try(SubscriptionLease lease=isUrl?new SubscriptionLease(networkManager,initialNetwork,vpnSession):null) {
+                if(permit==null)throw new TestSubscriptions.StaleWriteException();
+                if(lease!=null&&!TestRefreshOwnership.SHARED.attach(permit,lease::retire))throw new IOException();
+                TestRefreshOwnership.SHARED.requireCurrent(permit);
                 String providerTitle="",providerFormat="PASTE";
                 TestSubscriptions.ProviderInfo provider=TestSubscriptions.ProviderInfo.empty();
                 TestProfiles.Result parsed;
@@ -921,7 +930,11 @@ public final class TestActivity extends Activity {
                 boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;
                 if(lease!=null)lease.requireCurrent();
                 phase="SAVE";
-                long savedRevision=TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
+                long savedRevision=TestRefreshOwnership.SHARED.commit(permit,()->{
+                    if(Thread.currentThread().isInterrupted())throw new IOException();
+                    if(lease!=null)lease.requireCurrent();
+                    return TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
+                });
                 TestPing.forget(previousSnapshot);TestHttpsBatch.forget(previousSnapshot);
                 TestDiagnostics.elapsed("IMPORT_OK profiles="+parsed.profiles.size()+" skipped="+parsed.skipped+" groups="+next.size(),start);
                 runOnUiThread(()->{
@@ -935,7 +948,7 @@ public final class TestActivity extends Activity {
             } catch(Exception e){
                 TestDiagnostics.elapsed("IMPORT_FAILED phase="+phase+" category="+failureCategory(e),start);
                 runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText(e instanceof TestLocalFile.InvalidFile?"Файл должен содержать конфигурацию UTF-8 до 4 МБ, а не ссылку HTTPS. Предыдущие подписки сохранены.":e instanceof FetchStatus&&((FetchStatus)e).restricted?restrictionMessage((FetchStatus)e):"Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
-            }
+            }finally{TestRefreshOwnership.SHARED.finish(permit);}
         });
     }
     private void confirmDelete(){
@@ -952,14 +965,19 @@ public final class TestActivity extends Activity {
         ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);String removedSnapshot=next.remove(index).snapshotId;
         importing=true;refreshState();
         worker.execute(()->{
+            TestRefreshOwnership.Permit permit=TestRefreshOwnership.SHARED.beginManual(removedSnapshot);
             try{
-                long savedRevision=TestSubscriptions.saveIfCurrent(this,next,expectedRevision);TestPing.forget(removedSnapshot);TestHttpsBatch.forget(removedSnapshot);TestDiagnostics.event("GROUP_DELETED groups="+next.size());
+                if(permit==null)throw new TestSubscriptions.StaleWriteException();
+                long savedRevision=TestRefreshOwnership.SHARED.commit(permit,()->{
+                    if(Thread.currentThread().isInterrupted())throw new IOException();
+                    return TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
+                });TestPing.forget(removedSnapshot);TestHttpsBatch.forget(removedSnapshot);TestDiagnostics.event("GROUP_DELETED groups="+next.size());
                 runOnUiThread(()->{if(isDestroyed())return;groups=next;catalogRevision=savedRevision;importing=false;bindGroups(Math.min(index,next.size()-1));info.setText("Подписок: "+groups.size());refreshState();});
             }catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);
             }catch(Exception e){
                 TestDiagnostics.event("GROUP_DELETE_FAILED");
                 runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Не удалось удалить подписку.");refreshState();});
-            }
+            }finally{TestRefreshOwnership.SHARED.finish(permit);}
         });
     }
     private void clearManualProbe(){

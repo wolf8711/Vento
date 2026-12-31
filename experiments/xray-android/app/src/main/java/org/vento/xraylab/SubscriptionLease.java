@@ -65,6 +65,8 @@ final class SubscriptionLease implements AutoCloseable {
         try{requireCurrent();return c;}catch(IOException e){release(c);throw e;}
     }
     void release(HttpsURLConnection c){if(connection.compareAndSet(c,null))c.disconnect();}
+    // Nonblocking retirement used by the process-local catalog coordinator.
+    void retire(){invalidate();}
     private void invalidate(){
         invalid.set(true);
         HttpsURLConnection c=connection.getAndSet(null);
