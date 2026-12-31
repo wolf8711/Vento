@@ -902,8 +902,8 @@ public final class TestActivity extends Activity {
                 }
                 phase="PARSE";
                 TestDiagnostics.event("IMPORT_DETAIL "+parsed.report());
-                if(parsed.profiles.isEmpty()&&!parsed.containsNamedRows()){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
-                if(replace>=0&&(parsed.losesLogicalRows(next.get(replace).result)||((parsed.skipped>0||parsed.capped||!providerFormat.equals(next.get(replace).format))&&parsed.profiles.size()<next.get(replace).result.profiles.size()))){
+                if(!TestRefreshPolicy.hasDisplayableRows(parsed)){phase="NO_SUPPORTED_PROFILES";throw new IOException();}
+                if(replace>=0&&TestRefreshPolicy.losesCatalog(parsed,providerFormat,next.get(replace))){
                     TestDiagnostics.elapsed("REFRESH_PRESERVED old="+next.get(replace).result.profiles.size()+" received="+parsed.profiles.size()+" previous="+next.get(replace).format+" incoming="+providerFormat,start);
                     runOnUiThread(()->{
                         if(isDestroyed())return;importing=false;

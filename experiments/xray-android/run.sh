@@ -94,7 +94,9 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 49
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 51
+grep -Fx 'PASS Scheduled refresh policy preserves source and complete rows' "$LAB/user-app.log"
+grep -Fx 'PASS Scheduled refresh timing is conservative across all intervals' "$LAB/user-app.log"
 grep -Fx 'STALE_CATALOG_WRITE_REJECTED_AND_ACTIVITY_RELOADED_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"
@@ -221,8 +223,29 @@ for transport in wifi cellular; do
     adb shell svc wifi enable
     adb shell svc data disable
   fi
-  for attempt in {1..10};do if check_peer;then break;fi;sleep 1;done
-  if ! check_peer;then echo "PHYSICAL_PEER_UNAVAILABLE transport=$transport";exit 1;fi
+  # Network validation can temporarily leave a cold or reconfigured emulator
+  # without a route. No instrumentation runs until the same transport can
+  # actually reach the fixture. Retry only the emulator's selected radio.
+  for attempt in {1..20};do if check_peer;then break;fi;sleep 1;done
+  if ! check_peer;then
+    adb shell ip route show table all > "$LAB/physical-$transport-first-routes.log"
+    adb shell dumpsys connectivity > "$LAB/physical-$transport-first-connectivity.log"
+    if [[ "$transport" == wifi ]]; then
+      adb shell svc wifi disable
+      sleep 2
+      adb shell svc wifi enable
+    else
+      adb shell svc data disable
+      sleep 2
+      adb shell svc data enable
+    fi
+    for attempt in {1..20};do if check_peer;then break;fi;sleep 1;done
+  fi
+  if ! check_peer;then
+    adb shell ip route show table all > "$LAB/physical-$transport-final-routes.log"
+    adb shell dumpsys connectivity > "$LAB/physical-$transport-final-connectivity.log"
+    echo "PHYSICAL_PEER_UNAVAILABLE transport=$transport";exit 1
+  fi
   set +e
   timeout 90 adb shell am instrument -w -r -e transportOnly "$transport" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/auto-$transport.log"
   rc=${PIPESTATUS[0]}

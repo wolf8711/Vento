@@ -44,7 +44,14 @@ def allow_bind_prompts():
     deadline=time.monotonic()+70
     accepted=0
     while time.monotonic()<deadline:
-        h=hierarchy("bind-observed")
+        # SystemUI can briefly have no accessibility root while the host binds.
+        # Observe a fresh valid tree before approving any identified test dialog.
+        try:
+            h=hierarchy("bind-observed")
+        except (subprocess.SubprocessError,ET.ParseError,OSError) as exc:
+            print("WIDGET_BIND_TREE_NOT_READY",type(exc).__name__,flush=True)
+            time.sleep(.6)
+            continue
         nodes=list(h.iter("node"))
         if any(n.get("content-desc","")=="Vento Xray компактный · Отключено" for n in nodes) and any(n.get("content-desc","")=="Vento Xray панель · Отключено" for n in nodes):
             assert accepted>=1, "Expected real host consent (no shell grant)"

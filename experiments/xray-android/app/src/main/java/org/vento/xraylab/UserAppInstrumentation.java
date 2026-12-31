@@ -701,6 +701,43 @@ public final class UserAppInstrumentation extends Instrumentation {
                 TestProfiles.Result bounded=TestProfiles.parse(rejects.toString());
                 require(bounded.rows.size()==TestProfiles.MAX_ROWS&&bounded.capped&&bounded.skipped==TestProfiles.MAX_ROWS,"Logical row resource limit");
             });
+            check("Scheduled refresh policy preserves source and complete rows",()->{
+                TestProfiles.Result two=TestProfiles.parse(first()+"\n"+second());
+                TestSubscriptions.Group old=new TestSubscriptions.Group("My label","https://fixture.test/sub",two,"TEXT").withSort("name");
+                TestProfiles.Result reordered=TestProfiles.parse(second()+"\n"+first());
+                TestSubscriptions.ProviderInfo metadata=new TestSubscriptions.ProviderInfo("New",1,2,100,10,6,999);
+                require(TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",old),"Complete reordering rejected");
+                TestSubscriptions.Group replacement=TestRefreshPolicy.scheduledReplacement(reordered,"TEXT",metadata,old);
+                require(replacement.name.equals(old.name)&&replacement.url.equals(old.url)&&replacement.localSort.equals(old.localSort)
+                    &&replacement.provider==metadata&&replacement.result==reordered
+                    &&!replacement.snapshotId.equals(old.snapshotId),"Replacement lost source labels or new revision");
+                require(replacement.result.rows.get(0).name.equals(two.rows.get(1).name),"Provider order not retained");
+                TestProfiles.Result shortPrefix=TestProfiles.parse(first());
+                require(!TestRefreshPolicy.acceptsScheduled(shortPrefix,"TEXT",old),"Clean truncated prefix accepted");
+                require(!TestRefreshPolicy.acceptsScheduled(reordered,"BASE64_TEXT",old),"Alternate format accepted");
+                TestProfiles.Result unsupported=TestProfiles.parse("tuic://fixture@example.test:1#Unsupported");
+                require(TestRefreshPolicy.hasDisplayableRows(unsupported)&&!TestRefreshPolicy.acceptsScheduled(unsupported,"TEXT",old),"Unsupported-only scheduled replacement");
+                require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",new TestSubscriptions.Group("Paste","",two,"TEXT")),"Pasted rows scheduled");
+                reordered.capped=true;
+                require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",old),"Capped response accepted");
+                require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",null),"New source implicitly created");
+            });
+            check("Scheduled refresh timing is conservative across all intervals",()->{
+                long hour=3600000L,base=100*hour;
+                for(long value:new long[]{hour/2,hour,2*hour,6*hour,12*hour,24*hour}){
+                    require(TestRefreshTiming.chosenInterval(value)==value,"Configured interval ignored");
+                    require(!TestRefreshTiming.due(base+value-1,base,0,value,-1),"Early retry");
+                    require(TestRefreshTiming.due(base+value,base,0,value,-1),"Due attempt rejected");
+                    require(!TestRefreshTiming.due(base+value,base,base+1,value,-1),"Newer success ignored");
+                    require(!TestRefreshTiming.due(base-1,base,0,value,-1),"Clock rollback duplicates attempt");
+                }
+                require(TestRefreshTiming.interval(1,0)==6*hour,"Invalid chosen interval");
+                require(TestRefreshTiming.interval(hour,24)==24*hour,"Provider longer interval ignored");
+                require(TestRefreshTiming.interval(24*hour,1)==24*hour,"Provider shortened user interval");
+                require(TestRefreshTiming.interval(hour,Long.MAX_VALUE)==hour,"Overflowed interval");
+                require(!TestRefreshTiming.due(0,0,0,hour,0)&&!TestRefreshTiming.due(base,-1,0,hour,0),"Invalid time accepted");
+                require(TestRefreshTiming.due(base,0,0,hour,0),"Initial eligible source blocked");
+            });
             check("Provider publication subtitles and logical-row retention",()->{
                 TestProfiles.Result alias=TestProfiles.parse(first().replace("#Test-TCP","#Same?serverDescription=Games")+
                     "\n"+first().replace("#Test-TCP","#Other?serverDescription=Fast"));
