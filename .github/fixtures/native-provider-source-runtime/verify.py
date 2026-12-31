@@ -43,13 +43,20 @@ udp=re.findall(r"PROVIDER_RUNTIME_UDP nonce=([a-f0-9]{32}) peer=([AB]) exact_ter
 assert len(udp)==2 and [leaf for _,leaf in udp]==["A","B"] and len({n for n,_ in udp})==2,udp
 assert not ({n for n,_ in udp}&{n for n,_ in w})
 assert "PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true" in log
-assert [e for e in events if e["kind"]=="udp_assoc"]==[{"kind":"udp_assoc","leaf":leaf} for _,leaf in udp]
+held=re.findall(r"PROVIDER_RUNTIME_UDP_HELD_RETIRED nonce=([a-f0-9]{32}) peer=B local_closed=true elapsed_ms=(\d+)",log)
+assert len(held)==1 and 0<=int(held[0][1])<=5000,held
+assert held[0][0] not in {n for n,_ in udp+w}
+all_udp=udp+[(held[0][0],"B")]
+assert [e for e in events if e["kind"]=="udp_assoc"]==[{"kind":"udp_assoc","leaf":leaf} for _,leaf in all_udp]
 for kind in ("udp_payload","udp_closed"):
-    assert [e for e in events if e["kind"]==kind]==[{"kind":kind,"leaf":leaf,"nonce":n} for n,leaf in udp],events
+    assert [e for e in events if e["kind"]==kind]==[{"kind":kind,"leaf":leaf,"nonce":n} for n,leaf in all_udp],events
 requests=[e for e in events if e["kind"]=="udp_request"]
-assert len(requests)==2 and [e["leaf"] for e in requests]==[leaf for _,leaf in udp],requests
+assert len(requests)==3 and [e["leaf"] for e in requests]==[leaf for _,leaf in all_udp],requests
 assert all(e["destination"]=="private-v4-loopback" for e in requests),requests
 assert not any(e["kind"] in {"udp_direct","udp_bad_payload","udp_bad_control","udp_timeout","udp_unavailable","udp_bad_header"} for e in events)
 ue=[i for i,e in enumerate(events) if e["kind"]=="udp_payload"]
-assert ue[0]<a<switch[0]<b<ue[1],events
+assert ue[0]<a<switch[0]<b<ue[1]<ue[2],events
+closed=[i for i,e in enumerate(events) if e["kind"]=="udp_closed"]
+assert ue[0]<closed[0]<a and ue[1]<closed[1]<ue[2]<closed[2],events
 print("PROVIDER_EXACT_SOURCE_UDP_PASS",*udp)
+print("PROVIDER_HELD_UDP_RETIRE_PASS",held[0][0],held[0][1],"native_control_closed=1 direct=0")

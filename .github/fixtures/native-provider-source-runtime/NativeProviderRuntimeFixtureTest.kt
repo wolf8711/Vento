@@ -227,10 +227,37 @@ class NativeProviderRuntimeFixtureTest {
             verifyPayload("B")
             val udpSecond=verifyUdpPayload("B")
             assertNotEquals(udpFirst,udpSecond)
+            // Retire the source with a real, independently observed live UDP
+            // association. The socket receives one synthetic echo and then
+            // blocks awaiting a second datagram that no peer ever sends.
+            val heldNonce=UUID.randomUUID().toString().replace("-","")
+            val udpReady=java.util.concurrent.CountDownLatch(1)
+            val udpDone=java.util.concurrent.CountDownLatch(1)
+            val heldTuple=java.util.concurrent.atomic.AtomicReference<NativeGroupTerminalWitness.Tuple>()
+            val heldResult=java.util.concurrent.atomic.AtomicReference<Pair<String,NativeGroupTerminalWitness.Tuple>>()
+            val heldError=java.util.concurrent.atomic.AtomicReference<Throwable>()
+            val heldWorker=Thread({
+                try { heldResult.set(service.heldUdpFixture(network,heldNonce){tuple->
+                    heldTuple.set(tuple);udpReady.countDown()
+                }) } catch(error:Throwable) { heldError.set(error) }
+                finally { udpDone.countDown() }
+            },"NativeProvider-held-UDP")
+            heldWorker.start()
+            assertTrue("live UDP association not established",udpReady.await(8,TimeUnit.SECONDS))
+            assertFalse("held UDP finished before source retirement",udpDone.await(250,TimeUnit.MILLISECONDS))
+            assertTrue(guard.isCurrent() && service.network()==network)
+            val heldStart=SystemClock.elapsedRealtime()
             synchronized(SubscriptionMutationLock.lock) {
                 assertTrue(prefs.edit().putLong("updated_$key",101L).putLong("refresh_generation_$key",2L).commit())
             }
             assertFalse(guard.isCurrent())
+            assertTrue("held UDP not cancelled by source retirement",udpDone.await(5,TimeUnit.SECONDS))
+            heldWorker.join(1000)
+            heldError.get()?.let{throw AssertionError("held UDP retirement failed",it)}
+            assertEquals("B",heldResult.get()?.first)
+            assertEquals(heldTuple.get(),heldResult.get()?.second)
+            assertNotEquals(udpSecond,heldTuple.get())
+            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_UDP_HELD_RETIRED nonce=$heldNonce peer=B local_closed=true elapsed_ms=${SystemClock.elapsedRealtime()-heldStart}")
             assertTrue("source refresh did not retire TUN",NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))
             NativeProviderFixtureService.stopError?.let{throw AssertionError("retire failed",it)}
             assertTrue(NativeProviderFixtureService.sourceRetired)
@@ -239,6 +266,7 @@ class NativeProviderRuntimeFixtureTest {
             assertNull(service.network())
             assertTrue(runCatching { service.udpFixture(network,UUID.randomUUID().toString().replace("-","")) }.isFailure)
             assertTrue(runCatching { service.terminal(udpSecond) }.getOrNull()==null)
+            assertTrue(runCatching { service.terminal(checkNotNull(heldTuple.get())) }.getOrNull()==null)
             Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true")
             // The same attached service remains alive after the exact TUN
             // has been removed. The independent policy is still ON.

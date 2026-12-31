@@ -186,7 +186,9 @@ internal class SingBoxEngine(
      * DNS, arbitrary addresses, or a production transport. The host independently
      * rejects/logs direct traffic. Require native tuple/terminal evidence after it.
      */
-    internal fun stagedUdpFixture(network: Network, nonce: String): Pair<String, NativeGroupTerminalWitness.Tuple> {
+    internal fun stagedUdpFixture(network: Network, nonce: String,
+                                  onReadyForRetirement: ((NativeGroupTerminalWitness.Tuple) -> Unit)? = null
+    ): Pair<String, NativeGroupTerminalWitness.Tuple> {
         if (!BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE ||
             !(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")))
             throw IOException("UDP fixture disabled")
@@ -244,6 +246,28 @@ internal class SingBoxEngine(
             }
             val leaf=String(buffer,response.offset,response.length,Charsets.US_ASCII)
             if (leaf != "A:$nonce" && leaf != "B:$nonce") throw IOException("Unexpected UDP fixture response")
+            if (onReadyForRetirement != null) {
+                // The controlled peer already echoed the synthetic nonce. Keep
+                // this exact association alive without sending further data or
+                // claiming its native close ID. The fixture independently
+                // retires the captured source while this read is pending.
+                val readyDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3000)
+                while (valid() && System.nanoTime() < readyDeadline &&
+                    session.telemetry.diagnosticState(tuple) != "new-only") Thread.sleep(25)
+                if (!valid() || session.telemetry.diagnosticState(tuple) != "new-only")
+                    throw IOException("Live UDP fixture association absent")
+                raw.soTimeout = 8000
+                onReadyForRetirement(tuple)
+                try {
+                    raw.receive(java.net.DatagramPacket(ByteArray(128),128))
+                    throw IOException("Unexpected second UDP fixture response")
+                } catch (error: java.net.SocketException) {
+                    if (!raw.isClosed || session.current() || valid()) throw error
+                }
+                // Observation of local socket retirement only, not a terminal
+                // member proof. The host must independently observe EOF.
+                return leaf.substringBefore(':') to tuple
+            }
             // Native UDP flow outlives the datagram socket. Close only the
             // exact observed ID of THIS synthetic UDP tuple, never all flows.
             val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(3000)
