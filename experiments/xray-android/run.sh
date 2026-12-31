@@ -94,7 +94,7 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 60
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 61
 grep -Fx 'CLASH_FIXED_SELECT_TUN_PASS groups=3 unavailable=7 pending=1 exact=2 dead_blocked=1' "$LAB/user-app.log"
 grep -Fx 'CLASH_MULTI_SELECT_TUN_PASS cancel=1 exact=2 persisted=2 reopened=2 reorder=2 changed_pending=2' "$LAB/user-app.log"
 for peer in a b; do
@@ -103,6 +103,14 @@ for peer in a b; do
   test "$(grep -Fc "GET /clash-multi-$peer HTTP/1.0" "$LAB/http.log")" = 1
   test "$(grep -Fc "GET /clash-select-$peer HTTP/1.0" "$LAB/http.log")" = 2
 done
+grep -Fx 'SINGBOX_SELECTOR_TUN_PASS fixed=1 exact=2 udp=3 pending=1 cancel=1 persisted=2 reopened=2 reorder=2 changed_pending=2 unavailable=10 wrong_credential_blocked=1' "$LAB/user-app.log"
+if grep -F "GET /sing-select-denied HTTP/" "$LAB/http.log"; then exit 1; fi
+test "$(grep -Fc '[sing-select-a -> http-fixture]' "$LAB/server.log")" = 2
+test "$(grep -Fc '[sing-select-b -> http-fixture]' "$LAB/server.log")" = 1
+for path in fixed a b; do test "$(grep -Fc "GET /sing-select-$path HTTP/1.0" "$LAB/http.log")" = 1; done
+test "$(grep -Fc '[sing-select-a -> dns-fixture]' "$LAB/server.log")" -ge 2
+test "$(grep -Fc '[sing-select-b -> dns-fixture]' "$LAB/server.log")" -ge 1
+for path in fixed a b; do test "$(grep -Fc "DNS b'sing-selector-$path.test' 1 answered True transport UDP" "$LAB/http.log")" = 1; done
 grep -Fx 'CLASH_SELECTOR_LIVE_REFRESH_PASS exact_reorder=1 changed_pending=1 session_stable=1 no_fallback=1' "$LAB/user-app.log"
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=DIRECT request=1' "$LAB/http.log")" = 1
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=VPN request=1' "$LAB/http.log")" = 1

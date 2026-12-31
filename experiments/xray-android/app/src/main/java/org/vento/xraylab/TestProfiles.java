@@ -449,6 +449,40 @@ final class TestProfiles {
         }
         return new Selector(name,description,names,choices);
     }
+    /** A simple sing-box final selector is a single publication. Only
+     * independent, exactly represented VLESS TCP leaves are admitted here.
+     * Full application routing/DNS, default selectors, nested groups and
+     * unsupported dial/transport options are not translated or discarded. */
+    private static Selector singBoxSelect(JSONObject document,JSONObject group,JSONArray all,String name,String description)throws Exception{
+        require(onlyKeys(document,"outbounds","route","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
+        JSONObject route=document.getJSONObject("route");
+        require(onlyKeys(route,"final")&&route.opt("final") instanceof String&&"selector".equals(group.opt("type")),"JSON_SCHEMA");
+        require(onlyKeys(group,"type","tag","outbounds","description","subtitle","serverDescription","server_description")&&group.opt("tag") instanceof String,"JSON_SCHEMA");
+        String tag=group.getString("tag");
+        require(safeSelectName(name)&&safeSelectName(tag)&&tag.equals(route.getString("final")),"JSON_SCHEMA");
+        JSONArray refs=group.getJSONArray("outbounds");
+        require(refs.length()>0&&refs.length()<=32&&all.length()==refs.length()+1,"JSON_SCHEMA");
+        HashMap<String,JSONObject> index=new HashMap<>();
+        for(int i=0;i<all.length();i++){
+            JSONObject row=all.getJSONObject(i);
+            require(row.opt("tag") instanceof String,"JSON_SCHEMA");String ref=row.getString("tag");
+            require(safeSelectName(ref)&&index.put(ref,row)==null,"JSON_SCHEMA");
+        }
+        ArrayList<String> names=new ArrayList<>();ArrayList<Profile> choices=new ArrayList<>();HashSet<String> seen=new HashSet<>();
+        for(int i=0;i<refs.length();i++){
+            require(refs.opt(i) instanceof String,"JSON_SCHEMA");String ref=refs.getString(i);
+            require(!ref.equals(tag)&&!ref.equals(name)&&seen.add(ref),"JSON_SCHEMA");
+            JSONObject leaf=index.get(ref);
+            require(leaf!=null&&"vless".equals(leaf.opt("type"))&&onlyKeys(leaf,"type","tag","server","server_port","uuid","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
+            Object port=leaf.opt("server_port");
+            require(leaf.opt("server") instanceof String&&leaf.opt("uuid") instanceof String&&port instanceof Integer&&(Integer)port>0&&(Integer)port<=65535,"JSON_SCHEMA");
+            require(leaf.getString("uuid").matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"JSON_SCHEMA");
+            Profile member=fromSingBox(leaf,ref);
+            require(member.group==null&&member.dependencies.length()==0,"JSON_SCHEMA");
+            names.add(ref);choices.add(selectedClashMember(name,description,member.outbound));
+        }
+        return new Selector(name,description,names,choices);
+    }
     static Selector restoreSelector(JSONObject data)throws Exception{
         require(onlyKeys(data,"name","description","members")&&data.opt("name") instanceof String&&data.opt("description") instanceof String,"CLASH_GROUP");
         String name=data.getString("name"),description=data.getString("description");JSONArray members=data.getJSONArray("members");
@@ -661,7 +695,13 @@ final class TestProfiles {
                 if(node!=null&&finalTag.equals(node.optString("tag"))&&Arrays.asList("selector","urltest").contains(node.optString("type"))){
                     String name=title(obj);if(name.isEmpty())name=jsonName(node);
                     String subtitle=jsonDescription(obj);if(subtitle.isEmpty())subtitle=jsonDescription(node);
-                    result.skip("group","JSON_SCHEMA",name,subtitle);return;
+                    try{
+                        Selector selector=singBoxSelect(obj,node,outbounds,name,subtitle);
+                        require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"JSON_SCHEMA");
+                        if(selector.names.size()==1)result.accept(selector.choices.get(0));
+                        else result.acceptSelector(selector,-1);
+                    }catch(Exception unsupported){result.skip("group","JSON_SCHEMA",name,subtitle);}
+                    return;
                 }
             }
             // Do not turn a custom provider routing policy into independent

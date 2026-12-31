@@ -39,6 +39,10 @@ server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(1844
 for port,label in ((19510,"a"),(19511,"b")):
     peer=inbound(port,"tcp");peer["tag"]="clash-select-"+label;server["inbounds"].append(peer)
 
+# Independent sing-box selector peers, separate from Clash choice verification.
+for port,label in ((19513,"a"),(19514,"b")):
+    peer=inbound(port,"tcp");peer["tag"]="sing-select-"+label;server["inbounds"].append(peer)
+
 # Dedicated single-stream XHTTP probe peers, separate from TUN/matrix tests.
 for port,alpn,label in ((19400,"h2","xhttp-h2"),(19401,"http/1.1","xhttp-h1")):
     probe=inbound(port,"xhttp","tls")
@@ -260,7 +264,7 @@ threading.Thread(target=decoy.serve_forever,daemon=True).start()
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b"): self.send_error(404); return
+        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-denied"): self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
 def dns_response(packet,transport):
@@ -277,13 +281,17 @@ def dns_response(packet,transport):
     qtype,qclass=struct.unpack("!HH",packet[pos:pos+4])
     name=b".".join(labels).lower()
     answer=b""
+    sing_names=(b"sing-selector-fixed.test",b"sing-selector-a.test",b"sing-selector-b.test")
+    if name in sing_names and qclass==1 and qtype==1:
+        data=socket.inet_pton(socket.AF_INET,"198.18.0.1")
+        answer=b"\xc0\x0c"+struct.pack("!HHIH",qtype,1,0,len(data))+data
     if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") and qclass==1:
         if qtype==1: data=socket.inet_pton(socket.AF_INET,{b"vento-fixture.test":"198.18.0.1",b"lan-vpn.test":"93.184.216.34",b"lan-private.test":"10.0.2.2"}[name])
         elif qtype==28 and name==b"vento-fixture.test": data=socket.inet_pton(socket.AF_INET6,"2001:db8:78::1")
         else: data=b""
         if data:
             answer=b"\xc0\x0c"+struct.pack("!HHIH",qtype,1,0,len(data))+data
-    flags=0x8180 if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test") else 0x8183
+    flags=0x8180 if name in (b"vento-fixture.test",b"lan-vpn.test",b"lan-private.test")+sing_names else 0x8183
     response=packet[:2]+struct.pack("!HHHHH",flags,1,int(bool(answer)),0,0)+packet[12:pos+4]+answer
 
     print("DNS",name,qtype,"answered",bool(answer),"transport",transport,flush=True)

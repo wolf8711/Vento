@@ -114,6 +114,27 @@ public final class UserAppInstrumentation extends Instrumentation {
             FixtureHttp.requireResponse(s.getInputStream(),MARKER);
         }
     }
+    private void singSelectorUdp(String label)throws Exception{
+        // Explicit UDP socket, no OS resolver/cache and a distinct test-only query.
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        try(DataOutputStream data=new DataOutputStream(bytes)){
+            data.writeShort(0x5634);data.writeShort(0x0100);data.writeShort(1);
+            data.writeShort(0);data.writeShort(0);data.writeShort(0);
+            for(String part:("sing-selector-"+label+".test").split("\\.")){
+                byte[] ascii=part.getBytes(StandardCharsets.US_ASCII);data.writeByte(ascii.length);data.write(ascii);
+            }
+            data.writeByte(0);data.writeShort(1);data.writeShort(1);
+        }
+        try(DatagramSocket socket=new DatagramSocket()){
+            socket.connect(InetAddress.getByName("198.18.0.53"),53);socket.setSoTimeout(10000);
+            require(InetAddress.getByName("10.78.0.2").equals(socket.getLocalAddress()),"Sing selector UDP outside TUN");
+            byte[] query=bytes.toByteArray();socket.send(new DatagramPacket(query,query.length));
+            byte[] response=new byte[512];DatagramPacket packet=new DatagramPacket(response,response.length);socket.receive(packet);
+            int n=packet.getLength();
+            require(n>query.length&&response[0]==0x56&&response[1]==0x34&&response[3]==(byte)0x80&&response[7]==1,"Sing selector UDP invalid answer");
+            require(response[n-4]==(byte)198&&response[n-3]==18&&response[n-2]==0&&response[n-1]==1,"Sing selector UDP response mismatch");
+        }
+    }
     private void visionPayload()throws Exception{
         try(Socket raw=new Socket(java.net.Proxy.NO_PROXY)){
             raw.connect(new InetSocketAddress("198.18.0.1",18456),10000);
@@ -2843,6 +2864,99 @@ public final class UserAppInstrumentation extends Instrumentation {
                     report.append("CLASH_MULTI_SELECT_TUN_PASS cancel=1 exact=2 persisted=2 reopened=2 reorder=2 changed_pending=2\n");
                 }finally{
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove fixed select fixture");}
+                }
+            });
+            check("Sing-box final selector is one row with explicit exact TUN member",()->{
+                JSONObject a=new JSONObject().put("type","vless").put("tag","Sing A").put("server","10.0.2.2").put("server_port",19513).put("uuid",UUID);
+                JSONObject b=new JSONObject(a.toString()).put("tag","Sing B").put("server_port",19514);
+                JSONObject selector=new JSONObject().put("type","selector").put("tag","Final choice").put("outbounds",new JSONArray().put("Sing A").put("Sing B"));
+                JSONObject doc=new JSONObject().put("remarks","Sing provider AUTO").put("description","Original note")
+                    .put("outbounds",new JSONArray().put(selector).put(a).put(b)).put("route",new JSONObject().put("final","Final choice"));
+                String json=doc.toString();
+                TestProfiles.Result parsed=TestProfiles.parse(json);
+                require(parsed.rows.size()==1&&parsed.pendingChoices()==1&&parsed.profiles.isEmpty()&&parsed.skipped==0,"Sing selector must be one pending publication");
+                TestProfiles.Row published=parsed.rows.get(0);
+                require("Sing provider AUTO".equals(published.name)&&"Original note".equals(published.providerDescription)&&published.selector.names.equals(java.util.Arrays.asList("Sing A","Sing B")),"Sing publication metadata");
+                require(TestProfiles.parse(b64(json)).pendingChoices()==1,"Sing selector Base64 import");
+                require(TestSelection.same(published.selector.serialized(),TestProfiles.restoreSelector(published.selector.serialized()).serialized()),"Sing selector canonical codec");
+                JSONObject fixedDoc=new JSONObject(doc.toString());
+                fixedDoc.put("outbounds",new JSONArray().put(new JSONObject(selector.toString()).put("outbounds",new JSONArray().put("Sing A"))).put(a));
+                TestProfiles.Result fixed=TestProfiles.parse(fixedDoc.toString());
+                require(fixed.rows.size()==1&&fixed.profiles.size()==1&&fixed.rows.get(0).profile.group!=null,"Sing single-member group");
+                // All incompatible publications remain one unavailable row.
+                ArrayList<JSONObject> bad=new ArrayList<>();
+                bad.add(new JSONObject(json).put("dns",new JSONObject()));
+                bad.add(new JSONObject(json).put("route",new JSONObject().put("final","Final choice").put("rules",new JSONArray())));
+                JSONObject badType=new JSONObject(json);badType.getJSONArray("outbounds").getJSONObject(0).put("type","urltest");bad.add(badType);
+                JSONObject badDefault=new JSONObject(json);badDefault.getJSONArray("outbounds").getJSONObject(0).put("default","Sing B");bad.add(badDefault);
+                JSONObject badDirect=new JSONObject(json);badDirect.getJSONArray("outbounds").getJSONObject(2).put("type","direct");bad.add(badDirect);
+                JSONObject badNested=new JSONObject(json);badNested.getJSONArray("outbounds").getJSONObject(2).put("type","selector");bad.add(badNested);
+                JSONObject badDuplicate=new JSONObject(json);badDuplicate.getJSONArray("outbounds").getJSONObject(2).put("tag","Sing A");bad.add(badDuplicate);
+                JSONObject badRef=new JSONObject(json);badRef.getJSONArray("outbounds").getJSONObject(0).put("outbounds",new JSONArray().put("Sing A").put("Missing"));bad.add(badRef);
+                JSONObject badExtra=new JSONObject(json);badExtra.getJSONArray("outbounds").getJSONObject(2).put("detour","Sing A");bad.add(badExtra);
+                JSONObject badPort=new JSONObject(json);badPort.getJSONArray("outbounds").getJSONObject(2).put("server_port","19514");bad.add(badPort);
+                for(JSONObject invalid:bad){
+                    TestProfiles.Result unavailable=TestProfiles.parse(invalid.toString());
+                    require(unavailable.rows.size()==1&&unavailable.skipped==1&&unavailable.profiles.isEmpty()&&unavailable.pendingChoices()==0&&"Sing provider AUTO".equals(unavailable.rows.get(0).name),"Sing incompatible policy was flattened/admitted");
+                }
+                int before=groups();
+                try{
+                    paste(fixedDoc.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"Sing fixed selector import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Sing fixed selector TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-fixed");singSelectorUdp("fixed");stopped();
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Sing fixed selector cleanup");
+                    JSONObject wrong=new JSONObject(fixedDoc.toString());
+                    wrong.getJSONArray("outbounds").getJSONObject(1).put("uuid","00000000-0000-4000-8000-000000000001");
+                    paste(wrong.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"Sing wrong credential import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Sing wrong credential TUN");
+                    try(Socket socket=new Socket(java.net.Proxy.NO_PROXY)){
+                        socket.connect(new InetSocketAddress("198.18.0.1",18080),4000);
+                        require(InetAddress.getByName("10.78.0.2").equals(socket.getLocalAddress()),"Sing wrong credential outside TUN");
+                        socket.setSoTimeout(4000);
+                        socket.getOutputStream().write("GET /sing-select-denied HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().flush();
+                        require(socket.getInputStream().read()==-1,"Sing wrong credential delivered payload");
+                    }catch(java.io.IOException denied){}
+                    stopped();runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove wrong sing selector");
+                    paste(json);waitFor(()->groups()==before+1&&count()==1&&importReady(),"Sing multi selector import");
+                    runOnMainSync(()->{
+                        android.widget.ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,0,0),"Sing selector row click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Sing selector dialog missing");
+                        require(!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Unchosen sing selector can connect");
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+                    });
+                    require(TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0).profile==null,"Cancelled sing choice persisted");
+                    for(int i=0;i<2;i++){
+                        final int chosen=i;
+                        runOnMainSync(()->{
+                            android.widget.ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                            require(list.performItemClick(null,0,0),"Sing selector row action");
+                            AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Sing selector dialog missing");
+                            require(dialog.getListView().performItemClick(null,chosen,chosen),"Sing selector member click");
+                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                        });
+                        waitFor(()->importReady()&&ui.selectedProfileIndex()==0,"Persisted explicit sing choice");
+                        TestSubscriptions.Group saved=TestSubscriptions.load(getTargetContext()).get(before);
+                        TestProfiles.Row row=saved.result.rows.get(0);
+                        require(row.memberIndex==i&&row.profile.outbound.getJSONObject("settings").getInt("port")==19513+i,"Sing saved wrong member");
+                        runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Sing selector Activity not closed");
+                        ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        waitFor(()->groups()==before+1&&count()==1&&importReady()&&ui.selectedProfileIndex()==0,"Sing selector restore");
+                        TestSubscriptions.Group reopened=TestSubscriptions.load(getTargetContext()).get(before);
+                        require(saved.snapshotId.equals(reopened.snapshotId)&&reopened.result.rows.get(0).memberIndex==i,"Sing reopened wrong member");
+                        JSONObject reverse=new JSONObject(json);
+                        reverse.getJSONArray("outbounds").getJSONObject(0).put("outbounds",new JSONArray().put("Sing B").put("Sing A"));
+                        TestProfiles.Result refreshed=TestProfiles.parse(reverse.toString()).preserveChoices(saved.result);
+                        require(refreshed.rows.get(0).memberIndex==1-i&&TestSelection.find(saved.result,0,refreshed)==0,"Sing reordered choice changed");
+                        JSONObject changed=new JSONObject(json);changed.getJSONArray("outbounds").getJSONObject(i+1).put("server_port",19515);
+                        require(TestProfiles.parse(changed.toString()).preserveChoices(saved.result).rows.get(0).profile==null,"Sing stale changed endpoint retained");
+                        clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Sing explicit selector TUN");
+                        http("198.18.0.1","10.78.0.2",i==0?"/sing-select-a":"/sing-select-b");singSelectorUdp(i==0?"a":"b");stopped();
+                    }
+                    report.append("SINGBOX_SELECTOR_TUN_PASS fixed=1 exact=2 udp=3 pending=1 cancel=1 persisted=2 reopened=2 reorder=2 changed_pending=2 unavailable=10 wrong_credential_blocked=1\n");
+                }finally{
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove sing selector fixture");}
                 }
             });
             check("Clash selector manual live refresh preserves exact member and retires changed endpoint",()->{
