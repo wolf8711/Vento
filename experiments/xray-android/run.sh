@@ -94,7 +94,7 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 54
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 55
 grep -Fx 'PASS Scheduled refresh policy preserves source and complete rows' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh timing is conservative across all intervals' "$LAB/user-app.log"
 grep -Fx 'PASS Refresh ownership rejects retired requests and stale finalizers' "$LAB/user-app.log"
@@ -193,6 +193,8 @@ grep -Fx 'PASS Real HTTPS subscriptions, stable HWID, denial and format fallback
 grep -Fx "ACTIVE_SUBSCRIPTION_VPN_ROUTE_PASS session-stable; disconnect cancelled; snapshot preserved" "$LAB/user-app.log"
 test "$(grep -c '^ACTIVE_SUBSCRIPTION route=DIRECT ' "$LAB/http.log")" = 1
 test "$(grep -c '^ACTIVE_SUBSCRIPTION route=VPN ' "$LAB/http.log")" = 2
+grep -Fx 'PASS Legacy selection migrates once and stale snapshot cannot select another row' "$LAB/user-app.log"
+grep -Fx 'LEGACY_SELECTION_MIGRATION_PASS migrated=1 stale_rejected=1 explicit_reselect=1' "$LAB/user-app.log"
 grep -Fx 'PASS Encrypted groups restore after Activity recreation' "$LAB/user-app.log"
 grep -Fx 'PASS Bounded diagnostic log has stage timings and no secret values' "$LAB/user-app.log"
 grep -Fx 'PASS Remove one group without modifying the others' "$LAB/user-app.log"

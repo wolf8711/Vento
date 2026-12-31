@@ -551,6 +551,7 @@ public final class TestActivity extends Activity {
         final int oldIndex=currentGroup,oldRow=selectedProfile;
         final TestProfiles.Result oldRows=imported;
         final String oldKey=oldIndex>=0&&oldIndex<groups.size()?groupKey(groups.get(oldIndex)):"";
+        final String oldSnapshot=oldIndex>=0&&oldIndex<groups.size()?groups.get(oldIndex).snapshotId:"";
         worker.execute(()->{
             long start=TestDiagnostics.now();
             try{
@@ -571,9 +572,20 @@ public final class TestActivity extends Activity {
                     boolean valid=saved>=0&&saved<groups.size()&&groupKey(groups.get(saved)).equals(prefs.getString("key",""));
                     if(valid){
                         TestSubscriptions.Group group=groups.get(saved);
-                        int resolved=group.snapshotId.equals(prefs.getString("snapshot",""))?savedRow
-                            :saved==oldIndex&&oldKey.equals(groupKey(group))?mapped:-1;
-                        if(resolved>=group.result.rows.size())resolved=-1;
+                        String savedSnapshot=prefs.getString("snapshot","");
+                        // Historic clients stored only group/key/row. The key must
+                        // already match, the legacy snapshot field must be absent
+                        // (not stale or empty), and no schedule may be active.
+                        // Bind the legacy row to the loaded snapshot exactly once.
+                        boolean legacy=oldIndex<0&&!prefs.contains("snapshot")
+                            &&!TestRefreshSchedule.read(this).enabled&&!TestRefreshSchedule.saving();
+                        int resolved=group.snapshotId.equals(savedSnapshot)||legacy?savedRow
+                            :saved==oldIndex&&savedRow==oldRow&&oldKey.equals(groupKey(group))
+                                &&oldSnapshot.equals(savedSnapshot)?mapped:-1;
+                        if(resolved<0||resolved>=group.result.rows.size())resolved=-1;
+                        if(legacy&&resolved>=0)TestDiagnostics.event("STORE_SELECTION_LEGACY_MIGRATED");
+                        else if(!legacy&&!group.snapshotId.equals(savedSnapshot)&&resolved<0)
+                            TestDiagnostics.event("STORE_SELECTION_STALE_REJECTED");
                         rowStates.put(group.result,new RowState(resolved,Math.max(0,resolved),0));
                     }
                     // Restore before publishing prefs; no temporary selection of a wrong first row.

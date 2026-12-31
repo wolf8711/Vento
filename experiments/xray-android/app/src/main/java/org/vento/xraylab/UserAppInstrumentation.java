@@ -1957,6 +1957,34 @@ public final class UserAppInstrumentation extends Instrumentation {
                     selectGroup(1,11);
                 }
             });
+            check("Legacy selection migrates once and stale snapshot cannot select another row",()->{
+                Context context=getTargetContext();
+                require(!TestVpnService.active&&!TestVpnService.busy&&!TestRefreshSchedule.read(context).enabled,"Unexpected network/schedule during selection test");
+                selectGroup(1,11);runOnMainSync(()->ui.selectProfile(2,true));
+                SharedPreferences prefs=context.getSharedPreferences("ui-selection",Context.MODE_PRIVATE);
+                String exact=TestSubscriptions.snapshot(context).groups.get(1).snapshotId;
+                require(exact.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==2,"Initial selection not saved");
+                runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Legacy fixture Activity not destroyed");
+                require(prefs.edit().remove("snapshot").commit(),"Legacy selection seed failed");
+                ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                waitFor(()->groups()==5&&count()==11&&importReady(),"Legacy group not restored");
+                AtomicBoolean selected=new AtomicBoolean();
+                runOnMainSync(()->selected.set(ui.selectedProfileIndex()==2&&((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==1));
+                require(selected.get()&&exact.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==2,"Legacy row not bound to exact snapshot");
+                require(TestDiagnostics.snapshot().contains("STORE_SELECTION_LEGACY_MIGRATED"),"Legacy migration diagnostic missing");
+                runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Stale fixture Activity not destroyed");
+                require(prefs.edit().putString("snapshot","stale-fixture-snapshot-id").putInt("row",2).commit(),"Stale seed failed");
+                ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                waitFor(()->groups()==5&&count()==11&&importReady(),"Stale group not restored");
+                AtomicBoolean rejected=new AtomicBoolean();
+                runOnMainSync(()->rejected.set(ui.selectedProfileIndex()==-1&&!ui.findViewById(TestActivity.CONNECT_ID).isEnabled()
+                    &&((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==1));
+                require(rejected.get()&&exact.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",0)==-1,"Stale snapshot selected an unrelated server");
+                require(!TestVpnService.active&&!TestVpnService.busy&&TestDiagnostics.snapshot().contains("STORE_SELECTION_STALE_REJECTED"),"Stale selection was not rejected");
+                runOnMainSync(()->ui.selectProfile(2,true));
+                require(exact.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==2,"Explicit reselection failed");
+                report.append("LEGACY_SELECTION_MIGRATION_PASS migrated=1 stale_rejected=1 explicit_reselect=1\n");
+            });
             check("Encrypted groups restore after Activity recreation",()->{
                 java.io.File file=new java.io.File(getTargetContext().getNoBackupFilesDir(),"subscriptions-v1.enc");
                 require(file.isFile(),"Encrypted file missing");
