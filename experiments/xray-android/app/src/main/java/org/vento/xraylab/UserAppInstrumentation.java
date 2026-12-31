@@ -16,14 +16,14 @@ public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
     private String key,pin,certDer,transportOnly;
-    private boolean leakOnly,leakLockdownOnly,lanOnly,physicalDns;
+    private boolean leakOnly,leakLockdownOnly,lanOnly,physicalDns,scheduleOnly;
     private int lanPeerUser;
     private UiAutomation qaAutomation;
     private TestActivity ui;
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));lanPeerUser=Integer.parseInt(args.getString("lanPeerUser","0"));physicalDns="true".equals(args.getString("physicalDns",""));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));scheduleOnly="true".equals(args.getString("scheduleOnly",""));lanPeerUser=Integer.parseInt(args.getString("lanPeerUser","0"));physicalDns="true".equals(args.getString("physicalDns",""));start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -666,8 +666,97 @@ public final class UserAppInstrumentation extends Instrumentation {
         require(getTargetContext().getPackageName().equals(shell("settings get secure always_on_vpn_app").trim())&&"1".equals(shell("settings get secure always_on_vpn_lockdown").trim()),"Android lockdown setting not retained");
         waitFor(()->TestVpnService.status.contains("выберите сервер")||TestVpnService.status.contains("ожидает выбора сервера"),"Waiting foreground service not retained");
     }
+    /** Additional framework coverage: the Activity really is destroyed during
+     * fetch; interval replacement retires the held generation, not the VPN. */
+    private void backgroundScheduleFixture()throws Exception{
+        Context context=getTargetContext();
+        android.app.job.JobScheduler scheduler=context.getSystemService(android.app.job.JobScheduler.class);
+        require(scheduler!=null&&!TestRefreshSchedule.read(context).enabled
+            &&scheduler.getPendingJob(TestRefreshSchedule.JOB_ID)==null,"Schedule enabled without consent");
+        TestSubscriptions.Snapshot initial=TestSubscriptions.snapshot(context);
+        require(initial.groups.isEmpty(),"Disposable schedule fixture must be empty");
+        javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+        TestProfiles.Result rows=TestProfiles.parse(first().replace("#Test-TCP","#Background-A")+"\n"+first().replace("#Test-TCP","#Background-B"));
+        TestProfiles.Result heldRows=TestProfiles.parse(first().replace("#Test-TCP","#Interval-A")+"\n"+first().replace("#Test-TCP","#Interval-B"));
+        require(rows.rows.size()==2&&heldRows.rows.size()==2,"Fixture rows not exact");
+        TestSubscriptions.Group source=new TestSubscriptions.Group("Background fixture","https://10.0.2.2:18456/scheduled/background",rows,"BASE");
+        TestSubscriptions.Group heldSource=new TestSubscriptions.Group("Interval fixture","https://10.0.2.2:18456/scheduled/interval-hold",heldRows,"BASE");
+        ArrayList<TestSubscriptions.Group> seeded=new ArrayList<>();seeded.add(source);seeded.add(heldSource);
+        long seededRevision=TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
+        try{
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());qaAutomation=getUiAutomation();
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->groups()==2&&importReady(),"Initial background catalog missing");
+            selectGroup(0,2);setScheduleForFixture(true,0);
+            long priorGeneration=TestRefreshSchedule.read(context).generation;
+            forceRefreshJob();
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0
+                &&log.substring(at).contains("SCHEDULED_JOB_DEFERRED reason=NO_ROUTE")&&log.substring(at).contains("SCHEDULED_JOB_FINISHED");},"No-route schedule not deferred");
+            require(TestSubscriptions.snapshot(context).revision==seededRevision,"No-route job changed catalog");
+            javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+            runOnMainSync(()->{
+                ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                ui.findViewById(TestActivity.AUTO_ID).performClick();
+            });
+            waitFor(()->TestVpnService.active&&!TestVpnService.busy&&TestVpnService.status.endsWith("HTTPS доступен"),"Background job needs verified VPN");
+            long session=TestVpnService.connectedAtElapsed;
+            String selected=TestVpnService.connectedName;
+            require("Background-A".equals(selected)||"Background-B".equals(selected),"Unexpected selected server");
+            int previousRow="Background-A".equals(selected)?0:1,expectedRow=1-previousRow;
+            SharedPreferences prefs=context.getSharedPreferences("ui-selection",Context.MODE_PRIVATE);
+            waitFor(()->source.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==previousRow,"Selection was not saved before closing Activity");
+            runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Activity not destroyed before schedule");
+            require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Closing Activity interrupted VPN");
+            forceRefreshJob();
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");if(at<0)return false;
+                int committed=log.indexOf("SCHEDULED_REFRESH_COMMITTED",at);if(committed<0)return false;
+                int held=log.indexOf("SCHEDULED_REFRESH_START",committed);return held>=0&&log.substring(held).contains("FETCH_HTTP code=200");
+            },"Background commit and interval-held response missing");
+            TestSubscriptions.Snapshot updated=TestSubscriptions.snapshot(context);TestSubscriptions.Group updatedSource=updated.groups.get(0);
+            require(ui.isDestroyed()&&updatedSource.result.rows.get(0).name.equals("Background-B")
+                &&updatedSource.result.rows.get(1).name.equals("Background-A")
+                &&updatedSource.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==expectedRow,"Background update lost exact identity");
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->{
+                AtomicBoolean selectedRow=new AtomicBoolean();
+                runOnMainSync(()->selectedRow.set(ui.selectedProfileIndex()==expectedRow
+                    &&((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==0));
+                return selectedRow.get()&&groups()==2;
+            },"Background selection not restored on reopen");
+            long started=SystemClock.elapsedRealtime();
+            setScheduleForFixture(true,2);
+            TestRefreshSchedule.Config replaced=TestRefreshSchedule.read(context);
+            require(replaced.generation!=priorGeneration&&replaced.interval==7200000L,"Interval change did not replace generation");
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0&&log.substring(at).contains("SCHEDULED_JOB_WORKER_RETIRED");},"Retired generation did not stop");
+            require(SystemClock.elapsedRealtime()-started<6000,"Interval change did not cancel held request");
+            SystemClock.sleep(8500);
+            require(TestSubscriptions.snapshot(context).revision==updated.revision
+                &&TestSubscriptions.snapshot(context).groups.get(1).snapshotId.equals(heldSource.snapshotId),"Old generation overwrote catalog");
+            // New generation must respect persisted attempt cooldown for both sources.
+            String previousLog=TestDiagnostics.snapshot();int oldStart=previousLog.lastIndexOf("SCHEDULED_JOB_STARTED");
+            require(oldStart>=0,"Missing prior job start");
+            String oldStartLine=previousLog.substring(previousLog.lastIndexOf('\n',oldStart-1)+1,previousLog.indexOf('\n',oldStart));
+            forceRefreshJob();
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0
+                &&!oldStartLine.equals(log.substring(log.lastIndexOf('\n',at-1)+1,log.indexOf('\n',at)))
+                &&log.substring(at).contains("SCHEDULED_JOB_FINISHED");},"New generation did not finish");
+            require(TestSubscriptions.snapshot(context).revision==updated.revision,"Interval change retried provider immediately");
+            require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&selected.equals(TestVpnService.connectedName),"Schedule replacement interrupted tunnel");
+            setScheduleForFixture(false,2);
+            require(scheduler.getPendingJob(TestRefreshSchedule.JOB_ID)==null,"Disabled schedule still pending");
+            report.append("SCHEDULED_BACKGROUND_PASS no_route=1 closed_activity=1 exact_row=1 interval_retired=1 cooldown=1 session_stable=1\n");
+        }finally{
+            TestRefreshSchedule.configure(context,false,TestRefreshTiming.DEFAULT_MS);
+            TestRefreshOwnership.SHARED.retireAutomatic();stopped();
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);
+            TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
+            TestSubscriptions.saveIfCurrent(context,new ArrayList<>(),current.revision);
+            if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Background fixture Activity not destroyed");}
+        }
+    }
     @Override public void onStart(){
         try{
+            if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);return;}
             if(lanOnly){check("Authenticated LAN proxy actual UI, independent UID TLS and teardown",this::lanFixture);return;}
             if(leakOnly){qaAutomation=getUiAutomation();android.accessibilityservice.AccessibilityServiceInfo ai=qaAutomation.getServiceInfo();ai.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;qaAutomation.setServiceInfo(ai);IntentFilter ackFilter=new IntentFilter("org.vento.leakprobe.PROBE_ACK");if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(probeReceiver,ackFilter,Context.RECEIVER_EXPORTED);else getTargetContext().registerReceiver(probeReceiver,ackFilter);try{check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);if(failures==0)check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);}finally{getTargetContext().unregisterReceiver(probeReceiver);}return;}
             if(!transportOnly.isEmpty()){

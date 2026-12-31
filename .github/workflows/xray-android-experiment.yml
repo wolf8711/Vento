@@ -338,3 +338,41 @@ jobs:
           path: /tmp/xray-lab/api30-proof/
           if-no-files-found: warn
 
+  scheduled:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          chmod +x libxray-linux-x64/xray
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual background refresh, exact row and interval-generation cancellation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash experiments/xray-android/qa/run-scheduled.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-scheduled-api-${{ matrix.api }}
+          path: /tmp/xray-lab/scheduled/
+          if-no-files-found: warn
