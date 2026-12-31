@@ -186,9 +186,39 @@ try:
     assert "Status: ok" in opened,opened
     wait("Exact saved group/row and snapshot restored",selection)
     wait("Seeded activity",app_visible)
+    # API33 can create the SystemUI tile view after seed without binding the
+    # service. The failed artifact showed the manifest label, no subtitle and
+    # no Rendered event in the new app PID. Require a fresh render by this
+    # process before the first post-seed action, not an old process log.
+    seeded_pid=shell(f"pidof {pkg}").strip()
+    assert seeded_pid.isdigit(), seeded_pid
+    def seeded_render_count():
+        lines=shell("logcat","-d","-s","VentoXrayTile:I").splitlines()
+        return sum(bool(re.search(r"\b"+re.escape(seeded_pid)+r"\s+\d+\s+I\s+VentoXrayTile:\s+Rendered: Отключено",line)) for line in lines)
+    baseline_render=seeded_render_count()
     add_tile()
     forged()
     assert not tun(), "Forged launch started a VPN"
+    shell("cmd","statusbar","expand-settings")
+    try:
+        wait("Fresh post-seed app tile render",lambda: seeded_render_count()>baseline_render,12)
+    except AssertionError:
+        stale=hierarchy("seed-tile-before-rebind")
+        # Only recover an actual unbound manifest label, never a rendered
+        # contradictory state. An unexpected status still fails the test.
+        shown=[node for node in stale.iter("node") if node.get("package")=="com.android.systemui"
+            and "Vento Xray" in node.get("content-desc","") and node.get("clickable")=="true"]
+        assert len(shown)==1 and shown[0].get("content-desc")=="Vento Xray", "Unexpected post-seed tile state"
+        assert not tun() and selection(), "Seed route or catalog changed"
+        (out/"seed-tile-before-rebind.txt").write_text(shell("dumpsys","activity","services",pkg))
+        shell("cmd","statusbar","collapse")
+        shell("cmd","statusbar","remove-tile",tile)
+        wait("Seed stale tile removed",lambda: "custom("+tile+")" not in shell("settings","get","secure","sysui_qs_tiles"),15)
+        assert shell(f"pidof {pkg}").strip()==seeded_pid, "App process changed during rebind"
+        add_tile()
+        shell("cmd","statusbar","expand-settings")
+        wait("Fresh post-seed tile render after one rebind",lambda: seeded_render_count()>baseline_render,25)
+        print("SYSTEMUI_POST_SEED_BIND_RECOVERY manifest_only=1 same_process=1",flush=True)
     for i in range(2):
         tile_click(f"tile-start-{i}", "Отключено")
         # API29's UIAutomator waits for an idle accessibility tree which the
