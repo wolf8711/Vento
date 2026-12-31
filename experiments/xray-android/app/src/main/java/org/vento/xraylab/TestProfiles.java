@@ -38,12 +38,43 @@ final class TestProfiles {
         }
         @Override public String toString(){ return name+"  ·  "+(providerDescription.isEmpty()?description:providerDescription+" · "+(group!=null?"JSON":description)); }
     }
+    // A provider select group has one publication and several independently
+    // validated choices. Until the user chooses, it has no runnable profile.
+    static final class Selector {
+        final String name,description;
+        final List<String> names;
+        final List<Profile> choices;
+        Selector(String name,String description,List<String> names,List<Profile> choices){
+            this.name=name;this.description=safeDescription(description);
+            this.names=Collections.unmodifiableList(new ArrayList<>(names));
+            this.choices=Collections.unmodifiableList(new ArrayList<>(choices));
+        }
+        JSONObject serialized()throws JSONException{
+            JSONArray members=new JSONArray();for(int i=0;i<names.size();i++)members.put(new JSONObject().put("name",names.get(i)).put("outbound",choices.get(i).outbound));
+            return new JSONObject().put("name",name).put("description",description).put("members",members);
+        }
+        int matching(Row previous){
+            if(previous==null||previous.selector==null||previous.memberIndex<0||!name.equals(previous.name))return -1;
+            String selected=previous.selector.names.get(previous.memberIndex);
+            for(int i=0;i<names.size();i++)if(selected.equals(names.get(i))){
+                try{return TestSelection.same(previous.profile.serialized(),choices.get(i).serialized())?i:-1;}catch(JSONException invalid){return -1;}
+            }
+            return -1;
+        }
+    }
     static final class Row {
         final Profile profile;
+        final Selector selector;
+        final int memberIndex;
         final String name,protocol,reason,providerDescription;
-        Row(Profile profile){this.profile=profile;name=profile.name;protocol=profile.group!=null?"GROUP":kind(profile.outbound.optString("protocol"));reason="";providerDescription=profile.providerDescription;}
+        Row(Profile profile){this.profile=profile;selector=null;memberIndex=-1;name=profile.name;protocol=profile.group!=null?"GROUP":kind(profile.outbound.optString("protocol"));reason="";providerDescription=profile.providerDescription;}
+        Row(Selector selector,int memberIndex){
+            if(memberIndex<-1||memberIndex>=selector.choices.size())throw new IllegalArgumentException("Invalid selector member");
+            this.selector=selector;this.memberIndex=memberIndex;profile=memberIndex<0?null:selector.choices.get(memberIndex);
+            name=selector.name;protocol="GROUP";reason=profile==null?"SELECT_CHOICE_REQUIRED":"";providerDescription=selector.description;
+        }
         Row(String name,String protocol,String reason){this(name,protocol,reason,"");}
-        Row(String name,String protocol,String reason,String publisherDescription){this.profile=null;this.name=displayName(name);this.protocol=protocol;this.reason=reason;this.providerDescription=safeDescription(publisherDescription);}
+        Row(String name,String protocol,String reason,String publisherDescription){this.profile=null;selector=null;memberIndex=-1;this.name=displayName(name);this.protocol=protocol;this.reason=reason;this.providerDescription=safeDescription(publisherDescription);}
         @Override public String toString(){return profile!=null?profile.toString():(name.isEmpty()?"Запись без названия":name)+"  ·  "+(providerDescription.isEmpty()?"":providerDescription+" · ")+protocol+" · "+reasonLabel(reason);}
     }
     private static String displayName(String name){
@@ -81,6 +112,7 @@ final class TestProfiles {
         switch(reason){
             case "PROTOCOL":return "Протокол пока не поддерживается";
             case "JSON_SCHEMA":case "GROUP_BALANCER":case "ROUTING_UNSUPPORTED":return "Формат или группа пока не поддерживается";
+            case "SELECT_CHOICE_REQUIRED":return "Выберите сервер группы";
             case "CLASH_GROUP":return "Группа пока не поддерживается";
             case "CLASH_EXTERNAL_PROVIDER":return "Внешний список не загружен";
             case "CLASH_EXTRA":return "Параметры Clash/Mihomo пока не поддерживаются";
@@ -112,6 +144,38 @@ final class TestProfiles {
         final ArrayList<Row> rows=new ArrayList<>();
         boolean full(){if(rows.size()<MAX_ROWS)return false;capped=true;return true;}
         void accept(Profile profile){if(full())return;profiles.add(profile);rows.add(new Row(profile));}
+        void acceptSelector(Selector selector,int choice){
+            if(full())return;Row row=new Row(selector,choice);rows.add(row);selectorMembers+=selector.names.size();
+            if(row.profile!=null)profiles.add(row.profile);
+        }
+        int selectableInventory(){int count=profiles.size();for(Row row:rows)if(row.selector!=null&&row.profile==null)count++;return count;}
+        int pendingChoices(){int count=0;for(Row row:rows)if(row.selector!=null&&row.profile==null)count++;return count;}
+        Result withChoice(int row,int choice){
+            if(row<0||row>=rows.size()||rows.get(row).selector==null)throw new IllegalArgumentException("Selector missing");
+            Result next=new Result();
+            for(int i=0;i<rows.size();i++){
+                Row old=rows.get(i),entry=i==row?new Row(old.selector,choice):old;
+                next.rows.add(entry);if(entry.profile!=null)next.profiles.add(entry.profile);
+            }
+            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);
+            return next;
+        }
+        Result preserveChoices(Result previous){
+            if(previous==null||selectorMembers==0||previous.selectorMembers==0)return this;
+            Map<String,Row> oldChoices=new HashMap<>();Set<String> duplicates=new HashSet<>();
+            for(Row r:previous.rows)if(r.selector!=null){if(oldChoices.put(r.name,r)!=null)duplicates.add(r.name);}
+            Set<String> incoming=new HashSet<>();for(Row row:rows)if(row.selector!=null&&!incoming.add(row.name))duplicates.add(row.name);
+            Result next=new Result();boolean changed=false;
+            for(Row row:rows){
+                if(row.selector!=null&&!duplicates.contains(row.name)){
+                    int matched=row.selector.matching(oldChoices.get(row.name));
+                    if(matched>=0&&matched!=row.memberIndex){row=new Row(row.selector,matched);changed=true;}
+                }
+                next.rows.add(row);if(row.profile!=null)next.profiles.add(row.profile);
+            }
+            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);
+            return changed?next:this;
+        }
         int namedRows(){int count=0;for(Row row:rows)if(!row.name.isEmpty())count++;return count;}
         boolean containsNamedRows(){return namedRows()>0;}
         Map<String,Integer> logicalLabels(){
@@ -128,10 +192,10 @@ final class TestProfiles {
         boolean preferredOver(Result previous){
             if(losesLogicalRows(previous))return false;
             if(previous.losesLogicalRows(this)&&rows.size()>=previous.rows.size())return true;
-            return profiles.size()>previous.profiles.size()||
-                (profiles.size()==previous.profiles.size()&&rows.size()>previous.rows.size()&&namedRows()>previous.namedRows());
+            return selectableInventory()>previous.selectableInventory()||
+                (selectableInventory()==previous.selectableInventory()&&rows.size()>previous.rows.size()&&namedRows()>previous.namedRows());
         }
-        int skipped, ignored;
+        int skipped, ignored, selectorMembers;
         boolean capped;
         String format="TEXT";
         final TreeMap<String,Integer> rejected=new TreeMap<>();
@@ -361,22 +425,43 @@ final class TestProfiles {
     private static boolean safeSelectName(String name){
         return !name.isEmpty()&&name.equals(displayName(name))&&!Arrays.asList("DIRECT","REJECT","REJECT-DROP","PASS","COMPATIBLE","GLOBAL").contains(name.toUpperCase(Locale.ROOT));
     }
-    private static Profile singleClashSelect(JSONObject group,ClashSelectIndex index)throws Exception{
-        require(group!=null&&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","proxies","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
-        Object rawName=group.opt("name");JSONArray members=group.optJSONArray("proxies");
-        require(rawName instanceof String&&members!=null&&members.length()==1&&members.opt(0) instanceof String,"CLASH_GROUP");
-        String name=(String)rawName,ref=(String)members.get(0);
-        require(safeSelectName(name)&&safeSelectName(ref)&&index.unique(name)&&index.unique(ref)&&!name.equals(ref),"CLASH_GROUP");
-        JSONObject leaf=index.leaves.get(ref);require(leaf!=null,"CLASH_GROUP");
-        Profile member=fromClash(leaf);require(member.group==null&&member.dependencies.length()==0,"CLASH_GROUP");
-        // One explicit member requires no random choice, health probe, or fallback.
-        // Re-use the exact audited one-member Xray group path, with blackhole default.
-        JSONObject outbound=new JSONObject(member.outbound.toString()).put("tag","member-exact");
+    private static Profile selectedClashMember(String groupName,String description,JSONObject validatedOutbound)throws Exception{
+        JSONObject outbound=new JSONObject(validatedOutbound.toString()).put("tag","member-exact");
         JSONArray all=new JSONArray().put(outbound);
         JSONObject routing=new JSONObject().put("balancers",new JSONArray().put(new JSONObject().put("tag","select-exact").put("selector",new JSONArray().put("member-exact")).put("strategy",new JSONObject().put("type","roundRobin"))))
             .put("rules",new JSONArray().put(new JSONObject().put("type","field").put("network","tcp,udp").put("balancerTag","select-exact")));
-        JSONObject canonical=new JSONObject().put("remarks",name).put("outbounds",all).put("routing",routing);
-        return parseBalancerDocument(canonical,all,name).publication(name,jsonDescription(group));
+        JSONObject canonical=new JSONObject().put("remarks",groupName).put("outbounds",all).put("routing",routing);
+        return parseBalancerDocument(canonical,all,groupName).publication(groupName,description);
+    }
+    private static Selector clashSelect(JSONObject group,ClashSelectIndex index)throws Exception{
+        require(group!=null&&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","proxies","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
+        Object rawName=group.opt("name");JSONArray refs=group.optJSONArray("proxies");
+        require(rawName instanceof String&&refs!=null&&refs.length()>0&&refs.length()<=32,"CLASH_GROUP");
+        String name=(String)rawName,description=jsonDescription(group);
+        require(safeSelectName(name)&&index.unique(name),"CLASH_GROUP");
+        ArrayList<String> names=new ArrayList<>();ArrayList<Profile> choices=new ArrayList<>();Set<String> seen=new HashSet<>();
+        for(int i=0;i<refs.length();i++){
+            require(refs.opt(i) instanceof String,"CLASH_GROUP");String ref=refs.getString(i);
+            require(safeSelectName(ref)&&index.unique(ref)&&!name.equals(ref)&&seen.add(ref),"CLASH_GROUP");
+            JSONObject leaf=index.leaves.get(ref);require(leaf!=null,"CLASH_GROUP");
+            Profile member=fromClash(leaf);require(member.group==null&&member.dependencies.length()==0,"CLASH_GROUP");
+            names.add(ref);choices.add(selectedClashMember(name,description,member.outbound));
+        }
+        return new Selector(name,description,names,choices);
+    }
+    static Selector restoreSelector(JSONObject data)throws Exception{
+        require(onlyKeys(data,"name","description","members")&&data.opt("name") instanceof String&&data.opt("description") instanceof String,"CLASH_GROUP");
+        String name=data.getString("name"),description=data.getString("description");JSONArray members=data.getJSONArray("members");
+        require(safeSelectName(name)&&members.length()>=2&&members.length()<=32,"CLASH_GROUP");
+        ArrayList<String> names=new ArrayList<>();ArrayList<Profile> choices=new ArrayList<>();Set<String> seen=new HashSet<>();
+        for(int i=0;i<members.length();i++){
+            JSONObject row=members.getJSONObject(i);
+            require(onlyKeys(row,"name","outbound")&&row.opt("name") instanceof String,"CLASH_GROUP");
+            String ref=row.getString("name");require(safeSelectName(ref)&&!ref.equals(name)&&seen.add(ref),"CLASH_GROUP");
+            // Outbound is revalidated by the same strict independent group path.
+            choices.add(selectedClashMember(name,description,row.getJSONObject("outbound")));names.add(ref);
+        }
+        return new Selector(name,description,names,choices);
     }
     private static void parseClashSections(JSONObject obj,Result result)throws Exception{
         ClashSelectIndex index=new ClashSelectIndex(obj);
@@ -390,7 +475,13 @@ final class TestProfiles {
                 JSONArray groups=obj.optJSONArray(key);require(groups!=null,"YAML_SCHEMA");
                 for(int i=0;i<groups.length()&&!result.full();i++){
                     JSONObject group=groups.optJSONObject(i);
-                    try{result.accept(singleClashSelect(group,index));}
+                    try{
+                        JSONArray refs=group==null?null:group.optJSONArray("proxies");
+                        if(refs!=null&&refs.length()>1)require(result.selectorMembers+refs.length()<=MAX_ROWS,"CLASH_GROUP");
+                        Selector selector=clashSelect(group,index);
+                        if(selector.names.size()==1)result.accept(selector.choices.get(0));
+                        else result.acceptSelector(selector,-1);
+                    }
                     catch(Exception rejected){result.skip("group","CLASH_GROUP",jsonName(group),jsonDescription(group));}
                 }
             }else if("proxy-providers".equals(key)){

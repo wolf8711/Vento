@@ -82,6 +82,9 @@ final class TestSubscriptions {
             this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;this.snapshotId=snapshotId;this.localSort=TestCatalogSort.valid(localSort);this.autoRefresh=autoRefresh;this.refreshMinimumMs=TestRefreshTiming.sourceMinimum(minimumMs);
         }
         Group withSort(String sort){return new Group(name,url,result,format,provider,snapshotId,sort,autoRefresh,refreshMinimumMs);}
+        Group withResult(TestProfiles.Result replacement){
+            return new Group(name,url,replacement,format,provider,UUID.randomUUID().toString(),localSort,autoRefresh,refreshMinimumMs);
+        }
         Group withAutoRefresh(boolean allowed){return withRefreshSettings(allowed,refreshMinimumMs);}
         Group withRefreshSettings(boolean allowed,long minimumMs){return new Group(name,url,result,format,provider,snapshotId,localSort,allowed,minimumMs);}
         @Override public String toString(){return name+" · "+result.rows.size()+" записей";}
@@ -130,7 +133,16 @@ final class TestSubscriptions {
                 int consumed=0;
                 for(int j=0;j<ordered.length();j++){
                     JSONObject entry=ordered.getJSONObject(j);
-                    if(entry.optBoolean("accepted")){
+                    if(entry.has("selector")){
+                        try{
+                            if(entry.optBoolean("accepted"))throw new IOException("Ambiguous selector row");
+                            TestProfiles.Selector selector=TestProfiles.restoreSelector(entry.getJSONObject("selector"));
+                            if(result.selectorMembers+selector.names.size()>TestProfiles.MAX_ROWS)throw new IOException("Too many selector members");
+                            Object choice=entry.get("choice");
+                            if(!(choice instanceof Integer))throw new IOException("Invalid selector choice");
+                            result.acceptSelector(selector,(Integer)choice);
+                        }catch(Exception invalid){throw new IOException("Invalid saved selector",invalid);}
+                    }else if(entry.optBoolean("accepted")){
                         if(consumed>=accepted.size())throw new IOException("Invalid entry index");
                         result.accept(accepted.get(consumed++));
                     }else{
@@ -160,11 +172,14 @@ final class TestSubscriptions {
         JSONArray a=new JSONArray();
         for(Group group:groups){
             JSONArray profiles=new JSONArray();
-            for(TestProfiles.Profile p:group.result.profiles)profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()).put("providerDescription",p.providerDescription));
             JSONArray rows=new JSONArray();
             for(TestProfiles.Row entry:group.result.rows){
-                if(entry.profile!=null)rows.put(new JSONObject().put("accepted",true));
-                else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason).put("providerDescription",entry.providerDescription));
+                if(entry.selector!=null)rows.put(new JSONObject().put("accepted",false).put("selector",entry.selector.serialized()).put("choice",entry.memberIndex));
+                else if(entry.profile!=null){
+                    TestProfiles.Profile p=entry.profile;
+                    profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()).put("providerDescription",p.providerDescription));
+                    rows.put(new JSONObject().put("accepted",true));
+                }else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason).put("providerDescription",entry.providerDescription));
             }
             a.put(new JSONObject().put("snapshotId",group.snapshotId).put("localSort",group.localSort).put("autoRefresh",group.autoRefresh).put("refreshMinimumMs",group.refreshMinimumMs).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
         }

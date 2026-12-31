@@ -17,6 +17,12 @@ final class TestSelection {
                     || !wanted.reason.equals(candidate.reason)
                     || (wanted.profile == null) != (candidate.profile == null)) continue;
             try {
+                if ((wanted.selector==null)!=(candidate.selector==null))continue;
+                if(wanted.selector!=null){
+                    if(wanted.memberIndex<0||candidate.memberIndex<0){
+                        if(wanted.memberIndex!=candidate.memberIndex||!same(wanted.selector.serialized(),candidate.selector.serialized()))continue;
+                    }else if(!wanted.selector.names.get(wanted.memberIndex).equals(candidate.selector.names.get(candidate.memberIndex)))continue;
+                }
                 if (wanted.profile != null && !same(wanted.profile.serialized(), candidate.profile.serialized())) continue;
             } catch (JSONException e) { continue; }
             if (nearest < 0 || Math.abs(i-index) < Math.abs(nearest-index)) nearest = i;
@@ -39,7 +45,7 @@ final class TestSelection {
             prefs.edit().putString("snapshot",updated.snapshotId).putInt("row",mapped).apply();
         }
     }
-    private static boolean same(Object left, Object right) throws JSONException {
+    static boolean same(Object left, Object right) throws JSONException {
         if (left == right) return true;
         if (left == null || right == null) return false;
         if (left instanceof JSONObject && right instanceof JSONObject) {

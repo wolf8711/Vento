@@ -2657,7 +2657,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 for(int i=0;i<ports.length;i++)yaml+="  - {name: '"+leafNames[i]+"', type: vless, server: 10.0.2.2, port: "+ports[i]+", uuid: "+UUID+"}\n";
                 String[] expected={"Group A","Group B","Group dead","Multiple","Health","Missing","Direct","Nested","Dup ref","Self","External","Peer A","Peer B","Peer dead","Peer dup","Peer dup"};
                 TestProfiles.Result parsed=TestProfiles.parse(yaml);
-                require(parsed.rows.size()==16&&parsed.profiles.size()==8&&parsed.skipped==8,"Fixed select row counts");
+                require(parsed.rows.size()==16&&parsed.profiles.size()==8&&parsed.skipped==7&&parsed.pendingChoices()==1,"Fixed select row counts");
                 for(int i=0;i<expected.length;i++){
                     TestProfiles.Row row=parsed.rows.get(i);
                     require(expected[i].equals(row.name),"Fixed select publication changed: "+i);
@@ -2665,10 +2665,18 @@ public final class UserAppInstrumentation extends Instrumentation {
                         require("GROUP".equals(row.protocol)&&row.profile.group!=null,"Missing logical group");
                         JSONArray members=row.profile.group.getJSONArray("outbounds");
                         require(members.length()==1&&members.getJSONObject(0).getJSONObject("settings").getInt("port")==ports[i],"Fixed group wrong member");
-                    } else if(i<11)require(row.profile==null&&"CLASH_GROUP".equals(row.reason),"Unsafe group admitted: "+i);
+                    } else if(i==3)require(row.profile==null&&row.selector!=null&&row.memberIndex==-1&&row.selector.names.equals(java.util.Arrays.asList("Peer A","Peer B")),"Multi-select not pending");
+                    else if(i<11)require(row.profile==null&&"CLASH_GROUP".equals(row.reason),"Unsafe group admitted: "+i);
                 }
                 require("provider note".equals(parsed.rows.get(0).providerDescription),"Provider note lost");
                 require(TestProfiles.parse(b64(yaml)).rows.size()==16,"Base64 fixed select inventory");
+                JSONObject jsonSelect=new JSONObject().put("proxy-groups",new JSONArray().put(new JSONObject().put("name","JSON choice").put("type","select").put("proxies",new JSONArray().put("Peer A").put("Peer B"))))
+                    .put("proxies",new JSONArray().put(new JSONObject().put("name","Peer A").put("type","vless").put("server","10.0.2.2").put("port",19510).put("uuid",UUID))
+                    .put(new JSONObject().put("name","Peer B").put("type","vless").put("server","10.0.2.2").put("port",19511).put("uuid",UUID)));
+                TestProfiles.Result jsonChoice=TestProfiles.parse(jsonSelect.toString());
+                require(jsonChoice.rows.size()==3&&jsonChoice.pendingChoices()==1&&jsonChoice.rows.get(0).profile==null,"JSON selector inventory");
+                require(TestSelection.same(jsonChoice.rows.get(0).selector.serialized(),TestProfiles.restoreSelector(jsonChoice.rows.get(0).selector.serialized()).serialized()),"Selector encrypted codec canonical roundtrip");
+
                 int before=groups();
                 try{
                     paste(yaml);waitFor(()->groups()==before+1&&count()==16&&importReady(),"Fixed select UI import");
@@ -2688,9 +2696,101 @@ public final class UserAppInstrumentation extends Instrumentation {
                         socket.getOutputStream().flush();
                         require(socket.getInputStream().read()==-1,"Dead group leaked or fell back");
                     }catch(java.io.IOException expectedFailure){}
-                    report.append("CLASH_FIXED_SELECT_TUN_PASS groups=3 unavailable=8 exact=2 dead_blocked=1\n");
+                    stopped();
+                    report.append("CLASH_FIXED_SELECT_TUN_PASS groups=3 unavailable=7 pending=1 exact=2 dead_blocked=1\n");
+                    // Pending groups are never silently selected. Open the actual
+                    // row through ListView, cancel without selecting, then choose.
+                    runOnMainSync(()->{
+                        android.widget.ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,3,3),"Selector row click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Selector dialog missing");
+                        require(!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Unchosen selector can connect");
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+                    });
+                    require(TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(3).profile==null,"Cancelled choice persisted");
+                    for(int i=0;i<2;i++){
+                        final int chosen=i;
+                        runOnMainSync(()->{
+                            android.widget.ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                            require(list.performItemClick(null,3,3),"Selector row action");
+                            AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Selector dialog missing");
+                            android.widget.ListView options=dialog.getListView();
+                            require(options.performItemClick(null,chosen,chosen),"Selector member click");
+                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                        });
+                        waitFor(()->importReady()&&ui.selectedProfileIndex()==3,"Persisted explicit group choice");
+                        TestSubscriptions.Group chosenGroup=TestSubscriptions.load(getTargetContext()).get(before);
+                        TestProfiles.Row selected=chosenGroup.result.rows.get(3);
+                        require(selected.memberIndex==i&&selected.profile!=null&&"Multiple".equals(selected.name),"Wrong saved member");
+                        require(selected.profile.outbound.getJSONObject("settings").getInt("port")==ports[i],"Saved member wrong port");
+                        runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Selector Activity not closed");
+                        ui=(TestActivity)startActivitySync(new Intent(getTargetContext(),TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        waitFor(()->groups()==before+1&&count()==16&&importReady()&&ui.selectedProfileIndex()==3,"Selector Activity did not restore exact selected row");
+                        TestSubscriptions.Group reopened=TestSubscriptions.load(getTargetContext()).get(before);
+                        require(reopened.snapshotId.equals(chosenGroup.snapshotId)&&reopened.result.rows.get(3).memberIndex==i,"Selector reopened wrong member");
+
+                        TestProfiles.Result refreshed=TestProfiles.parse(yaml.replace("['Peer A','Peer B']","['Peer B','Peer A']")).preserveChoices(chosenGroup.result);
+                        require(refreshed.rows.get(3).memberIndex==1-i&&TestSelection.find(chosenGroup.result,3,refreshed)==3,"Exact refreshed member lost");
+                        TestProfiles.Result changed=TestProfiles.parse(yaml.replace("port: "+ports[i]+", uuid: "+UUID,"port: 19512, uuid: "+UUID)).preserveChoices(chosenGroup.result);
+                        require(changed.rows.get(3).profile==null,"Changed endpoint silently kept selected");
+                        clickConnect(3);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Explicit multi-select TUN");
+                        http("198.18.0.1","10.78.0.2",i==0?"/clash-multi-a":"/clash-multi-b");stopped();
+                    }
+                    report.append("CLASH_MULTI_SELECT_TUN_PASS cancel=1 exact=2 persisted=2 reopened=2 reorder=2 changed_pending=2\n");
                 }finally{
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove fixed select fixture");}
+                }
+            });
+            check("Clash selector manual live refresh preserves exact member and retires changed endpoint",()->{
+                int before=groups();
+                javax.net.ssl.SSLSocketFactory previousTrust=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+                try{
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());
+                    paste("https://10.0.2.2:18456/clash-choice");
+                    waitFor(()->groups()==before+1&&count()==3&&importReady(),"Remote selector initial inventory");
+                    TestSubscriptions.Group initial=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(initial.result.rows.get(0).selector!=null&&initial.result.rows.get(0).profile==null,"Remote group selected automatically");
+                    runOnMainSync(()->{
+                        ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,0,0),"Remote group click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Remote group dialog");
+                        require(dialog.getListView().performItemClick(null,1,1),"Remote member B click");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==0,"Remote selected group saved");
+                    TestSubscriptions.Group chosen=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(chosen.result.rows.get(0).memberIndex==1&&!chosen.snapshotId.equals(initial.snapshotId),"Remote choice snapshot did not rotate");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Remote group real TUN");
+                    long session=TestVpnService.connectedAtElapsed;
+                    http("198.18.0.1","10.78.0.2","/clash-refresh-b1");
+                    for(int i=0;i<2;i++){
+                        waitFor(()->{
+                            AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));
+                            return enabled.get();
+                        },"Selector active refresh unavailable");
+                        long revision=TestSubscriptions.currentRevision();
+                        runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                        waitFor(()->TestSubscriptions.currentRevision()>revision,"Selector active refresh not saved");
+                        waitFor(()->{
+                            AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));
+                            return enabled.get();
+                        },"Selector active refresh UI not applied");
+                        TestSubscriptions.Group updated=TestSubscriptions.load(getTargetContext()).get(before);
+                        TestProfiles.Row row=updated.result.rows.get(0);
+                        require(updated.result.rows.size()==3&&row.selector!=null&&"Remote choice".equals(row.name),"Remote group rows lost");
+                        require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Selector refresh restarted live TUN");
+                        require(row.selector.names.equals(java.util.Arrays.asList("Choice B","Choice A")),"Reordered provider members lost");
+                        if(i==0){
+                            require(row.memberIndex==0&&row.profile!=null&&row.profile.outbound.getJSONObject("settings").getInt("port")==19511,"Live refresh changed exact chosen member");
+                            http("198.18.0.1","10.78.0.2","/clash-refresh-b2");
+                        }else require(row.memberIndex==-1&&row.profile==null,"Changed remote member silently selected");
+                    }
+                    stopped();
+                    runOnMainSync(()->require(ui.selectedProfileIndex()==-1&&!ui.findViewById(TestActivity.CONNECT_ID).isEnabled(),"Changed selector silently made another server connectable"));
+                    report.append("CLASH_SELECTOR_LIVE_REFRESH_PASS exact_reorder=1 changed_pending=1 session_stable=1 no_fallback=1\n");
+                }finally{
+                    stopped();javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(previousTrust);
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove remote selector fixture");}
                 }
             });
             check("Authenticated simple proxies import and real TUN traffic",()->{

@@ -240,7 +240,11 @@ public final class TestActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){if(!bindingGroups)showGroup(-1);}
         });
         profiles.setOnItemClickListener((parent,view,position,id)->{
-            if(!TestVpnService.active&&!TestVpnService.busy&&!importing&&!initializing&&!pingBusy())selectProfile(serverAdapter.originalPosition(position),false);
+            if(!TestVpnService.active&&!TestVpnService.busy&&!importing&&!initializing&&!pingBusy()){
+                int original=serverAdapter.originalPosition(position);
+                if(original>=0&&original<imported.rows.size()&&imported.rows.get(original).selector!=null)chooseSelector(original);
+                else selectProfile(original,false);
+            }
         });
         refreshState();receiveTile(getIntent());restoreGroups();
     }
@@ -307,6 +311,51 @@ public final class TestActivity extends Activity {
         if(changed&&serverAdapter!=null)serverAdapter.notifyDataSetChanged();
         if(reveal&&serverAdapter!=null){int visible=serverAdapter.visiblePosition(position);if(visible>=0)profiles.setSelectionFromTop(visible,0);}
         rememberSelection();if(changed)refreshState();
+    }
+    private AlertDialog selectorDialog;
+    AlertDialog selectorForFixture(){return selectorDialog;}
+    private void chooseSelector(int index){
+        if(TestVpnService.active||TestVpnService.busy||importing||initializing||storageError||pingBusy()
+            ||currentGroup<0||currentGroup>=groups.size()||index<0||index>=imported.rows.size())return;
+        final TestSubscriptions.Group group=groups.get(currentGroup);final TestProfiles.Row row=imported.rows.get(index);
+        if(row.selector==null||group.result!=imported)return;
+        if(selectorDialog!=null&&selectorDialog.isShowing())return;
+        String[] options=row.selector.names.toArray(new String[0]);final int[] choice={row.memberIndex};
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(row.name)
+            .setSingleChoiceItems(options,choice[0],(d,w)->{
+                choice[0]=w;((AlertDialog)d).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            }).setNegativeButton("Отмена",null).setPositiveButton("Выбрать",(d,w)->saveSelectorChoice(group,index,row,choice[0])).create();
+        selectorDialog=dialog;dialog.setOnDismissListener(d->{if(selectorDialog==dialog)selectorDialog=null;});
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(choice[0]>=0);
+    }
+    private void saveSelectorChoice(TestSubscriptions.Group group,int rowIndex,TestProfiles.Row row,int choice){
+        if(TestVpnService.active||TestVpnService.busy||importing||initializing||storageError||pingBusy()
+            ||currentGroup<0||currentGroup>=groups.size()||groups.get(currentGroup)!=group||group.result!=imported
+            ||rowIndex<0||rowIndex>=imported.rows.size()||imported.rows.get(rowIndex)!=row
+            ||row.selector==null||choice<0||choice>=row.selector.names.size())return;
+        if(choice==row.memberIndex){selectProfile(rowIndex,true);return;}
+        final int groupIndex=currentGroup;final long expectedRevision=catalogRevision;
+        final TestProfiles.Result replacement=group.result.withChoice(rowIndex,choice);
+        ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);next.set(groupIndex,group.withResult(replacement));
+        importing=true;refreshState();
+        worker.execute(()->{
+            TestRefreshOwnership.Permit permit=TestRefreshOwnership.SHARED.beginManual(group.snapshotId);
+            try{
+                if(permit==null)throw new TestSubscriptions.StaleWriteException();
+                long savedRevision=TestRefreshOwnership.SHARED.commit(permit,()->{
+                    if(Thread.currentThread().isInterrupted())throw new IOException();
+                    return TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
+                });
+                TestPing.forget(group.snapshotId);TestHttpsBatch.forget(group.snapshotId);
+                runOnUiThread(()->{
+                    if(isDestroyed())return;groups=next;catalogRevision=savedRevision;importing=false;
+                    rowStates.put(replacement,new RowState(rowIndex,rowIndex,0));bindGroups(groupIndex);selectProfile(rowIndex,true);
+                    info.setText("Сервер группы выбран.");refreshState();
+                });
+            }catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);}
+            catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Не удалось сохранить выбор группы.");refreshState();});}
+            finally{TestRefreshOwnership.SHARED.finish(permit);}
+        });
     }
     private String groupKey(TestSubscriptions.Group group){
         // Only a private fixed-length digest; never save the subscription URL in UI preferences.
@@ -403,7 +452,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);mainHandler.removeCallbacks(expiryTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){closeTraffic();mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){closeTraffic();mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(selectorDialog!=null)selectorDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -805,7 +854,7 @@ public final class TestActivity extends Activity {
             boolean chosen=originalPosition(position)==selectedProfile;
             holder.name.setText(row.name.isEmpty()?"Запись без названия":row.name);
             holder.name.setTextColor(marker?ACCENT:FG);
-            holder.subtitle.setText(marker?"Раздел провайдера":row.profile!=null?row.profile.description:row.protocol+" · "+TestProfiles.reasonLabel(row.reason));
+            holder.subtitle.setText(marker?"Раздел провайдера":row.selector!=null?(row.memberIndex<0?"Выберите сервер группы":("Выбран: "+row.selector.names.get(row.memberIndex)))+" · "+row.selector.names.size()+" узлов":row.profile!=null?row.profile.description:row.protocol+" · "+TestProfiles.reasonLabel(row.reason));
             holder.subtitle.setTextColor(row.profile==null&&!marker?0xffdba66c:MUTED);
             holder.line.setBackground(chosen?holder.outline:null);
             holder.latency.setText("");holder.latency.setTextColor(MUTED);
@@ -1002,7 +1051,7 @@ public final class TestActivity extends Activity {
                     TestDiagnostics.event("SUBSCRIPTION_ROUTE mode="+(vpnRefresh?"VPN":"DIRECT"));
                     Selected response=compare?TestSubscriptionFetch.fetchBest(this,body,lease):TestSubscriptionFetch.fetchSelected(this,body,priorFormat,lease);
                     lease.requireCurrent();
-                    providerTitle=response.title;providerFormat=response.format;parsed=response.parsed;provider=response.provider;
+                    providerTitle=response.title;providerFormat=response.format;parsed=response.parsed.preserveChoices(previous);provider=response.provider;
                 }else{
                     String localBody=body;
                     if(localFile!=null){
@@ -1010,7 +1059,7 @@ public final class TestActivity extends Activity {
                         localBody=TestLocalFile.read(getContentResolver(),localFile);
                         TestDiagnostics.event("FILE_READ_OK");
                     }
-                    phase="PARSE";parsed=TestProfiles.parse(localBody);
+                    phase="PARSE";parsed=TestProfiles.parse(localBody).preserveChoices(previous);
                     TestProviderMetadata metadata=TestProviderMetadata.read(localBody,key->null,0);
                     providerTitle=metadata.title;provider=metadata.info;
                 }
@@ -1047,7 +1096,7 @@ public final class TestActivity extends Activity {
                     if(previousChoice!=null)rowStates.put(parsed,new RowState(matched,Math.max(0,matched),0));
                     groups=next;catalogRevision=savedRevision;bindGroups(index);
                     input.setText("");groupName.setText("");
-                    info.setText("Записей: "+parsed.rows.size()+" · доступно: "+parsed.profiles.size()+" · несовместимо: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · список ограничен безопасным пределом "+TestProfiles.MAX_ROWS:"")+(parsed.skipped>0?"\nПричины указаны у записей.":"")+(selectionRemoved?"\nВыбранная запись изменилась или исчезла. Выберите сервер.":""));refreshState();
+                    info.setText("Записей: "+parsed.rows.size()+" · доступно: "+parsed.profiles.size()+" · выбрать: "+parsed.pendingChoices()+" · несовместимо: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · список ограничен безопасным пределом "+TestProfiles.MAX_ROWS:"")+(parsed.skipped>0?"\nПричины указаны у записей.":"")+(selectionRemoved?"\nВыбранная запись изменилась или исчезла. Выберите сервер.":""));refreshState();
                 });
             } catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);
             } catch(Exception e){
