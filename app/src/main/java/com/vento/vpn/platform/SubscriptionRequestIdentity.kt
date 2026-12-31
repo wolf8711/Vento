@@ -367,8 +367,10 @@ object SubscriptionRequestIdentity {
         load(context, url, background, requestedMode, approvedSize, null)
 
     internal fun load(context: Context, url: String, background: Boolean, requestedMode: String? = null,
-        approvedSize: Pair<Int, Int>? = null, backgroundPermit: SubscriptionRefreshPermit?): Download {
+        approvedSize: Pair<Int, Int>? = null, backgroundPermit: SubscriptionRefreshPermit?,
+        foregroundPermit: SubscriptionRefreshPermit? = null): Download {
         check(backgroundPermit == null || background && backgroundPermit.isCurrent()) { "Фоновое обновление отменено" }
+        check(foregroundPermit == null || !background && foregroundPermit.isCurrent()) { "Обновление устарело" }
         val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
         val key = SubscriptionKey.key(prefs, url)
         val currentMode = sourceMode(context, url)
@@ -381,7 +383,7 @@ object SubscriptionRequestIdentity {
         val cached = options.firstOrNull { it.value == winner }
         val reuse = !needsDiscovery && cached != null
         val formats = if (reuse) options.sortedBy { it != cached } else options
-        val binding = SubscriptionNetworkBinding.capture(context, backgroundPermit)
+        val binding = SubscriptionNetworkBinding.capture(context, backgroundPermit ?: foregroundPermit)
         val client = VlessSubscriptionClient(binding)
         val previousIds = prefs.getStringSet("profiles_$key", emptySet()).orEmpty()
         val previous = previousIds.size

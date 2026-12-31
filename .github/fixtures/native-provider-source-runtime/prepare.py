@@ -62,7 +62,9 @@ object LaunchRefreshFixtureBridge {
         val periodicHeld="https://1.1.1.1:38094/refresh-hold/$periodicNonce"
         val dualNonce=java.util.UUID.randomUUID().toString()
         val dual="https://1.1.1.1:38094/refresh-dual/$dualNonce"
-        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held,periodicPositive,periodicHeld,dual)
+        val manualHeldNonce=java.util.UUID.randomUUID().toString()
+        val manualHeld="https://1.1.1.1:38094/refresh-hold/$manualHeldNonce"
+        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held,periodicPositive,periodicHeld,dual,manualHeld)
         val store=com.vento.vpn.core.profile.VpnProfileStore(context)
         val beforeIds=store.profiles().map{it.identity}.toSet()
         val keys=urls.map(SubscriptionKey::stable)
@@ -81,6 +83,7 @@ object LaunchRefreshFixtureBridge {
             editor.putString("client_mode_${keys[6]}","@vento")
             editor.putString("client_mode_${keys[7]}","@vento")
             editor.putString("client_mode_${keys[8]}","@vento")
+            editor.putString("client_mode_${keys[9]}","@vento")
             check(editor.commit())
             SubscriptionAutoRefresh.setLaunchEnabled(context,true)
             SubscriptionAutoRefresh.syncOnLaunch(context)
@@ -358,6 +361,59 @@ object LaunchRefreshFixtureBridge {
                 android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_MANUAL_WITH_PERIODIC_UPDATE_PASS nonce=$dualNonce")
             } finally {
                 if(!manual.isDone)manual.cancel(true)
+            }
+            // Deleting and immediately re-adding the same URL is different
+            // from changing its schedule. The old foreground socket must
+            // retire and cannot overwrite the new source's metadata.
+            val manualHeldKey=keys[9]
+            val manualGeneration=SubscriptionMutationLock.generation(prefs,manualHeld)
+            val manualRevision=SubscriptionAutoRefresh.sourceRevision(prefs,manualHeldKey)
+            val obsolete=java.util.concurrent.FutureTask<Boolean> {
+                com.vento.vpn.ui.refreshHomeSubscriptionResult(context,prefs,store,manualHeld).isFailure
+            }
+            Thread(obsolete,"fixture-manual-obsolete").apply{isDaemon=true;start()}
+            try {
+                val deadline=SystemClock.elapsedRealtime()+12_000L
+                var observed=false
+                while(!observed&&SystemClock.elapsedRealtime()<deadline){
+                    val status=runCatching {
+                        val conn=java.net.URL("https://10.0.2.2:38094/refresh-ready/$manualHeldNonce")
+                            .openConnection(java.net.Proxy.NO_PROXY) as javax.net.ssl.HttpsURLConnection
+                        try {
+                            conn.connectTimeout=1000
+                            conn.readTimeout=1000
+                            conn.instanceFollowRedirects=false
+                            conn.responseCode
+                        } finally { conn.disconnect() }
+                    }.getOrDefault(0)
+                    observed=status==204
+                    if(!observed)Thread.sleep(100)
+                }
+                check(observed&&!obsolete.isDone) {"Actual foreground held body not witnessed"}
+                val started=SystemClock.elapsedRealtime()
+                val readdedAt=System.currentTimeMillis()
+                synchronized(SubscriptionMutationLock.lock) {
+                    check(prefs.edit().putStringSet("urls",prefs.getStringSet("urls",emptySet()).orEmpty()-manualHeld)
+                        .remove("updated_$manualHeldKey").remove("client_mode_$manualHeldKey")
+                        .putLong("auto_refresh_revision_$manualHeldKey",manualRevision+1L).commit())
+                    SubscriptionMutationLock.invalidate(prefs,manualHeld)
+                    check(prefs.edit().putStringSet("urls",prefs.getStringSet("urls",emptySet()).orEmpty()+manualHeld)
+                        .putLong("updated_$manualHeldKey",readdedAt)
+                        .putString("client_mode_$manualHeldKey","@vento")
+                        .putString("title_$manualHeldKey","Re-added source")
+                        .putBoolean("auto_refresh_$manualHeldKey",false).commit())
+                }
+                check(obsolete.get(5,TimeUnit.SECONDS)) {"Old manual update unexpectedly succeeded"}
+                check(SubscriptionMutationLock.generation(prefs,manualHeld)==manualGeneration+1L)
+                check(prefs.getLong("updated_$manualHeldKey",0L)==readdedAt)
+                check(prefs.getString("title_$manualHeldKey",null)=="Re-added source")
+                check(!prefs.contains("profiles_$manualHeldKey"))
+                check(prefs.getStringSet("profiles_$dualKey",emptySet()).orEmpty().size==2)
+                check(prefs.getStringSet("profiles_$periodicKey",emptySet()).orEmpty()==periodicIds)
+                check(prefs.getStringSet("profiles_$positiveKey",emptySet()).orEmpty()==savedIds)
+                android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_MANUAL_HELD_SOURCE_CANCEL_PASS nonce=$manualHeldNonce ms="+(SystemClock.elapsedRealtime()-started))
+            } finally {
+                if(!obsolete.isDone)obsolete.cancel(true)
             }
             return true
         } finally {

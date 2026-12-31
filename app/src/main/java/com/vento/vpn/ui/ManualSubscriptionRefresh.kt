@@ -12,6 +12,9 @@ import com.vento.vpn.core.profile.providerSortMode
 import com.vento.vpn.core.profile.encodeSubscriptionProfileNames
 import com.vento.vpn.core.profile.profilesToRemoveAfterSubscriptionRefresh
 import com.vento.vpn.platform.SubscriptionRequestIdentity
+import com.vento.vpn.platform.SubscriptionRefreshPermit
+import com.vento.vpn.platform.SubscriptionMutationLock
+import com.vento.vpn.platform.SubscriptionKey
 import com.vento.vpn.platform.recordProviderInterval
 import com.vento.vpn.platform.writeProviderMetadata
 
@@ -29,8 +32,21 @@ internal fun refreshHomeSubscriptionResult(
 ): Result<Int> = runCatching {
     val refreshDiagnostics = DiagnosticsStore(context)
     refreshDiagnostics.add("HOME_REFRESH start build=${BuildConfig.CI_RUN_NUMBER}")
-    val generation = com.vento.vpn.platform.SubscriptionMutationLock.generation(subscriptionPrefs, url)
-    val download = SubscriptionRequestIdentity.load(context, url, requestedMode = requestedMode, approvedSize = approvedSize)
+    val (keyAtStart, generation) = synchronized(SubscriptionMutationLock.lock) {
+        check(url in subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()) { "Подписка уже удалена" }
+        SubscriptionKey.key(subscriptionPrefs, url) to SubscriptionMutationLock.generation(subscriptionPrefs, url)
+    }
+    // A user-requested refresh is independent of the schedule revision,
+    // but actual deletion/replacement must cancel active HTTP I/O promptly.
+    // The persistent catalog generation prevents revival after delete/re-add.
+    val permit = SubscriptionRefreshPermit {
+        url in subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty() &&
+            subscriptionPrefs.getLong("refresh_generation_$keyAtStart", 0L) == generation
+    }
+    val download = try {
+        SubscriptionRequestIdentity.load(context, url, background = false, requestedMode = requestedMode,
+            approvedSize = approvedSize, backgroundPermit = null, foregroundPermit = permit)
+    } finally { permit.retire() }
     refreshDiagnostics.add("HOME_REFRESH formats=${download.counts}")
     val fetched = download.fetched
     refreshDiagnostics.add("HOME_REFRESH fetch status=${fetched.httpStatusCode} bytes=${fetched.responseBytes} format=${fetched.responseFormat} detected_uris=${fetched.detectedUriCount}")

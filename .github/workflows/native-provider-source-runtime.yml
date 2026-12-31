@@ -227,6 +227,7 @@ jobs:
           grep -F 'SUBSCRIPTION_PERIODIC_HELD_SOURCE_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PERIODIC_INTERVAL_ONLY_UPDATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_MANUAL_WITH_PERIODIC_UPDATE_PASS' "$fix/metadata-fixture-log.txt"
+          grep -F 'SUBSCRIPTION_MANUAL_HELD_SOURCE_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
           sudo iptables -t nat -L OUTPUT -nvx | grep 'vento-launch-fixture' | tee "$fix/launch-local-nat.txt"
           sudo iptables -L OUTPUT -nvx | grep 'vento-launch-deny' | tee "$fix/launch-no-egress.txt"
           sudo iptables -L FORWARD -nvx | grep 'vento-launch-deny' | tee -a "$fix/launch-no-egress.txt"
@@ -239,10 +240,10 @@ jobs:
           events=[r for r in records if r.get("kind")=="launch_success"]
           assert all(len(m)==1 for m in markers) and len(events)==2, (markers,events)
           assert {m[0] for m in markers}=={r["nonce"] for r in events} and all(r["bytes"]>100 for r in events)
-          held=[re.findall(r"SUBSCRIPTION_"+kind+r"_HELD_SOURCE_CANCEL_PASS nonce=([0-9a-f-]{36}) ms=([0-9]+)",log) for kind in ("LAUNCH","PERIODIC")]
+          held=[re.findall(r"SUBSCRIPTION_"+kind+r"_HELD_SOURCE_CANCEL_PASS nonce=([0-9a-f-]{36}) ms=([0-9]+)",log) for kind in ("LAUNCH","PERIODIC","MANUAL")]
           assert all(len(h)==1 and int(h[0][1])<=5000 for h in held),held
           nonces=[h[0][0] for h in held]
-          assert len(set(nonces+[m[0] for m in markers]))==4
+          assert len(set(nonces+[m[0] for m in markers]))==5
           for _ in range(25):
               records=[json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()]
               witnesses=[[r for r in records if r.get("nonce")==nonce] for nonce in nonces]
@@ -256,11 +257,12 @@ jobs:
           dual=[r for r in records if r.get("nonce")==manual[0]]
           assert [r["kind"] for r in dual]==["dual_auto_prefix","dual_manual_prefix","dual_auto_closed","dual_manual_success"],dual
           assert dual[2]["ms"]<=10000 and dual[3]["bytes"]>100,dual
-          assert int(Path(sys.argv[3]).read_text().split()[0])==6
+          assert int(Path(sys.argv[3]).read_text().split()[0])==7
           deny=Path(sys.argv[4]).read_text().splitlines()
           assert len(deny)==2 and all(int(line.split()[0])==0 for line in deny),deny
           print("REAL_LAUNCH_AND_PERIODIC_HTTPS_PEER_AND_LOCAL_ROUTE_PASS")
           print("REAL_MANUAL_REFRESH_SURVIVES_PERIODIC_UPDATE_PASS")
+          print("REAL_MANUAL_REFRESH_RETIRED_ON_DELETE_READD_PASS")
           PY_CHECK
           grep -F 'SUBSCRIPTION_NOTIFICATION_PRIVATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'METADATA_SHARED_PREFS_TRANSACTION_PASS' "$fix/metadata-fixture-log.txt"

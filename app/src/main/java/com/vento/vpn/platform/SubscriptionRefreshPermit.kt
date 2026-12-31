@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * One background subscription transaction. Retirement is sticky: re-enabling
+ * One subscription refresh transaction. Retirement is sticky: re-enabling
  * the source, or a late response from a cancelled call, cannot revive it.
  * A watcher belongs to exactly one sequential HTTP request.
  */
