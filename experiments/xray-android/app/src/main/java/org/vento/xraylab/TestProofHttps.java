@@ -156,9 +156,11 @@ final class TestProofHttps extends HttpsURLConnection {
             check();
             long remain=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
             if(remain<=0)break;
+            String stage="tcp";
             try{
                 Socket r=proof.socket();raw=r;check();
                 r.connect(new InetSocketAddress(address,port),(int)Math.max(1,remain));
+                stage="tls";
                 check();int timeout=getReadTimeout()>0?Math.min(getReadTimeout(),12000):5000;
                 r.setSoTimeout(timeout);
                 SSLSocket s=(SSLSocket)getSSLSocketFactory().createSocket(r,host,port,true);tls=s;
@@ -169,8 +171,8 @@ final class TestProofHttps extends HttpsURLConnection {
                 s.setSSLParameters(params);check();s.startHandshake();
                 session=s.getSession();
                 if(session==null||!session.isValid())throw new SSLHandshakeException("TLS verification");
-                check();writeRequest(s.getOutputStream(),host,port);
-                InputStream in=new BufferedInputStream(s.getInputStream(),8192);
+                stage="request";check();writeRequest(s.getOutputStream(),host,port);
+                stage="response";InputStream in=new BufferedInputStream(s.getInputStream(),8192);
                 int code=readHead(in);
                 for(int hops=0;code>=100&&code<200&&hops<3;hops++){
                     if(code==101)throw new IOException("HTTPS protocol switch");
@@ -179,6 +181,9 @@ final class TestProofHttps extends HttpsURLConnection {
                 if(code<200)throw new IOException("HTTPS status");
                 check();body=body(in,code);responseCode=code;connected=true;return;
             }catch(IOException|RuntimeException e){
+                // Only fixed stage/type labels. Never log destinations, exception
+                // text, headers, provider IDs or credentials.
+                TestDiagnostics.event("PROTECTED_HTTPS_FAILURE stage="+stage+" reason="+failureKind(e));
                 closeAttempt();check();
                 // Once any request could have been written, do not retry
                 // another address with provider metadata. The caller can
@@ -188,6 +193,20 @@ final class TestProofHttps extends HttpsURLConnection {
             }
         }
         throw failure==null?new IOException("Protected HTTPS route unavailable"):failure;
+    }
+    static String failureKind(Throwable error){
+        Throwable e=error;
+        for(int i=0;i<8&&e!=null;i++,e=e.getCause()){
+            if(e instanceof java.net.SocketTimeoutException||e instanceof java.util.concurrent.TimeoutException)return "timeout";
+            if(e instanceof javax.net.ssl.SSLHandshakeException)return "tls_handshake";
+            if(e instanceof javax.net.ssl.SSLException)return "tls";
+            if(e instanceof java.net.ConnectException)return "connect";
+            if(e instanceof java.net.UnknownHostException)return "dns";
+            if(e instanceof java.io.EOFException)return "eof";
+            if(e instanceof java.util.concurrent.CancellationException||e instanceof InterruptedException)return "cancelled";
+            if(e instanceof java.net.SocketException)return "socket";
+        }
+        return "other";
     }
     @Override public int getResponseCode()throws IOException{connect();return responseCode;}
     @Override public String getHeaderField(String name){

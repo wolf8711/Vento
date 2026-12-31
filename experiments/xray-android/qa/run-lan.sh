@@ -9,6 +9,12 @@ python3 experiments/xray-android/fixture.py "$LAB" > "$LAB/http.log" 2>&1 &
 HTTP_PID=$!
 cleanup(){
   if [[ -n "${OBS_PID:-}" ]];then kill "$OBS_PID" 2>/dev/null || true;fi
+  if [[ -s "$LAB/lan/host-observer.pid" ]];then
+    capture_pid=$(cat "$LAB/lan/host-observer.pid")
+    if [[ "$capture_pid" =~ ^[0-9]+$ ]];then sudo -n kill -INT "$capture_pid" 2>/dev/null || true;fi
+  fi
+  if [[ -n "${CAP_PID:-}" ]];then wait "$CAP_PID" 2>/dev/null || true;fi
+  rm -f "$LAB/lan/host-observer.pid"
   if [[ "${PEER_USER:-0}" != 0 ]];then
     adb shell am stop-user -w -f "$PEER_USER" >/dev/null 2>&1 || true
     adb shell pm remove-user "$PEER_USER" >/dev/null 2>&1 || true
@@ -79,9 +85,18 @@ test "$ready" = 1
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
+# This CI host contains only controlled fixture endpoints. Observe TCP header
+# summaries on loopback, not payload, to distinguish a missing upstream
+# connection from TLS/HTTP failure. No physical device or provider is queried.
+if command -v tcpdump >/dev/null && sudo -n true;then
+  sudo -n timeout 250 sh -c 'echo $$ > "$1"; exec tcpdump -i lo -nn -tt -l -q -c 300 "tcp and (port 18443 or port 18456)"' sh "$LAB/lan/host-observer.pid" > "$LAB/lan/host-probe-metadata.log" 2>&1 &
+  CAP_PID=$!
+else
+  echo "HOST_OBSERVER_UNAVAILABLE" > "$LAB/lan/host-probe-metadata.log"
+fi
 # Root only in disposable CI. Record actual local listeners/connections, not
 # packets/credential payloads, to locate a same-device route or accept failure.
-(while true;do date -u '+%H:%M:%S.%N';adb shell ss -ltn | grep -E '10\.0\.2\.' || true;adb shell ss -tn | grep -E '10\.0\.2\.' || true;sleep 0.4;done) > "$LAB/lan/local-sockets.log" 2>&1 &
+(while true;do date -u '+%H:%M:%S.%N';adb shell ss -ltn | grep -E '10\.0\.2\.' || true;adb shell ss -tn | grep -E '10\.0\.2\.|10\.78\.0\.2|198\.18\.0\.1:18456' || true;sleep 0.4;done) > "$LAB/lan/local-sockets.log" 2>&1 &
 OBS_PID=$!
 set +e
 timeout 240 adb shell am instrument -w -r -e lanOnly true -e lanPeerUser "$PEER_USER" -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$LAB/lan/results.log"

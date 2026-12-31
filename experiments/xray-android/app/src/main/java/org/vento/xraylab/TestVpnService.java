@@ -729,9 +729,18 @@ public final class TestVpnService extends VpnService {
         if(!wanted.get())future.cancel(true);
         long start=TestDiagnostics.now();TestDiagnostics.event("AUTO_PROBE_START");
         try{
-            boolean ok=future.get(remaining,TimeUnit.MILLISECONDS)&&wanted.get()&&vpn.equals(ownVpn(cm))&&physicalStillValid(request);
+            boolean verified=future.get(remaining,TimeUnit.MILLISECONDS);
+            boolean ok=false;
+            if(!verified)TestDiagnostics.event("AUTO_PROBE_REASON response_not_verified");
+            else if(!wanted.get())TestDiagnostics.event("AUTO_PROBE_REASON cancelled");
+            else if(!vpn.equals(ownVpn(cm)))TestDiagnostics.event("AUTO_PROBE_REASON vpn_changed");
+            else if(!physicalStillValid(request))TestDiagnostics.event("AUTO_PROBE_REASON physical_changed");
+            else ok=true;
             TestDiagnostics.elapsed(ok?"AUTO_PROBE_OK":"AUTO_PROBE_FAILED",start);return ok;
-        }catch(Exception e){TestDiagnostics.elapsed("AUTO_PROBE_FAILED",start);return false;}
+        }catch(Exception e){
+            TestDiagnostics.event("AUTO_PROBE_REASON "+TestProofHttps.failureKind(e));
+            TestDiagnostics.elapsed("AUTO_PROBE_FAILED",start);return false;
+        }
         finally{
             autoProbeFuture=null;future.cancel(true);
             javax.net.ssl.HttpsURLConnection connection=conn.getAndSet(null);if(connection!=null)connection.disconnect();
