@@ -888,6 +888,7 @@ internal class SingBoxEngine(
             while (excludePackages.hasNext()) excluded += excludePackages.next()
             NativeAppRoutingGuard.configure(
                 included, excluded,
+                verifyInstalled = { vpnService.packageManager.getApplicationInfo(it, 0) },
                 allow = { builder.addAllowedApplication(it) },
                 disallow = { builder.addDisallowedApplication(it) }
             )

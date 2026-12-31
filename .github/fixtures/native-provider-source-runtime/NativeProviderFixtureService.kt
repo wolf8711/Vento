@@ -45,12 +45,17 @@ class NativeProviderFixtureService : VpnService() {
             fun apply(builder: Builder, packages: List<String>) = NativeAppRoutingGuard.configure(
                 if (exclude) emptyList() else packages,
                 if (exclude) packages else emptyList(),
+                verifyInstalled = { packageManager.getApplicationInfo(it, 0) },
                 allow = { builder.addAllowedApplication(it) },
                 disallow = { builder.addDisallowedApplication(it) }
             )
             try { apply(Builder(), listOf(valid)) } catch (t:Throwable) {
                 throw IllegalStateException("Fixture installed application rejected, exclude=$exclude type=${t.javaClass.simpleName}",t)
             }
+            val raw=runCatching {
+                if (exclude) Builder().addDisallowedApplication(missing) else Builder().addAllowedApplication(missing)
+            }
+            android.util.Log.i("ProviderRuntimeFixture", "NATIVE_APP_ROUTING_RAW_PLATFORM exclude=$exclude missing_accepted=${raw.isSuccess}")
             val unpublished = Builder()
             val rejected = runCatching { apply(unpublished, listOf(valid, missing)) }.exceptionOrNull()
             check(rejected is IllegalStateException && rejected.cause == null &&
