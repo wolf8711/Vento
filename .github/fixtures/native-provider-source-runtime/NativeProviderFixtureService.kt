@@ -59,28 +59,35 @@ class NativeProviderFixtureService : VpnService() {
                 check(source.guard.isCurrent())
                 val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                 engine=owner
-                val parkedDescriptor=Builder().setSession("Vento fixture · parked")
-                    .setMtu(1500).setBlocking(false)
-                    .addAddress(PARK_IPV4,30).addAddress(PARK_IPV6,126)
-                    .addRoute("0.0.0.0",0).addRoute("::",0)
-                    .establish() ?: error("Parked TUN establish failed")
-                val stream=parkedDescriptor.use { descriptor ->
-                    val network=awaitParkedNetwork(source)
-                    val policy=observePublicPolicy("parked")
-                    check(policy.alwaysOn==true && policy.lockdown==true && source.readback())
-                    witnessParkedUdp(descriptor,network,source)
-                    check(source.guard.isCurrent() && source.readback() && isAlwaysOn && isLockdownEnabled)
-                    // Retain a packet sink until the normal native TUN replaces
-                    // it. Independent DPM remains mandatory in this fixture.
-                    owner.startStagedProviderPlan(source.guard,source.readback).also {
-                        val active=checkNotNull(owner.currentVpnProbeNetwork())
-                        val lp=checkNotNull(getSystemService(ConnectivityManager::class.java).getLinkProperties(active))
-                        check(lp.linkAddresses.none{a-> a.address==InetAddress.getByName(PARK_IPV4) ||
-                            a.address==InetAddress.getByName(PARK_IPV6)})
-                        check(source.readback() && isAlwaysOn && isLockdownEnabled)
-                        android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true")
-                    }
-                }
+                val stream=NativeProviderParkedOwner.handover(
+                    sourceCurrent={ source.guard.isCurrent() && !cancelling.get() },
+                    independentPolicyCurrent=source.readback,
+                    acquire={
+                        Builder().setSession("Vento fixture · parked")
+                            .setMtu(1500).setBlocking(false)
+                            .addAddress(PARK_IPV4,30).addAddress(PARK_IPV6,126)
+                            .addRoute("0.0.0.0",0).addRoute("::",0)
+                            .establish() ?: error("Parked TUN establish failed")
+                    },
+                    verifyParked={ descriptor ->
+                        val network=awaitParkedNetwork(source)
+                        val policy=observePublicPolicy("parked")
+                        check(policy.alwaysOn==true && policy.lockdown==true && source.readback())
+                        witnessParkedUdp(descriptor,network,source)
+                    },
+                    replaceAndVerify={
+                        check(source.guard.isCurrent() && source.readback() && isAlwaysOn && isLockdownEnabled)
+                        // Independent DPM remains mandatory. Keep the parked
+                        // descriptor owned until the exact native replacement.
+                        owner.startStagedProviderPlan(source.guard) { !cancelling.get() && source.readback() }.also {
+                            val active=checkNotNull(owner.currentVpnProbeNetwork())
+                            val lp=checkNotNull(getSystemService(ConnectivityManager::class.java).getLinkProperties(active))
+                            check(lp.linkAddresses.none{a-> a.address==InetAddress.getByName(PARK_IPV4) ||
+                                a.address==InetAddress.getByName(PARK_IPV6)})
+                            check(source.readback() && isAlwaysOn && isLockdownEnabled)
+                            android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true")
+                        }
+                    })
                 check(owner.currentVpnProbeNetwork()!=null && isAlwaysOn && isLockdownEnabled)
                 telemetry=stream
                 val published=CountDownLatch(1)
