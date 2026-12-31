@@ -21,8 +21,13 @@ public final class XrayQuickTile extends TileService {
     private static Command pending;
     private static XrayQuickTile listening;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private long renderedRevision=-1;
-    private boolean renderedStart,renderedStop;
+    // Active tiles may be unbound between rendering and a user click. Keep
+    // only the last successfully published state in this process, never on disk.
+    private static volatile Rendered rendered;
+    private static final class Rendered {
+        final long revision; final boolean start,stop;
+        Rendered(long revision,boolean start,boolean stop){this.revision=revision;this.start=start;this.stop=stop;}
+    }
     static final class Command {
         final String token=UUID.randomUUID().toString();
         final boolean start;
@@ -75,6 +80,8 @@ public final class XrayQuickTile extends TileService {
             catch(RuntimeException ignored){}
         });
     }
+    @Override public void onTileAdded(){super.onTileAdded();rendered=null;signal(this);}
+    @Override public void onTileRemoved(){rendered=null;super.onTileRemoved();}
     @Override public void onStartListening(){super.onStartListening();synchronized(XrayQuickTile.class){listening=this;}renderIfListening();}
     @Override public void onStopListening(){synchronized(XrayQuickTile.class){if(listening==this)listening=null;}super.onStopListening();}
     @Override public void onDestroy(){synchronized(XrayQuickTile.class){if(listening==this)listening=null;}main.removeCallbacksAndMessages(null);super.onDestroy();}
@@ -92,12 +99,16 @@ public final class XrayQuickTile extends TileService {
         }else{
             subtitle=TestVpnService.tileServiceLive()?"Открыть Vento":"Отключено";tile.setState(Tile.STATE_INACTIVE);
         }
-        renderedStart=!TestVpnService.active&&!TestVpnService.busy&&!TestVpnService.tileServiceLive();
-        renderedStop=TestVpnService.active&&!TestVpnService.busy;
-        renderedRevision=revision==TestVpnService.tileRevision()?revision:-1;
+        boolean start=!TestVpnService.active&&!TestVpnService.busy&&!TestVpnService.tileServiceLive();
+        boolean stop=TestVpnService.active&&!TestVpnService.busy;
         tile.setLabel("Vento Xray");tile.setSubtitle(subtitle);
         tile.setContentDescription("Vento Xray · "+subtitle);
-        try{tile.updateTile();}catch(RuntimeException ignored){}
+        rendered=null;
+        try{
+            tile.updateTile();
+            if(revision==TestVpnService.tileRevision())rendered=new Rendered(revision,start,stop);
+            android.util.Log.i("VentoXrayTile","Rendered: "+subtitle+" r="+revision);
+        }catch(RuntimeException failure){android.util.Log.w("VentoXrayTile","Tile publication failed",failure);}
     }
     @Override public void onClick(){
         super.onClick();
@@ -110,14 +121,16 @@ public final class XrayQuickTile extends TileService {
         // Never reverse the action on a stale tile. Stopping an existing service
         // does not need an Activity or permission dialog; the system-authenticated tile
         // can do so directly in the same process, without launching another service.
-        long revision=renderedRevision;
-        boolean same=revision==TestVpnService.tileRevision();
+        Rendered shown=rendered;
+        long revision=shown==null?-1:shown.revision;
+        boolean same=shown!=null&&revision==TestVpnService.tileRevision();
         synchronized(XrayQuickTile.class){pending=null;}
-        if(same&&renderedStop&&TestVpnService.stopFromTile(revision)){
+        if(same&&shown.stop&&TestVpnService.stopFromTile(revision)){
             renderIfListening();
             return;
         }
-        Command c=same&&renderedStart?issue(true,getSharedPreferences("ui-selection",MODE_PRIVATE),revision):null;
+        if(!same)signal(this); // Refresh stale cached SystemUI state without executing it.
+        Command c=same&&shown.start?issue(true,getSharedPreferences("ui-selection",MODE_PRIVATE),revision):null;
         if(c!=null)intent.setAction(ACTION).putExtra(TOKEN,c.token);
         try{
             if(Build.VERSION.SDK_INT>=34){
