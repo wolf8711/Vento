@@ -99,7 +99,50 @@ internal class NativeGroupDiagnostics(
     override fun setDefaultLogLevel(level: Int) {}
     override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {}
     override fun updateClashMode(newMode: String?) {}
-    override fun writeLogs(messageList: LogIterator?) {}
+    // This diagnostic stream is enabled only by the isolated fixture. It
+    // tracks the fixed synthetic endpoint and logs bounded classifications,
+    // never addresses, native IDs, payload, profiles or raw core messages.
+    private val udpLogContexts = mutableSetOf<String>()
+    private var udpLogCount = 0
+    @Synchronized override fun writeLogs(messageList: LogIterator?) {
+        if (!com.vento.vpn.BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE || stopped || messageList == null) return
+        try {
+            while (messageList.hasNext() && udpLogCount < 48) {
+                val message = messageList.next().getMessage().orEmpty()
+                val id = Regex("\\[([0-9]{1,20}) ").find(message)?.groupValues?.get(1)
+                val synthetic = message.contains("10.0.2.2:38095")
+                if (synthetic && id != null && udpLogContexts.size < 8) udpLogContexts.add(id)
+                if (!synthetic && (id == null || id !in udpLogContexts)) continue
+                val m = message.lowercase(java.util.Locale.ROOT)
+                val stage = when {
+                    m.contains("inbound/tun") -> "tun"
+                    m.contains("outbound/socks") -> "socks"
+                    m.contains("outbound/urltest") -> "group"
+                    m.contains("router") || m.contains("route:") -> "route"
+                    m.contains("connection") -> "connection"
+                    else -> "other"
+                }
+                val result = when {
+                    m.contains("connection refused") -> "refused"
+                    m.contains("unexpected eof") || m.contains("end of file") || m.contains(": eof") -> "eof"
+                    m.contains("unsupported") || m.contains("unknown network") -> "unsupported"
+                    m.contains("unreachable") -> "unreachable"
+                    m.contains("timeout") || m.contains("deadline exceeded") -> "timeout"
+                    m.contains("reject") || m.contains("denied") -> "rejected"
+                    m.contains("canceled") || m.contains("cancelled") -> "cancelled"
+                    m.contains("failed") || m.contains("error") -> "error"
+                    m.contains("packet connection") -> "packet"
+                    m.contains("match") -> "match"
+                    else -> "other"
+                }
+                udpLogCount++
+                android.util.Log.i("ProviderUdpFixture", "UDP_CORE_TRACE stage=$stage result=$result synthetic=$synthetic")
+            }
+        } catch (_: Exception) {
+            // Diagnostics do not change selection, admission or the result.
+            android.util.Log.i("ProviderUdpFixture", "UDP_CORE_TRACE unavailable")
+        }
+    }
     override fun writeStatus(message: StatusMessage?) {}
     override fun writeGroups(groups: OutboundGroupIterator?) {}
     override fun writeOutbounds(outbounds: OutboundGroupItemIterator?) {}

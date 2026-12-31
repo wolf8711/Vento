@@ -230,7 +230,15 @@ internal class SingBoxEngine(
                 // No replay or second datagram if this synthetic probe fails.
                 if (!ticket.await(::valid,2000) || !valid())
                     throw IOException("Native TUN did not observe the UDP fixture")
-                raw.receive(response)
+                try { raw.receive(response) } catch (error: IOException) {
+                    // Record only fixture classification, not the socket tuple or ID.
+                    Log.i("ProviderUdpFixture", "UDP_RECEIVE_FAILURE state=" +
+                        session.telemetry.diagnosticState(tuple) + " type=" + error.javaClass.simpleName)
+                    // Give the existing log stream a bounded chance to deliver its
+                    // error before the fixture disposes the generation. No retry.
+                    Thread.sleep(250L)
+                    throw error
+                }
                 if (!valid() || response.address != target || response.port != port)
                     throw IOException("UDP response route changed")
             }
@@ -265,6 +273,7 @@ internal class SingBoxEngine(
         val telemetry = NativeGroupDiagnostics(generation, plan)
         val options = CommandClientOptions().apply {
             addCommand(Libbox.CommandConnections)
+            if (BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE) addCommand(Libbox.CommandLog)
             setStatusInterval(250_000_000L)
         }
         val client = CommandClient(telemetry, options)
