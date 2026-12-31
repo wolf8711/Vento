@@ -17,10 +17,19 @@ assert "PROVIDER_RUNTIME_PASS" in log
 observed=re.findall(r"PUBLIC_LOCKDOWN phase=(before_establish|parked|active|after_park) always_on=(true|false|unknown) lockdown=(true|false|unknown)",log)
 assert [phase for phase,_,_ in observed]==["before_establish","parked","active","after_park"],observed
 assert observed[1]==("parked","true","true") and observed[2]==("active","true","true"),observed
-parked=re.findall(r"PROVIDER_PARK_SINK nonce=([a-f0-9]{32}) exact_udp=true ipv4_default=true ipv6_default=true echo=false",log)
-assert len(parked)==1,parked
+all_parked=re.findall(r"PROVIDER_PARK_SINK nonce=([a-f0-9]{32}) exact_udp=true ipv4_default=true ipv6_default=true echo=false(?: scenario=(cancel_parked|cancel_replacement))?",log)
+assert len(all_parked)==3 and [s for _,s in all_parked]==["cancel_parked","cancel_replacement",""],all_parked
+assert len({n for n,_ in all_parked})==3 and not any(e.get("nonce") in {n for n,_ in all_parked} for e in events),events
+parked=[n for n,s in all_parked if not s]
+cancels=re.findall(r"PROVIDER_START_CANCEL_PASS boundary=(parked|replacement) revision=(\d+) no_publication=true no_route=true lockdown_readback=true elapsed_ms=(\d+)",log)
+assert [(b,r) for b,r,_ in cancels]==[("parked","1"),("replacement","2")],cancels
+assert all(0<=int(ms)<=20000 for _,_,ms in cancels),cancels
+handover=re.findall(r"PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true(?: scenario=(cancel_parked|cancel_replacement))?",log)
+assert handover==["cancel_replacement",""],handover
+assert log.index("PROVIDER_START_CANCEL_PASS boundary=parked")<log.index("PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true scenario=cancel_replacement")<log.index("PROVIDER_START_CANCEL_PASS boundary=replacement")<log.index("PROVIDER_RUNTIME_ACTIVE")
+print("PROVIDER_REAL_START_CANCEL_PASS",*cancels,"no_peer_park_nonce=1")
 assert "PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true" in log
-assert log.index("PROVIDER_PARK_SINK")<log.index("PROVIDER_PARK_HANDOVER")<log.index("PROVIDER_RUNTIME_ACTIVE")
+assert log.index("PROVIDER_PARK_SINK nonce="+parked[0])<log.rindex("PROVIDER_PARK_HANDOVER")<log.index("PROVIDER_RUNTIME_ACTIVE")
 assert not any(e.get("nonce")==parked[0] for e in events),events
 print("PROVIDER_PARK_PREFLIGHT_PASS",parked[0],"observed_in_tun=1 peer=0")
 assert "LOCKDOWN_READBACK mode=ON valid=true" in log

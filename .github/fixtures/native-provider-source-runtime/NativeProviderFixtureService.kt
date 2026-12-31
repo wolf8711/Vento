@@ -55,7 +55,7 @@ class NativeProviderFixtureService : VpnService() {
                 // package, lockdown and empty exemption list; these readings
                 // must not be conflated with a running TUN.
                 check(source.readback()) { "Independent prestart policy missing" }
-                prestartPublicPolicy=observePublicPolicy("before_establish")
+                prestartPublicPolicy=observePublicPolicy(source.phasePrefix+"before_establish")
                 check(source.guard.isCurrent())
                 val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                 engine=owner
@@ -71,9 +71,10 @@ class NativeProviderFixtureService : VpnService() {
                     },
                     verifyParked={ descriptor ->
                         val network=awaitParkedNetwork(source)
-                        val policy=observePublicPolicy("parked")
+                        val policy=observePublicPolicy(source.phasePrefix+"parked")
                         check(policy.alwaysOn==true && policy.lockdown==true && source.readback())
                         witnessParkedUdp(descriptor,network,source)
+                        source.rendezvous("parked")
                     },
                     replaceAndVerify={
                         check(source.guard.isCurrent() && source.readback() && isAlwaysOn && isLockdownEnabled)
@@ -85,7 +86,8 @@ class NativeProviderFixtureService : VpnService() {
                             check(lp.linkAddresses.none{a-> a.address==InetAddress.getByName(PARK_IPV4) ||
                                 a.address==InetAddress.getByName(PARK_IPV6)})
                             check(source.readback() && isAlwaysOn && isLockdownEnabled)
-                            android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true")
+                            android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true"+source.logSuffix)
+                            source.rendezvous("replacement")
                         }
                     })
                 check(owner.currentVpnProbeNetwork()!=null && isAlwaysOn && isLockdownEnabled)
@@ -177,7 +179,7 @@ class NativeProviderFixtureService : VpnService() {
                 socket.receive(DatagramPacket(ByteArray(128),128))
                 error("Unexpected parked UDP response")
             }catch(_:SocketTimeoutException){ /* expected */ }
-            android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_SINK nonce=$nonce exact_udp=true ipv4_default=true ipv6_default=true echo=false")
+            android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_SINK nonce=$nonce exact_udp=true ipv4_default=true ipv6_default=true echo=false"+source.logSuffix)
         }
     }
 
@@ -202,7 +204,14 @@ class NativeProviderFixtureService : VpnService() {
             "PUBLIC_LOCKDOWN phase=$phase always_on=${observation.alwaysOn ?: "unknown"} lockdown=${observation.lockdown ?: "unknown"}")
         return observation
     }
-    internal class Request(val guard:NativeProviderStartupGuard,val readback:()->Boolean)
+    internal class Request(
+        val guard:NativeProviderStartupGuard,
+        val phasePrefix:String="",
+        val rendezvous:(String)->Unit={},
+        val readback:()->Boolean
+    ) {
+        val logSuffix:String get()=if(phasePrefix.isEmpty()) "" else " scenario="+phasePrefix.removeSuffix("_")
+    }
     internal data class PublicPolicy(val alwaysOn:Boolean?,val lockdown:Boolean?)
     companion object {
         private const val PARK_IPV4="198.18.97.1"

@@ -138,7 +138,6 @@ class NativeProviderRuntimeFixtureTest {
         Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_CACHE_INVALIDATION raw_profiles=true options=true routing=true raw_source=true")
         assertSame(restored,publicationStage())
         Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PUBLICATION_CACHE cold_miss=true raw_profiles_miss=true raw_policy_miss=true restored_hit=true")
-        val guard=NativeProviderStartupGuard(snapshot,1,{1},{false},::stage,::publicationStage)
         val intent=Intent(app,NativeProviderFixtureService::class.java).setAction("vento.fixture.NATIVE_PROVIDER")
         val cert=CertificateFactory.getInstance("X.509").generateCertificate(
             Base64.decode(checkNotNull(InstrumentationRegistry.getArguments().getString("fixtureCert")),Base64.DEFAULT).inputStream())
@@ -154,6 +153,76 @@ class NativeProviderRuntimeFixtureTest {
         val activity=instrumentation.startActivitySync(Intent(app,NativeProviderFixtureConsentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         instrumentation.waitForIdleSync()
         try {
+            // Retire the exact source at two real startup boundaries before
+            // any application traffic or publication. This is a disposable
+            // device-owner fixture; no production VpnService authority.
+            fun cancelAt(boundary:String, revision:Long) {
+                val current=checkNotNull(stage())
+                val cancelledGuard=NativeProviderStartupGuard(current,1,{1},{false},::stage,::publicationStage)
+                val reached=java.util.concurrent.CountDownLatch(1)
+                val release=java.util.concurrent.CountDownLatch(1)
+                NativeProviderFixtureService.ready=java.util.concurrent.CountDownLatch(1)
+                NativeProviderFixtureService.parked=java.util.concurrent.CountDownLatch(1)
+                NativeProviderFixtureService.error=null
+                NativeProviderFixtureService.stopError=null
+                NativeProviderFixtureService.sourcePublished=false
+                NativeProviderFixtureService.sourceRetired=false
+                assertTrue(policy("ON"))
+                assertTrue(noVpn())
+                try {
+                    NativeProviderFixtureService.request=NativeProviderFixtureService.Request(
+                        cancelledGuard,"cancel_"+boundary+"_", { phase ->
+                            if(phase==boundary) {
+                                reached.countDown()
+                                check(release.await(10,TimeUnit.SECONDS)) { "Cancellation fixture rendezvous expired" }
+                            }
+                        }) { policy("READ") }
+                    app.startForegroundService(intent)
+                    assertTrue("startup boundary not reached: $boundary",reached.await(25,TimeUnit.SECONDS))
+                    val service=checkNotNull(NativeProviderFixtureService.instance)
+                    assertTrue(service.isAlwaysOn && service.isLockdownEnabled)
+                    assertFalse(noVpn())
+                    assertEquals(boundary=="replacement",service.network()!=null)
+                    assertFalse(NativeProviderFixtureService.sourcePublished)
+                    assertTrue(cancelledGuard.isCurrent())
+                    val t=SystemClock.elapsedRealtime()
+                    synchronized(SubscriptionMutationLock.lock) {
+                        assertTrue(prefs.edit().putLong("updated_$key",100L+revision)
+                            .putLong("refresh_generation_$key",1L+revision).commit())
+                    }
+                    assertFalse(cancelledGuard.isCurrent())
+                    release.countDown()
+                    assertTrue("cancelled startup did not retire",NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))
+                    val failure=NativeProviderFixtureService.error
+                    assertTrue("unexpected startup result: $failure",
+                        failure is IllegalStateException && failure.message=="Parked handover authorization retired")
+                    assertNull(NativeProviderFixtureService.stopError)
+                    assertFalse(NativeProviderFixtureService.sourcePublished)
+                    assertNull(service.network())
+                    await("cancelled VPN not removed"){noVpn()}
+                    assertTrue(policy("READ"))
+                    assertFalse(cancelledGuard.publishSourceBoundOnce { fail("retired startup publication") })
+                    Log.i("ProviderRuntimeFixture","PROVIDER_START_CANCEL_PASS boundary=$boundary revision=$revision no_publication=true no_route=true lockdown_readback=true elapsed_ms=" +
+                        (SystemClock.elapsedRealtime()-t))
+                } finally {
+                    release.countDown()
+                    NativeProviderFixtureService.instance?.requestStop()
+                    if(NativeProviderFixtureService.instance!=null)
+                        assertTrue(NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))
+                    try {assertTrue(policy("OFF"))} finally {app.stopService(intent)}
+                    await("cancelled service not destroyed"){NativeProviderFixtureService.instance==null && noVpn()}
+                    NativeProviderFixtureService.request=null
+                }
+            }
+            cancelAt("parked",1L)
+            cancelAt("replacement",2L)
+            NativeProviderFixtureService.ready=java.util.concurrent.CountDownLatch(1)
+            NativeProviderFixtureService.parked=java.util.concurrent.CountDownLatch(1)
+            NativeProviderFixtureService.error=null
+            NativeProviderFixtureService.stopError=null
+            NativeProviderFixtureService.sourcePublished=false
+            NativeProviderFixtureService.sourceRetired=false
+            val guard=NativeProviderStartupGuard(checkNotNull(stage()),1,{1},{false},::stage,::publicationStage)
             assertTrue(policy("ON"))
             assertTrue(noVpn())
             assertNull(android.net.VpnService.prepare(app))
@@ -248,7 +317,7 @@ class NativeProviderRuntimeFixtureTest {
             assertTrue(guard.isCurrent() && service.network()==network)
             val heldStart=SystemClock.elapsedRealtime()
             synchronized(SubscriptionMutationLock.lock) {
-                assertTrue(prefs.edit().putLong("updated_$key",101L).putLong("refresh_generation_$key",2L).commit())
+                assertTrue(prefs.edit().putLong("updated_$key",103L).putLong("refresh_generation_$key",4L).commit())
             }
             assertFalse(guard.isCurrent())
             assertTrue("held UDP not cancelled by source retirement",udpDone.await(5,TimeUnit.SECONDS))
