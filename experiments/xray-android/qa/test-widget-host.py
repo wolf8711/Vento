@@ -103,9 +103,18 @@ try:
     res=shell("am","instrument","-w","-r","-e","mode","seed",pkg+"/org.vento.xraylab.UpgradeInstrumentation",timeout=90)
     (out/"seed.log").write_text(res)
     assert "PASS UPGRADE_SEED" in res,res
+    # am instrument -w reports completion before ActivityManager necessarily
+    # finishes killing the instrumented process (observed on API36).  Start
+    # from a confirmed cold process, without clearing the seeded catalog.
+    assert not tun()
+    shell("am","force-stop",pkg)
+    wait("Seed instrumentation process exited",lambda:not shell("sh","-c",f"'pidof {pkg} || true'"),30)
+    assert state().get("group")=="1" and state().get("row")=="1"
     shell("cmd","appops","set",pkg,"ACTIVATE_VPN","allow")
-    shell("am","start","-n",activity)
+    launch=shell("am","start","-W","-n",activity)
+    assert "Status: ok" in launch,launch
     wait("Exact saved group/row and snapshot restored",selection)
+    print("WIDGET_COLD_SEED_RESTORE_PASS",flush=True)
     wait("Seeded activity",lambda:visible("seeded-app"))
     forged_tile();assert not tun()
     host_open(True)
