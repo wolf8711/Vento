@@ -94,7 +94,13 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 58
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 59
+grep -Fx 'CLASH_FIXED_SELECT_TUN_PASS groups=3 unavailable=8 exact=2 dead_blocked=1' "$LAB/user-app.log"
+for peer in a b; do
+  test "$(grep -Fc "[clash-select-$peer -> http-fixture]" "$LAB/server.log")" = 2
+  test "$(grep -Fc "GET /clash-select-$peer HTTP/1.0" "$LAB/http.log")" = 2
+done
+if grep -F 'GET /clash-select-dead HTTP/' "$LAB/http.log"; then exit 1; fi
 grep -Fx 'PASS Measured traffic config and generation-safe rates' "$LAB/user-app.log"
 grep -Fx 'TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1' "$LAB/user-app.log"
 grep -Fx 'PASS Opt-in measured traffic history intervals' "$LAB/user-app.log"

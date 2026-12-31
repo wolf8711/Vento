@@ -103,12 +103,13 @@ public final class UserAppInstrumentation extends Instrumentation {
             });
         }
     }
-    private void http(String remote,String local) throws Exception {
+    private void http(String remote,String local) throws Exception {http(remote,local,"/check");}
+    private void http(String remote,String local,String path) throws Exception {
         try(Socket s=new Socket(java.net.Proxy.NO_PROXY)){
             s.connect(new InetSocketAddress(remote,18080),10000);
             require(InetAddress.getByName(local).equals(s.getLocalAddress()),"Unexpected route "+s.getLocalAddress());
             s.setSoTimeout(10000);
-            s.getOutputStream().write("GET /check HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            s.getOutputStream().write(("GET "+path+" HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             s.getOutputStream().flush();
             FixtureHttp.requireResponse(s.getInputStream(),MARKER);
         }
@@ -2635,6 +2636,61 @@ public final class UserAppInstrumentation extends Instrumentation {
                     connectAndCheck(0);connectAndCheck(2);connectAndCheck(3);connectAndCheck(4);
                 } finally {
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove YAML fixture");}
+                }
+            });
+            check("Clash fixed select keeps exact provider group and actual TUN peer",()->{
+                String yaml="proxy-groups:\n"
+                    +"  - {name: 'Group A', type: select, proxies: ['Peer A'], description: 'provider note'}\n"
+                    +"  - {name: 'Group B', type: select, proxies: ['Peer B']}\n"
+                    +"  - {name: 'Group dead', type: select, proxies: ['Peer dead']}\n"
+                    +"  - {name: Multiple, type: select, proxies: ['Peer A','Peer B']}\n"
+                    +"  - {name: Health, type: url-test, proxies: ['Peer A']}\n"
+                    +"  - {name: Missing, type: select, proxies: ['No peer']}\n"
+                    +"  - {name: Direct, type: select, proxies: ['DIRECT']}\n"
+                    +"  - {name: Nested, type: select, proxies: ['Group A']}\n"
+                    +"  - {name: 'Dup ref', type: select, proxies: ['Peer dup']}\n"
+                    +"  - {name: Self, type: select, proxies: ['Self']}\n"
+                    +"  - {name: External, type: select, use: [External provider], proxies: ['Peer A']}\n"
+                    +"proxies:\n";
+                String[] leafNames={"Peer A","Peer B","Peer dead","Peer dup","Peer dup"};
+                int[] ports={19510,19511,19512,19510,19511};
+                for(int i=0;i<ports.length;i++)yaml+="  - {name: '"+leafNames[i]+"', type: vless, server: 10.0.2.2, port: "+ports[i]+", uuid: "+UUID+"}\n";
+                String[] expected={"Group A","Group B","Group dead","Multiple","Health","Missing","Direct","Nested","Dup ref","Self","External","Peer A","Peer B","Peer dead","Peer dup","Peer dup"};
+                TestProfiles.Result parsed=TestProfiles.parse(yaml);
+                require(parsed.rows.size()==16&&parsed.profiles.size()==8&&parsed.skipped==8,"Fixed select row counts");
+                for(int i=0;i<expected.length;i++){
+                    TestProfiles.Row row=parsed.rows.get(i);
+                    require(expected[i].equals(row.name),"Fixed select publication changed: "+i);
+                    if(i<3){
+                        require("GROUP".equals(row.protocol)&&row.profile.group!=null,"Missing logical group");
+                        JSONArray members=row.profile.group.getJSONArray("outbounds");
+                        require(members.length()==1&&members.getJSONObject(0).getJSONObject("settings").getInt("port")==ports[i],"Fixed group wrong member");
+                    } else if(i<11)require(row.profile==null&&"CLASH_GROUP".equals(row.reason),"Unsafe group admitted: "+i);
+                }
+                require("provider note".equals(parsed.rows.get(0).providerDescription),"Provider note lost");
+                require(TestProfiles.parse(b64(yaml)).rows.size()==16,"Base64 fixed select inventory");
+                int before=groups();
+                try{
+                    paste(yaml);waitFor(()->groups()==before+1&&count()==16&&importReady(),"Fixed select UI import");
+                    TestSubscriptions.Group persisted=TestSubscriptions.load(getTargetContext()).get(before);
+                    for(int i=0;i<expected.length;i++)require(expected[i].equals(persisted.result.rows.get(i).name),"Fixed select stored names changed");
+                    for(int i=0;i<2;i++){
+                        clickConnect(i);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Fixed select TUN");
+                        String path=i==0?"/clash-select-a":"/clash-select-b";
+                        http("198.18.0.1","10.78.0.2",path);http("198.18.0.1","10.78.0.2",path);stopped();
+                    }
+                    clickConnect(2);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Dead fixed select TUN");
+                    try(Socket socket=new Socket(java.net.Proxy.NO_PROXY)){
+                        socket.connect(new InetSocketAddress("198.18.0.1",18080),4000);
+                        require(InetAddress.getByName("10.78.0.2").equals(socket.getLocalAddress()),"Dead group route");
+                        socket.setSoTimeout(4000);
+                        socket.getOutputStream().write("GET /clash-select-dead HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().flush();
+                        require(socket.getInputStream().read()==-1,"Dead group leaked or fell back");
+                    }catch(java.io.IOException expectedFailure){}
+                    report.append("CLASH_FIXED_SELECT_TUN_PASS groups=3 unavailable=8 exact=2 dead_blocked=1\n");
+                }finally{
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove fixed select fixture");}
                 }
             });
             check("Authenticated simple proxies import and real TUN traffic",()->{

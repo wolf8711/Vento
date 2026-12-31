@@ -324,7 +324,62 @@ final class TestProfiles {
         JSONArray list=obj.optJSONArray("proxies");JSONObject first=list==null?null:list.optJSONObject(0);
         return first!=null&&first.has("server")&&first.has("port")&&!first.has("server_port");
     }
+    // Clash publishes named proxies and named groups in the same name namespace.
+    // Index the complete bounded document before iterating its original row order.
+    // A duplicate, group reference, built-in direct/reject or missing target cannot
+    // be silently substituted. Multi-member select and health-based policies
+    // require explicit selection/health support and remain unavailable.
+    private static final class ClashSelectIndex {
+        final Map<String,JSONObject> leaves=new HashMap<>();
+        final Map<String,Integer> names=new HashMap<>();
+        final boolean complete;
+        ClashSelectIndex(JSONObject document){
+            JSONArray proxies=document.optJSONArray("proxies"),groups=document.optJSONArray("proxy-groups");
+            JSONObject providers=document.optJSONObject("proxy-providers");
+            long total=(proxies==null?0:proxies.length())+(long)(groups==null?0:groups.length());
+            if(providers!=null){
+                Iterator<String> keys=providers.keys();while(keys.hasNext()){
+                    JSONObject provider=providers.optJSONObject(keys.next());JSONArray payload=provider==null?null:provider.optJSONArray("payload");
+                    if(payload!=null)total+=payload.length();if(total>MAX_ROWS)break;
+                }
+            }
+            complete=total<=MAX_ROWS;if(!complete)return;
+            if(proxies!=null)for(int i=0;i<proxies.length();i++)add(proxies.optJSONObject(i),true);
+            if(groups!=null)for(int i=0;i<groups.length();i++)add(groups.optJSONObject(i),false);
+            if(providers!=null){Iterator<String> keys=providers.keys();while(keys.hasNext()){
+                JSONObject provider=providers.optJSONObject(keys.next());JSONArray payload=provider==null?null:provider.optJSONArray("payload");
+                if(payload!=null)for(int i=0;i<payload.length();i++)add(payload.optJSONObject(i),false);
+            }}
+        }
+        private void add(JSONObject row,boolean leaf){
+            Object raw=row==null?null:row.opt("name");if(!(raw instanceof String))return;
+            String name=(String)raw;if(name.isEmpty())return;
+            names.merge(name,1,Integer::sum);if(leaf)leaves.putIfAbsent(name,row);
+        }
+        boolean unique(String name){return complete&&names.getOrDefault(name,0)==1;}
+    }
+    private static boolean safeSelectName(String name){
+        return !name.isEmpty()&&name.equals(displayName(name))&&!Arrays.asList("DIRECT","REJECT","REJECT-DROP","PASS","COMPATIBLE","GLOBAL").contains(name.toUpperCase(Locale.ROOT));
+    }
+    private static Profile singleClashSelect(JSONObject group,ClashSelectIndex index)throws Exception{
+        require(group!=null&&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","proxies","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
+        Object rawName=group.opt("name");JSONArray members=group.optJSONArray("proxies");
+        require(rawName instanceof String&&members!=null&&members.length()==1&&members.opt(0) instanceof String,"CLASH_GROUP");
+        String name=(String)rawName,ref=(String)members.get(0);
+        require(safeSelectName(name)&&safeSelectName(ref)&&index.unique(name)&&index.unique(ref)&&!name.equals(ref),"CLASH_GROUP");
+        JSONObject leaf=index.leaves.get(ref);require(leaf!=null,"CLASH_GROUP");
+        Profile member=fromClash(leaf);require(member.group==null&&member.dependencies.length()==0,"CLASH_GROUP");
+        // One explicit member requires no random choice, health probe, or fallback.
+        // Re-use the exact audited one-member Xray group path, with blackhole default.
+        JSONObject outbound=new JSONObject(member.outbound.toString()).put("tag","member-exact");
+        JSONArray all=new JSONArray().put(outbound);
+        JSONObject routing=new JSONObject().put("balancers",new JSONArray().put(new JSONObject().put("tag","select-exact").put("selector",new JSONArray().put("member-exact")).put("strategy",new JSONObject().put("type","roundRobin"))))
+            .put("rules",new JSONArray().put(new JSONObject().put("type","field").put("network","tcp,udp").put("balancerTag","select-exact")));
+        JSONObject canonical=new JSONObject().put("remarks",name).put("outbounds",all).put("routing",routing);
+        return parseBalancerDocument(canonical,all,name).publication(name,jsonDescription(group));
+    }
     private static void parseClashSections(JSONObject obj,Result result)throws Exception{
+        ClashSelectIndex index=new ClashSelectIndex(obj);
         Iterator<String> keys=obj.keys();
         while(keys.hasNext()&&!result.full()){
             String key=keys.next();
@@ -335,7 +390,8 @@ final class TestProfiles {
                 JSONArray groups=obj.optJSONArray(key);require(groups!=null,"YAML_SCHEMA");
                 for(int i=0;i<groups.length()&&!result.full();i++){
                     JSONObject group=groups.optJSONObject(i);
-                    result.skip("group","CLASH_GROUP",jsonName(group),jsonDescription(group));
+                    try{result.accept(singleClashSelect(group,index));}
+                    catch(Exception rejected){result.skip("group","CLASH_GROUP",jsonName(group),jsonDescription(group));}
                 }
             }else if("proxy-providers".equals(key)){
                 JSONObject providers=obj.optJSONObject(key);require(providers!=null,"YAML_SCHEMA");
@@ -680,7 +736,8 @@ final class TestProfiles {
             doc.put("observatory",new JSONObject().put("subjectSelector",tags).put("probeURL",url).put("probeInterval",interval).put("enableConcurrency",observer.optBoolean("enableConcurrency",false)));
         }else require(!"leastping".equals(mode)&&wantedFallback.isEmpty(),"GROUP_BALANCER");
         String label="leastping".equals(mode)?"Минимальная задержка":"roundrobin".equals(mode)?"По очереди":"Случайный выбор";
-        return new Profile(displayName(name),"AUTO / "+label+" · "+members.length()+" узлов",members.getJSONObject(0),new JSONArray(),doc);
+        String description=members.length()==1&&"roundrobin".equals(mode)&&observer==null?"Группа / один сервер":"AUTO / "+label+" · "+members.length()+" узлов";
+        return new Profile(displayName(name),description,members.getJSONObject(0),new JSONArray(),doc);
     }
     // Chain outbounds are a single published profile; resolving a dependency as an
     // independent server would silently bypass the provider's intended path.
