@@ -94,7 +94,8 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 48
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 49
+grep -Fx 'STALE_CATALOG_WRITE_REJECTED_AND_ACTIVITY_RELOADED_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROCESS_OWNER_TUN_WITNESS_PASS' "$LAB/user-app.log"
 grep -Fx 'MAIN_PROBE_AUTHORITY_VPN_START_PASS' "$LAB/user-app.log"
 grep -Fx 'PRIVATE_PROBE_NETWORK_CAPTURE_PASS' "$LAB/user-app.log"
@@ -246,4 +247,5 @@ grep -Fx 'PASS UPGRADE_SEED' "$LAB/upgrade-seed.log"
 test "$(cat "$LAB/side-old-uid.log")" = "$(adb shell pm list packages -U org.vento.xraylab | grep '^package:org.vento.xraylab uid:')"
 test "$(cat "$LAB/side-old-hash.log")" = "$(adb exec-out run-as org.vento.xraylab cat no_backup/subscriptions-v1.enc | sha256sum)"
 echo "PASS SIDE_BY_SIDE_OLD_DATA_RETAINED_AFTER_FULL_SUITE" | tee -a "$LAB/side-by-side.log"
+
 

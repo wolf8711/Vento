@@ -320,6 +320,7 @@ jobs:
           python3 - /tmp/xray-lab/api30-proof <<'PY'
           import json,pathlib,sys,re
           out=pathlib.Path(sys.argv[1])
+          assert (out/"windows.jsonl").is_file(), "No proof window: emulator/network preflight failed; no app proof measured"
           windows={r["kind"]:r["host_time_ns"]/1e9 for r in map(json.loads,(out/"windows.jsonl").read_text().splitlines())}
           start,end=windows["closed-0-start"],windows["auto-end"]
           dns=list(map(json.loads,(out/"physical-dns.jsonl").read_text().splitlines()))
@@ -336,3 +337,4 @@ jobs:
           name: xray-033-api30-proof-${{ matrix.target }}
           path: /tmp/xray-lab/api30-proof/
           if-no-files-found: warn
+

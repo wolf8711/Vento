@@ -104,7 +104,23 @@ require_wifi(){
     # Recovery occurs strictly BEFORE the respective negative/positive test.
     # This is an isolated disposable emulator, never a user's device.
     echo "PHYSICAL_WIFI_RECOVERY $label"
-    adb shell svc wifi disable;sleep 2;adb shell svc wifi enable
+    adb shell svc wifi disable;sleep 2;adb shell svc wifi enable;sleep 3
+    # API30 Google images may persist a permanently disabled AndroidWifi
+    # after isolated validation is intentionally unavailable. A radio toggle
+    # alone cannot re-enable this saved open test network. Explicit selection
+    # resets that state; still require a stable real default Wi-Fi afterwards.
+    timeout 15 adb shell cmd wifi list-networks > "$OUT/wifi-saved-$label.txt" 2>&1 || true
+    timeout 15 adb shell cmd wifi connect-network AndroidWifi open > "$OUT/wifi-connect-$label.txt" 2>&1 || true
+    if ! wait_wifi_stable;then
+      # Re-create ONLY the built-in disposable emulator AP when the explicit
+      # connection didn't clear its bad saved selection state.
+      local network_id
+      network_id="$(awk '$1 ~ /^[0-9]+$/ && $2=="AndroidWifi" {print $1; exit}' "$OUT/wifi-saved-$label.txt")"
+      if [[ "$network_id" =~ ^[0-9]+$ ]];then
+        timeout 15 adb shell cmd wifi forget-network "$network_id" > "$OUT/wifi-forget-$label.txt" 2>&1 || true
+        timeout 15 adb shell cmd wifi connect-network AndroidWifi open >> "$OUT/wifi-connect-$label.txt" 2>&1 || true
+      fi
+    fi
     wait_wifi_stable || {
       adb shell dumpsys wifi > "$OUT/wifi-unavailable-$label.txt" 2>&1 || true
       cp "$OUT/physical-ready-current.txt" "$OUT/connectivity-unavailable-$label.txt"
@@ -155,3 +171,4 @@ queries=[r for r in map(json.loads,(out/"physical-dns.jsonl").read_text().splitl
 print("APP_PROOF_PHYSICAL_DNS="+str(len(queries)))
 assert not queries
 PY
+
