@@ -355,7 +355,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             try:self.wfile.write(b"B");self.wfile.flush()
             except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
             return
-        if path.path in ("/scheduled/success","/scheduled/partial","/scheduled/denied","/scheduled/hold","/scheduled/job","/scheduled/job-hold","/scheduled/background","/scheduled/interval-hold","/scheduled/disabled","/scheduled/optout"):
+        if path.path in ("/scheduled/success","/scheduled/partial","/scheduled/denied","/scheduled/hold","/scheduled/job","/scheduled/job-hold","/scheduled/background","/scheduled/interval-hold","/scheduled/disabled","/scheduled/optout","/scheduled/slow"):
             mode=path.path.rsplit("/",1)[1]
             proxied=self.server.server_port==18460
             if mode=="optout" and proxied:

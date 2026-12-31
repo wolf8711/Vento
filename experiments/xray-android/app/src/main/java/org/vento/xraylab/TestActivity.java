@@ -23,7 +23,7 @@ import static org.vento.xraylab.TestSubscriptionFetch.failureCategory;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
-    static final int REFRESH_ENABLED_ID=0x7000001b,REFRESH_INTERVAL_ID=0x7000001c, SOURCE_REFRESH_ID=0x7000001d, SOURCE_REFRESH_CHECK_ID=0x7000001e;
+    static final int REFRESH_ENABLED_ID=0x7000001b,REFRESH_INTERVAL_ID=0x7000001c, SOURCE_REFRESH_ID=0x7000001d, SOURCE_REFRESH_CHECK_ID=0x7000001e,SOURCE_REFRESH_MINIMUM_ID=0x7000001f;
     static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016, NETWORK_SETTINGS_ID=0x70000017, FRAGMENT_ID=0x70000018, SORT_ID=0x70000019, PING_MODE_ID=0x7000001a;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -678,15 +678,24 @@ public final class TestActivity extends Activity {
         CheckBox option=new CheckBox(this);option.setId(SOURCE_REFRESH_CHECK_ID);
         option.setText("Разрешить автообновление этой подписки");option.setChecked(group.autoRefresh);
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(20),dp(8),dp(20),dp(8));
-        content.addView(option);content.addView(label("Расписание включается в общих настройках. Ручное обновление доступно независимо.",12,MUTED));
+        content.addView(option);
+        content.addView(label("Не чаще чем",13,FG));
+        Spinner minimum=new Spinner(this,Spinner.MODE_DROPDOWN);minimum.setId(SOURCE_REFRESH_MINIMUM_ID);
+        ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
+            new String[]{"Общее расписание","30 мин","1 час","2 часа","6 часов","12 часов","24 часа"});
+        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        minimum.setAdapter(choices);minimum.setSelection(TestRefreshTiming.sourceChoice(group.refreshMinimumMs));
+        content.addView(minimum,new LinearLayout.LayoutParams(-1,dp(42)));
+        content.addView(label("Общее расписание и интервал провайдера остаются минимальным ограничением. Ручное обновление доступно независимо.",12,MUTED));
         sourceRefreshDialog=new AlertDialog.Builder(this).setTitle("Автообновление подписки").setView(content)
-            .setPositiveButton("Сохранить",(d,w)->saveSourceRefresh(group,option.isChecked())).setNegativeButton("Отмена",null).show();
+            .setPositiveButton("Сохранить",(d,w)->saveSourceRefresh(group,option.isChecked(),TestRefreshTiming.SOURCE_MINIMUMS[Math.max(0,minimum.getSelectedItemPosition())])).setNegativeButton("Отмена",null).show();
     }
-    private void saveSourceRefresh(TestSubscriptions.Group group,boolean enabled){
+    private void saveSourceRefresh(TestSubscriptions.Group group,boolean enabled,long requestedMinimum){
+        final long minimum=TestRefreshTiming.sourceMinimum(requestedMinimum);
         if(TestVpnService.busy||importing||initializing||storageError||pingBusy()||currentGroup<0||currentGroup>=groups.size()
-                ||groups.get(currentGroup)!=group||group.url.isEmpty()||group.autoRefresh==enabled)return;
+                ||groups.get(currentGroup)!=group||group.url.isEmpty()||(group.autoRefresh==enabled&&group.refreshMinimumMs==minimum))return;
         ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
-        next.set(currentGroup,group.withAutoRefresh(enabled));
+        next.set(currentGroup,group.withRefreshSettings(enabled,minimum));
         final long expectedRevision=catalogRevision;
         importing=true;refreshState();
         worker.execute(()->{
@@ -700,7 +709,7 @@ public final class TestActivity extends Activity {
                 TestRefreshEvents.changed();
                 runOnUiThread(()->{
                     if(isDestroyed())return;groups=next;catalogRevision=savedRevision;importing=false;
-                    info.setText(enabled?"Автообновление разрешено для подписки.":"Автообновление отключено для подписки.");refreshState();
+                    info.setText(enabled?"Расписание подписки сохранено.":"Автообновление отключено для подписки.");refreshState();
                 });
             }catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);}
             catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Не удалось сохранить автообновление.");refreshState();});}
@@ -1009,7 +1018,7 @@ public final class TestActivity extends Activity {
                 String fallback=replace>=0?next.get(replace).name:(isUrl?"Подписка ":"Список ")+(index+1);
                 String title=TestSubscriptions.label(label,TestSubscriptions.label(providerTitle,fallback));
                 TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed,providerFormat,provider);
-                if(replace>=0)group=group.withSort(next.get(replace).localSort).withAutoRefresh(next.get(replace).autoRefresh);
+                if(replace>=0)group=group.withSort(next.get(replace).localSort).withRefreshSettings(next.get(replace).autoRefresh,next.get(replace).refreshMinimumMs);
                 if(replace<0)next.add(group);else next.set(replace,group);
                 int matched=previousChoice==null?-1:TestSelection.find(previous,previousChoice.selected,parsed);
                 boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;

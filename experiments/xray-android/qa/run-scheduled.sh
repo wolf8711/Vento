@@ -41,6 +41,7 @@ test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$OUT/user-app.log"
 test "$(grep -c '^PASS ' "$OUT/user-app.log")" = 2
 grep -Fx 'PASS Framework schedule background refresh and interval generation' "$OUT/user-app.log"
+grep -Fx 'SCHEDULED_SOURCE_MINIMUM_PASS skipped_slow=1 updated_preserved=1 exact_identity=1' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_SOURCE_OVERRIDE_PASS opt_out=1 reenabled=1 persisted=1 exact_identity=1 skipped=1' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_BACKGROUND_PASS no_route=1 closed_activity=1 exact_row=1 interval_retired=1 cooldown=1 session_stable=1' "$OUT/user-app.log"
 grep -Fx 'PASS Active source opt-out cancels held schedule and preserves manual refresh' "$OUT/user-app.log"

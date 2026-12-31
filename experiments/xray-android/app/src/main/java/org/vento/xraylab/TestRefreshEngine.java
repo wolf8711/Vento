@@ -52,7 +52,7 @@ final class TestRefreshEngine {
                 lease.requireCurrent();
                 // Persist before the request. Even cancellation, crash or refusal consumes
                 // the attempt interval. Re-added sources inherit their existing cooldown.
-                if(!TestRefreshAttempts.claim(app,old,now,interval))return Outcome.NOT_DUE;
+                if(!TestRefreshAttempts.claim(app,old,now,interval)){TestDiagnostics.event("SCHEDULED_REFRESH_COOLDOWN");return Outcome.NOT_DUE;}
                 owner.requireCurrent(permit);lease.requireCurrent();
                 if(!verified(cm,vpn,session))return Outcome.NO_ROUTE;
                 TestDiagnostics.event("SCHEDULED_REFRESH_START route=VPN");

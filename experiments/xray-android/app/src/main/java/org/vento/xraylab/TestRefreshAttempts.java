@@ -19,7 +19,8 @@ final class TestRefreshAttempts {
         SharedPreferences store=context.getSharedPreferences(PREFERENCES,Context.MODE_PRIVATE);
         String key=key(group.url);
         long last=store.getLong(key,0);
-        if(!TestRefreshTiming.due(now,last,group.provider.received,interval,group.provider.interval))return false;
+        long configured=TestRefreshTiming.effectiveConfigured(interval,group.refreshMinimumMs);
+        if(!TestRefreshTiming.due(now,last,group.provider.received,configured,group.provider.interval))return false;
         if(!store.contains(key)&&store.getAll().size()>=MAX_SOURCES)throw new IOException("Refresh cooldown store full");
         if(!store.edit().putLong(key,now).commit())throw new IOException("Refresh cooldown not saved");
         return true;
