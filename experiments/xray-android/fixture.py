@@ -316,6 +316,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     active_direct_updates=0
     active_proxy_updates=0
     fallback_version=0
+    optout_requests=0
     registered_hwid=None
     lock=threading.Lock()
     def do_HEAD(self):
@@ -354,9 +355,14 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             try:self.wfile.write(b"B");self.wfile.flush()
             except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
             return
-        if path.path in ("/scheduled/success","/scheduled/partial","/scheduled/denied","/scheduled/hold","/scheduled/job","/scheduled/job-hold","/scheduled/background","/scheduled/interval-hold","/scheduled/disabled"):
+        if path.path in ("/scheduled/success","/scheduled/partial","/scheduled/denied","/scheduled/hold","/scheduled/job","/scheduled/job-hold","/scheduled/background","/scheduled/interval-hold","/scheduled/disabled","/scheduled/optout"):
             mode=path.path.rsplit("/",1)[1]
             proxied=self.server.server_port==18460
+            if mode=="optout" and proxied:
+                with self.lock:
+                    SubscriptionHandler.optout_requests+=1
+                    attempt=SubscriptionHandler.optout_requests
+                mode="optout-hold" if attempt==1 else "optout-manual"
             print("SCHEDULED_SUBSCRIPTION route="+("VPN" if proxied else "DIRECT")+" mode="+mode,flush=True)
             if not proxied:
                 self.send_error(403);return
@@ -368,9 +374,10 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             if mode in ("job","job-hold"):names=["Job-B","Job-A"] if mode=="job" else ["Hold-B","Hold-A"]
             if mode=="background":names=["Background-B","Background-A"]
             if mode=="interval-hold":names=["Interval-B","Interval-A"]
+            if mode in ("optout-hold","optout-manual"):names=["Optout-B","Optout-A"]
             body="\n".join(uri(name) for name in names).encode()
             self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.flush()
-            if mode in ("hold","job-hold","interval-hold"):
+            if mode in ("hold","job-hold","interval-hold","optout-hold"):
                 import time
                 self.wfile.write(body[:16]);self.wfile.flush()
                 time.sleep(8)

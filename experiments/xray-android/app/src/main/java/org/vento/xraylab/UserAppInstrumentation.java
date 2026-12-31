@@ -782,9 +782,85 @@ public final class UserAppInstrumentation extends Instrumentation {
             if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Background fixture Activity not destroyed");}
         }
     }
+    /** Actual user opt-out while the scheduled response is held, followed
+     * by explicit manual update of that same selected subscription. */
+    private void activeSourceOptOutFixture()throws Exception{
+        Context context=getTargetContext();
+        TestSubscriptions.Snapshot initial=TestSubscriptions.snapshot(context);
+        require(initial.groups.isEmpty(),"Opt-out fixture catalog not empty");
+        javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+        TestProfiles.Result rows=TestProfiles.parse(first().replace("#Test-TCP","#Optout-A")+"\n"+first().replace("#Test-TCP","#Optout-B"));
+        require(rows.rows.size()==2,"Opt-out fixture rows not exact");
+        TestSubscriptions.Group source=new TestSubscriptions.Group("Opt-out fixture","https://10.0.2.2:18456/scheduled/optout",rows,"BASE");
+        ArrayList<TestSubscriptions.Group> seeded=new ArrayList<>();seeded.add(source);
+        TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
+        try{
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->groups()==1&&importReady(),"Opt-out catalog missing");
+            selectGroup(0,2);
+            javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+            runOnMainSync(()->{
+                ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                ui.findViewById(TestActivity.AUTO_ID).performClick();
+            });
+            waitFor(()->TestVpnService.active&&!TestVpnService.busy&&TestVpnService.status.endsWith("HTTPS доступен"),"Opt-out requires verified VPN");
+            long session=TestVpnService.connectedAtElapsed;
+            String selected=TestVpnService.connectedName;
+            require("Optout-A".equals(selected)||"Optout-B".equals(selected),"Unexpected selected server");
+            int previousRow="Optout-A".equals(selected)?0:1,expectedRow=1-previousRow;
+            SharedPreferences prefs=context.getSharedPreferences("ui-selection",Context.MODE_PRIVATE);
+            waitFor(()->source.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==previousRow,"Selection not saved before opt-out");
+            setScheduleForFixture(true,0);
+            String baseline=TestDiagnostics.snapshot();int oldStart=baseline.lastIndexOf("SCHEDULED_JOB_STARTED");
+            require(oldStart>=0,"Previous schedule proof missing");
+            String oldLine=baseline.substring(baseline.lastIndexOf('\n',oldStart-1)+1,baseline.indexOf('\n',oldStart));
+            forceRefreshJob();
+            waitFor(()->{
+                String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");
+                return at>=0&&!oldLine.equals(log.substring(log.lastIndexOf('\n',at-1)+1,log.indexOf('\n',at)))
+                    &&log.substring(at).contains("SCHEDULED_REFRESH_START")&&log.substring(at).contains("FETCH_HTTP code=200");
+            },"Opt-out held response missing");
+            long started=SystemClock.elapsedRealtime();
+            setSourceRefreshForFixture(0,false);
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");
+                return at>=0&&log.substring(at).contains("SCHEDULED_JOB_FINISHED")&&log.substring(at).contains("SCHEDULED_JOB_DEFERRED reason=STALE");},"Opt-out did not retire scheduled request");
+            require(SystemClock.elapsedRealtime()-started<6000,"Opt-out did not cancel held request");
+            TestSubscriptions.Snapshot optedOut=TestSubscriptions.snapshot(context);
+            require(!optedOut.groups.get(0).autoRefresh&&source.snapshotId.equals(optedOut.groups.get(0).snapshotId)
+                &&source.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==previousRow,"Opt-out changed selected identity");
+            SystemClock.sleep(8500);
+            require(TestSubscriptions.snapshot(context).revision==optedOut.revision,"Cancelled scheduled response overwrote opt-out");
+            String after=TestDiagnostics.snapshot();int beforeSkip=after.lastIndexOf("SCHEDULED_JOB_STARTED");
+            String beforeSkipLine=after.substring(after.lastIndexOf('\n',beforeSkip-1)+1,after.indexOf('\n',beforeSkip));
+            forceRefreshJob();
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0
+                &&!beforeSkipLine.equals(log.substring(log.lastIndexOf('\n',at-1)+1,log.indexOf('\n',at)))
+                &&log.substring(at).contains("SCHEDULED_REFRESH_SOURCE_DISABLED")&&log.substring(at).contains("SCHEDULED_JOB_FINISHED");},"Opted-out source was not skipped on subsequent job");
+            require(TestSubscriptions.snapshot(context).revision==optedOut.revision,"Skipped source changed catalog");
+            waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Explicit refresh disabled by opt-out");
+            runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+            waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));
+                return enabled.get()&&!source.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==expectedRow;
+            },"Manual refresh did not remap exact selected row");
+            TestSubscriptions.Group updated=TestSubscriptions.snapshot(context).groups.get(0);
+            require(updated.result.rows.size()==2&&"Optout-B".equals(updated.result.rows.get(0).name)
+                &&"Optout-A".equals(updated.result.rows.get(1).name)&&!updated.autoRefresh
+                &&updated.snapshotId.equals(prefs.getString("snapshot","")),"Manual refresh changed opt-out or row identity");
+            require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&selected.equals(TestVpnService.connectedName),"Opt-out/manual refresh interrupted tunnel");
+            report.append("ACTIVE_SOURCE_OPT_OUT_PASS retired=1 no_overwrite=1 skipped=1 manual=1 persisted=1 session_stable=1\n");
+        }finally{
+            TestRefreshSchedule.configure(context,false,TestRefreshTiming.DEFAULT_MS);
+            TestRefreshOwnership.SHARED.retireAutomatic();stopped();
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);
+            TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
+            TestSubscriptions.saveIfCurrent(context,new ArrayList<>(),current.revision);
+            if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Opt-out Activity not destroyed");}
+        }
+    }
     @Override public void onStart(){
         try{
-            if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);return;}
+            if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);if(failures==0)check("Active source opt-out cancels held schedule and preserves manual refresh",this::activeSourceOptOutFixture);return;}
             if(lanOnly){check("Authenticated LAN proxy actual UI, independent UID TLS and teardown",this::lanFixture);return;}
             if(leakOnly){qaAutomation=getUiAutomation();android.accessibilityservice.AccessibilityServiceInfo ai=qaAutomation.getServiceInfo();ai.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;qaAutomation.setServiceInfo(ai);IntentFilter ackFilter=new IntentFilter("org.vento.leakprobe.PROBE_ACK");if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(probeReceiver,ackFilter,Context.RECEIVER_EXPORTED);else getTargetContext().registerReceiver(probeReceiver,ackFilter);try{check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);if(failures==0)check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);}finally{getTargetContext().unregisterReceiver(probeReceiver);}return;}
             if(!transportOnly.isEmpty()){

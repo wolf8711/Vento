@@ -33,20 +33,22 @@ adb install -r "$LAB/app-debug.apk" | tee "$OUT/apk.log"
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb logcat -c
 set +e
-timeout 240 adb shell am instrument -w -r -e scheduleOnly true -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$OUT/user-app.log"
+timeout 300 adb shell am instrument -w -r -e scheduleOnly true -e realityKey "${PARAMS[0]}" -e certPin "${PARAMS[1]}" -e certDer "$(openssl x509 -in "$LAB/tls-cert.pem" -outform DER | base64 -w0)" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$OUT/user-app.log"
 rc=${PIPESTATUS[0]}
 adb logcat -d > "$OUT/android.log"
 set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$OUT/user-app.log"
-test "$(grep -c '^PASS ' "$OUT/user-app.log")" = 1
+test "$(grep -c '^PASS ' "$OUT/user-app.log")" = 2
 grep -Fx 'PASS Framework schedule background refresh and interval generation' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_SOURCE_OVERRIDE_PASS opt_out=1 reenabled=1 persisted=1 exact_identity=1 skipped=1' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_BACKGROUND_PASS no_route=1 closed_activity=1 exact_row=1 interval_retired=1 cooldown=1 session_stable=1' "$OUT/user-app.log"
-for mode in background interval-hold; do
+grep -Fx 'PASS Active source opt-out cancels held schedule and preserves manual refresh' "$OUT/user-app.log"
+grep -Fx 'ACTIVE_SOURCE_OPT_OUT_PASS retired=1 no_overwrite=1 skipped=1 manual=1 persisted=1 session_stable=1' "$OUT/user-app.log"
+for mode in background interval-hold optout-hold optout-manual; do
   test "$(grep -c "^SCHEDULED_SUBSCRIPTION route=VPN mode=$mode$" "$OUT/http.log")" = 1
 done
 if grep -F 'SCHEDULED_SUBSCRIPTION route=DIRECT' "$OUT/http.log";then exit 1;fi
-test "$(grep -c '^SCHEDULED_SUBSCRIPTION route=VPN' "$OUT/http.log")" = 2
-printf 'SCHEDULED_HOST_ROUTE_PASS exact=2 direct=0\n' | tee "$OUT/host-proof.log"
+test "$(grep -c '^SCHEDULED_SUBSCRIPTION route=VPN' "$OUT/http.log")" = 4
+printf 'SCHEDULED_HOST_ROUTE_PASS exact=4 direct=0\n' | tee "$OUT/host-proof.log"
 adb shell dumpsys jobscheduler > "$OUT/jobs-final.log"
