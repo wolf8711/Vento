@@ -39,7 +39,8 @@ class NativeProviderFixtureService : VpnService() {
     /** Android package-manager rejection must abort before an unpublished builder is established. */
     private fun verifyNativeAppRoutingGuard() {
         val valid = packageName
-        val missing = "com.vento.fixture.missing." + UUID.randomUUID().toString().replace("-", "")
+        val missing = "com.vento.fixture.missing.p" + UUID.randomUUID().toString().replace("-", "")
+        check(runCatching { packageManager.getApplicationInfo(missing,0) }.exceptionOrNull() is android.content.pm.PackageManager.NameNotFoundException) { "Missing fixture package unexpectedly visible" }
         for (exclude in listOf(false, true)) {
             fun apply(builder: Builder, packages: List<String>) = NativeAppRoutingGuard.configure(
                 if (exclude) emptyList() else packages,
@@ -47,11 +48,15 @@ class NativeProviderFixtureService : VpnService() {
                 allow = { builder.addAllowedApplication(it) },
                 disallow = { builder.addDisallowedApplication(it) }
             )
-            apply(Builder(), listOf(valid))
+            try { apply(Builder(), listOf(valid)) } catch (t:Throwable) {
+                throw IllegalStateException("Fixture installed application rejected, exclude=$exclude type=${t.javaClass.simpleName}",t)
+            }
             val unpublished = Builder()
             val rejected = runCatching { apply(unpublished, listOf(valid, missing)) }.exceptionOrNull()
             check(rejected is IllegalStateException && rejected.cause == null &&
-                rejected.message == "Не удалось применить маршрутизацию приложений VPN")
+                rejected.message == "Не удалось применить маршрутизацию приложений VPN") {
+                "Fixture absent application result exclude=$exclude type=${rejected?.javaClass?.simpleName} cause=${rejected?.cause?.javaClass?.simpleName} messageMatches=${rejected?.message == "Не удалось применить маршрутизацию приложений VPN"}"
+            }
             // No establish() for the rejected builder. The subsequently opened parked TUN
             // uses a new independent builder, so the valid prefix cannot become policy.
         }
@@ -132,7 +137,10 @@ class NativeProviderFixtureService : VpnService() {
                 while(!cancelling.get() && source.guard.isCurrent() &&
                     isAlwaysOn && isLockdownEnabled && stream.isCurrent())Thread.sleep(100)
                 sourceRetired=!source.guard.isCurrent()
-            } catch(t:Throwable){ error=t }
+            } catch(t:Throwable){
+                error=t
+                android.util.Log.e("ProviderRuntimeFixture", "PROVIDER_FIXTURE_WORKER_ERROR", t)
+            }
             finally {
                 try { engine?.stop() } catch(t:Throwable){ stopError=t }
                 finally {

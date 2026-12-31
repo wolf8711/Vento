@@ -178,7 +178,12 @@ class NativeProviderRuntimeFixtureTest {
                             }
                         }) { policy("READ") }
                     app.startForegroundService(intent)
-                    assertTrue("startup boundary not reached: $boundary",reached.await(25,TimeUnit.SECONDS))
+                    val deadline=SystemClock.elapsedRealtime()+25000L
+                    while(reached.count>0 && SystemClock.elapsedRealtime()<deadline){
+                        NativeProviderFixtureService.error?.let{throw AssertionError("Fixture failed before $boundary",it)}
+                        reached.await(100,TimeUnit.MILLISECONDS)
+                    }
+                    assertEquals("startup boundary not reached: $boundary",0L,reached.count)
                     val service=checkNotNull(NativeProviderFixtureService.instance)
                     assertTrue(service.isAlwaysOn && service.isLockdownEnabled)
                     assertFalse(noVpn())
