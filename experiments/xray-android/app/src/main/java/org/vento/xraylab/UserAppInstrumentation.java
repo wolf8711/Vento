@@ -1732,6 +1732,36 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(selectionRestored.get(),"Last selected subscription or server not restored");
                 selectGroup(3,2);selectGroup(4,1);selectGroup(0,2);
             });
+            check("Stale catalog writer cannot erase a newer encrypted snapshot",()->{
+                require(groups()==5&&importReady(),"Catalog not ready");
+                TestSubscriptions.Snapshot stale=TestSubscriptions.snapshot(getTargetContext());
+                require(stale.groups.size()==5,"Unexpected initial catalog");
+                java.util.ArrayList<TestSubscriptions.Group> newer=new java.util.ArrayList<>(stale.groups);
+                TestSubscriptions.Group changed=newer.get(4);
+                String newSort="name".equals(changed.localSort)?"none":"name";
+                newer.set(4,changed.withSort(newSort));
+                long current=TestSubscriptions.saveIfCurrent(getTargetContext(),newer,stale.revision);
+                require(current>stale.revision,"Revision did not advance");
+                java.util.ArrayList<TestSubscriptions.Group> staleDelete=new java.util.ArrayList<>(stale.groups);
+                staleDelete.remove(3);
+                boolean rejected=false;
+                try{TestSubscriptions.saveIfCurrent(getTargetContext(),staleDelete,stale.revision);}
+                catch(TestSubscriptions.StaleWriteException expected){rejected=true;}
+                require(rejected,"Stale encrypted write accepted");
+                // The live Activity still has the old snapshot. Its real delete
+                // path must refuse publication, reload, and keep the newer data.
+                selectGroup(3,2);
+                runOnMainSync(()->ui.deleteAt(3));
+                waitFor(()->TestDiagnostics.snapshot().contains("STORE_STALE_WRITE_REJECTED")&&groups()==5&&importReady(),"Stale Activity did not reload");
+                TestSubscriptions.Snapshot restored=TestSubscriptions.snapshot(getTargetContext());
+                require(restored.revision==current&&restored.groups.size()==5,"Stale Activity changed persisted data");
+                require(restored.groups.get(4).localSort.equals(newSort),"New sort overwritten");
+                for(int n=0;n<5;n++){
+                    require(restored.groups.get(n).snapshotId.equals(newer.get(n).snapshotId),"Source identity overwritten");
+                    require(restored.groups.get(n).result.rows.size()==newer.get(n).result.rows.size(),"Server rows lost");
+                }
+                report.append("STALE_CATALOG_WRITE_REJECTED_AND_ACTIVITY_RELOADED_PASS\n");
+            });
             check("Remove one group without modifying the others",()->{
                 selectGroup(3,2);runOnMainSync(()->ui.deleteAt(3));
                 waitFor(()->groups()==4&&count()==1&&importReady(),"Delete group failed");

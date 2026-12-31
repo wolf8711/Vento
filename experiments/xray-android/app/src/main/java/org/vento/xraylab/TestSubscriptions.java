@@ -17,6 +17,28 @@ final class TestSubscriptions {
     static final int MAX_GROUPS=20;
     private static final int MAX_BYTES=24_000_000;
     private static final String ALIAS="vento-xray-test-subscriptions-v1";
+    // All catalog writers share this process and the existing class monitor.
+    // A synchronized write alone is not sufficient: an Activity can retain a
+    // stale copy across recreation and overwrite a newer complete catalog.
+    // Process restart retires every old writer, so no disk schema change.
+    private static long revision;
+    static final class Snapshot {
+        final ArrayList<Group> groups;
+        final long revision;
+        Snapshot(ArrayList<Group> groups,long revision){this.groups=groups;this.revision=revision;}
+    }
+    static final class StaleWriteException extends IOException {
+        StaleWriteException(){super("Catalog changed since it was read");}
+    }
+    static synchronized Snapshot snapshot(Context c)throws Exception {
+        return new Snapshot(load(c),revision);
+    }
+    static synchronized long saveIfCurrent(Context c,ArrayList<Group> groups,long expectedRevision)throws Exception {
+        if(expectedRevision!=revision)throw new StaleWriteException();
+        save(c,groups);
+        return revision;
+    }
+
     /** Only provider-supplied values; missing fields remain unknown. */
     static final class ProviderInfo {
         final String notice,description,supportUrl,websiteUrl,announceUrl,supportEmail,sortOrder;
@@ -148,7 +170,7 @@ final class TestSubscriptions {
         byte[] iv=cipher.getIV();if(iv.length!=12)throw new IOException("IV length");
         byte[] ciphertext=cipher.doFinal(plain);
         AtomicFile f=file(c);FileOutputStream stream=f.startWrite();
-        try {stream.write(1);stream.write(iv);stream.write(ciphertext);f.finishWrite(stream);}
+        try {stream.write(1);stream.write(iv);stream.write(ciphertext);f.finishWrite(stream);revision++;}
         catch(Exception e){f.failWrite(stream);throw e;}
     }
     static String label(String title,String fallback){

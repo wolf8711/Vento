@@ -37,6 +37,7 @@ public final class TestActivity extends Activity {
     TestManualProbe.Task manualTaskForTest;
     private TestProfiles.Result imported=new TestProfiles.Result();
     private ArrayList<TestSubscriptions.Group> groups=new ArrayList<>();
+    private long catalogRevision=-1; // only the UI thread publishes a snapshot revision
     private TextView status, info, probeStatus, providerInfo, sessionInfo,protectionInfo;
     private EditText input,groupName;
     private ListView profiles;
@@ -528,27 +529,35 @@ public final class TestActivity extends Activity {
         startForegroundService(new Intent(this,TestVpnService.class).setAction(TestVpnService.START).putExtra(TestVpnService.EXTRA_OUTBOUND,pending).putExtra(TestVpnService.EXTRA_LABEL,pendingLabel));
         pending=null;pendingLabel=null;
     }
-    private void restoreGroups(){
+    private void restoreGroups(){restoreGroups(false);}
+    private void restoreGroups(boolean conflict){
         worker.execute(()->{
             long start=TestDiagnostics.now();
             try{
-                ArrayList<TestSubscriptions.Group> restored=TestSubscriptions.load(this);
+                TestSubscriptions.Snapshot snapshot=TestSubscriptions.snapshot(this);
+                ArrayList<TestSubscriptions.Group> restored=snapshot.groups;
                 TestDiagnostics.elapsed("STORE_LOAD groups="+restored.size(),start);
                 runOnUiThread(()->{
-                    if(isDestroyed())return;initializing=false;groups=restored;
+                    if(isDestroyed())return;initializing=false;storageError=false;groups=restored;catalogRevision=snapshot.revision;
                     android.content.SharedPreferences prefs=getSharedPreferences("ui-selection",MODE_PRIVATE);
                     int saved=prefs.getInt("group",-1),savedRow=prefs.getInt("row",-1);
                     boolean valid=saved>=0&&saved<groups.size()&&groupKey(groups.get(saved)).equals(prefs.getString("key",""));
                     bindGroups(valid?saved:groups.size()-1);
                     if(valid&&savedRow>=0&&savedRow<imported.rows.size())selectProfile(savedRow,true);
                     else if(valid&&savedRow==-1){selectedProfile=-1;if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();rememberSelection();}
-                    info.setText(groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();applyTile();
+                    info.setText(conflict?"Список изменился. Данные сохранены. Повторите действие.":groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();applyTile();
                 });
             }catch(Exception e){
                 TestDiagnostics.elapsed("STORE_LOAD_FAILED",start);
                 runOnUiThread(()->{if(isDestroyed())return;initializing=false;storageError=true;info.setText("Ошибка сохранённых подписок. Данные не перезаписаны.");refreshState();applyTile();});
             }
         });
+    }
+    private void reloadAfterCatalogConflict(){
+        if(isDestroyed())return;
+        TestDiagnostics.event("STORE_STALE_WRITE_REJECTED");
+        importing=false;initializing=true;refreshState();
+        restoreGroups(true);
     }
     private void bindGroups(int index){
         bindingGroups=true;
@@ -615,13 +624,15 @@ public final class TestActivity extends Activity {
         if(group.localSort.equals(value))return;
         ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
         next.set(currentGroup,group.withSort(value));
+        final long expectedRevision=catalogRevision;
         importing=true;refreshState();
         worker.execute(()->{
             try{
-                TestSubscriptions.save(this,next);
+                long savedRevision=TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
                 runOnUiThread(()->{
-                    if(isDestroyed())return;groups=next;importing=false;refreshCatalogOrder();refreshState();
+                    if(isDestroyed())return;groups=next;catalogRevision=savedRevision;importing=false;refreshCatalogOrder();refreshState();
                 });
+            }catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);
             }catch(Exception e){
                 runOnUiThread(()->{
                     if(isDestroyed())return;importing=false;info.setText("Не удалось сохранить сортировку.");refreshState();
@@ -853,6 +864,7 @@ public final class TestActivity extends Activity {
         if(isUrl&&!refresh)for(int i=0;i<next.size();i++)if(body.equals(next.get(i).url)){target=i;break;}
         if(target<0&&next.size()>=TestSubscriptions.MAX_GROUPS){info.setText("Лимит теста: 20 подписок.");return;}
         final int replace=target;
+        final long expectedRevision=catalogRevision;
         final TestProfiles.Result previous=replace>=0?next.get(replace).result:null;
         final String previousSnapshot=replace>=0?next.get(replace).snapshotId:null;
         final RowState previousChoice=previous==null?null:previous==imported
@@ -906,16 +918,17 @@ public final class TestActivity extends Activity {
                 boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;
                 if(lease!=null)lease.requireCurrent();
                 phase="SAVE";
-                TestSubscriptions.save(this,next);
+                long savedRevision=TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
                 TestPing.forget(previousSnapshot);TestHttpsBatch.forget(previousSnapshot);
                 TestDiagnostics.elapsed("IMPORT_OK profiles="+parsed.profiles.size()+" skipped="+parsed.skipped+" groups="+next.size(),start);
                 runOnUiThread(()->{
                     if(isDestroyed())return;importing=false;
                     if(previousChoice!=null)rowStates.put(parsed,new RowState(matched,Math.max(0,matched),0));
-                    groups=next;bindGroups(index);
+                    groups=next;catalogRevision=savedRevision;bindGroups(index);
                     input.setText("");groupName.setText("");
                     info.setText("Записей: "+parsed.rows.size()+" · доступно: "+parsed.profiles.size()+" · несовместимо: "+parsed.skipped+" · подписок: "+next.size()+(parsed.capped?" · список ограничен безопасным пределом "+TestProfiles.MAX_ROWS:"")+(parsed.skipped>0?"\nПричины указаны у записей.":"")+(selectionRemoved?"\nВыбранная запись изменилась или исчезла. Выберите сервер.":""));refreshState();
                 });
+            } catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);
             } catch(Exception e){
                 TestDiagnostics.elapsed("IMPORT_FAILED phase="+phase+" category="+failureCategory(e),start);
                 runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText(e instanceof TestLocalFile.InvalidFile?"Файл должен содержать конфигурацию UTF-8 до 4 МБ, а не ссылку HTTPS. Предыдущие подписки сохранены.":e instanceof FetchStatus&&((FetchStatus)e).restricted?restrictionMessage((FetchStatus)e):"Ошибка импорта или сохранения. Предыдущие подписки сохранены.");refreshState();});
@@ -924,16 +937,22 @@ public final class TestActivity extends Activity {
     }
     private void confirmDelete(){
         int index=groupPicker.getSelectedItemPosition();if(index<0||index>=groups.size())return;
-        new AlertDialog.Builder(this).setTitle("Удалить выбранную подписку?").setMessage(groups.get(index).name)
-            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteAt(index)).show();
+        TestSubscriptions.Group selected=groups.get(index);
+        new AlertDialog.Builder(this).setTitle("Удалить выбранную подписку?").setMessage(selected.name)
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->{
+                if(index<groups.size()&&groups.get(index)==selected)deleteAt(index);
+            }).show();
     }
     void deleteAt(int index){
+        if(index<0||index>=groups.size()||importing||initializing||storageError||pingBusy())return;
+        final long expectedRevision=catalogRevision;
         ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);String removedSnapshot=next.remove(index).snapshotId;
         importing=true;refreshState();
         worker.execute(()->{
             try{
-                TestSubscriptions.save(this,next);TestPing.forget(removedSnapshot);TestHttpsBatch.forget(removedSnapshot);TestDiagnostics.event("GROUP_DELETED groups="+next.size());
-                runOnUiThread(()->{if(isDestroyed())return;groups=next;importing=false;bindGroups(Math.min(index,next.size()-1));info.setText("Подписок: "+groups.size());refreshState();});
+                long savedRevision=TestSubscriptions.saveIfCurrent(this,next,expectedRevision);TestPing.forget(removedSnapshot);TestHttpsBatch.forget(removedSnapshot);TestDiagnostics.event("GROUP_DELETED groups="+next.size());
+                runOnUiThread(()->{if(isDestroyed())return;groups=next;catalogRevision=savedRevision;importing=false;bindGroups(Math.min(index,next.size()-1));info.setText("Подписок: "+groups.size());refreshState();});
+            }catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);
             }catch(Exception e){
                 TestDiagnostics.event("GROUP_DELETE_FAILED");
                 runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Не удалось удалить подписку.");refreshState();});
