@@ -57,18 +57,24 @@ internal fun parseVpnSourcePrefix(text:String):VpnSourcePrefix? {
 /** Observe the precise 5-tuple on the *native TUN* callback, not a second
  * global-network guess. No addresses or ports are written to the journal. */
 internal class VpnFlowWitnesses {
-    private data class Key(val source:InetAddress,val port:Int,val target:InetAddress,val targetPort:Int)
+    private data class Key(val source:InetAddress,val port:Int,val target:InetAddress,val targetPort:Int,val protocol:Int)
     private val pending=ConcurrentHashMap<Key,CountDownLatch>()
-    internal fun expect(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):Ticket {
-        val key=Key(source,port,target,targetPort);val latch=CountDownLatch(1)
+    internal fun expect(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):Ticket =
+        register(source,port,target,targetPort,6)
+    // Used only by the isolated, synthetic UDP diagnostic. Not a production
+    // VPN transport capability or a pre-payload UDP admission mechanism.
+    internal fun expectUdpFixture(source:InetAddress,port:Int,target:InetAddress,targetPort:Int):Ticket =
+        register(source,port,target,targetPort,17)
+    private fun register(source:InetAddress,port:Int,target:InetAddress,targetPort:Int,protocol:Int):Ticket {
+        val key=Key(source,port,target,targetPort,protocol);val latch=CountDownLatch(1)
         check(pending.putIfAbsent(key,latch)==null){"Duplicate VPN proof flow"}
         return Ticket(latch){pending.remove(key,latch)}
     }
     fun observe(protocol:Int,source:String,port:Int,target:String,targetPort:Int){
-        if(protocol!=6)return
+        if(protocol!=6&&protocol!=17)return
         val from=numericVpnAddress(source)?:return
         val to=numericVpnAddress(target)?:return
-        pending[Key(from,port,to,targetPort)]?.countDown()
+        pending[Key(from,port,to,targetPort,protocol)]?.countDown()
     }
     fun clear(){ pending.clear() }
     internal class Ticket(private val reached:CountDownLatch,private val remove:()->Unit):Closeable{

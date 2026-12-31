@@ -202,6 +202,21 @@ class NativeProviderRuntimeFixtureTest {
                     Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PAYLOAD nonce=$nonce peer=$leaf exact_terminal=true")
                 }
             }
+            fun verifyUdpPayload(expectedLeaf:String) : NativeGroupTerminalWitness.Tuple {
+                val nonce=UUID.randomUUID().toString().replace("-","")
+                val (leaf,tuple)=service.udpFixture(network,nonce)
+                assertEquals(expectedLeaf,leaf)
+                assertEquals(NativeGroupTerminalWitness.Network.UDP,tuple.network)
+                val match=checkNotNull(service.terminal(tuple)){"No terminal native UDP leaf witness"}
+                val expected=if(leaf=="A")"vento-member-0" else "vento-member-1"
+                assertEquals(expected,match.memberTag)
+                assertEquals(snapshot.plan.membersByTag.getValue(expected),match.profileIdentity)
+                // A consumed tuple cannot authorize a second/late closure.
+                assertNull(service.terminal(tuple))
+                Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_UDP nonce=$nonce peer=$leaf exact_terminal=true closed=true")
+                return tuple
+            }
+            val udpFirst=verifyUdpPayload("A")
             // The first successful fixture payload disables A and enables B
             // on the independent host. No application re-start or retry of
             // that payload. Wait for the source-declared health interval;
@@ -210,6 +225,8 @@ class NativeProviderRuntimeFixtureTest {
             SystemClock.sleep(12000)
             assertTrue(service.network()==network && guard.isCurrent())
             verifyPayload("B")
+            val udpSecond=verifyUdpPayload("B")
+            assertNotEquals(udpFirst,udpSecond)
             synchronized(SubscriptionMutationLock.lock) {
                 assertTrue(prefs.edit().putLong("updated_$key",101L).putLong("refresh_generation_$key",2L).commit())
             }
@@ -220,6 +237,9 @@ class NativeProviderRuntimeFixtureTest {
             await("VPN not removed"){noVpn()}
             assertTrue(policy("READ"))
             assertNull(service.network())
+            assertTrue(runCatching { service.udpFixture(network,UUID.randomUUID().toString().replace("-","")) }.isFailure)
+            assertTrue(runCatching { service.terminal(udpSecond) }.getOrNull()==null)
+            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true")
             // The same attached service remains alive after the exact TUN
             // has been removed. The independent policy is still ON.
             // Observe rather than assume that Android's public booleans

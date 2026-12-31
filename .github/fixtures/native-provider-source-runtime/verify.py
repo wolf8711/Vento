@@ -36,3 +36,17 @@ for nonce,leaf in w:
     assert sum(e["kind"]=="socks" and e["port"]==38091 and e["leaf"]==leaf for e in events)==1,events
 assert not any(e.get("leaf")=="DIRECT" for e in events),events
 print("PROVIDER_EXACT_SOURCE_FAILOVER_PASS",*w)
+
+# Each UDP nonce was carried exactly once by the selected peer, and closing
+# that exact native ID retired the SOCKS association; no direct listener hit.
+udp=re.findall(r"PROVIDER_RUNTIME_UDP nonce=([a-f0-9]{32}) peer=([AB]) exact_terminal=true closed=true",log)
+assert len(udp)==2 and [leaf for _,leaf in udp]==["A","B"] and len({n for n,_ in udp})==2,udp
+assert not ({n for n,_ in udp}&{n for n,_ in w})
+assert "PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true" in log
+assert [e for e in events if e["kind"]=="udp_assoc"]==[{"kind":"udp_assoc","leaf":leaf} for _,leaf in udp]
+for kind in ("udp_payload","udp_closed"):
+    assert [e for e in events if e["kind"]==kind]==[{"kind":kind,"leaf":leaf,"nonce":n} for n,leaf in udp],events
+assert not any(e["kind"] in {"udp_direct","udp_bad_payload","udp_bad_control","udp_timeout","udp_unavailable"} for e in events)
+ue=[i for i,e in enumerate(events) if e["kind"]=="udp_payload"]
+assert ue[0]<a<switch[0]<b<ue[1],events
+print("PROVIDER_EXACT_SOURCE_UDP_PASS",*udp)

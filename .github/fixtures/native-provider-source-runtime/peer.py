@@ -1,5 +1,5 @@
 """Controlled CI-only SOCKS/TLS peer. No external forwarding or DNS."""
-import json, socket, socketserver, ssl, threading, select, sys, time
+import json, socket, socketserver, ssl, threading, select, sys, time, re
 from pathlib import Path
 out, cert, key = sys.argv[1:]
 lock = threading.Lock()
@@ -164,7 +164,49 @@ class Origin(socketserver.BaseRequestHandler):
                     if self.server.leaf=="A" and not failover.is_set():
                         failover.set(); log(kind="peer_switch", before="A", after="B")
         except (OSError, EOFError, ValueError):pass
+class DirectUdp(socketserver.BaseRequestHandler):
+    def handle(self):
+        data,_=self.request
+        log(kind="udp_direct",leaf="DIRECT",size=len(data))
+class UdpServer(socketserver.ThreadingUDPServer):
+    allow_reuse_address=True
+    daemon_threads=True
 class Socks(socketserver.BaseRequestHandler):
+    def udp(self,s,host,port):
+        # Only the single synthetic destination is allowed. No external
+        # forwarding, arbitrary payload or protocol. A live TCP association
+        # is required before every datagram.
+        if (host,port) not in (("0.0.0.0",0),("10.0.2.2",38095)):
+            s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
+        if (self.server.leaf=="A") == failover.is_set():
+            log(kind="udp_unavailable",leaf=self.server.leaf)
+            s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as relay:
+            relay.bind(("127.0.0.1",0))
+            relay_port=relay.getsockname()[1]
+            header=b"\x00\x00\x00\x01"+socket.inet_aton("10.0.2.2")+(38095).to_bytes(2,"big")
+            s.sendall(b"\x05\x00\x00\x01"+b"\x00"*4+relay_port.to_bytes(2,"big"))
+            log(kind="udp_assoc",leaf=self.server.leaf)
+            nonce=None
+            deadline=time.monotonic()+12
+            while time.monotonic()<deadline:
+                readable,_,_=select.select([s,relay],[],[],max(0,deadline-time.monotonic()))
+                if s in readable:
+                    if not s.recv(1):
+                        log(kind="udp_closed",leaf=self.server.leaf,nonce=nonce)
+                    else:log(kind="udp_bad_control",leaf=self.server.leaf)
+                    return
+                if relay not in readable:break
+                data,client=relay.recvfrom(1024)
+                match=re.fullmatch(b"VENTO-UDP:([a-f0-9]{32})",data[len(header):])
+                if client[0]!="127.0.0.1" or not data.startswith(header) or match is None or nonce is not None:
+                    log(kind="udp_bad_payload",leaf=self.server.leaf)
+                    return
+                nonce=match.group(1).decode("ascii")
+                log(kind="udp_payload",leaf=self.server.leaf,nonce=nonce)
+                relay.sendto(header+(self.server.leaf+":"+nonce).encode("ascii"),client)
+            log(kind="udp_timeout",leaf=self.server.leaf,nonce=nonce)
+
     def handle(self):
         s=self.request
         try:
@@ -174,8 +216,10 @@ class Socks(socketserver.BaseRequestHandler):
             if 0 not in methods:return
             s.sendall(b"\x05\x00")
             req=readn(s,4)
-            if req!=b"\x05\x01\x00\x01":return
+            if req not in (b"\x05\x01\x00\x01",b"\x05\x03\x00\x01"):return
             host=socket.inet_ntoa(readn(s,4));port=int.from_bytes(readn(s,2),"big")
+            if req[1]==3:
+                self.udp(s,host,port);return
             if host!="10.0.2.2" or port not in (38090,38091):
                 s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
             if (self.server.leaf=="A") == failover.is_set():
@@ -198,6 +242,8 @@ servers=[]
 for port,handler,leaf in [(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
     s=Server(("127.0.0.1",port),handler);s.leaf=leaf;servers.append(s)
     threading.Thread(target=s.serve_forever,daemon=True).start()
+direct_udp=UdpServer(("127.0.0.1",38095),DirectUdp);servers.append(direct_udp)
+threading.Thread(target=direct_udp.serve_forever,daemon=True).start()
 print("READY",flush=True)
 threading.Event().wait()
 

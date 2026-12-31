@@ -66,6 +66,9 @@ internal class NativeGroupDiagnostics(
     @Synchronized private fun consume(tuple: NativeGroupTerminalWitness.Tuple): NativeGroupTerminalWitness.Match? =
         if (stopped || error != null) null else witness.consume(generation, tuple)
 
+    @Synchronized internal fun claimUdpCloseId(tuple: NativeGroupTerminalWitness.Tuple): String? =
+        if (stopped || error != null || !initialSnapshot) null else witness.claimUdpCloseId(generation, tuple)
+
     fun awaitClosed(tuple: NativeGroupTerminalWitness.Tuple): NativeGroupTerminalWitness.Match? {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2500)
         while (System.nanoTime() < deadline && !Thread.currentThread().isInterrupted) {
@@ -122,7 +125,7 @@ internal class NativeGroupDiagnostics(
                 val type = e.getType().toLong()
                 if (type != Libbox.ConnectionEventNew && type != Libbox.ConnectionEventClosed) continue
                 val c = e.getConnection() ?: continue
-                val tuple = parseTuple(c.getSource(), c.getDestination()) ?: continue
+                val tuple = parseTuple(c.getSource(), c.getDestination(), c.getNetwork()) ?: continue
                 // Ignore all traffic other than exact registered diagnostics.
                 // No application-wide connection tracking or log is created.
                 if (witness.diagnosticState(generation, tuple) == "unregistered") continue
@@ -140,11 +143,12 @@ internal class NativeGroupDiagnostics(
     }
 
     companion object {
-        internal fun parseTuple(source: String, target: String): NativeGroupTerminalWitness.Tuple? {
+        internal fun parseTuple(source: String, target: String, network: String = "tcp"): NativeGroupTerminalWitness.Tuple? {
+            val kind = NativeGroupTerminalWitness.Network.entries.singleOrNull { it.wire == network } ?: return null
             val a = endpoint(source) ?: return null
             val b = endpoint(target) ?: return null
             if (a.first.address.size != b.first.address.size) return null
-            return NativeGroupTerminalWitness.Tuple(a.first, a.second, b.first, b.second)
+            return NativeGroupTerminalWitness.Tuple(a.first, a.second, b.first, b.second, kind)
         }
 
         // Accept numeric IPv4 only in this staging bridge: the exact Android

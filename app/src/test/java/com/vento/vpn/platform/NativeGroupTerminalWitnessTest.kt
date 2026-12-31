@@ -140,6 +140,42 @@ class NativeGroupTerminalWitnessTest {
         repeat(4096) { assertTrue(bounded.expect(gen, tuple(20000+it))) }
         assertFalse(bounded.expect(gen, tuple(25000)))
     }
+    @Test fun udpFixtureAssociationRequiresExactProtocolAndTerminal() {
+        val s=session()
+        val tcp=tuple()
+        val udp=tcp.copy(network=NativeGroupTerminalWitness.Network.UDP)
+        assertTrue(s.expect(gen,tcp))
+        assertTrue(s.expect(gen,udp))
+        s.observeNew(gen,tcp,"tcp-id","vento-tun","tun","tcp")
+        s.observeNew(gen,udp,"udp-id","vento-tun","tun","udp")
+        assertNull(s.claimUdpCloseId(gen,tcp))
+        assertNull(s.claimUdpCloseId(gen-1,udp))
+        assertNull(s.consume(gen,udp))
+        assertEquals("udp-id",s.claimUdpCloseId(gen,udp))
+        assertNull(s.claimUdpCloseId(gen,udp))
+        s.observeTerminal(gen,terminal(udp).copy(id="udp-id",network="udp"))
+        assertNotNull(s.consume(gen,udp))
+        assertNull(s.consume(gen,tcp))
+        s.observeTerminal(gen,terminal(tcp).copy(id="tcp-id"))
+        assertNotNull(s.consume(gen,tcp))
+        assertNull(s.consume(gen,udp))
+    }
+    @Test fun udpFixtureCannotClaimConflictingOrStaleAssociation() {
+        val udp=tuple().copy(network=NativeGroupTerminalWitness.Network.UDP)
+        val s=session()
+        assertTrue(s.expect(gen,udp))
+        assertNull(s.claimUdpCloseId(gen,udp))
+        s.observeNew(gen,udp,"udp-id","vento-tun","tun","tcp")
+        s.observeNew(gen,udp,"udp-id","vento-tun","tun","udp")
+        assertNull(s.claimUdpCloseId(gen,udp))
+        val next=session()
+        assertTrue(next.expect(gen,udp))
+        next.observeNew(gen,udp,"udp-id","vento-tun","tun","udp")
+        next.invalidate()
+        next.observeTerminal(gen,terminal(udp).copy(id="udp-id",network="udp"))
+        assertNull(next.claimUdpCloseId(gen,udp))
+        assertNull(next.consume(gen,udp))
+    }
     @Test fun planMembersAreReadOnly() {
         assertTrue(runCatching { (plan.membersByTag as MutableMap<String,String>).clear() }.isFailure)
         assertEquals(2,plan.membersByTag.size)

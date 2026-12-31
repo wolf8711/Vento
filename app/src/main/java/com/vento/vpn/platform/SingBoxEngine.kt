@@ -81,9 +81,9 @@ internal class SingBoxEngine(
         val client: CommandClient
     ) {
         private val closed = AtomicBoolean(false)
-        private val probes = ConcurrentHashMap.newKeySet<Socket>()
+        private val probes = ConcurrentHashMap.newKeySet<java.io.Closeable>()
         fun current() = !closed.get()
-        fun register(socket: Socket): Boolean {
+        fun register(socket: java.io.Closeable): Boolean {
             if (closed.get() || !probes.add(socket)) return false
             if (closed.get()) {
                 release(socket)
@@ -91,7 +91,7 @@ internal class SingBoxEngine(
             }
             return true
         }
-        fun release(socket: Socket) {
+        fun release(socket: java.io.Closeable) {
             probes.remove(socket)
             runCatching { socket.close() }
         }
@@ -178,6 +178,78 @@ internal class SingBoxEngine(
         }
         return probe
     }
+    /**
+     * Isolated emulator-only UDP observation. Unlike TCP a datagram is itself
+     * payload, so this cannot establish pre-payload admission. Send one fixed
+     * synthetic nonce to the exact local fixture port; never accept caller data,
+     * DNS, arbitrary addresses, or a production transport. The host independently
+     * rejects/logs direct traffic. Require native tuple/terminal evidence after it.
+     */
+    internal fun stagedUdpFixture(network: Network, nonce: String): Pair<String, NativeGroupTerminalWitness.Tuple> {
+        if (!BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE ||
+            !(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")))
+            throw IOException("UDP fixture disabled")
+        val session = groupDiagnosticSession ?: throw IOException("No group generation")
+        if (!nonce.matches(Regex("[a-f0-9]{32}"))) throw IOException("Invalid fixture nonce")
+        val target = InetAddress.getByAddress(byteArrayOf(10, 0, 2, 2))
+        val port = 38095
+        val sources = tunProbeAddresses
+        val source = sources.filterIsInstance<Inet4Address>().singleOrNull()
+            ?: throw IOException("No unique IPv4 TUN source")
+        val cm = vpnService.getSystemService(ConnectivityManager::class.java)
+        val interfaceName = cm.getLinkProperties(network)?.interfaceName
+            ?: throw IOException("No exact TUN interface")
+        fun valid(): Boolean = session.current() && groupDiagnosticSession === session &&
+            stagedGroupActive && !stopping && !upstreamProtectFailed.get() &&
+            session.guard.isCurrent() && stagedLockdownCurrent() &&
+            session.telemetry.isCurrent() && activeConfig == session.plan.config &&
+            tunProbeAddresses == sources && stagedGroupNetworkPublished(network, target) &&
+            cm.getLinkProperties(network)?.interfaceName == interfaceName &&
+            !Thread.currentThread().isInterrupted
+        if (target in tunProbeDns || target in sources ||
+            !NativeProviderCatalogPlan.allowsStagedProbeTarget(session.plan,target) || !valid())
+            throw IOException("UDP fixture route not admitted")
+        val raw = java.net.DatagramSocket(null as java.net.SocketAddress?)
+        try {
+            if (!session.register(raw)) throw IOException("Group generation stopped")
+            network.bindSocket(raw)
+            raw.bind(InetSocketAddress(source,0))
+            raw.connect(InetSocketAddress(target,port))
+            if (!valid() || raw.localAddress != source) throw IOException("TUN source changed")
+            val tuple = NativeGroupTerminalWitness.Tuple(source,raw.localPort,target,port,
+                NativeGroupTerminalWitness.Network.UDP)
+            if (!session.telemetry.expect(tuple)) throw IOException("UDP tuple registration rejected")
+            val payload = ("VENTO-UDP:" + nonce).toByteArray(Charsets.US_ASCII)
+            val buffer = ByteArray(128)
+            val response = java.net.DatagramPacket(buffer,buffer.size)
+            vpnFlowWitnesses.expectUdpFixture(source,raw.localPort,target,port).use { ticket ->
+                if (!valid()) throw IOException("Group generation stopped")
+                raw.soTimeout = 5000
+                raw.send(java.net.DatagramPacket(payload,payload.size,target,port))
+                // No replay or second datagram if this synthetic probe fails.
+                if (!ticket.await(::valid,2000) || !valid())
+                    throw IOException("Native TUN did not observe the UDP fixture")
+                raw.receive(response)
+                if (!valid() || response.address != target || response.port != port)
+                    throw IOException("UDP response route changed")
+            }
+            val leaf=String(buffer,response.offset,response.length,Charsets.US_ASCII)
+            if (leaf != "A:$nonce" && leaf != "B:$nonce") throw IOException("Unexpected UDP fixture response")
+            // Native UDP flow outlives the datagram socket. Close only the
+            // exact observed ID of THIS synthetic UDP tuple, never all flows.
+            val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(3000)
+            var id:String?=null
+            while(valid() && System.nanoTime()<deadline && id==null) {
+                id=session.telemetry.claimUdpCloseId(tuple)
+                if(id==null)Thread.sleep(25)
+            }
+            if(id==null || !valid())throw IOException("UDP fixture association absent")
+            session.client.closeConnection(id)
+            if(!valid())throw IOException("Group generation stopped")
+            return leaf.substringBefore(':') to tuple
+        } finally { session.release(raw) }
+    }
+
     @Volatile private var groupDiagnosticSession: GroupDiagnosticSession? = null
     @Volatile private var stagedGroupActive = false
 

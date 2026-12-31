@@ -36,6 +36,28 @@ class VpnSourceTransportTest {
             assertTrue(ticket.await({true},50))
         }
     }
+    @Test fun udpFixtureWitnessNeverSatisfiesTcpOrOtherTuple() {
+        val witness=VpnFlowWitnesses()
+        val src=numericVpnAddress("172.19.0.1")!!
+        val dst=numericVpnAddress("10.0.2.2")!!
+        witness.expect(src,40001,dst,38095).use{tcp->
+            witness.expectUdpFixture(src,40001,dst,38095).use{udp->
+                witness.observe(6,"172.19.0.1",40001,"10.0.2.2",38095)
+                assertFalse(udp.await({true},10))
+                witness.observe(17,"172.19.0.1",40002,"10.0.2.2",38095)
+                assertFalse(udp.await({true},10))
+                witness.observe(17,"172.19.0.1",40001,"10.0.2.2",38095)
+                assertTrue(udp.await({true},50))
+                assertTrue(tcp.await({true},50))
+            }
+        }
+        witness.expectUdpFixture(src,40001,dst,38095).use{next->
+            assertFalse(next.await({true},10))
+            witness.clear()
+            witness.observe(17,"172.19.0.1",40001,"10.0.2.2",38095)
+            assertFalse(next.await({true},10))
+        }
+    }
     @Test fun dnsResponseMustMatchTransactionAndQuestionAndContainValidAddress(){
         val query=VpnDnsWire.query("www.example.com",1,2345)
         val data=ByteArrayOutputStream()
