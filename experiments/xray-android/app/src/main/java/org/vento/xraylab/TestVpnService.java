@@ -67,6 +67,36 @@ public final class TestVpnService extends VpnService {
     private static final java.util.concurrent.atomic.AtomicLong tileRevision=new java.util.concurrent.atomic.AtomicLong();
     static long tileRevision(){return tileRevision.get();}
     static boolean tileServiceLive(){return live.get()!=null;}
+    private boolean trafficCurrent(long session,long revision){
+        return live.get()==this&&owner.get()==this&&!closed.get()&&wanted.get()&&!protectionFailed.get()
+            &&active&&!busy&&startedCore&&tun!=null&&session>0&&session==connectedAtElapsed&&revision==tileRevision();
+    }
+    static TestTraffic.Sample trafficSample(){
+        TestVpnService s=owner.get();
+        long session=connectedAtElapsed,revision=tileRevision();
+        if(s==null||!s.trafficCurrent(session,revision))return null;
+        try{
+            String counts=LibXray.tunTrafficCounters();
+            long elapsed=SystemClock.elapsedRealtime();
+            return s.trafficCurrent(session,revision)?TestTraffic.parse(counts,session,revision,elapsed):null;
+        }catch(RuntimeException|LinkageError unavailable){return null;}
+    }
+    // Runtime-only counters for the one generated local TUN. No API/listener,
+    // route or provider edits; source-proof authority stays the canonical cfg.
+    static JSONObject withTrafficCounters(JSONObject original)throws JSONException{
+        JSONObject clone=new JSONObject(original.toString());
+        JSONArray inbounds=clone.getJSONArray("inbounds");
+        if(inbounds.length()!=1||!"tun-in".equals(inbounds.getJSONObject(0).optString("tag"))
+            ||!"tun".equals(inbounds.getJSONObject(0).optString("protocol")))throw new JSONException("Invalid TUN for counters");
+        if(!clone.has("stats"))clone.put("stats",new JSONObject());
+        else clone.getJSONObject("stats");
+        if(!clone.has("policy"))clone.put("policy",new JSONObject());
+        JSONObject policy=clone.getJSONObject("policy");
+        if(!policy.has("system"))policy.put("system",new JSONObject());
+        policy.getJSONObject("system").put("statsInboundUplink",true).put("statsInboundDownlink",true);
+        return clone;
+    }
+
     // Called only by trusted same-process UI entry points (SystemUI tile or private widget Activity).
     // No action/extra is exposed to the exported Activity or any external caller.
     static boolean stopFromTile(long expectedRevision){
@@ -574,6 +604,7 @@ public final class TestVpnService extends VpnService {
             // witness admission. The clone changes only an audited TLS option.
             JSONObject runtime=proofSafe?withFragmentPreference(cfg,fragmentRequested):cfg;
             final boolean useFragment=runtime!=cfg;
+            runtime=withTrafficCounters(runtime);
             TestDiagnostics.event("VPN_TLS_FRAGMENT requested="+(fragmentRequested?1:0)+" applied="+(useFragment?1:0));
             JSONObject out=cfg.getJSONArray("outbounds").getJSONObject(0);
             if(cfg.has("routing"))TestDiagnostics.elapsed("VPN_CONFIG_OK protocol=group transport=BALANCER security=MEMBERS nodes="+(cfg.getJSONArray("outbounds").length()-1),step);

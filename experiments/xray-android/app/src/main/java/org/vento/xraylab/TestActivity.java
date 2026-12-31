@@ -396,14 +396,14 @@ public final class TestActivity extends Activity {
         refreshState();showPingSummary();
     }
     @Override protected void onStop(){
-        visible=false;TestRefreshEvents.remove(scheduledCatalogListener);
+        visible=false;TestRefreshEvents.remove(scheduledCatalogListener);closeTraffic();
         clearManualProbe();
         if(pingBusy())cancelPing();
         if(networkCallback!=null){getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);networkCallback=null;}
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);mainHandler.removeCallbacks(expiryTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){closeTraffic();mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -1183,10 +1183,40 @@ public final class TestActivity extends Activity {
         dialog.setOnDismissListener(d->{if(lanInfoDialog==dialog)lanInfoDialog=null;});
         dialog.show();
     }
+    static final int TRAFFIC_ID=0x70000022,TRAFFIC_TEXT_ID=0x70000023;
+    private AlertDialog trafficDialog;
+    private Runnable trafficTick;
+    private void closeTraffic(){
+        if(trafficTick!=null){mainHandler.removeCallbacks(trafficTick);trafficTick=null;}
+        if(trafficDialog!=null){AlertDialog old=trafficDialog;trafficDialog=null;old.dismiss();}
+    }
+    private void showTraffic(){
+        closeTraffic();
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18),dp(10),dp(18),dp(10));
+        TextView measured=label("Статистика недоступна",16,FG);measured.setId(TRAFFIC_TEXT_ID);panel.addView(measured);
+        panel.addView(label("Измеренные данные TUN за текущее подключение, включая TLS. Не расход по тарифу и не проверка интернета.",12,MUTED));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Статистика трафика").setView(panel).setPositiveButton("Закрыть",null).create();
+        trafficDialog=dialog;
+        Runnable tick=new Runnable(){
+            private TestTraffic.Sample previous;
+            @Override public void run(){
+                if(trafficDialog!=dialog||!dialog.isShowing()||!visible||isDestroyed())return;
+                TestTraffic.Sample current=TestVpnService.trafficSample();
+                measured.setText(TestTraffic.display(current,TestTraffic.between(previous,current)));
+                previous=current;mainHandler.postDelayed(this,1000);
+            }
+        };
+        trafficTick=tick;
+        dialog.setOnDismissListener(d->{if(trafficDialog==dialog){mainHandler.removeCallbacks(tick);trafficTick=null;trafficDialog=null;}});
+        dialog.show();tick.run();
+    }
+    AlertDialog trafficForFixture(){return trafficDialog;}
     private AlertDialog networkSettingsDialog;
     private void showNetworkSettings(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(18),dp(8),dp(18),dp(8));
+        Button traffic=button("Статистика трафика");traffic.setId(TRAFFIC_ID);traffic.setOnClickListener(v->showTraffic());content.addView(traffic);
         CheckBox fragment=new CheckBox(this);fragment.setId(FRAGMENT_ID);
         fragment.setText("TLS-фрагментация");fragment.setChecked(TestVpnService.fragmentEnabled(this));
         content.addView(fragment);

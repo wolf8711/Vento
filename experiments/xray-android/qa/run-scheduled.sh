@@ -49,6 +49,7 @@ grep -Fx 'PASS Framework schedule background refresh and interval generation' "$
 grep -Fx 'SCHEDULED_SOURCE_MINIMUM_PASS skipped_slow=1 updated_preserved=1 exact_identity=1' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_SOURCE_OVERRIDE_PASS opt_out=1 reenabled=1 persisted=1 exact_identity=1 skipped=1' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_BACKGROUND_PASS no_route=1 closed_activity=1 exact_row=1 interval_retired=1 cooldown=1 session_stable=1' "$OUT/user-app.log"
+grep -Fx 'TUN_TRAFFIC_BACKGROUND_PASS positive=1 same_generation=1 monotonic=1' "$OUT/user-app.log"
 grep -Fx 'PASS Active source opt-out cancels held schedule and preserves manual refresh' "$OUT/user-app.log"
 grep -Fx 'ACTIVE_SOURCE_OPT_OUT_PASS retired=1 no_overwrite=1 skipped=1 manual=1 persisted=1 session_stable=1' "$OUT/user-app.log"
 grep -Fx 'PASS Local expiry reminder through framework without VPN' "$OUT/user-app.log"

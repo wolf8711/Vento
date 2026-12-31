@@ -53,6 +53,46 @@ public final class UserAppInstrumentation extends Instrumentation {
         },"Physical network unavailable after VPN stop");
         SystemClock.sleep(500);
     }
+    private TestTraffic.Sample trafficReady()throws Exception{
+        AtomicReference<TestTraffic.Sample> sampled=new AtomicReference<>();
+        waitFor(()->{sampled.set(TestVpnService.trafficSample());return sampled.get()!=null;},"Native TUN counters unavailable");
+        return sampled.get();
+    }
+    private TestTraffic.Sample trafficAdvance(TestTraffic.Sample before,long minimumDown)throws Exception{
+        AtomicReference<TestTraffic.Sample> sampled=new AtomicReference<>();
+        waitFor(()->{
+            TestTraffic.Sample next=TestVpnService.trafficSample();sampled.set(next);
+            return next!=null&&next.session==before.session&&next.revision==before.revision&&next.up>before.up
+                &&next.down>=before.down&&next.down-before.down>=minimumDown;
+        },"Native counters did not measure real TUN payload");
+        return sampled.get();
+    }
+    private void trafficDialogFixture(boolean connected)throws Exception{
+        runOnMainSync(()->ui.findViewById(TestActivity.NETWORK_SETTINGS_ID).performClick());
+        waitFor(()->{
+            AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
+                AlertDialog d=ui.networkSettingsForFixture();ready.set(d!=null&&d.isShowing()&&d.findViewById(TestActivity.TRAFFIC_ID)!=null);
+            });return ready.get();
+        },"Traffic settings button unavailable");
+        runOnMainSync(()->ui.networkSettingsForFixture().findViewById(TestActivity.TRAFFIC_ID).performClick());
+        try{
+            waitFor(()->{
+                AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
+                    AlertDialog d=ui.trafficForFixture();
+                    if(d!=null&&d.isShowing()){
+                        TextView measured=d.findViewById(TestActivity.TRAFFIC_TEXT_ID);
+                        String line=measured==null?"":measured.getText().toString();
+                        ready.set(connected?line.contains("Передано:")&&line.contains("Получено:")&&line.contains("Загрузка:")&&!line.contains("Передано: 0 Б")&&!line.contains("Получено: 0 Б"):line.equals("Статистика недоступна"));
+                    }
+                });return ready.get();
+            },"Actual traffic dialog state missing");
+        }finally{
+            runOnMainSync(()->{
+                if(ui.trafficForFixture()!=null)ui.trafficForFixture().dismiss();
+                if(ui.networkSettingsForFixture()!=null)ui.networkSettingsForFixture().dismiss();
+            });
+        }
+    }
     private void http(String remote,String local) throws Exception {
         try(Socket s=new Socket(java.net.Proxy.NO_PROXY)){
             s.connect(new InetSocketAddress(remote,18080),10000);
@@ -315,7 +355,10 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(log.contains("AUTO_START eligible=1 mobile="+(mobile?1:0)+" fallback=0"),"AUTO eligibility did not match actual network");
             require(log.contains("VPN_NATIVE_FLOW_OK")&&log.contains("VPN_PROTECTED_DNS_OK"),"Native witnessed TCP DNS and HTTPS missing");
             waitFor(()->TestDiagnostics.snapshot().contains("AUTO_ACCEPT attempts=1 index="+index),"AUTO did not verify selected category");
+            TestTraffic.Sample counterBefore=trafficReady();
             http("198.18.0.1","10.78.0.2");
+            trafficAdvance(counterBefore,MARKER.length());
+            report.append("TUN_TRAFFIC_TRANSPORT_PASS transport=").append(transportOnly).append(" measured=1\n");
             // Service state and real peer acceptance precede the asynchronous Activity
             // status broadcast. Wait for the actual selected row and rendered timer, rather
             // than crashing the instrumented app's main thread before UI dispatch.
@@ -737,6 +780,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                 ui.findViewById(TestActivity.AUTO_ID).performClick();
             });
             waitFor(()->TestVpnService.active&&!TestVpnService.busy&&TestVpnService.status.endsWith("HTTPS доступен"),"Background job needs verified VPN");
+            TestTraffic.Sample counterBefore=trafficReady();
+            require(counterBefore.up>0&&counterBefore.down>0,"Verified AUTO traffic missing counters");
             long session=TestVpnService.connectedAtElapsed;
             String selected=TestVpnService.connectedName;
             require("Background-A".equals(selected)||"Background-B".equals(selected),"Unexpected selected server");
@@ -784,6 +829,10 @@ public final class UserAppInstrumentation extends Instrumentation {
                 &&log.substring(at).contains("SCHEDULED_JOB_FINISHED");},"New generation did not finish");
             require(TestSubscriptions.snapshot(context).revision==updated.revision,"Interval change retried provider immediately");
             require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&selected.equals(TestVpnService.connectedName),"Schedule replacement interrupted tunnel");
+            TestTraffic.Sample counterAfter=trafficReady();
+            require(counterAfter.session==counterBefore.session&&counterAfter.revision==counterBefore.revision
+                &&counterAfter.up>=counterBefore.up&&counterAfter.down>=counterBefore.down,"Recreation reset native TUN counters");
+            report.append("TUN_TRAFFIC_BACKGROUND_PASS positive=1 same_generation=1 monotonic=1\n");
             setScheduleForFixture(false,2);
             require(scheduler.getPendingJob(TestRefreshSchedule.JOB_ID)==null,"Disabled schedule still pending");
             require(TestDiagnostics.snapshot().contains("SCHEDULED_REFRESH_SOURCE_DISABLED"),"Disabled source was not considered by scheduler");
@@ -1064,6 +1113,32 @@ public final class UserAppInstrumentation extends Instrumentation {
                 reordered.capped=true;
                 require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",old),"Capped response accepted");
                 require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",null),"New source implicitly created");
+            });
+            check("Measured traffic config and generation-safe rates",()->{
+                require(TestVpnService.trafficSample()==null,"Stopped native counters exposed");
+                JSONObject canonical=new JSONObject().put("inbounds",new JSONArray().put(new JSONObject().put("tag","tun-in").put("protocol","tun")))
+                    .put("policy",new JSONObject().put("system",new JSONObject().put("statsOutboundUplink",false)).put("levels",new JSONObject().put("0",new JSONObject().put("connIdle",17))))
+                    .put("outbounds",new JSONArray().put(new JSONObject().put("protocol","blackhole")));
+                String before=canonical.toString();JSONObject runtime=TestVpnService.withTrafficCounters(canonical);
+                require(before.equals(canonical.toString())&&runtime!=canonical&&runtime.getJSONObject("stats").length()==0,"Canonical policy changed");
+                JSONObject policy=runtime.getJSONObject("policy"),system=policy.getJSONObject("system");
+                require(system.getBoolean("statsInboundUplink")&&system.getBoolean("statsInboundDownlink")&&!system.getBoolean("statsOutboundUplink")
+                    &&policy.getJSONObject("levels").getJSONObject("0").getInt("connIdle")==17&&!runtime.has("api")&&!runtime.has("routing"),"Counter config changed unrelated policy");
+                runtime.remove("stats");system.remove("statsInboundUplink");system.remove("statsInboundDownlink");
+                require(before.equals(runtime.toString()),"Unrelated runtime config changed");
+                String[] invalid={"","-1:0","0:-1","1:2:3","01:2","9223372036854775808:0"," 1:2","1:2\n"};
+                for(String value:invalid)require(TestTraffic.parse(value,1,1,10)==null,"Invalid native counter accepted");
+                TestTraffic.Sample a=TestTraffic.parse("100:200",1,2,1000),b=TestTraffic.parse("1124:2248",1,2,2000);
+                TestTraffic.Rate rate=TestTraffic.between(a,b);
+                require(rate!=null&&rate.up==1024&&rate.down==2048&&TestTraffic.display(b,rate).contains("2.0 КиБ/с"),"Real rate units or delta incorrect");
+                require(TestTraffic.between(a,TestTraffic.parse("100:200",1,2,2000)).down==0,"Idle rate incorrectly unavailable");
+                require(TestTraffic.between(a,null)==null&&TestTraffic.between(b,a)==null
+                    &&TestTraffic.between(a,TestTraffic.parse("99:300",1,2,2000))==null
+                    &&TestTraffic.between(a,TestTraffic.parse("200:300",1,2,1001))==null
+                    &&TestTraffic.between(a,TestTraffic.parse("200:300",1,2,7000))==null
+                    &&TestTraffic.between(a,TestTraffic.parse("200:300",2,3,2000))==null
+                    &&TestTraffic.between(a,TestTraffic.parse("200:300",1,3,2000))==null,"Stale/invalid speed accepted");
+                require(TestTraffic.display(null,null).equals("Статистика недоступна"),"Unavailable projected as zero");
             });
             check("Expiry timestamp boundaries and lead policy",()->{
                 long now=2000000000000L,seconds=now/1000L;
@@ -2859,7 +2934,12 @@ public final class UserAppInstrumentation extends Instrumentation {
                             try{http("198.18.0.1","10.78.0.2");}catch(IOException expected){blocked=true;}
                             require(blocked&&!TestVpnService.status.endsWith("HTTPS доступен"),"Vision/REALITY authentication bypass "+port);
                         }else{
+                            TestTraffic.Sample counters=trafficReady();
                             http("198.18.0.1","10.78.0.2");visionPayload();
+                            TestTraffic.Sample after=trafficAdvance(counters,"VENTO_VISION_PAYLOAD_0123456789\n".length()*16384L);
+                            require(after.elapsed>=counters.elapsed,"Traffic time decreased");
+                            report.append("TUN_TRAFFIC_PAYLOAD_PASS port=").append(port).append(" measured=1\n");
+                            if(port==19200)trafficDialogFixture(true);
                             javax.net.ssl.SSLSocketFactory trust=fixtureTls();
                             runOnMainSync(()->{
                                 ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/auto204"),trust,"HEAD");
@@ -2870,6 +2950,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                             report.append("FRAGMENT_VISION_PAYLOAD_PASS port=").append(port).append('\n');
                         }
                         stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                        require(TestVpnService.trafficSample()==null,"Stopped TUN exposed prior counters");
+                        if(port==19200){trafficDialogFixture(false);report.append("TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1\n");}
                         require(stored.equals(TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0).profile.serialized().toString()),"Stored Vision profile modified "+port);
                         runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove Vision fragment "+port);
                         report.append("FRAGMENT_TRANSPORT_PASS port=").append(port).append(" mode=").append(mode).append('\n');

@@ -44,12 +44,16 @@ jobs:
           tar -xzf /tmp/xray-lab/source.tar.gz -C /tmp/xray-lab/source --strip-components=1
           cp experiments/xray-android/tun_fd_android.go /tmp/xray-lab/source/
           cp experiments/xray-android/probe_endpoint_android.go /tmp/xray-lab/source/
+          cp experiments/xray-android/traffic_counters_android.go /tmp/xray-lab/source/
+          cp experiments/xray-android/traffic_counters_xray.go /tmp/xray-lab/source/xray/
+          cp experiments/xray-android/traffic_counters_xray_test.go /tmp/xray-lab/source/xray/
           cd /tmp/xray-lab/source
           go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
           go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
           export PATH="$(go env GOPATH)/bin:$PATH"
           go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
           go mod download
+          go test ./xray -run '^TestVentoTunTrafficCounters$' -count=1 -v
           go list -m all > /tmp/xray-lab/modules.log
           go list -m -json all > /tmp/xray-lab/module-metadata.log
           gomobile init

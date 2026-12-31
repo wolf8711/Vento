@@ -94,7 +94,9 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 56
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 57
+grep -Fx 'PASS Measured traffic config and generation-safe rates' "$LAB/user-app.log"
+grep -Fx 'TUN_TRAFFIC_UI_PASS active=1 stopped_unavailable=1' "$LAB/user-app.log"
 grep -Fx 'PASS Expiry timestamp boundaries and lead policy' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh policy preserves source and complete rows' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh timing is conservative across all intervals' "$LAB/user-app.log"
@@ -163,6 +165,7 @@ for port in list(range(18500,18521))+list(range(18800,18842))+list(range(19000,1
     assert app.count(f"FRAGMENT_TRANSPORT_PASS port={port} mode={mode}")==1,(port,"runtime case")
     if port>=19200:
         assert app.count(f"FRAGMENT_VISION_PAYLOAD_PASS port={port}\n")==int(mode!=2),(port,"inner TLS payload")
+        assert app.count(f"TUN_TRAFFIC_PAYLOAD_PASS port={port} measured=1\n")==int(mode!=2),(port,"native TUN measured payload")
     # Independent Xray acceptance witness includes the isolated inbound tag
     # and final target route; pin failures must never reach either target.
     for route in ("http-fixture","https-fixture"):
@@ -271,6 +274,7 @@ for transport in wifi cellular; do
   test "$rc" = 0
   grep -Fx 'APP_FAILURES=0' "$LAB/auto-$transport.log"
   grep -Fx "PASS Actual $transport AUTO category and HTTPS through TUN" "$LAB/auto-$transport.log"
+  grep -Fx "TUN_TRAFFIC_TRANSPORT_PASS transport=$transport measured=1" "$LAB/auto-$transport.log"
   adb exec-out run-as org.vento.xraylab.safety cat "files/auto-$transport-ui.png" > "$LAB/auto-$transport-ui.png" || rm -f "$LAB/auto-$transport-ui.png"
 done
 # CI scratch emulator only: validate the seed for the next exact-version upgrade test.
