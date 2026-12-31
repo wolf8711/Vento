@@ -2964,6 +2964,29 @@ public final class UserAppInstrumentation extends Instrumentation {
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove sing selector fixture");}
                 }
             });
+            check("Bounded AUTO health retry only before HTTP on exact TUN",()->{
+                int before=groups();
+                paste(first().replace("#Test-TCP","#Health-retry"));
+                try{
+                    waitFor(()->groups()==before+1&&count()==1&&importReady(),"Health retry fixture import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Health retry TUN");
+                    ConnectivityManager cm=getTargetContext().getSystemService(ConnectivityManager.class);
+                    Network vpn=TestVpnService.ownVpn(cm);
+                    require(vpn!=null,"Missing exact retry route");
+                    long session=TestVpnService.connectedAtElapsed;
+                    javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                    AtomicReference<javax.net.ssl.HttpsURLConnection> current=new AtomicReference<>();
+                    require(TestAuto.https204(vpn,new URL("https://198.18.0.1:19517/auto204"),trust,current),"Pre-request retry failed");
+                    require(current.get()==null&&TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&vpn.equals(TestVpnService.ownVpn(cm)),"Retry changed route or leaked connection");
+                    require(!TestAuto.https204(vpn,new URL("https://198.18.0.1:19518/auto204"),trust,current),"Non-204 response treated as verified");
+                    javax.net.ssl.SSLContext system=javax.net.ssl.SSLContext.getInstance("TLS");system.init(null,null,null);
+                    boolean rejected=false;try{TestAuto.https204(vpn,new URL("https://198.18.0.1:19519/auto204"),system.getSocketFactory(),current);}catch(IOException expected){rejected=true;}
+                    require(rejected&&current.get()==null&&vpn.equals(TestVpnService.ownVpn(cm)),"Untrusted health TLS accepted or route changed");
+                    report.append("AUTO_TLS_RETRY_PASS exact_route=1 recovered=1 non204=1 untrusted_blocked=1 connection_closed=1\n");
+                }finally{
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove health retry fixture");}
+                }
+            });
             check("Clash selector manual live refresh preserves exact member and retires changed endpoint",()->{
                 int before=groups();
                 javax.net.ssl.SSLSocketFactory previousTrust=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();

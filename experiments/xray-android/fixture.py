@@ -39,6 +39,12 @@ server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(1844
 for port,label in ((19510,"a"),(19511,"b")):
     peer=inbound(port,"tcp");peer["tag"]="clash-select-"+label;server["inbounds"].append(peer)
 
+# Isolated TLS health retry peers. No direct or provider request path.
+for port in (19517,19518,19519):
+    tag="health-tls-"+str(port)
+    server["outbounds"].append({"tag":tag,"protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(port),"firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":str(port)},{"action":"block"}]}})
+    server["routing"]["rules"].append({"type":"field","ip":["198.18.0.1/32"],"network":"tcp","port":str(port),"outboundTag":tag})
+
 # Independent sing-box selector peers, separate from Clash choice verification.
 for port,label in ((19513,"a"),(19514,"b")):
     peer=inbound(port,"tcp");peer["tag"]="sing-select-"+label;server["inbounds"].append(peer)
@@ -541,5 +547,42 @@ threading.Thread(target=subscription.serve_forever,daemon=True).start()
 active_proxy_subscription=http.server.ThreadingHTTPServer(("127.0.0.1",18460),SubscriptionHandler)
 active_proxy_subscription.socket=context.wrap_socket(active_proxy_subscription.socket,server_side=True)
 threading.Thread(target=active_proxy_subscription.serve_forever,daemon=True).start()
+# First health TLS attempt receives ClientHello, then stalls before any
+# HTTP bytes. The retry must make a separate authenticated TLS connection.
+class HealthTLS(socketserver.BaseRequestHandler):
+    def handle(self):
+        port=self.server.server_address[1]
+        with self.server.lock:
+            self.server.attempts+=1
+            attempt=self.server.attempts
+        print(f"HEALTH_TLS_ACCEPT port={port} attempt={attempt}",flush=True)
+        self.request.settimeout(8)
+        try:
+            if port==19517 and attempt==1:
+                data=self.request.recv(4096)
+                if data and data[0]==22:
+                    print("HEALTH_TLS_FIRST_CLIENT_HELLO",flush=True)
+                    threading.Event().wait(6.5)
+                return
+            with context.wrap_socket(self.request,server_side=True) as conn:
+                body=b""
+                while not body.endswith(b"\r\n\r\n") and len(body)<8192:
+                    b=conn.recv(1)
+                    if not b:return
+                    body+=b
+                if body.split(b"\r\n",1)[0]!=b"GET /auto204 HTTP/1.1":return
+                code=503 if port==19518 else 204
+                print(f"HEALTH_TLS_HTTP port={port} attempt={attempt} code={code}",flush=True)
+                conn.sendall(("HTTP/1.1 "+("503 Unavailable" if code==503 else "204 No Content")+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").encode())
+        except (OSError,ssl.SSLError):
+            if port==19519:print("HEALTH_TLS_UNTRUSTED_REJECTED",flush=True)
+class HealthTLSServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True
+    daemon_threads=True
+for port in (19517,19518,19519):
+    peer=HealthTLSServer(("127.0.0.1",port),HealthTLS)
+    peer.attempts=0
+    peer.lock=threading.Lock()
+    threading.Thread(target=peer.serve_forever,daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1",18080),Handler).serve_forever()
 

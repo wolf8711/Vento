@@ -69,12 +69,29 @@ final class TestAuto {
     }
     static boolean https204(Network vpn,URL url,SSLSocketFactory trusted,AtomicReference<HttpsURLConnection> current)throws Exception{
         if(!"https".equals(url.getProtocol()))return false;
-        HttpsURLConnection conn=TestVpnService.proofConnection(vpn,url);
-        if(trusted!=null)conn.setSSLSocketFactory(trusted); // pinned local CI context only
-        conn.setConnectTimeout(5000);conn.setReadTimeout(5000);conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
-        current.set(conn);
-        try{return !Thread.currentThread().isInterrupted()&&conn.getResponseCode()==204;}
-        finally{current.compareAndSet(conn,null);conn.disconnect();}
+        // Retrying only a health probe that never sent HTTP avoids turning
+        // a transient TLS stall into a false unavailable server. Keep the
+        // exact same TUN generation, close the first socket, and re-witness
+        // a new tuple; never replay a provider request or weaken TLS trust.
+        TestVpnProof proof=TestVpnService.requireProof(vpn);
+        long end=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(8500);
+        for(int attempt=0;attempt<2;attempt++){
+            proof.requireCurrent();
+            long remaining=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(end-System.nanoTime());
+            if(remaining<=0||!proof.matches(vpn))return false;
+            HttpsURLConnection conn=proof.https(url);
+            if(trusted!=null)conn.setSSLSocketFactory(trusted); // pinned local CI context only
+            int timeout=(int)Math.min(5000,remaining);
+            conn.setConnectTimeout(timeout);conn.setReadTimeout(timeout);conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
+            current.set(conn);
+            try{return !Thread.currentThread().isInterrupted()&&conn.getResponseCode()==204;}
+            catch(TestProofHttps.BeforeRequestTlsTimeout e){
+                if(attempt!=0||Thread.currentThread().isInterrupted()||!proof.matches(vpn)
+                    ||java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(end-System.nanoTime())<500)throw e;
+            }finally{current.compareAndSet(conn,null);conn.disconnect();}
+            TestDiagnostics.event("AUTO_PROBE_TLS_RETRY");
+        }
+        return false;
     }
     static final class Request {
         final String token=UUID.randomUUID().toString();

@@ -17,6 +17,10 @@ import javax.net.ssl.*;
 final class TestProofHttps extends HttpsURLConnection {
     private static final int HEADER_LIMIT=32768,LINE_LIMIT=8192,REQUEST_LIMIT=16384;
     private static final long BODY_LIMIT=8L*1024*1024;
+    /** Only a fully pre-request TLS timeout is eligible for an explicit health-probe retry. */
+    static final class BeforeRequestTlsTimeout extends IOException {
+        BeforeRequestTlsTimeout(Throwable cause){super("Protected TLS timed out before request",cause);}
+    }
     private final TestVpnProof proof;
     private final AtomicBoolean ended=new AtomicBoolean();
     private volatile Socket raw;
@@ -150,6 +154,7 @@ final class TestProofHttps extends HttpsURLConnection {
         if(port<1||port>65535)throw new IOException("HTTPS port");
         InetAddress[] addresses=proof.resolve(host);
         IOException failure=null;
+        boolean onlyTlsTimeouts=true;
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
             getConnectTimeout()>0?Math.min(getConnectTimeout(),12000):5000);
         for(InetAddress address:addresses){
@@ -189,7 +194,8 @@ final class TestProofHttps extends HttpsURLConnection {
                 // another address with provider metadata. The caller can
                 // deliberately initiate a new request under a new lease.
                 if(session!=null)throw new IOException("Protected HTTPS failed",e);
-                failure=new IOException("Protected HTTPS failed",e);
+                onlyTlsTimeouts=onlyTlsTimeouts&&"tls".equals(stage)&&"timeout".equals(failureKind(e));
+                failure=onlyTlsTimeouts?new BeforeRequestTlsTimeout(e):new IOException("Protected HTTPS failed",e);
             }
         }
         throw failure==null?new IOException("Protected HTTPS route unavailable"):failure;

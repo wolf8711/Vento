@@ -94,7 +94,20 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 61
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 62
+grep -Fx 'AUTO_TLS_RETRY_PASS exact_route=1 recovered=1 non204=1 untrusted_blocked=1 connection_closed=1' "$LAB/user-app.log"
+test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19517' "$LAB/http.log")" = 2
+test "$(grep -Fc 'HEALTH_TLS_FIRST_CLIENT_HELLO' "$LAB/http.log")" = 1
+test "$(grep -Fc 'HEALTH_TLS_HTTP port=19517 attempt=2 code=204' "$LAB/http.log")" = 1
+test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19518' "$LAB/http.log")" = 1
+test "$(grep -Fc 'HEALTH_TLS_HTTP port=19518 attempt=1 code=503' "$LAB/http.log")" = 1
+test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19519' "$LAB/http.log")" = 1
+test "$(grep -Fc 'HEALTH_TLS_UNTRUSTED_REJECTED' "$LAB/http.log")" = 1
+if grep -F 'HEALTH_TLS_HTTP port=19519' "$LAB/http.log"; then exit 1; fi
+for port in 19517 19518 19519; do
+  expected=1; if [ "$port" = 19517 ]; then expected=2; fi
+  test "$(grep -Fc "accepted tcp:198.18.0.1:$port" "$LAB/server.log")" = "$expected"
+done
 grep -Fx 'CLASH_FIXED_SELECT_TUN_PASS groups=3 unavailable=7 pending=1 exact=2 dead_blocked=1' "$LAB/user-app.log"
 grep -Fx 'CLASH_MULTI_SELECT_TUN_PASS cancel=1 exact=2 persisted=2 reopened=2 reorder=2 changed_pending=2' "$LAB/user-app.log"
 for peer in a b; do
