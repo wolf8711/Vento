@@ -21,7 +21,8 @@ final class TestSubscriptions {
     // A synchronized write alone is not sufficient: an Activity can retain a
     // stale copy across recreation and overwrite a newer complete catalog.
     // Process restart retires every old writer, so no disk schema change.
-    private static long revision;
+    private static volatile long revision;
+    static long currentRevision(){return revision;}
     static final class Snapshot {
         final ArrayList<Group> groups;
         final long revision;

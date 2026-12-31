@@ -23,6 +23,22 @@ final class TestSelection {
         }
         return nearest;
     }
+    /** Preserve only an exact row of the previous persisted snapshot. No URL or
+     * credential enters preferences. If an Activity changed selection meanwhile,
+     * leave its newer selection alone. The comparison is off the UI thread. */
+    static void remapSaved(android.content.Context context,int group,TestSubscriptions.Group old,TestSubscriptions.Group updated){
+        android.content.SharedPreferences prefs=context.getSharedPreferences("ui-selection",android.content.Context.MODE_PRIVATE);
+        final int row;
+        synchronized(TestSelection.class){
+            if(prefs.getInt("group",-1)!=group||!old.snapshotId.equals(prefs.getString("snapshot","")))return;
+            row=prefs.getInt("row",-1);
+        }
+        int mapped=find(old.result,row,updated.result);
+        synchronized(TestSelection.class){
+            if(prefs.getInt("group",-1)!=group||!old.snapshotId.equals(prefs.getString("snapshot",""))||prefs.getInt("row",-1)!=row)return;
+            prefs.edit().putString("snapshot",updated.snapshotId).putInt("row",mapped).apply();
+        }
+    }
     private static boolean same(Object left, Object right) throws JSONException {
         if (left == right) return true;
         if (left == null || right == null) return false;

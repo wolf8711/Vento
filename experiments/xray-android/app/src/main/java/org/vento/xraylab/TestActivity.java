@@ -23,6 +23,7 @@ import static org.vento.xraylab.TestSubscriptionFetch.failureCategory;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
+    static final int REFRESH_ENABLED_ID=0x7000001b,REFRESH_INTERVAL_ID=0x7000001c;
     static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016, NETWORK_SETTINGS_ID=0x70000017, FRAGMENT_ID=0x70000018, SORT_ID=0x70000019, PING_MODE_ID=0x7000001a;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -119,7 +120,15 @@ public final class TestActivity extends Activity {
     }
     // Package-private instrumentation hook, never supplied by a subscription.
     TestAuto.Probe autoProbeForTest;
-    private boolean importing;
+    private boolean importing,scheduledCatalogDirty;
+    private final Runnable scheduledCatalogListener=()->mainHandler.post(()->{
+        if(isDestroyed())return;scheduledCatalogDirty=true;refreshState();
+    });
+    private void maybeReloadScheduled(){
+        if(!visible||!scheduledCatalogDirty||initializing||importing||pingBusy())return;
+        if(catalogRevision==TestSubscriptions.currentRevision()){scheduledCatalogDirty=false;return;}
+        scheduledCatalogDirty=false;initializing=true;restoreGroups(false);
+    }
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){refreshState();}
     };
@@ -295,10 +304,12 @@ public final class TestActivity extends Activity {
         if(currentGroup<0||currentGroup>=groups.size()||imported!=groups.get(currentGroup).result)return;
         android.content.SharedPreferences prefs=getSharedPreferences("ui-selection",MODE_PRIVATE);
         String key=groupKey(groups.get(currentGroup)), snapshot=groups.get(currentGroup).snapshotId;
-        if(prefs.getInt("group",-1)==currentGroup&&prefs.getInt("row",-1)==selectedProfile
-                &&key.equals(prefs.getString("key",""))&&snapshot.equals(prefs.getString("snapshot","")))return;
-        prefs.edit().putInt("group",currentGroup).putInt("row",selectedProfile)
-            .putString("key",key).putString("snapshot",snapshot).apply();
+        synchronized(TestSelection.class){
+            if(prefs.getInt("group",-1)==currentGroup&&prefs.getInt("row",-1)==selectedProfile
+                    &&key.equals(prefs.getString("key",""))&&snapshot.equals(prefs.getString("snapshot","")))return;
+            prefs.edit().putInt("group",currentGroup).putInt("row",selectedProfile)
+                .putString("key",key).putString("snapshot",snapshot).apply();
+        }
         XrayHomeWidget.signal(this);
     }
     private void rememberRows(){
@@ -354,6 +365,8 @@ public final class TestActivity extends Activity {
     }
     @Override protected void onStart(){
         super.onStart();visible=true;
+        TestRefreshEvents.add(scheduledCatalogListener);
+        if(catalogRevision>=0&&catalogRevision!=TestSubscriptions.currentRevision())scheduledCatalogDirty=true;
         IntentFilter stateEvents=new IntentFilter(TestVpnService.STATUS);stateEvents.addAction(TestVpnService.LAN_STATUS);
         registerReceiver(receiver,stateEvents);
         // Reconcile host after process recreation, even when persisted selection already matches.
@@ -368,7 +381,7 @@ public final class TestActivity extends Activity {
         refreshState();showPingSummary();
     }
     @Override protected void onStop(){
-        visible=false;
+        visible=false;TestRefreshEvents.remove(scheduledCatalogListener);
         clearManualProbe();
         if(pingBusy())cancelPing();
         if(networkCallback!=null){getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);networkCallback=null;}
@@ -396,6 +409,7 @@ public final class TestActivity extends Activity {
         protectionInfo.setTextColor(confirmed?ACCENT:0xfff0b968);
     }
     private void refreshState(){
+        maybeReloadScheduled();
         status.setText(TestVpnService.status);showSession();showProtectionState();
         boolean lanOn=TestVpnService.lanInfo()!=null;
         lanButton.setText(lanOn?"LAN ✓":"LAN");
@@ -534,20 +548,38 @@ public final class TestActivity extends Activity {
     }
     private void restoreGroups(){restoreGroups(false);}
     private void restoreGroups(boolean conflict){
+        final int oldIndex=currentGroup,oldRow=selectedProfile;
+        final TestProfiles.Result oldRows=imported;
+        final String oldKey=oldIndex>=0&&oldIndex<groups.size()?groupKey(groups.get(oldIndex)):"";
         worker.execute(()->{
             long start=TestDiagnostics.now();
             try{
                 TestSubscriptions.Snapshot snapshot=TestSubscriptions.snapshot(this);
                 ArrayList<TestSubscriptions.Group> restored=snapshot.groups;
+                final int mapped=oldIndex>=0&&oldIndex<restored.size()&&oldKey.equals(groupKey(restored.get(oldIndex)))
+                    ?TestSelection.find(oldRows,oldRow,restored.get(oldIndex).result):-1;
                 TestDiagnostics.elapsed("STORE_LOAD groups="+restored.size(),start);
                 runOnUiThread(()->{
-                    if(isDestroyed())return;initializing=false;storageError=false;groups=restored;catalogRevision=snapshot.revision;
+                    if(isDestroyed())return;
+                    if(snapshot.revision!=TestSubscriptions.currentRevision()){
+                        // A newer completion arrived during load. Do not publish an obsolete selection.
+                        restoreGroups(conflict);return;
+                    }
+                    storageError=false;groups=restored;catalogRevision=snapshot.revision;
                     android.content.SharedPreferences prefs=getSharedPreferences("ui-selection",MODE_PRIVATE);
                     int saved=prefs.getInt("group",-1),savedRow=prefs.getInt("row",-1);
                     boolean valid=saved>=0&&saved<groups.size()&&groupKey(groups.get(saved)).equals(prefs.getString("key",""));
+                    if(valid){
+                        TestSubscriptions.Group group=groups.get(saved);
+                        int resolved=group.snapshotId.equals(prefs.getString("snapshot",""))?savedRow
+                            :saved==oldIndex&&oldKey.equals(groupKey(group))?mapped:-1;
+                        if(resolved>=group.result.rows.size())resolved=-1;
+                        rowStates.put(group.result,new RowState(resolved,Math.max(0,resolved),0));
+                    }
+                    // Restore before publishing prefs; no temporary selection of a wrong first row.
                     bindGroups(valid?saved:groups.size()-1);
-                    if(valid&&savedRow>=0&&savedRow<imported.rows.size())selectProfile(savedRow,true);
-                    else if(valid&&savedRow==-1){selectedProfile=-1;if(serverAdapter!=null)serverAdapter.notifyDataSetChanged();rememberSelection();}
+                    initializing=false;
+                    scheduledCatalogDirty=scheduledCatalogDirty&&catalogRevision!=TestSubscriptions.currentRevision();
                     info.setText(conflict?"Список изменился. Данные сохранены. Повторите действие.":groups.isEmpty()?"Добавьте ссылку или список.":"Подписки восстановлены: "+groups.size());refreshState();applyTile();
                 });
             }catch(Exception e){
@@ -1088,9 +1120,28 @@ public final class TestActivity extends Activity {
         content.addView(label("Совместимые TLS-серверы: TCP, WS, gRPC, HTTPUpgrade (VLESS, VMess, Trojan); XHTTP (VLESS, явный режим TCP); VLESS TCP Vision/TLS и REALITY (Chrome). Изменение действует при следующем подключении.",13,MUTED));
         if(TestVpnService.active&&!TestVpnService.busy)
             content.addView(label(TestVpnService.fragmentActive()?"В текущем соединении: применяется":"В текущем соединении: не применяется",13,ACCENT));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Настройки соединения").setView(content)
+        TestRefreshSchedule.Config initialSchedule=TestRefreshSchedule.read(this);
+        CheckBox scheduled=new CheckBox(this);scheduled.setId(REFRESH_ENABLED_ID);
+        scheduled.setText("Автообновление подписок");scheduled.setChecked(initialSchedule.enabled);scheduled.setEnabled(!TestRefreshSchedule.saving());content.addView(scheduled);
+        Spinner interval=new Spinner(this);interval.setId(REFRESH_INTERVAL_ID);
+        ArrayAdapter<String> periods=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"30 минут","1 час","2 часа","6 часов","12 часов","24 часа"});
+        periods.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        interval.setAdapter(periods);interval.setSelection(TestRefreshSchedule.choice(initialSchedule.interval));interval.setEnabled(initialSchedule.enabled&&!TestRefreshSchedule.saving());
+        scheduled.setOnCheckedChangeListener((view,checked)->interval.setEnabled(checked));content.addView(interval);
+        content.addView(label("Только через проверенный активный VPN. Интервал провайдера может быть дольше. Без VPN обновление пропускается.",13,MUTED));
+        ScrollView settingsScroll=new ScrollView(this);settingsScroll.addView(content);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Настройки соединения").setView(settingsScroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
                 TestVpnService.setFragmentEnabled(this,fragment.isChecked());
+                boolean enabled=scheduled.isChecked();
+                long chosen=TestRefreshSchedule.INTERVALS[Math.max(0,interval.getSelectedItemPosition())];
+                if(enabled!=initialSchedule.enabled||chosen!=initialSchedule.interval){
+                    java.lang.ref.WeakReference<TestActivity> activity=new java.lang.ref.WeakReference<>(this);
+                    if(!TestRefreshSchedule.configureAsync(getApplicationContext(),enabled,chosen,saved->{
+                        TestActivity host=activity.get();
+                        if(host!=null)host.runOnUiThread(()->{if(!host.isDestroyed())Toast.makeText(host,saved?"Настройка автообновления сохранена":"Не удалось настроить автообновление",Toast.LENGTH_SHORT).show();});
+                    }))Toast.makeText(this,"Изменение автообновления ещё сохраняется",Toast.LENGTH_SHORT).show();
+                }
             }).create();
         networkSettingsDialog=dialog;
         dialog.setOnDismissListener(d->{if(networkSettingsDialog==dialog)networkSettingsDialog=null;});

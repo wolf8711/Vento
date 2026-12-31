@@ -21,6 +21,7 @@ final class SubscriptionLease implements AutoCloseable {
     private final Network network;
     private final long session;
     private final TestVpnProof protectedRoute;
+    private final java.util.function.BooleanSupplier continuation;
     private final AtomicBoolean invalid=new AtomicBoolean();
     private final AtomicReference<HttpsURLConnection> connection=new AtomicReference<>();
     private boolean registered;
@@ -35,14 +36,17 @@ final class SubscriptionLease implements AutoCloseable {
         this(manager,network,0);
     }
     SubscriptionLease(ConnectivityManager manager,Network network,long session)throws IOException{
-        this.manager=manager;this.network=network;this.session=session;
+        this(manager,network,session,()->true);
+    }
+    SubscriptionLease(ConnectivityManager manager,Network network,long session,java.util.function.BooleanSupplier continuation)throws IOException{
+        this.manager=manager;this.network=network;this.session=session;this.continuation=continuation;
         protectedRoute=session>0?TestVpnService.requireProof(network):null;
         requireCurrent();
         try{manager.registerDefaultNetworkCallback(monitor);registered=true;requireCurrent();}
         catch(Exception e){close();throw new IOException("Network lease unavailable",e);}
     }
     private boolean current(){
-        if(network==null)return false;
+        if(network==null||!continuation.getAsBoolean())return false;
         if(session==0)return network.equals(TestPing.physical(manager));
         return session>0&&TestVpnService.active&&!TestVpnService.busy
             &&session==TestVpnService.connectedAtElapsed

@@ -354,7 +354,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             try:self.wfile.write(b"B");self.wfile.flush()
             except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
             return
-        if path.path in ("/scheduled/success","/scheduled/partial","/scheduled/denied","/scheduled/hold"):
+        if path.path in ("/scheduled/success","/scheduled/partial","/scheduled/denied","/scheduled/hold","/scheduled/job","/scheduled/job-hold"):
             mode=path.path.rsplit("/",1)[1]
             proxied=self.server.server_port==18460
             print("SCHEDULED_SUBSCRIPTION route="+("VPN" if proxied else "DIRECT")+" mode="+mode,flush=True)
@@ -365,9 +365,10 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             def uri(name):
                 return "vless://"+user["id"]+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#"+name
             names=["Scheduled-original"] if mode=="partial" else ["Scheduled-new","Scheduled-original"]
+            if mode in ("job","job-hold"):names=["Job-B","Job-A"] if mode=="job" else ["Hold-B","Hold-A"]
             body="\n".join(uri(name) for name in names).encode()
             self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.flush()
-            if mode=="hold":
+            if mode in ("hold","job-hold"):
                 import time
                 self.wfile.write(body[:16]);self.wfile.flush()
                 time.sleep(8)

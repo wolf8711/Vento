@@ -198,6 +198,33 @@ public final class UserAppInstrumentation extends Instrumentation {
             return saved.get();
         },"Fragment preference not saved after dialog dismissal");
     }
+    private void setScheduleForFixture(boolean enabled,int choice)throws Exception{
+        runOnMainSync(()->ui.findViewById(TestActivity.NETWORK_SETTINGS_ID).performClick());
+        waitFor(()->{
+            AtomicBoolean ready=new AtomicBoolean();
+            runOnMainSync(()->{AlertDialog d=ui.networkSettingsForFixture();ready.set(d!=null&&d.isShowing()&&d.findViewById(TestActivity.REFRESH_ENABLED_ID)!=null);});
+            return ready.get();
+        },"Refresh settings dialog not visible");
+        runOnMainSync(()->{
+            AlertDialog d=ui.networkSettingsForFixture();
+            ((CheckBox)d.findViewById(TestActivity.REFRESH_ENABLED_ID)).setChecked(enabled);
+            ((Spinner)d.findViewById(TestActivity.REFRESH_INTERVAL_ID)).setSelection(choice);
+            d.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        });
+        android.app.job.JobScheduler scheduler=getTargetContext().getSystemService(android.app.job.JobScheduler.class);
+        waitFor(()->{
+            TestRefreshSchedule.Config config=TestRefreshSchedule.read(getTargetContext());
+            android.app.job.JobInfo job=scheduler.getPendingJob(TestRefreshSchedule.JOB_ID);
+            return config.enabled==enabled&&config.interval==TestRefreshSchedule.INTERVALS[choice]
+                &&(enabled?job!=null&&job.isPeriodic()&&job.isPersisted()&&job.getIntervalMillis()==config.interval
+                    &&job.getExtras().getLong("generation",-1)==config.generation
+                    &&job.getExtras().getLong("interval",-1)==config.interval:job==null);
+        },"Framework schedule did not match persisted UI option");
+    }
+    private void forceRefreshJob()throws Exception{
+        String output=shell("cmd jobscheduler run -f "+getTargetContext().getPackageName()+" "+TestRefreshSchedule.JOB_ID);
+        require(output.contains("Running job")&&!output.contains("Error"),"Framework job not started: "+output);
+    }
     private void connectAndCheck(int index)throws Exception{
         try{
             clickConnect(index);
@@ -1842,6 +1869,91 @@ public final class UserAppInstrumentation extends Instrumentation {
                     runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Scheduled test Activity not destroyed");
                     ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                     waitFor(()->groups()==5&&importReady(),"Catalog not restored after scheduled fixture");
+                    selectGroup(1,11);
+                }
+            });
+            check("Framework scheduled refresh opt-in, exact selection and disabling a held job",()->{
+                Context context=getTargetContext();
+                android.app.job.JobScheduler scheduler=context.getSystemService(android.app.job.JobScheduler.class);
+                require(scheduler!=null&&!TestRefreshSchedule.read(context).enabled
+                    &&scheduler.getPendingJob(TestRefreshSchedule.JOB_ID)==null,"Schedule was enabled without opt-in");
+                javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+                TestSubscriptions.Snapshot initial=TestSubscriptions.snapshot(context);
+                require(initial.groups.size()==5,"Unexpected baseline before framework job");
+                TestProfiles.Result jobRows=TestProfiles.parse(first().replace("#Test-TCP","#Job-A")+"\n"+first().replace("#Test-TCP","#Job-B"));
+                TestProfiles.Result holdRows=TestProfiles.parse(first().replace("#Test-TCP","#Hold-A")+"\n"+first().replace("#Test-TCP","#Hold-B"));
+                require(jobRows.rows.size()==2&&holdRows.rows.size()==2,"Fixture distinct rows missing");
+                TestSubscriptions.Group jobSource=new TestSubscriptions.Group("Job label","https://10.0.2.2:18456/scheduled/job",jobRows,"BASE");
+                TestSubscriptions.Group holdSource=new TestSubscriptions.Group("Job hold","https://10.0.2.2:18456/scheduled/job-hold",holdRows,"BASE");
+                ArrayList<TestSubscriptions.Group> seeded=new ArrayList<>(initial.groups);
+                seeded.add(jobSource);seeded.add(holdSource);
+                long seededRevision=TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
+                try{
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());
+                    qaAutomation=getUiAutomation();
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Job fixture Activity not destroyed");
+                    ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==7&&importReady(),"Job fixture catalog not restored");
+                    selectGroup(5,2);
+                    setScheduleForFixture(true,0);
+                    forceRefreshJob();
+                    waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0
+                        &&log.substring(at).contains("SCHEDULED_JOB_DEFERRED reason=NO_ROUTE")
+                        &&log.substring(at).contains("SCHEDULED_JOB_FINISHED");},"Unconnected framework job did not defer");
+                    require(TestSubscriptions.snapshot(context).revision==seededRevision,"Unconnected job changed catalog");
+                    javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+                    runOnMainSync(()->{
+                        ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                        ui.findViewById(TestActivity.AUTO_ID).performClick();
+                    });
+                    waitFor(()->TestVpnService.active&&!TestVpnService.busy&&TestVpnService.status.endsWith("HTTPS доступен"),"Verified VPN needed for framework job");
+                    long session=TestVpnService.connectedAtElapsed;
+                    String connected=TestVpnService.connectedName;
+                    require("Job-A".equals(connected)||"Job-B".equals(connected),"Wrong connected test row");
+                    int previousRow="Job-A".equals(connected)?0:1,expectedRow=1-previousRow;
+                    waitFor(()->{
+                        AtomicBoolean selected=new AtomicBoolean();
+                        runOnMainSync(()->selected.set(ui.selectedProfileIndex()==previousRow));
+                        return selected.get();
+                    },"AUTO selection not published");
+                    forceRefreshJob();
+                    waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");if(at<0)return false;
+                        int committed=log.indexOf("SCHEDULED_REFRESH_COMMITTED",at);if(committed<0)return false;
+                        int held=log.indexOf("SCHEDULED_REFRESH_START",committed);return held>=0&&log.substring(held).contains("FETCH_HTTP code=200");
+                    },"Framework successful update and held TLS response missing");
+                    TestSubscriptions.Snapshot updated=TestSubscriptions.snapshot(context);
+                    TestSubscriptions.Group current=updated.groups.get(5);
+                    require(current.result.rows.size()==2&&current.result.rows.get(0).name.equals("Job-B")&&current.result.rows.get(1).name.equals("Job-A")
+                        &&current.name.equals(jobSource.name)&&!current.snapshotId.equals(jobSource.snapshotId),"Framework job did not publish reordered catalog");
+                    waitFor(()->{
+                        AtomicBoolean picked=new AtomicBoolean();
+                        runOnMainSync(()->picked.set(ui.selectedProfileIndex()==expectedRow
+                            &&((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==5));
+                        SharedPreferences prefs=context.getSharedPreferences("ui-selection",Context.MODE_PRIVATE);
+                        return picked.get()&&current.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==expectedRow;
+                    },"Selected identity was not remapped after job");
+                    long disableStart=SystemClock.elapsedRealtime();
+                    setScheduleForFixture(false,0);
+                    waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0&&log.substring(at).contains("SCHEDULED_JOB_WORKER_RETIRED");},"Disabled held job did not retire");
+                    require(SystemClock.elapsedRealtime()-disableStart<6000,"Disabled held job did not cancel promptly");
+                    // Wait past the fixture's delayed body to reject an obsolete late commit.
+                    SystemClock.sleep(8500);
+                    TestSubscriptions.Snapshot after=TestSubscriptions.snapshot(context);
+                    require(after.revision==updated.revision&&after.groups.get(6).snapshotId.equals(holdSource.snapshotId),"Disabled job overwrote preserved catalog");
+                    for(int i=0;i<5;i++)require(initial.groups.get(i).snapshotId.equals(after.groups.get(i).snapshotId),"Framework job changed sibling source");
+                    require(scheduler.getPendingJob(TestRefreshSchedule.JOB_ID)==null&&!TestRefreshSchedule.read(context).enabled,"Disabled periodic job remained registered");
+                    require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&connected.equals(TestVpnService.connectedName),"Framework refresh disturbed active tunnel");
+                    report.append("SCHEDULED_JOB_ROUTE_PASS no_route=1 updated=1 selected_identity=1 disable_held=1\n");
+                }finally{
+                    TestRefreshSchedule.configure(context,false,TestRefreshTiming.DEFAULT_MS);
+                    TestRefreshOwnership.SHARED.retireAutomatic();
+                    stopped();runOnMainSync(()->ui.autoProbeForTest=null);
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);
+                    TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
+                    TestSubscriptions.saveIfCurrent(context,new ArrayList<>(current.groups.subList(0,5)),current.revision);
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Framework test Activity not destroyed");
+                    ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==5&&importReady(),"Catalog not restored after framework job");
                     selectGroup(1,11);
                 }
             });

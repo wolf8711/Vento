@@ -94,13 +94,15 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 53
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 54
 grep -Fx 'PASS Scheduled refresh policy preserves source and complete rows' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh timing is conservative across all intervals' "$LAB/user-app.log"
 grep -Fx 'PASS Refresh ownership rejects retired requests and stale finalizers' "$LAB/user-app.log"
 grep -Fx 'PASS Scheduled refresh transfers only through verified TUN and retires held request' "$LAB/user-app.log"
 grep -Fx 'SCHEDULED_REFRESH_ROUTE_PASS complete=1 cooldown=1 partial_preserved=1 denial_preserved=1 held_retired=1 no_route=1' "$LAB/user-app.log"
-for mode in success partial denied hold; do
+grep -Fx 'PASS Framework scheduled refresh opt-in, exact selection and disabling a held job' "$LAB/user-app.log"
+grep -Fx 'SCHEDULED_JOB_ROUTE_PASS no_route=1 updated=1 selected_identity=1 disable_held=1' "$LAB/user-app.log"
+for mode in success partial denied hold job job-hold; do
   test "$(grep -c "^SCHEDULED_SUBSCRIPTION route=VPN mode=$mode$" "$LAB/http.log")" = 1
 done
 if grep -F 'SCHEDULED_SUBSCRIPTION route=DIRECT' "$LAB/http.log"; then exit 1; fi
