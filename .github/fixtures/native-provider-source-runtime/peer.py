@@ -246,8 +246,39 @@ class Socks(socketserver.BaseRequestHandler):
                         if not data:return
                         (dst if src is s else s).sendall(data)
         except (OSError,EOFError,ValueError):pass
+# Dedicated split-routing peer. No proxy forwarding or external name lookup.
+# The raw target and SOCKS path must each emit a different exact terminal marker.
+def split_payload(s,leaf):
+    token=readn(s,44)
+    found=re.fullmatch(b"VENTO-SPLIT:([a-f0-9]{32})",token)
+    if found is None:
+        log(kind="split_bad_payload",leaf=leaf);return
+    nonce=found.group(1).decode("ascii")
+    log(kind="split_payload",leaf=leaf,nonce=nonce)
+    s.sendall(("PROXY::" if leaf=="PROXY" else "DIRECT:").encode("ascii")+found.group(1))
+class SplitDirect(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:self.request.settimeout(5);split_payload(self.request,"DIRECT")
+        except (OSError,EOFError,ValueError):pass
+class SplitSocks(socketserver.BaseRequestHandler):
+    def handle(self):
+        s=self.request
+        try:
+            s.settimeout(5)
+            if readn(s,1)!=b"\x05":return
+            methods=readn(s,readn(s,1)[0])
+            if 0 not in methods:return
+            s.sendall(b"\x05\x00")
+            req=readn(s,4)
+            if req!=b"\x05\x01\x00\x01":return
+            host=socket.inet_ntoa(readn(s,4));port=int.from_bytes(readn(s,2),"big")
+            if (host,port)!=("10.0.2.2",38097):
+                s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
+            s.sendall(b"\x05\x00\x00\x01"+b"\x00"*6)
+            split_payload(s,"PROXY")
+        except (OSError,EOFError,ValueError):pass
 servers=[]
-for port,handler,leaf in [(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
+for port,handler,leaf in [(38083,SplitSocks,"PROXY"),(38097,SplitDirect,"DIRECT"),(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
     s=Server(("127.0.0.1",port),handler);s.leaf=leaf;servers.append(s)
     threading.Thread(target=s.serve_forever,daemon=True).start()
 direct_udp=UdpServer(("127.0.0.1",38095),DirectUdp);servers.append(direct_udp)

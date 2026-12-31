@@ -3,6 +3,16 @@ import json,re,sys
 from pathlib import Path
 log=Path(sys.argv[1]).read_text()
 events=[json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()]
+split=re.findall(r"NATIVE_SPLIT_TUN_PASS mode=(INCLUDE|EXCLUDE) own_nonce=([0-9a-f]{32}) own_route=(PROXY|DIRECT) peer_nonce=([0-9a-f]{32}) peer_route=(PROXY|DIRECT) distinct_uid=true",log)
+assert [(mode,own_route,peer_route) for mode,_,own_route,_,peer_route in split]==[("INCLUDE","PROXY","DIRECT"),("EXCLUDE","DIRECT","PROXY")],split
+wanted=[{"kind":"split_payload","leaf":leaf,"nonce":n} for _,a,ar,b,br in split for n,leaf in [(a,ar),(b,br)]]
+assert len({x["nonce"] for x in wanted})==4
+assert [e for e in events if e["kind"]=="split_payload"]==wanted
+assert not any(e["kind"]=="split_bad_payload" for e in events)
+print("NATIVE_TWO_APP_ROUTING_PASS include_proxy=1 include_direct=1 exclude_proxy=1 exclude_direct=1 distinct_uid=1")
+# The explicit split-routing direct canaries belong to this isolated test only,
+# and must not weaken the existing staged group no-direct checks.
+events=[e for e in events if e["kind"]!="split_payload"]
 assert "PROVIDER_RUNTIME_CA_PRESENT" in log
 assert log.count("NATIVE_APP_ROUTING_GUARD_PASS valid=2 missing_rejected=2 unpublished=2")==3
 raw_platform=re.findall(r"NATIVE_APP_ROUTING_RAW_PLATFORM exclude=(true|false) missing_accepted=(true|false)",log)

@@ -54,6 +54,67 @@ class NativeProviderRuntimeFixtureTest {
     }
     private fun noVpn()=cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}
 
+    private fun splitPolicy(mode:String):Map<String,String> {
+        val result=device.executeShellCommand("am instrument -w -r -e mode $mode com.vento.fixture.admin/.AdminInstrumentation")
+        check(result.contains("INSTRUMENTATION_CODE: -1")) { result }
+        return result.lineSequence().filter{it.startsWith("INSTRUMENTATION_RESULT: ")}
+            .map{it.removePrefix("INSTRUMENTATION_RESULT: ").split("=",limit=2)}
+            .filter{it.size==2}.associate{it[0] to it[1]}
+    }
+    private fun isSplitPolicy(mode:String):Boolean {
+        val fields=splitPolicy(mode)
+        return fields["owner"]=="true" && fields["vpn"]==app.packageName && fields["lockdown"]=="false"
+    }
+    @Test fun actualTwoAppRouting() {
+        assertTrue(Build.HARDWARE.contains("ranchu")||Build.HARDWARE.contains("goldfish"))
+        assertEquals("isolated-disposable",InstrumentationRegistry.getArguments().getString("fixture"))
+        assertTrue(noVpn())
+        val activity=instrumentation.startActivitySync(Intent(app,NativeProviderFixtureConsentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        instrumentation.waitForIdleSync()
+        val intent=Intent(app,NativeProviderFixtureService::class.java).setAction("vento.fixture.SPLIT_ROUTING")
+        try {
+            for(mode in listOf(AppRoutingMode.INCLUDE,AppRoutingMode.EXCLUDE)) {
+                assertTrue(isSplitPolicy("SPLIT"));assertNull(android.net.VpnService.prepare(app))
+                NativeProviderFixtureService.ready=java.util.concurrent.CountDownLatch(1)
+                NativeProviderFixtureService.parked=java.util.concurrent.CountDownLatch(1)
+                NativeProviderFixtureService.error=null;NativeProviderFixtureService.stopError=null
+                try {
+                    NativeProviderFixtureService.splitRequest=NativeProviderFixtureService.SplitRequest(
+                        AppRoutingSettings(mode=mode,packages=setOf(app.packageName))){isSplitPolicy("READ")}
+                    app.startForegroundService(intent)
+                    assertTrue("split startup timeout",NativeProviderFixtureService.ready.await(25,TimeUnit.SECONDS))
+                    NativeProviderFixtureService.error?.let{throw AssertionError("split startup failed",it)}
+                    val service=checkNotNull(NativeProviderFixtureService.instance)
+                    assertFalse(service.isLockdownEnabled)
+                    val own=java.util.UUID.randomUUID().toString().replace("-","")
+                    val peer=java.util.UUID.randomUUID().toString().replace("-","")
+                    val ownExpected=if(mode==AppRoutingMode.INCLUDE) "PROXY::" else "DIRECT:"
+                    val otherExpected=if(mode==AppRoutingMode.INCLUDE) "DIRECT" else "PROXY:"
+                    java.net.Socket().use { socket ->
+                        socket.connect(java.net.InetSocketAddress("10.0.2.2",38097),4000)
+                        socket.soTimeout=4000
+                        socket.getOutputStream().write(("VENTO-SPLIT:"+own).toByteArray(Charsets.US_ASCII))
+                        val data=ByteArray(39);java.io.DataInputStream(socket.getInputStream()).readFully(data)
+                        assertEquals(ownExpected+own,String(data,Charsets.US_ASCII))
+                    }
+                    val fields=splitPolicy("PROBE -e nonce $peer")
+                    assertEquals(otherExpected,fields["split"])
+                    assertEquals("true",fields["owner"])
+                    val otherUid=checkNotNull(fields["uid"]).toInt()
+                    assertTrue(otherUid>0 && otherUid!=android.os.Process.myUid())
+                    Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_TUN_PASS mode=${mode.name} own_nonce=$own own_route=${if(mode==AppRoutingMode.INCLUDE) "PROXY" else "DIRECT"} peer_nonce=$peer peer_route=${if(mode==AppRoutingMode.INCLUDE) "DIRECT" else "PROXY"} distinct_uid=true")
+                } finally {
+                    NativeProviderFixtureService.instance?.requestStop()
+                    if(NativeProviderFixtureService.instance!=null)assertTrue(NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))
+                    assertNull(NativeProviderFixtureService.error);assertNull(NativeProviderFixtureService.stopError)
+                    try{assertTrue(policy("OFF"))}finally{app.stopService(intent)}
+                    await("split service not destroyed"){NativeProviderFixtureService.instance==null && noVpn()}
+                    NativeProviderFixtureService.splitRequest=null
+                }
+            }
+        } finally { activity.finish();app.stopService(intent);try{policy("OFF")}catch(_:Throwable){} }
+    }
+
     @Test fun exactSourceStartFlowAndRetire() {
         assertTrue(Build.HARDWARE.contains("ranchu")||Build.HARDWARE.contains("goldfish"))
         assertEquals("isolated-disposable",InstrumentationRegistry.getArguments().getString("fixture"))

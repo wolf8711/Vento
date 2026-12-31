@@ -1,6 +1,8 @@
 package com.vento.vpn.platform
 
 import android.app.Activity
+import com.vento.vpn.core.profile.VpnSubscriptionParser
+import com.vento.vpn.core.routing.AppRoutingSettings
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -75,6 +77,30 @@ class NativeProviderFixtureService : VpnService() {
             .setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle("Isolated provider runtime").build())
         // Device owner may request an unsolicited start. Do NOT activate any
         // provider plan without the exact in-memory, one-use fixture request.
+        if(intent?.action=="vento.fixture.SPLIT_ROUTING") {
+            val split=splitRequest ?: return START_NOT_STICKY
+            check(instance==null && engine==null)
+            instance=this;splitRequest=null
+            Thread({
+                try {
+                    check(split.readback())
+                    val entry=VpnSubscriptionParser.parseDetailed("socks://10.0.2.2:38083#split-fixture").entries.single().second
+                    val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
+                    engine=owner
+                    owner.startProfile(entry,fullRoute=true,appRouting=split.routing)
+                    check(!isLockdownEnabled && isAlwaysOn && split.readback())
+                    owner.assertUpstreamSocketsProtected()
+                    ready.countDown()
+                    while(!cancelling.get()) {owner.assertUpstreamSocketsProtected();Thread.sleep(100)}
+                    owner.assertUpstreamSocketsProtected()
+                } catch(t:Throwable) { error=t;android.util.Log.e("ProviderRuntimeFixture","SPLIT_WORKER_ERROR",t) }
+                finally {
+                    try{engine?.stop()}catch(t:Throwable){stopError=t}
+                    finally{engine=null;ready.countDown();parked.countDown()}
+                }
+            },"NativeSplitFixture-worker").start()
+            return START_NOT_STICKY
+        }
         if(intent?.action!="vento.fixture.NATIVE_PROVIDER")return START_NOT_STICKY
         val source=request ?: return START_NOT_STICKY
         check(instance==null && engine==null)
@@ -248,12 +274,14 @@ class NativeProviderFixtureService : VpnService() {
     ) {
         val logSuffix:String get()=if(phasePrefix.isEmpty()) "" else " scenario="+phasePrefix.removeSuffix("_")
     }
+    internal class SplitRequest(val routing:AppRoutingSettings,val readback:()->Boolean)
     internal data class PublicPolicy(val alwaysOn:Boolean?,val lockdown:Boolean?)
     companion object {
         private const val PARK_IPV4="198.18.97.1"
         private const val PARK_IPV6="fd42:feed:9700::1"
         @Volatile internal var prestartPublicPolicy:PublicPolicy?=null
         @Volatile internal var request:Request?=null
+        @Volatile internal var splitRequest:SplitRequest?=null
         @Volatile var instance:NativeProviderFixtureService?=null
         @Volatile var sourcePublished=false
         @Volatile var sourceRetired=false
