@@ -48,7 +48,7 @@ for kind in ("udp_payload","udp_closed"):
     assert [e for e in events if e["kind"]==kind]==[{"kind":kind,"leaf":leaf,"nonce":n} for n,leaf in udp],events
 requests=[e for e in events if e["kind"]=="udp_request"]
 assert len(requests)==2 and [e["leaf"] for e in requests]==[leaf for _,leaf in udp],requests
-assert all(e["destination"] in ("zero","fixture") for e in requests),requests
+assert all(e["destination"]=="private-v4-loopback" for e in requests),requests
 assert not any(e["kind"] in {"udp_direct","udp_bad_payload","udp_bad_control","udp_timeout","udp_unavailable","udp_bad_header"} for e in events)
 ue=[i for i,e in enumerate(events) if e["kind"]=="udp_payload"]
 assert ue[0]<a<switch[0]<b<ue[1],events

@@ -176,7 +176,10 @@ class Socks(socketserver.BaseRequestHandler):
         # Only the single synthetic destination is allowed. No external
         # forwarding, arbitrary payload or protocol. A live TCP association
         # is required before every datagram.
-        if (host,port) not in (("0.0.0.0",0),("10.0.2.2",38095)):
+        # Pinned SagerNet/sing fdbcdfd4788f ClientHandshake5 rewrites
+        # private IPv4 UDP destinations to ::1:0 for ASSOCIATE. This is
+        # only a control placeholder; it does not change the UDP target.
+        if (host,port) != ("::1",0):
             s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
         if (self.server.leaf=="A") == failover.is_set():
             log(kind="udp_unavailable",leaf=self.server.leaf)
@@ -216,14 +219,15 @@ class Socks(socketserver.BaseRequestHandler):
             if 0 not in methods:return
             s.sendall(b"\x05\x00")
             req=readn(s,4)
-            if req not in (b"\x05\x01\x00\x01",b"\x05\x03\x00\x01"):
+            if req==b"\x05\x03\x00\x04":
+                host=socket.inet_ntop(socket.AF_INET6,readn(s,16));port=int.from_bytes(readn(s,2),"big")
+                destination="private-v4-loopback" if (host,port)==("::1",0) else "other"
+                log(kind="udp_request",leaf=self.server.leaf,destination=destination)
+                self.udp(s,host,port);return
+            if req != b"\x05\x01\x00\x01":
                 if req[1]==3:log(kind="udp_bad_header",leaf=self.server.leaf,version=req[0],reserved=req[2],address_type=req[3])
                 return
             host=socket.inet_ntoa(readn(s,4));port=int.from_bytes(readn(s,2),"big")
-            if req[1]==3:
-                destination="zero" if (host,port)==("0.0.0.0",0) else "fixture" if (host,port)==("10.0.2.2",38095) else "other"
-                log(kind="udp_request",leaf=self.server.leaf,destination=destination)
-                self.udp(s,host,port);return
             if host!="10.0.2.2" or port not in (38090,38091):
                 s.sendall(b"\x05\x05\x00\x01"+b"\x00"*6);return
             if (self.server.leaf=="A") == failover.is_set():
