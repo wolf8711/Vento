@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <queries><package android:name="com.vento.leakprobe"/></queries>
     <application android:label="Vento Xray TEST Safety" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:debuggable="true" android:usesCleartextTraffic="true">
         <activity android:name="org.vento.xraylab.TestActivity" android:exported="true">
@@ -27,6 +28,7 @@
         <activity android:name="org.vento.xraylab.XrayWidgetActionActivity" android:exported="false" android:noHistory="true"
             android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay"/>
         <service android:name="org.vento.xraylab.TestRefreshJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+        <service android:name="org.vento.xraylab.TestExpiryJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
         <!-- Reservation only: no native or network work until explicit integration. -->
         <service android:name="org.vento.xraylab.TestProbeReservationService" android:exported="false" android:process=":https_probe"/>
         <!-- Native test harness is explicit-bind only. Android's system startup resolves only TestVpnService. -->

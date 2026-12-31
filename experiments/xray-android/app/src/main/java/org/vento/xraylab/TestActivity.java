@@ -23,7 +23,7 @@ import static org.vento.xraylab.TestSubscriptionFetch.failureCategory;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
-    static final int REFRESH_ENABLED_ID=0x7000001b,REFRESH_INTERVAL_ID=0x7000001c, SOURCE_REFRESH_ID=0x7000001d, SOURCE_REFRESH_CHECK_ID=0x7000001e,SOURCE_REFRESH_MINIMUM_ID=0x7000001f;
+    static final int REFRESH_ENABLED_ID=0x7000001b,REFRESH_INTERVAL_ID=0x7000001c, SOURCE_REFRESH_ID=0x7000001d, SOURCE_REFRESH_CHECK_ID=0x7000001e,SOURCE_REFRESH_MINIMUM_ID=0x7000001f,EXPIRY_ENABLED_ID=0x70000020,EXPIRY_LEAD_ID=0x70000021;
     static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016, NETWORK_SETTINGS_ID=0x70000017, FRAGMENT_ID=0x70000018, SORT_ID=0x70000019, PING_MODE_ID=0x7000001a;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -107,6 +107,17 @@ public final class TestActivity extends Activity {
     private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler=new Handler(Looper.getMainLooper());
     private final Runnable sessionTick=()->{showSession();showProtectionState();};
+    private final Runnable expiryTick=()->refreshExpiryDisplay();
+    private void refreshExpiryDisplay(){
+        mainHandler.removeCallbacks(expiryTick);
+        if(!visible||isDestroyed()||providerInfo==null)return;
+        if(currentGroup>=0&&currentGroup<groups.size()){
+            String details=providerSummary(groups.get(currentGroup).provider);
+            if(!details.contentEquals(providerInfo.getText()))providerInfo.setText(details);
+            providerInfo.setVisibility(details.isEmpty()?View.GONE:View.VISIBLE);
+        }
+        mainHandler.postDelayed(expiryTick,60000);
+    }
     private final Runnable expirePing=()->{if(!isDestroyed()){showPingSummary();refreshCatalogOrder();}};
     private boolean initializing=true,storageError,visible;
     private boolean tileResumed;
@@ -346,7 +357,7 @@ public final class TestActivity extends Activity {
         applyTile();
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);receiveTile(intent);}
-    @Override protected void onResume(){super.onResume();tileResumed=true;applyTile();}
+    @Override protected void onResume(){super.onResume();tileResumed=true;applyTile();refreshExpiryDisplay();}
     @Override protected void onPause(){tileResumed=false;tileCommand=null;super.onPause();}
     private void applyTile(){
         XrayQuickTile.Command command=tileCommand;
@@ -389,10 +400,10 @@ public final class TestActivity extends Activity {
         clearManualProbe();
         if(pingBusy())cancelPing();
         if(networkCallback!=null){getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);networkCallback=null;}
-        mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);
+        mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);mainHandler.removeCallbacks(expiryTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -1191,10 +1202,46 @@ public final class TestActivity extends Activity {
         interval.setAdapter(periods);interval.setSelection(TestRefreshSchedule.choice(initialSchedule.interval));interval.setEnabled(initialSchedule.enabled&&!TestRefreshSchedule.saving());
         scheduled.setOnCheckedChangeListener((view,checked)->interval.setEnabled(checked));content.addView(interval);
         content.addView(label("Только через проверенный активный VPN. Интервал провайдера может быть дольше. Без VPN обновление пропускается.",13,MUTED));
+        TestExpirySchedule.Config initialExpiry=TestExpirySchedule.read(this);
+        CheckBox expiry=new CheckBox(this);expiry.setId(EXPIRY_ENABLED_ID);
+        expiry.setText("Уведомлять об истечении подписок");expiry.setChecked(initialExpiry.enabled);
+        expiry.setEnabled(!TestExpirySchedule.saving());content.addView(expiry);
+        Spinner lead=new Spinner(this);lead.setId(EXPIRY_LEAD_ID);
+        ArrayAdapter<String> leadChoices=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
+            new String[]{"За 1 день","За 3 дня","За 5 дней","За 7 дней","За 14 дней"});
+        leadChoices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        lead.setAdapter(leadChoices);lead.setSelection(TestExpiry.choice(initialExpiry.days));lead.setEnabled(initialExpiry.enabled&&!TestExpirySchedule.saving());
+        expiry.setOnCheckedChangeListener((view,checked)->lead.setEnabled(checked));content.addView(lead);
+        content.addView(label("Проверяет только уже сохранённые сроки. Интернет и VPN не требуются.",13,MUTED));
+        NotificationManager expiryNotifications=getSystemService(NotificationManager.class);
+        if(expiryNotifications==null||!expiryNotifications.areNotificationsEnabled()){
+            content.addView(label("Android не разрешает уведомления.",12,MUTED));
+            Button permission=button("Разрешения Android");
+            permission.setOnClickListener(v->{
+                try{startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));}
+                catch(ActivityNotFoundException ignored){}
+            });
+            content.addView(permission);
+        }
         ScrollView settingsScroll=new ScrollView(this);settingsScroll.addView(content);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Настройки соединения").setView(settingsScroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
                 TestVpnService.setFragmentEnabled(this,fragment.isChecked());
+                boolean expiryEnabled=expiry.isChecked();
+                int expiryDays=TestExpiry.LEADS[Math.max(0,lead.getSelectedItemPosition())];
+                if(expiryEnabled!=initialExpiry.enabled||expiryDays!=initialExpiry.days){
+                    java.lang.ref.WeakReference<TestActivity> activity=new java.lang.ref.WeakReference<>(this);
+                    if(!TestExpirySchedule.configureAsync(getApplicationContext(),expiryEnabled,expiryDays,saved->{
+                        TestActivity host=activity.get();
+                        if(host!=null)host.runOnUiThread(()->{
+                            if(host.isDestroyed())return;
+                            NotificationManager manager=host.getSystemService(NotificationManager.class);
+                            String message=!saved?"Не удалось настроить напоминания":expiryEnabled&&(manager==null||!manager.areNotificationsEnabled())
+                                ?"Настройка сохранена. Разрешите уведомления в Android.":"Напоминания сохранены";
+                            Toast.makeText(host,message,Toast.LENGTH_SHORT).show();
+                        });
+                    }))Toast.makeText(this,"Настройка напоминаний ещё сохраняется",Toast.LENGTH_SHORT).show();
+                }
                 boolean enabled=scheduled.isChecked();
                 long chosen=TestRefreshSchedule.INTERVALS[Math.max(0,interval.getSelectedItemPosition())];
                 if(enabled!=initialSchedule.enabled||chosen!=initialSchedule.interval){
@@ -1260,7 +1307,8 @@ public final class TestActivity extends Activity {
             String used=android.text.format.Formatter.formatFileSize(this,p.upload+p.download);
             account.add("Трафик: "+used+(p.total>0?" / "+android.text.format.Formatter.formatFileSize(this,p.total):""));
         }else if(p.total>0)account.add("Лимит: "+android.text.format.Formatter.formatFileSize(this,p.total));
-        if(p.expire>0&&p.expire<=253402300799L)account.add("До: "+java.text.DateFormat.getDateInstance().format(new java.util.Date(p.expire*1000)));
+        String expiry=TestExpiry.label(p.expire,System.currentTimeMillis());
+        if(!expiry.isEmpty())account.add(expiry+" · До: "+java.text.DateFormat.getDateInstance().format(new java.util.Date(p.expire*1000)));
         if(p.interval>0)update.add("Интервал: "+p.interval+" ч");
         if(p.received>0)update.add("Обновлено: "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(p.received)));
         if(!account.isEmpty())lines.add(android.text.TextUtils.join(" · ",account));

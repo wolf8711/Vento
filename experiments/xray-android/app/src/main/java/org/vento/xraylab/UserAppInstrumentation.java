@@ -881,9 +881,106 @@ public final class UserAppInstrumentation extends Instrumentation {
             if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Opt-out Activity not destroyed");}
         }
     }
+    private android.service.notification.StatusBarNotification expiryNotification(){
+        android.app.NotificationManager manager=getTargetContext().getSystemService(android.app.NotificationManager.class);
+        if(manager==null)return null;
+        for(android.service.notification.StatusBarNotification n:manager.getActiveNotifications())
+            if(n.getId()==TestExpirySchedule.NOTIFICATION_ID)return n;
+        return null;
+    }
+    private void forceExpiryJob()throws Exception{
+        String output=shell("cmd jobscheduler run -f "+getTargetContext().getPackageName()+" "+TestExpirySchedule.JOB_ID);
+        require(output.contains("Running job")&&!output.contains("Error"),"Expiry framework job not started");
+    }
+    private void setExpiryForFixture(boolean enabled,int choice)throws Exception{
+        runOnMainSync(()->ui.findViewById(TestActivity.NETWORK_SETTINGS_ID).performClick());
+        waitFor(()->{AtomicBoolean ready=new AtomicBoolean();runOnMainSync(()->{
+            AlertDialog d=ui.networkSettingsForFixture();ready.set(d!=null&&d.isShowing()&&d.findViewById(TestActivity.EXPIRY_ENABLED_ID)!=null);
+        });return ready.get();},"Expiry setting dialog unavailable");
+        runOnMainSync(()->{
+            AlertDialog d=ui.networkSettingsForFixture();
+            ((CheckBox)d.findViewById(TestActivity.EXPIRY_ENABLED_ID)).setChecked(enabled);
+            ((Spinner)d.findViewById(TestActivity.EXPIRY_LEAD_ID)).setSelection(choice);
+            d.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        });
+        android.app.job.JobScheduler scheduler=getTargetContext().getSystemService(android.app.job.JobScheduler.class);
+        waitFor(()->{
+            TestExpirySchedule.Config config=TestExpirySchedule.read(getTargetContext());
+            android.app.job.JobInfo job=scheduler.getPendingJob(TestExpirySchedule.JOB_ID);
+            return config.enabled==enabled&&config.days==TestExpiry.LEADS[choice]
+                &&(enabled?job!=null&&job.isPeriodic()&&job.isPersisted()&&job.getRequiredNetwork()==null
+                    &&job.getExtras().getLong("generation",-1)==config.generation:job==null);
+        },"Expiry job not configured through UI");
+    }
+    private void expiryFixture()throws Exception{
+        Context context=getTargetContext();
+        android.app.NotificationManager manager=context.getSystemService(android.app.NotificationManager.class);
+        android.app.job.JobScheduler scheduler=context.getSystemService(android.app.job.JobScheduler.class);
+        require(manager!=null&&manager.areNotificationsEnabled(),"Fixture notification permission not granted");
+        require(!TestVpnService.active&&!TestVpnService.busy&&!TestExpirySchedule.read(context).enabled
+            &&scheduler.getPendingJob(TestExpirySchedule.JOB_ID)==null,"Expiry default must be off and VPN stopped");
+        TestSubscriptions.Snapshot initial=TestSubscriptions.snapshot(context);
+        require(initial.groups.isEmpty(),"Disposable expiry catalog must be empty");
+        long seconds=System.currentTimeMillis()/1000L;
+        TestProfiles.Result rows=TestProfiles.parse(first());
+        ArrayList<TestSubscriptions.Group> initialGroups=new ArrayList<>();
+        initialGroups.add(new TestSubscriptions.Group("Later fixture","https://fixture.test/later",rows,"BASE",
+            new TestSubscriptions.ProviderInfo("",-1,-1,-1,seconds+10*86400L,-1,0)));
+        TestSubscriptions.saveIfCurrent(context,initialGroups,initial.revision);
+        try{
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->groups()==1&&importReady(),"Expiry initial catalog unavailable");
+            setExpiryForFixture(true,1);
+            forceExpiryJob();
+            waitFor(()->TestDiagnostics.snapshot().contains("EXPIRY_SCAN_CLEAR")&&TestDiagnostics.snapshot().contains("EXPIRY_JOB_FINISHED"),"Local clear scan missing");
+            require(expiryNotification()==null,"Future expiry generated notification");
+            runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Expiry background Activity not destroyed");
+            // Update only the synthetic encrypted local store, not a provider.
+            TestSubscriptions.Snapshot old=TestSubscriptions.snapshot(context);
+            ArrayList<TestSubscriptions.Group> next=new ArrayList<>();
+            next.add(new TestSubscriptions.Group("Expired private fixture","https://fixture.test/expired",rows,"BASE",
+                new TestSubscriptions.ProviderInfo("",-1,-1,-1,seconds-60,-1,0)));
+            next.add(new TestSubscriptions.Group("Soon private fixture","https://fixture.test/soon",rows,"BASE",
+                new TestSubscriptions.ProviderInfo("",-1,-1,-1,seconds+2*86400L,-1,0)));
+            next.addAll(old.groups);
+            next.add(new TestSubscriptions.Group("Unknown private fixture","https://fixture.test/unknown",rows,"BASE"));
+            TestSubscriptions.saveIfCurrent(context,next,old.revision);
+            forceExpiryJob();
+            waitFor(()->expiryNotification()!=null,"Background expiry notification missing");
+            android.app.Notification notice=expiryNotification().getNotification();
+            require("Срок подписок Vento".contentEquals(notice.extras.getCharSequence(android.app.Notification.EXTRA_TITLE))
+                &&"Истекло: 1 · Скоро истекут: 1".contentEquals(notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+                &&notice.visibility==android.app.Notification.VISIBILITY_PRIVATE,"Expiry notification counts or privacy wrong");
+            require(ui.isDestroyed()&&!TestVpnService.active,"Expiry reminder opened activity or VPN");
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("EXPIRY_SCAN_NOTIFIED");
+                return at>=0&&log.substring(at).contains("EXPIRY_JOB_FINISHED");},"Notification job did not finish");
+            manager.cancel(TestExpirySchedule.NOTIFICATION_ID);
+            waitFor(()->expiryNotification()==null,"Expiry notification not dismissed");
+            forceExpiryJob();
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("EXPIRY_SCAN_ALREADY_NOTIFIED");
+                return at>=0&&log.substring(at).contains("EXPIRY_JOB_FINISHED");},"Reminder dedupe not exercised");
+            require(expiryNotification()==null,"Dismissed reminder replayed same day");
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->groups()==4&&importReady(),"Expiry catalog not restored");
+            selectGroup(0,1);
+            waitFor(()->{AtomicBoolean correct=new AtomicBoolean();runOnMainSync(()->correct.set(((TextView)ui.findViewById(TestActivity.PROVIDER_INFO_ID)).getText().toString().contains("Срок истёк")));return correct.get();},"Expired subscription UI status missing");
+            setExpiryForFixture(true,0);
+            forceExpiryJob();
+            waitFor(()->{android.service.notification.StatusBarNotification n=expiryNotification();return n!=null&&"Истекло: 1 · Скоро истекут: 0".contentEquals(n.getNotification().extras.getCharSequence(android.app.Notification.EXTRA_TEXT));},"Changed warning lead did not update reminder");
+            setExpiryForFixture(false,0);
+            waitFor(()->expiryNotification()==null,"Disabling reminders did not remove notification");
+            require(TestSubscriptions.snapshot(context).groups.size()==4&&!TestVpnService.active,"Reminder modified catalog or VPN");
+            report.append("EXPIRY_LOCAL_JOB_PASS default_off=1 background=1 counts=1 dedupe=1 lead=1 cancelled=1 private=1 no_vpn=1\n");
+        }finally{
+            TestExpirySchedule.configure(context,false,3);
+            TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
+            TestSubscriptions.saveIfCurrent(context,new ArrayList<>(),current.revision);
+            if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Expiry Activity not destroyed");}
+        }
+    }
     @Override public void onStart(){
         try{
-            if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);if(failures==0)check("Active source opt-out cancels held schedule and preserves manual refresh",this::activeSourceOptOutFixture);return;}
+            if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);if(failures==0)check("Active source opt-out cancels held schedule and preserves manual refresh",this::activeSourceOptOutFixture);if(failures==0)check("Local expiry reminder through framework without VPN",this::expiryFixture);return;}
             if(lanOnly){check("Authenticated LAN proxy actual UI, independent UID TLS and teardown",this::lanFixture);return;}
             if(leakOnly){qaAutomation=getUiAutomation();android.accessibilityservice.AccessibilityServiceInfo ai=qaAutomation.getServiceInfo();ai.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;qaAutomation.setServiceInfo(ai);IntentFilter ackFilter=new IntentFilter("org.vento.leakprobe.PROBE_ACK");if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(probeReceiver,ackFilter,Context.RECEIVER_EXPORTED);else getTargetContext().registerReceiver(probeReceiver,ackFilter);try{check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);if(failures==0)check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);}finally{getTargetContext().unregisterReceiver(probeReceiver);}return;}
             if(!transportOnly.isEmpty()){
@@ -967,6 +1064,13 @@ public final class UserAppInstrumentation extends Instrumentation {
                 reordered.capped=true;
                 require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",old),"Capped response accepted");
                 require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",null),"New source implicitly created");
+            });
+            check("Expiry timestamp boundaries and lead policy",()->{
+                long now=2000000000000L,seconds=now/1000L;
+                require(TestExpiry.remaining(0,now)==-1&&TestExpiry.remaining(Long.MAX_VALUE,now)==-1,"Invalid expiry accepted");
+                require(TestExpiry.remaining(seconds,now)==0&&TestExpiry.label(seconds,now).equals("Срок истёк"),"Expiry equality not expired");
+                require(TestExpiry.label(seconds+1,now).equals("Осталось 1 мин")&&TestExpiry.label(seconds+86400,now).equals("Осталось 1 д"),"Expiry rounding wrong");
+                require(TestExpiry.lead(0)==3&&TestExpiry.lead(7)==7,"Invalid expiry lead");
             });
             check("Scheduled refresh timing is conservative across all intervals",()->{
                 long hour=3600000L,base=100*hour;
