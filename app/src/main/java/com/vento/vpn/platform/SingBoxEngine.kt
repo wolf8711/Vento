@@ -256,13 +256,31 @@ internal class SingBoxEngine(
                     session.telemetry.diagnosticState(tuple) != "new-only") Thread.sleep(25)
                 if (!valid() || session.telemetry.diagnosticState(tuple) != "new-only")
                     throw IOException("Live UDP fixture association absent")
-                raw.soTimeout = 8000
+                // Android's DatagramSocket.close() may not wake a blocked
+                // native receive immediately on every API. Use bounded read
+                // slices without sending another packet. A timeout alone is
+                // never a retirement: require actual local socket closure and
+                // invalidated exact generation, independent of the host EOF.
+                raw.soTimeout = 250
                 onReadyForRetirement(tuple)
-                try {
-                    raw.receive(java.net.DatagramPacket(ByteArray(128),128))
-                    throw IOException("Unexpected second UDP fixture response")
-                } catch (error: java.net.SocketException) {
-                    if (!raw.isClosed || session.current() || valid()) throw error
+                val readDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6000)
+                val heldResponse = java.net.DatagramPacket(ByteArray(128),128)
+                while (true) {
+                    if (System.nanoTime() >= readDeadline)
+                        throw IOException("Held UDP fixture did not retire")
+                    try {
+                        raw.receive(heldResponse)
+                        throw IOException("Unexpected second UDP fixture response")
+                    } catch (error: java.net.SocketTimeoutException) {
+                        if (raw.isClosed && !session.current() && !valid()) {
+                            Log.i("ProviderRuntimeFixture","UDP_HELD_READ_RELEASE mode=timeout_closed")
+                            break
+                        }
+                    } catch (error: java.net.SocketException) {
+                        if (!raw.isClosed || session.current() || valid()) throw error
+                        Log.i("ProviderRuntimeFixture","UDP_HELD_READ_RELEASE mode=socket_closed")
+                        break
+                    }
                 }
                 // Observation of local socket retirement only, not a terminal
                 // member proof. The host must independently observe EOF.

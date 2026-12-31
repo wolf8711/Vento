@@ -51,6 +51,9 @@ assert not ({n for n,_ in udp}&{n for n,_ in w})
 assert "PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true" in log
 held=re.findall(r"PROVIDER_RUNTIME_UDP_HELD_RETIRED nonce=([a-f0-9]{32}) peer=B local_closed=true elapsed_ms=(\d+)",log)
 assert len(held)==1 and 0<=int(held[0][1])<=5000,held
+release=re.findall(r"UDP_HELD_READ_RELEASE mode=(socket_closed|timeout_closed)",log)
+assert len(release)==1,release
+print("PROVIDER_HELD_UDP_READ_RELEASE",release[0])
 assert held[0][0] not in {n for n,_ in udp+w}
 all_udp=udp+[(held[0][0],"B")]
 assert [e for e in events if e["kind"]=="udp_assoc"]==[{"kind":"udp_assoc","leaf":leaf} for _,leaf in all_udp]
