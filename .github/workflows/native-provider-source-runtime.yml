@@ -225,6 +225,7 @@ jobs:
           grep -F 'SUBSCRIPTION_LAUNCH_REAL_HTTPS_COMMIT_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PERIODIC_REAL_HTTPS_COMMIT_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PERIODIC_HELD_SOURCE_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
+          grep -F 'SUBSCRIPTION_PERIODIC_INTERVAL_ONLY_UPDATE_PASS' "$fix/metadata-fixture-log.txt"
           sudo iptables -t nat -L OUTPUT -nvx | grep 'vento-launch-fixture' | tee "$fix/launch-local-nat.txt"
           sudo iptables -L OUTPUT -nvx | grep 'vento-launch-deny' | tee "$fix/launch-no-egress.txt"
           sudo iptables -L FORWARD -nvx | grep 'vento-launch-deny' | tee -a "$fix/launch-no-egress.txt"

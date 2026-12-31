@@ -264,26 +264,24 @@ object LaunchRefreshFixtureBridge {
             check(!prefs.contains("launch_attempt_$periodicHeldKey"))
             val periodicStarted=SystemClock.elapsedRealtime()
             val periodicRevision=SubscriptionAutoRefresh.sourceRevision(prefs,periodicHeldKey)
-            SubscriptionAutoRefresh.applySourceSettings(context,periodicHeld,false,6L,false)
-            // Seven hours old, so after resume with a 24h interval the next
-            // periodic request is not due and must not reopen the retired body.
+            // Keep the worker enabled: UPDATE retains the unique work identity.
+            // Retire the now stale permit without relying on WorkManager onStopped.
+            val periodicGeneration=SubscriptionMutationLock.generation(prefs,periodicHeld)
             SubscriptionAutoRefresh.applySourceSettings(context,periodicHeld,true,24L,true)
-            check(SubscriptionAutoRefresh.sourceRevision(prefs,periodicHeldKey)==periodicRevision+2L)
+            check(SubscriptionAutoRefresh.sourceRevision(prefs,periodicHeldKey)==periodicRevision+1L)
+            check(SubscriptionMutationLock.generation(prefs,periodicHeld)==periodicGeneration)
+            check(prefs.getBoolean("auto_refresh_$periodicHeldKey",false))
+            check(prefs.getLong("interval_hours_$periodicHeldKey",0L)==24L)
             val periodicEndDeadline=SystemClock.elapsedRealtime()+5_000L
             var periodicState=manager.getWorkInfoById(periodicWork.id).get(5,TimeUnit.SECONDS)?.state
-            // WorkManager may prune an obsolete CANCELLED row while installing the
-            // replacement periodic request. Require retirement of the exact old ID
-            // AND a distinct scheduled replacement; the peer independently proves closure.
-            fun replacementReady():Boolean=periodicJobs(periodicHeld).any{
-                it.id!=periodicWork.id && it.state==WorkInfo.State.ENQUEUED
-            }
-            while((periodicState!=null&&periodicState!=WorkInfo.State.CANCELLED || !replacementReady())&&
+            while(periodicState!=WorkInfo.State.ENQUEUED &&
                 SystemClock.elapsedRealtime()<periodicEndDeadline) {
                 Thread.sleep(100)
                 periodicState=manager.getWorkInfoById(periodicWork.id).get(5,TimeUnit.SECONDS)?.state
             }
-            check((periodicState==null||periodicState==WorkInfo.State.CANCELLED)&&replacementReady()) {
-                "Old periodic work not retired or replacement not scheduled: $periodicState"
+            check(periodicState==WorkInfo.State.ENQUEUED &&
+                periodicJobs(periodicHeld).filter{!it.state.isFinished}.map{it.id}==listOf(periodicWork.id)) {
+                "Interval UPDATE did not retire active request and preserve identity: $periodicState"
             }
             check(prefs.getLong("updated_$periodicHeldKey",0L)==periodicHeldUpdate)
             check(!prefs.contains("profiles_$periodicHeldKey")&&!prefs.contains("title_$periodicHeldKey"))
@@ -291,6 +289,7 @@ object LaunchRefreshFixtureBridge {
             check(prefs.getStringSet("profiles_$positiveKey",emptySet()).orEmpty()==savedIds)
             check(!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,true))
             android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_PERIODIC_HELD_SOURCE_CANCEL_PASS nonce=$periodicNonce ms="+(SystemClock.elapsedRealtime()-periodicStarted))
+            android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_PERIODIC_INTERVAL_ONLY_UPDATE_PASS")
             return true
         } finally {
             SubscriptionAutoRefresh.setLaunchEnabled(context,false)
