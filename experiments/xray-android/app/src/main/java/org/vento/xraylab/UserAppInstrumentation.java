@@ -811,15 +811,21 @@ public final class UserAppInstrumentation extends Instrumentation {
             int previousRow="Optout-A".equals(selected)?0:1,expectedRow=1-previousRow;
             SharedPreferences prefs=context.getSharedPreferences("ui-selection",Context.MODE_PRIVATE);
             waitFor(()->source.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==previousRow,"Selection not saved before opt-out");
-            setScheduleForFixture(true,0);
+            // Android may dispatch the new periodic job immediately on a
+            // verified network, before the schedule dialog returns. Capture
+            // the prior generation before enabling it, not after.
             String baseline=TestDiagnostics.snapshot();int oldStart=baseline.lastIndexOf("SCHEDULED_JOB_STARTED");
             require(oldStart>=0,"Previous schedule proof missing");
             String oldLine=baseline.substring(baseline.lastIndexOf('\n',oldStart-1)+1,baseline.indexOf('\n',oldStart));
-            forceRefreshJob();
+            setScheduleForFixture(true,0);
+            String enabledLog=TestDiagnostics.snapshot();int enabledAt=enabledLog.lastIndexOf("SCHEDULED_JOB_STARTED");
+            if(enabledAt<0||oldLine.equals(enabledLog.substring(enabledLog.lastIndexOf('\n',enabledAt-1)+1,enabledLog.indexOf('\n',enabledAt))))forceRefreshJob();
             waitFor(()->{
                 String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");
-                return at>=0&&!oldLine.equals(log.substring(log.lastIndexOf('\n',at-1)+1,log.indexOf('\n',at)))
-                    &&log.substring(at).contains("SCHEDULED_REFRESH_START")&&log.substring(at).contains("FETCH_HTTP code=200");
+                if(at<0||oldLine.equals(log.substring(log.lastIndexOf('\n',at-1)+1,log.indexOf('\n',at))))return false;
+                String current=log.substring(at);
+                return current.contains("SCHEDULED_REFRESH_START")&&current.contains("FETCH_HTTP code=200")
+                    &&!current.contains("SCHEDULED_REFRESH_COMMITTED")&&!current.contains("SCHEDULED_JOB_FINISHED");
             },"Opt-out held response missing");
             long started=SystemClock.elapsedRealtime();
             setSourceRefreshForFixture(0,false);
