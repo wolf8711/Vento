@@ -226,6 +226,7 @@ jobs:
           grep -F 'SUBSCRIPTION_PERIODIC_REAL_HTTPS_COMMIT_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PERIODIC_HELD_SOURCE_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_PERIODIC_INTERVAL_ONLY_UPDATE_PASS' "$fix/metadata-fixture-log.txt"
+          grep -F 'SUBSCRIPTION_MANUAL_WITH_PERIODIC_UPDATE_PASS' "$fix/metadata-fixture-log.txt"
           sudo iptables -t nat -L OUTPUT -nvx | grep 'vento-launch-fixture' | tee "$fix/launch-local-nat.txt"
           sudo iptables -L OUTPUT -nvx | grep 'vento-launch-deny' | tee "$fix/launch-no-egress.txt"
           sudo iptables -L FORWARD -nvx | grep 'vento-launch-deny' | tee -a "$fix/launch-no-egress.txt"
@@ -250,10 +251,16 @@ jobs:
           for witness in witnesses:
               assert [r["kind"] for r in witness]==["launch_hold_prefix","launch_hold_ready","launch_hold_closed"],witness
               assert witness[-1]["ms"]<=5000,witness
-          assert int(Path(sys.argv[3]).read_text().split()[0])==4
+          manual=re.findall(r"SUBSCRIPTION_MANUAL_WITH_PERIODIC_UPDATE_PASS nonce=([0-9a-f-]{36})",log)
+          assert len(manual)==1 and manual[0] not in nonces+[m[0] for m in markers],manual
+          dual=[r for r in records if r.get("nonce")==manual[0]]
+          assert [r["kind"] for r in dual]==["dual_auto_prefix","dual_manual_prefix","dual_auto_closed","dual_manual_success"],dual
+          assert dual[2]["ms"]<=10000 and dual[3]["bytes"]>100,dual
+          assert int(Path(sys.argv[3]).read_text().split()[0])==6
           deny=Path(sys.argv[4]).read_text().splitlines()
           assert len(deny)==2 and all(int(line.split()[0])==0 for line in deny),deny
           print("REAL_LAUNCH_AND_PERIODIC_HTTPS_PEER_AND_LOCAL_ROUTE_PASS")
+          print("REAL_MANUAL_REFRESH_SURVIVES_PERIODIC_UPDATE_PASS")
           PY_CHECK
           grep -F 'SUBSCRIPTION_NOTIFICATION_PRIVATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'METADATA_SHARED_PREFS_TRANSACTION_PASS' "$fix/metadata-fixture-log.txt"
@@ -279,4 +286,5 @@ jobs:
             ${{ runner.temp }}/provider-runtime-evidence/*.log
           if-no-files-found: warn
           retention-days: 7
+
 

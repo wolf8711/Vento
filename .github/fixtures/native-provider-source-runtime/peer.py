@@ -7,6 +7,7 @@ lock = threading.Lock()
 # Existing accepted relay stays alive until its own EOF; no replay.
 failover = threading.Event()
 launch_holds = set()
+dual = {}
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(cert,key)
 def log(**fields):
@@ -32,6 +33,67 @@ class Origin(socketserver.BaseRequestHandler):
             with tls.wrap_socket(self.request,server_side=True) as s:
                 p=path(s)
                 if self.server.leaf=="REFRESH":
+                    if p.startswith("/refresh-dual/"):
+                        import uuid
+                        nonce=str(uuid.UUID(p.rsplit("/",1)[1]))
+                        if p!="/refresh-dual/"+nonce:return
+                        with lock:
+                            state=dual.setdefault(nonce,{"requests":0,"auto":False,"manual":False,"retired":False,"release":threading.Event()})
+                            state["requests"]+=1
+                            sequence=state["requests"]
+                        if sequence==1:
+                            s.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 32768\r\nConnection: close\r\n\r\nX")
+                            start=time.monotonic()
+                            log(kind="dual_auto_prefix",nonce=nonce)
+                            with lock:state["auto"]=True
+                            closed=False
+                            try:
+                                s.settimeout(15)
+                                closed=not s.recv(1)
+                            except (ssl.SSLEOFError,ConnectionResetError):
+                                closed=True
+                            except OSError:pass
+                            log(kind="dual_auto_closed" if closed else "dual_auto_failed",nonce=nonce,ms=round(1000*(time.monotonic()-start)))
+                            with lock:state["retired"]=closed
+                            return
+                        if sequence!=2:
+                            log(kind="dual_unexpected_request",nonce=nonce)
+                            return
+                        a=uuid.uuid5(uuid.UUID(nonce),"manual-a")
+                        b=uuid.uuid5(uuid.UUID(nonce),"manual-b")
+                        body=(f"vless://{a}@192.0.2.10:443?security=tls&type=tcp#Manual%20A\n"
+                              f"vless://{b}@192.0.2.11:443?security=tls&type=tcp#Manual%20B\n").encode()
+                        s.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\n"
+                                   "profile-title: Manual provider\r\nsubscription-userinfo: upload=3; download=4; total=100\r\n"
+                                   "Connection: close\r\n\r\n").encode()+body[:1])
+                        log(kind="dual_manual_prefix",nonce=nonce)
+                        with lock:state["manual"]=True
+                        if not state["release"].wait(12):
+                            log(kind="dual_manual_release_timeout",nonce=nonce)
+                            return
+                        try:
+                            s.sendall(body[1:])
+                            log(kind="dual_manual_success",nonce=nonce,bytes=len(body))
+                        except OSError:
+                            log(kind="dual_manual_failed",nonce=nonce)
+                        return
+                    if p.startswith("/refresh-dual-control/"):
+                        import uuid
+                        _,_,stage,raw=p.split("/") if p.count("/")==3 else ("","","","")
+                        nonce=str(uuid.UUID(raw))
+                        if p!="/refresh-dual-control/"+stage+"/"+nonce:return
+                        with lock:
+                            state=dual.get(nonce)
+                            if stage=="auto":ready=state is not None and state["auto"]
+                            elif stage=="both":ready=state is not None and state["auto"] and state["manual"] and not state["retired"]
+                            elif stage=="retired":ready=state is not None and state["retired"] and state["manual"]
+                            elif stage=="release":
+                                ready=state is not None and state["retired"] and state["manual"] and not state["release"].is_set()
+                                if ready:state["release"].set()
+                            else:ready=False
+                        status="204 No Content" if ready else "404 Not Found"
+                        s.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                        return
                     if p.startswith("/refresh-success/"):
                         import uuid
                         nonce=str(uuid.UUID(p.rsplit("/",1)[1]))
@@ -138,4 +200,5 @@ for port,handler,leaf in [(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092
     threading.Thread(target=s.serve_forever,daemon=True).start()
 print("READY",flush=True)
 threading.Event().wait()
+
 

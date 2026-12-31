@@ -60,7 +60,9 @@ object LaunchRefreshFixtureBridge {
         val periodicPositive="https://1.1.1.1:38094/refresh-success/"+java.util.UUID.randomUUID()
         val periodicNonce=java.util.UUID.randomUUID().toString()
         val periodicHeld="https://1.1.1.1:38094/refresh-hold/$periodicNonce"
-        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held,periodicPositive,periodicHeld)
+        val dualNonce=java.util.UUID.randomUUID().toString()
+        val dual="https://1.1.1.1:38094/refresh-dual/$dualNonce"
+        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held,periodicPositive,periodicHeld,dual)
         val store=com.vento.vpn.core.profile.VpnProfileStore(context)
         val beforeIds=store.profiles().map{it.identity}.toSet()
         val keys=urls.map(SubscriptionKey::stable)
@@ -70,7 +72,7 @@ object LaunchRefreshFixtureBridge {
             val editor=prefs.edit().putStringSet("urls",urls.toSet())
             keys.forEachIndexed { index,k ->
                 editor.putBoolean("auto_refresh_$k",index!=1 && index<5)
-                    .putLong("updated_$k",when(index){2->now-1000;3,6,7->now-7*3600_000L;else->now-3600_000L})
+                    .putLong("updated_$k",when(index){2->now-1000;3,6,7,8->now-7*3600_000L;else->now-3600_000L})
                     .putLong("interval_hours_$k",6L)
             }
             val positiveKey=keys[4]
@@ -78,6 +80,7 @@ object LaunchRefreshFixtureBridge {
             editor.putString("client_mode_${keys[5]}","@vento")
             editor.putString("client_mode_${keys[6]}","@vento")
             editor.putString("client_mode_${keys[7]}","@vento")
+            editor.putString("client_mode_${keys[8]}","@vento")
             check(editor.commit())
             SubscriptionAutoRefresh.setLaunchEnabled(context,true)
             SubscriptionAutoRefresh.syncOnLaunch(context)
@@ -290,6 +293,72 @@ object LaunchRefreshFixtureBridge {
             check(!prefs.getBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,true))
             android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_PERIODIC_HELD_SOURCE_CANCEL_PASS nonce=$periodicNonce ms="+(SystemClock.elapsedRealtime()-periodicStarted))
             android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_PERIODIC_INTERVAL_ONLY_UPDATE_PASS")
+            // The very same source: real automatic request is held, then
+            // the production Home refresh transaction begins independently.
+            // A schedule-only change must retire automatic I/O but allow
+            // the user's manual transaction to publish the complete catalog.
+            val dualKey=keys[8]
+            val dualOldUpdate=prefs.getLong("updated_$dualKey",0L)
+            val dualGeneration=SubscriptionMutationLock.generation(prefs,dual)
+            fun dualControl(stage:String):Boolean {
+                val deadline=SystemClock.elapsedRealtime()+10_000L
+                while(SystemClock.elapsedRealtime()<deadline) {
+                    val status=runCatching {
+                        val conn=java.net.URL("https://10.0.2.2:38094/refresh-dual-control/$stage/$dualNonce")
+                            .openConnection(java.net.Proxy.NO_PROXY) as javax.net.ssl.HttpsURLConnection
+                        try {
+                            conn.connectTimeout=1000
+                            conn.readTimeout=1000
+                            conn.instanceFollowRedirects=false
+                            conn.responseCode
+                        } finally { conn.disconnect() }
+                    }.getOrDefault(0)
+                    if(status==204)return true
+                    Thread.sleep(100)
+                }
+                return false
+            }
+            SubscriptionAutoRefresh.applySourceSettings(context,dual,true,6L,false)
+            check(dualControl("auto")) {"Actual periodic dual prefix not witnessed"}
+            val dualWork=periodicJobs(dual).single{it.state==WorkInfo.State.RUNNING}
+            val manual=java.util.concurrent.FutureTask<Int> {
+                com.vento.vpn.ui.refreshHomeSubscriptionResult(context,prefs,store,dual).getOrThrow()
+            }
+            Thread(manual,"fixture-manual-subscription").apply{isDaemon=true;start()}
+            try {
+                check(dualControl("both")) {"Actual manual and periodic requests did not overlap"}
+                check(!manual.isDone)
+                val dualRevision=SubscriptionAutoRefresh.sourceRevision(prefs,dualKey)
+                SubscriptionAutoRefresh.applySourceSettings(context,dual,true,24L,true)
+                check(SubscriptionAutoRefresh.sourceRevision(prefs,dualKey)==dualRevision+1L)
+                check(SubscriptionMutationLock.generation(prefs,dual)==dualGeneration)
+                check(dualControl("retired")) {"Automatic socket did not retire independently"}
+                check(!manual.isDone) {"Manual refresh was incorrectly retired"}
+                check(prefs.getLong("updated_$dualKey",0L)==dualOldUpdate)
+                check(!prefs.contains("profiles_$dualKey")&&!prefs.contains("title_$dualKey"))
+                check(dualControl("release")) {"Manual body not released"}
+                check(manual.get(10,TimeUnit.SECONDS)==2)
+                check(SubscriptionMutationLock.generation(prefs,dual)==dualGeneration+1L)
+                check(prefs.getLong("updated_$dualKey",0L)>=now)
+                check(prefs.getLong("interval_hours_$dualKey",0L)==24L)
+                check(prefs.getBoolean("custom_interval_hours_$dualKey",false))
+                check(prefs.getBoolean("auto_refresh_$dualKey",false))
+                check(prefs.getString("title_$dualKey",null)=="Manual provider")
+                val manualIds=prefs.getStringSet("profiles_$dualKey",emptySet()).orEmpty()
+                check(manualIds.size==2&&manualIds.intersect(savedIds+periodicIds+beforeIds).isEmpty())
+                check(store.profiles().filter{it.identity in manualIds}.map{it.name}.toSet()==setOf("Manual A","Manual B"))
+                val manualNames=com.vento.vpn.core.profile.decodeSubscriptionProfileNames(prefs.getString("profile_names_$dualKey",null))
+                check(manualNames.values.toSet()==setOf("Manual A","Manual B"))
+                val dualDeadline=SystemClock.elapsedRealtime()+5_000L
+                while(manager.getWorkInfoById(dualWork.id).get(5,TimeUnit.SECONDS)?.state!=WorkInfo.State.ENQUEUED &&
+                    SystemClock.elapsedRealtime()<dualDeadline)Thread.sleep(100)
+                check(periodicJobs(dual).filter{!it.state.isFinished}.map{it.id}==listOf(dualWork.id))
+                check(prefs.getStringSet("profiles_$periodicKey",emptySet()).orEmpty()==periodicIds)
+                check(prefs.getStringSet("profiles_$positiveKey",emptySet()).orEmpty()==savedIds)
+                android.util.Log.i("ProviderMetadataFixture","SUBSCRIPTION_MANUAL_WITH_PERIODIC_UPDATE_PASS nonce=$dualNonce")
+            } finally {
+                if(!manual.isDone)manual.cancel(true)
+            }
             return true
         } finally {
             SubscriptionAutoRefresh.setLaunchEnabled(context,false)
