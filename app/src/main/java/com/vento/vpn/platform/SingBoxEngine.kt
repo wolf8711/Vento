@@ -880,28 +880,17 @@ internal class SingBoxEngine(
                 }
             }
 
+            val included = mutableListOf<String>()
             val includePackages = options.includePackage
-            while (includePackages.hasNext()) {
-                val packageName = includePackages.next()
-                if (packageName.isNotBlank()) {
-                    try {
-                        builder.addAllowedApplication(packageName)
-                    } catch (error: Exception) {
-                        Log.w(TAG, "Cannot allow VPN package $packageName", error)
-                    }
-                }
-            }
+            while (includePackages.hasNext()) included += includePackages.next()
+            val excluded = mutableListOf<String>()
             val excludePackages = options.excludePackage
-            while (excludePackages.hasNext()) {
-                val packageName = excludePackages.next()
-                if (packageName.isNotBlank()) {
-                    try {
-                        builder.addDisallowedApplication(packageName)
-                    } catch (error: Exception) {
-                        Log.w(TAG, "Cannot exclude VPN package $packageName", error)
-                    }
-                }
-            }
+            while (excludePackages.hasNext()) excluded += excludePackages.next()
+            NativeAppRoutingGuard.configure(
+                included, excluded,
+                allow = { builder.addAllowedApplication(it) },
+                disallow = { builder.addDisallowedApplication(it) }
+            )
         }
 
         val descriptor = builder.establish()

@@ -36,6 +36,28 @@ class NativeProviderFixtureService : VpnService() {
     @Volatile private var engine: SingBoxEngine?=null
     @Volatile private var telemetry: NativeGroupDiagnostics?=null
 
+    /** Android package-manager rejection must abort before an unpublished builder is established. */
+    private fun verifyNativeAppRoutingGuard() {
+        val valid = packageName
+        val missing = "com.vento.fixture.missing." + UUID.randomUUID().toString().replace("-", "")
+        for (exclude in listOf(false, true)) {
+            fun apply(builder: Builder, packages: List<String>) = NativeAppRoutingGuard.configure(
+                if (exclude) emptyList() else packages,
+                if (exclude) packages else emptyList(),
+                allow = { builder.addAllowedApplication(it) },
+                disallow = { builder.addDisallowedApplication(it) }
+            )
+            apply(Builder(), listOf(valid))
+            val unpublished = Builder()
+            val rejected = runCatching { apply(unpublished, listOf(valid, missing)) }.exceptionOrNull()
+            check(rejected is IllegalStateException && rejected.cause == null &&
+                rejected.message == "Не удалось применить маршрутизацию приложений VPN")
+            // No establish() for the rejected builder. The subsequently opened parked TUN
+            // uses a new independent builder, so the valid prefix cannot become policy.
+        }
+        android.util.Log.i("ProviderRuntimeFixture", "NATIVE_APP_ROUTING_GUARD_PASS valid=2 missing_rejected=2 unpublished=2")
+    }
+
     override fun onStartCommand(intent:Intent?, flags:Int, startId:Int):Int {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("native-source-fixture","Native source fixture",NotificationManager.IMPORTANCE_LOW))
@@ -57,6 +79,7 @@ class NativeProviderFixtureService : VpnService() {
                 check(source.readback()) { "Independent prestart policy missing" }
                 prestartPublicPolicy=observePublicPolicy(source.phasePrefix+"before_establish")
                 check(source.guard.isCurrent())
+                verifyNativeAppRoutingGuard()
                 val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                 engine=owner
                 val stream=NativeProviderParkedOwner.handover(

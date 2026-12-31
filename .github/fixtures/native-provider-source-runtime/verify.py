@@ -4,6 +4,8 @@ from pathlib import Path
 log=Path(sys.argv[1]).read_text()
 events=[json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()]
 assert "PROVIDER_RUNTIME_CA_PRESENT" in log
+assert log.count("NATIVE_APP_ROUTING_GUARD_PASS valid=2 missing_rejected=2 unpublished=2")==3
+print("NATIVE_ANDROID_BUILDER_ROUTING_GUARD_PASS valid=6 missing_rejected=6 unpublished=6")
 assert re.search(r"PROVIDER_RUNTIME_CACHE exact_hits=100 elapsed_ms=\d+",log),log
 assert re.search(r"PROVIDER_RUNTIME_CACHE_LARGE stored_profiles=502 exact_hits=100 elapsed_ms=\d+",log),log
 assert "PROVIDER_RUNTIME_CACHE_INVALIDATION raw_profiles=true options=true routing=true raw_source=true" in log
