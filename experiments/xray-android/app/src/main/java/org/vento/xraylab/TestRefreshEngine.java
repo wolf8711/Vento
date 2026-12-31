@@ -40,6 +40,7 @@ final class TestRefreshEngine {
             final int index=found;
             TestSubscriptions.Group old=snapshot.groups.get(index);
             if(old.url.isEmpty())return Outcome.NOT_DUE;
+            if(!old.autoRefresh){TestDiagnostics.event("SCHEDULED_REFRESH_SOURCE_DISABLED");return Outcome.NOT_DUE;}
             // Do not reinterpret a historical/unknown export as a BASE request.
             if(!old.format.equals("BASE")&&!old.format.equals("XRAY_JSON")&&!old.format.equals("SINGBOX_JSON"))return Outcome.INCOMPLETE;
             SubscriptionLease exact=new SubscriptionLease(cm,vpn,session,()->run==null||run.valid());

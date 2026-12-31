@@ -23,7 +23,7 @@ import static org.vento.xraylab.TestSubscriptionFetch.failureCategory;
 
 public final class TestActivity extends Activity {
     private static final int VPN_PERMISSION=45, OPEN_FILE=46, EXPORT_LOG=47;
-    static final int REFRESH_ENABLED_ID=0x7000001b,REFRESH_INTERVAL_ID=0x7000001c;
+    static final int REFRESH_ENABLED_ID=0x7000001b,REFRESH_INTERVAL_ID=0x7000001c, SOURCE_REFRESH_ID=0x7000001d, SOURCE_REFRESH_CHECK_ID=0x7000001e;
     static final int INPUT_ID=0x70000001, IMPORT_ID=0x70000002, CONNECT_ID=0x70000003, PROFILES_ID=0x70000004, GROUPS_ID=0x70000005, LOG_ID=0x70000006, UPDATE_ID=0x70000007, DELETE_ID=0x70000008, COMPARE_ID=0x70000009, PROVIDER_INFO_ID=0x7000000a, PING_ID=0x7000000b, PING_INFO_ID=0x7000000c, AUTO_ID=0x7000000d, ADD_ID=0x7000000e, SEARCH_ID=0x7000000f, SEARCH_TOGGLE_ID=0x70000010, SESSION_ID=0x70000011, PROBE_ID=0x70000012, PROBE_STATUS_ID=0x70000013, VERSION_ID=0x70000014, PROBE_HEAD_ID=0x70000015, LAN_ID=0x70000016, NETWORK_SETTINGS_ID=0x70000017, FRAGMENT_ID=0x70000018, SORT_ID=0x70000019, PING_MODE_ID=0x7000001a;
     private static final int BG=0xff0d1421, FG=0xffe6edf7, MUTED=0xffa6b4cb, ACCENT=0xff70deca;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -66,7 +66,9 @@ public final class TestActivity extends Activity {
         RowState(int selected,int first,int top){this.selected=selected;this.first=first;this.top=top;}
     }
     private CheckBox compareFormats;
-    private Button load, connect, updateGroup, deleteGroup, probe,probeHead,ping,auto;
+    private Button load, connect, updateGroup, deleteGroup, probe,probeHead,ping,auto,sourceRefresh;
+    private AlertDialog sourceRefreshDialog;
+    AlertDialog sourceRefreshDialogForFixture(){return sourceRefreshDialog;}
     private TextView pingInfo;
     private TestPing.Check pingCheck;
     private boolean pingCancelled;
@@ -180,7 +182,9 @@ public final class TestActivity extends Activity {
         row.addView(ping,new LinearLayout.LayoutParams(0,dp(44),1));
         pingMode=button("▾");pingMode.setId(PING_MODE_ID);pingMode.setContentDescription("Метод пинга");
         pingMode.setOnClickListener(v->choosePingMethod());row.addView(pingMode,new LinearLayout.LayoutParams(dp(36),dp(44)));
-        row.addView(deleteGroup,new LinearLayout.LayoutParams(0,dp(44),1));page.addView(row);
+        row.addView(deleteGroup,new LinearLayout.LayoutParams(0,dp(44),1));
+        sourceRefresh=button("⚙");sourceRefresh.setId(SOURCE_REFRESH_ID);sourceRefresh.setContentDescription("Автообновление выбранной подписки");
+        sourceRefresh.setOnClickListener(v->chooseSourceRefresh());row.addView(sourceRefresh,new LinearLayout.LayoutParams(dp(42),dp(44)));page.addView(row);
         pingInfo=label("",11,MUTED);pingInfo.setId(PING_INFO_ID);pingInfo.setMaxLines(2);page.addView(pingInfo);
         providerInfo=label("",12,MUTED);providerInfo.setId(PROVIDER_INFO_ID);providerInfo.setVisibility(View.GONE);providerInfo.setMaxLines(4);
         providerInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);providerInfo.setOnClickListener(v->showProviderInfo());page.addView(providerInfo);
@@ -388,7 +392,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -448,6 +452,7 @@ public final class TestActivity extends Activity {
             &&chosen&&!groups.get(index).url.isEmpty());
         updateGroup.setContentDescription(running?"Обновить подписку через VPN":"Обновить подписку");
         deleteGroup.setEnabled(editable&&chosen);
+        sourceRefresh.setEnabled(!busy&&!importing&&!initializing&&!storageError&&!pingBusy()&&chosen&&!groups.get(index).url.isEmpty());
         ping.setText(!pingBusy()?(httpsMethod==null?"Пинг TCP":"Пинг "+httpsMethod.name()):"Остановить пинг");
         ping.setContentDescription(!pingBusy()?"Пинг "+pingMethodName():"Остановить пинг");
         ping.setEnabled(pingBusy()&&!pingCancelled||editable&&chosen&&current!=null&&!imported.rows.isEmpty());
@@ -665,6 +670,42 @@ public final class TestActivity extends Activity {
             .setSingleChoiceItems(options,selected,(d,which)->{
                 d.dismiss();saveSort(group,values[which]);
             }).setNegativeButton("Отмена",null).show();
+    }
+    private void chooseSourceRefresh(){
+        if(sourceRefresh==null||!sourceRefresh.isEnabled()||currentGroup<0||currentGroup>=groups.size())return;
+        final TestSubscriptions.Group group=groups.get(currentGroup);
+        if(group.url.isEmpty())return;
+        CheckBox option=new CheckBox(this);option.setId(SOURCE_REFRESH_CHECK_ID);
+        option.setText("Разрешить автообновление этой подписки");option.setChecked(group.autoRefresh);
+        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(20),dp(8),dp(20),dp(8));
+        content.addView(option);content.addView(label("Расписание включается в общих настройках. Ручное обновление доступно независимо.",12,MUTED));
+        sourceRefreshDialog=new AlertDialog.Builder(this).setTitle("Автообновление подписки").setView(content)
+            .setPositiveButton("Сохранить",(d,w)->saveSourceRefresh(group,option.isChecked())).setNegativeButton("Отмена",null).show();
+    }
+    private void saveSourceRefresh(TestSubscriptions.Group group,boolean enabled){
+        if(TestVpnService.busy||importing||initializing||storageError||pingBusy()||currentGroup<0||currentGroup>=groups.size()
+                ||groups.get(currentGroup)!=group||group.url.isEmpty()||group.autoRefresh==enabled)return;
+        ArrayList<TestSubscriptions.Group> next=new ArrayList<>(groups);
+        next.set(currentGroup,group.withAutoRefresh(enabled));
+        final long expectedRevision=catalogRevision;
+        importing=true;refreshState();
+        worker.execute(()->{
+            TestRefreshOwnership.Permit permit=TestRefreshOwnership.SHARED.beginManual(group.snapshotId);
+            try{
+                if(permit==null)throw new TestSubscriptions.StaleWriteException();
+                long savedRevision=TestRefreshOwnership.SHARED.commit(permit,()->{
+                    if(Thread.currentThread().isInterrupted())throw new IOException();
+                    return TestSubscriptions.saveIfCurrent(this,next,expectedRevision);
+                });
+                TestRefreshEvents.changed();
+                runOnUiThread(()->{
+                    if(isDestroyed())return;groups=next;catalogRevision=savedRevision;importing=false;
+                    info.setText(enabled?"Автообновление разрешено для подписки.":"Автообновление отключено для подписки.");refreshState();
+                });
+            }catch(TestSubscriptions.StaleWriteException e){runOnUiThread(this::reloadAfterCatalogConflict);}
+            catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;importing=false;info.setText("Не удалось сохранить автообновление.");refreshState();});}
+            finally{TestRefreshOwnership.SHARED.finish(permit);}
+        });
     }
     private void saveSort(TestSubscriptions.Group group,String value){
         if(TestVpnService.active||TestVpnService.busy||importing||initializing||storageError||pingBusy()||currentGroup<0||currentGroup>=groups.size()||groups.get(currentGroup)!=group)return;
@@ -968,7 +1009,7 @@ public final class TestActivity extends Activity {
                 String fallback=replace>=0?next.get(replace).name:(isUrl?"Подписка ":"Список ")+(index+1);
                 String title=TestSubscriptions.label(label,TestSubscriptions.label(providerTitle,fallback));
                 TestSubscriptions.Group group=new TestSubscriptions.Group(title,isUrl?body:"",parsed,providerFormat,provider);
-                if(replace>=0)group=group.withSort(next.get(replace).localSort);
+                if(replace>=0)group=group.withSort(next.get(replace).localSort).withAutoRefresh(next.get(replace).autoRefresh);
                 if(replace<0)next.add(group);else next.set(replace,group);
                 int matched=previousChoice==null?-1:TestSelection.find(previous,previousChoice.selected,parsed);
                 boolean selectionRemoved=previousChoice!=null&&previousChoice.selected>=0&&matched<0;

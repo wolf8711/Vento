@@ -17,7 +17,7 @@ final class TestRefreshPolicy {
     // existing named unsupported rows remain visible but cannot replace a working
     // list with an empty/unsupported-only response or a capped payload.
     static boolean acceptsScheduled(TestProfiles.Result parsed,String format,TestSubscriptions.Group old){
-        return old!=null&&!old.url.isEmpty()&&!parsed.capped&&!parsed.profiles.isEmpty()
+        return old!=null&&old.autoRefresh&&!old.url.isEmpty()&&!parsed.capped&&!parsed.profiles.isEmpty()
             &&old.format.equals(format)&&!losesCatalog(parsed,format,old)
             // A syntactically valid shortened prefix is indistinguishable from
             // an intentional removal. Only explicit manual refresh can accept
@@ -28,6 +28,6 @@ final class TestRefreshPolicy {
     static TestSubscriptions.Group scheduledReplacement(TestProfiles.Result parsed,String format,
             TestSubscriptions.ProviderInfo provider,TestSubscriptions.Group old){
         if(!acceptsScheduled(parsed,format,old))throw new IllegalArgumentException("Incomplete refresh");
-        return new TestSubscriptions.Group(old.name,old.url,parsed,format,provider).withSort(old.localSort);
+        return new TestSubscriptions.Group(old.name,old.url,parsed,format,provider).withSort(old.localSort).withAutoRefresh(old.autoRefresh);
     }
 }

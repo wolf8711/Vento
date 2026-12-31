@@ -221,6 +221,25 @@ public final class UserAppInstrumentation extends Instrumentation {
                     &&job.getExtras().getLong("interval",-1)==config.interval:job==null);
         },"Framework schedule did not match persisted UI option");
     }
+    private void setSourceRefreshForFixture(int group,boolean enabled)throws Exception{
+        runOnMainSync(()->ui.findViewById(TestActivity.SOURCE_REFRESH_ID).performClick());
+        waitFor(()->{
+            AtomicBoolean ready=new AtomicBoolean();
+            runOnMainSync(()->{AlertDialog d=ui.sourceRefreshDialogForFixture();ready.set(d!=null&&d.isShowing()&&d.findViewById(TestActivity.SOURCE_REFRESH_CHECK_ID)!=null);});
+            return ready.get();
+        },"Source auto-refresh dialog not visible");
+        runOnMainSync(()->{
+            AlertDialog d=ui.sourceRefreshDialogForFixture();
+            ((CheckBox)d.findViewById(TestActivity.SOURCE_REFRESH_CHECK_ID)).setChecked(enabled);
+            d.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        });
+        waitFor(()->{
+            AtomicBoolean ready=new AtomicBoolean();
+            runOnMainSync(()->ready.set(ui.findViewById(TestActivity.SOURCE_REFRESH_ID).isEnabled()));
+            return ready.get();
+        },"Source auto-refresh preference not saved");
+        require(TestSubscriptions.snapshot(getTargetContext()).groups.get(group).autoRefresh==enabled,"Stored source preference mismatch");
+    }
     private void forceRefreshJob()throws Exception{
         String output=shell("cmd jobscheduler run -f "+getTargetContext().getPackageName()+" "+TestRefreshSchedule.JOB_ID);
         require(output.contains("Running job")&&!output.contains("Error"),"Framework job not started: "+output);
@@ -681,13 +700,19 @@ public final class UserAppInstrumentation extends Instrumentation {
         require(rows.rows.size()==2&&heldRows.rows.size()==2,"Fixture rows not exact");
         TestSubscriptions.Group source=new TestSubscriptions.Group("Background fixture","https://10.0.2.2:18456/scheduled/background",rows,"BASE");
         TestSubscriptions.Group heldSource=new TestSubscriptions.Group("Interval fixture","https://10.0.2.2:18456/scheduled/interval-hold",heldRows,"BASE");
-        ArrayList<TestSubscriptions.Group> seeded=new ArrayList<>();seeded.add(source);seeded.add(heldSource);
-        long seededRevision=TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
+        TestSubscriptions.Group disabledSource=new TestSubscriptions.Group("Disabled fixture","https://10.0.2.2:18456/scheduled/disabled",rows,"BASE");
+        ArrayList<TestSubscriptions.Group> seeded=new ArrayList<>();seeded.add(disabledSource);seeded.add(source);seeded.add(heldSource);
+        TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
         try{
             javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());qaAutomation=getUiAutomation();
             ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            waitFor(()->groups()==2&&importReady(),"Initial background catalog missing");
-            selectGroup(0,2);setScheduleForFixture(true,0);
+            waitFor(()->groups()==3&&importReady(),"Initial background catalog missing");
+            selectGroup(0,2);setSourceRefreshForFixture(0,false);setSourceRefreshForFixture(0,true);setSourceRefreshForFixture(0,false);
+            TestSubscriptions.Snapshot configured=TestSubscriptions.snapshot(context);
+            require(!configured.groups.get(0).autoRefresh&&configured.groups.get(0).snapshotId.equals(disabledSource.snapshotId)
+                &&configured.groups.get(1).autoRefresh&&configured.groups.get(2).autoRefresh,"Source preference changed another group or identity");
+            long seededRevision=configured.revision;
+            selectGroup(1,2);setScheduleForFixture(true,0);
             long priorGeneration=TestRefreshSchedule.read(context).generation;
             forceRefreshJob();
             waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0
@@ -712,16 +737,17 @@ public final class UserAppInstrumentation extends Instrumentation {
                 int committed=log.indexOf("SCHEDULED_REFRESH_COMMITTED",at);if(committed<0)return false;
                 int held=log.indexOf("SCHEDULED_REFRESH_START",committed);return held>=0&&log.substring(held).contains("FETCH_HTTP code=200");
             },"Background commit and interval-held response missing");
-            TestSubscriptions.Snapshot updated=TestSubscriptions.snapshot(context);TestSubscriptions.Group updatedSource=updated.groups.get(0);
+            TestSubscriptions.Snapshot updated=TestSubscriptions.snapshot(context);TestSubscriptions.Group updatedSource=updated.groups.get(1);
             require(ui.isDestroyed()&&updatedSource.result.rows.get(0).name.equals("Background-B")
                 &&updatedSource.result.rows.get(1).name.equals("Background-A")
+                &&updatedSource.autoRefresh&&updated.groups.get(0).snapshotId.equals(disabledSource.snapshotId)&&!updated.groups.get(0).autoRefresh
                 &&updatedSource.snapshotId.equals(prefs.getString("snapshot",""))&&prefs.getInt("row",-1)==expectedRow,"Background update lost exact identity");
             ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitFor(()->{
                 AtomicBoolean selectedRow=new AtomicBoolean();
                 runOnMainSync(()->selectedRow.set(ui.selectedProfileIndex()==expectedRow
-                    &&((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==0));
-                return selectedRow.get()&&groups()==2;
+                    &&((Spinner)ui.findViewById(TestActivity.GROUPS_ID)).getSelectedItemPosition()==1));
+                return selectedRow.get()&&groups()==3;
             },"Background selection not restored on reopen");
             long started=SystemClock.elapsedRealtime();
             setScheduleForFixture(true,2);
@@ -731,7 +757,7 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(SystemClock.elapsedRealtime()-started<6000,"Interval change did not cancel held request");
             SystemClock.sleep(8500);
             require(TestSubscriptions.snapshot(context).revision==updated.revision
-                &&TestSubscriptions.snapshot(context).groups.get(1).snapshotId.equals(heldSource.snapshotId),"Old generation overwrote catalog");
+                &&TestSubscriptions.snapshot(context).groups.get(2).snapshotId.equals(heldSource.snapshotId),"Old generation overwrote catalog");
             // New generation must respect persisted attempt cooldown for both sources.
             String previousLog=TestDiagnostics.snapshot();int oldStart=previousLog.lastIndexOf("SCHEDULED_JOB_STARTED");
             require(oldStart>=0,"Missing prior job start");
@@ -744,6 +770,8 @@ public final class UserAppInstrumentation extends Instrumentation {
             require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&selected.equals(TestVpnService.connectedName),"Schedule replacement interrupted tunnel");
             setScheduleForFixture(false,2);
             require(scheduler.getPendingJob(TestRefreshSchedule.JOB_ID)==null,"Disabled schedule still pending");
+            require(TestDiagnostics.snapshot().contains("SCHEDULED_REFRESH_SOURCE_DISABLED"),"Disabled source was not considered by scheduler");
+            report.append("SCHEDULED_SOURCE_OVERRIDE_PASS opt_out=1 reenabled=1 persisted=1 exact_identity=1 skipped=1\n");
             report.append("SCHEDULED_BACKGROUND_PASS no_route=1 closed_activity=1 exact_row=1 interval_retired=1 cooldown=1 session_stable=1\n");
         }finally{
             TestRefreshSchedule.configure(context,false,TestRefreshTiming.DEFAULT_MS);
@@ -830,6 +858,9 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(replacement.result.rows.get(0).name.equals(two.rows.get(1).name),"Provider order not retained");
                 TestProfiles.Result shortPrefix=TestProfiles.parse(first());
                 require(!TestRefreshPolicy.acceptsScheduled(shortPrefix,"TEXT",old),"Clean truncated prefix accepted");
+                TestSubscriptions.Group optedOut=old.withAutoRefresh(false);
+                require(!TestRefreshPolicy.acceptsScheduled(reordered,"TEXT",optedOut)&&!optedOut.withSort("name").autoRefresh
+                    &&optedOut.snapshotId.equals(old.snapshotId),"Disabled source policy or local identity lost");
                 require(!TestRefreshPolicy.acceptsScheduled(reordered,"BASE64_TEXT",old),"Alternate format accepted");
                 TestProfiles.Result unsupported=TestProfiles.parse("tuic://fixture@example.test:1#Unsupported");
                 require(TestRefreshPolicy.hasDisplayableRows(unsupported)&&!TestRefreshPolicy.acceptsScheduled(unsupported,"TEXT",old),"Unsupported-only scheduled replacement");
