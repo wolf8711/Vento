@@ -6,10 +6,24 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.net.Network
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import java.net.InetAddress
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetSocketAddress
+import java.net.DatagramSocket
+import java.net.DatagramPacket
+import java.net.SocketTimeoutException
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,9 +56,32 @@ class NativeProviderFixtureService : VpnService() {
                 // must not be conflated with a running TUN.
                 check(source.readback()) { "Independent prestart policy missing" }
                 prestartPublicPolicy=observePublicPolicy("before_establish")
+                check(source.guard.isCurrent())
                 val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                 engine=owner
-                val stream=owner.startStagedProviderPlan(source.guard,source.readback)
+                val parkedDescriptor=Builder().setSession("Vento fixture · parked")
+                    .setMtu(1500).setBlocking(false)
+                    .addAddress(PARK_IPV4,30).addAddress(PARK_IPV6,126)
+                    .addRoute("0.0.0.0",0).addRoute("::",0)
+                    .establish() ?: error("Parked TUN establish failed")
+                val stream=parkedDescriptor.use { descriptor ->
+                    val network=awaitParkedNetwork(source)
+                    val policy=observePublicPolicy("parked")
+                    check(policy.alwaysOn==true && policy.lockdown==true && source.readback())
+                    witnessParkedUdp(descriptor,network,source)
+                    check(source.guard.isCurrent() && source.readback() && isAlwaysOn && isLockdownEnabled)
+                    // Retain a packet sink until the normal native TUN replaces
+                    // it. Independent DPM remains mandatory in this fixture.
+                    owner.startStagedProviderPlan(source.guard,source.readback).also {
+                        val active=checkNotNull(owner.currentVpnProbeNetwork())
+                        val lp=checkNotNull(getSystemService(ConnectivityManager::class.java).getLinkProperties(active))
+                        check(lp.linkAddresses.none{a-> a.address==InetAddress.getByName(PARK_IPV4) ||
+                            a.address==InetAddress.getByName(PARK_IPV6)})
+                        check(source.readback() && isAlwaysOn && isLockdownEnabled)
+                        android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true")
+                    }
+                }
+                check(owner.currentVpnProbeNetwork()!=null && isAlwaysOn && isLockdownEnabled)
                 telemetry=stream
                 val published=CountDownLatch(1)
                 Handler(Looper.getMainLooper()).post {
@@ -73,6 +110,70 @@ class NativeProviderFixtureService : VpnService() {
         },"NativeProviderFixture-worker").start()
         return START_NOT_STICKY
     }
+    private fun awaitParkedNetwork(source:Request):Network {
+        val cm=getSystemService(ConnectivityManager::class.java)
+        val v4=InetAddress.getByName(PARK_IPV4); val v6=InetAddress.getByName(PARK_IPV6)
+        val deadline=SystemClock.elapsedRealtime()+4000
+        while(SystemClock.elapsedRealtime()<deadline){
+            check(source.guard.isCurrent() && !cancelling.get())
+            val network=cm.allNetworks.singleOrNull { n ->
+                val caps=cm.getNetworkCapabilities(n)
+                val lp=cm.getLinkProperties(n)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true &&
+                    lp!=null && lp.linkAddresses.any{it.address==v4} &&
+                    lp.linkAddresses.any{it.address==v6} &&
+                    lp.routes.any{it.isDefaultRoute && it.destination.address is Inet4Address} &&
+                    lp.routes.any{it.isDefaultRoute && it.destination.address is Inet6Address}
+            }
+            if(network!=null && isAlwaysOn && isLockdownEnabled)return network
+            Thread.sleep(50)
+        }
+        error("Parked VPN route/lockdown not observed")
+    }
+
+    /** Test-only: the parked descriptor is a packet sink, not a forwarder.
+     * Observe an exact UDP datagram in its own TUN and prove no echo returns.
+     * Never reach the actual peer through a bypass or protected socket. */
+    private fun witnessParkedUdp(descriptor:ParcelFileDescriptor,network:Network,source:Request){
+        val sender=InetAddress.getByName(PARK_IPV4)
+        val target=InetAddress.getByAddress(byteArrayOf(10,0,2,2))
+        val nonce=UUID.randomUUID().toString().replace("-","")
+        val payload=("VENTO-PARK:"+nonce).toByteArray(Charsets.US_ASCII)
+        DatagramSocket(null as java.net.SocketAddress?).use { socket ->
+            network.bindSocket(socket)
+            socket.bind(InetSocketAddress(sender,0))
+            socket.connect(InetSocketAddress(target,38095))
+            check(socket.localAddress==sender && source.guard.isCurrent() && isAlwaysOn && isLockdownEnabled)
+            socket.send(DatagramPacket(payload,payload.size))
+            val deadline=SystemClock.elapsedRealtime()+2500
+            val fd=descriptor.fileDescriptor
+            val raw=ByteArray(32768)
+            var seen=false
+            while(SystemClock.elapsedRealtime()<deadline && !seen){
+                check(source.guard.isCurrent() && !cancelling.get() && isAlwaysOn && isLockdownEnabled)
+                val poll=StructPollfd().apply{this.fd=fd;events=OsConstants.POLLIN.toShort()}
+                if(Os.poll(arrayOf(poll),100)<=0)continue
+                val count=Os.read(fd,raw,0,raw.size)
+                if(count<28 || (raw[0].toInt() and 0xf0)!=0x40 || raw[9].toInt()!=17)continue
+                val header=(raw[0].toInt() and 0x0f)*4
+                if(header<20 || count!=header+8+payload.size)continue
+                if(!raw.copyOfRange(12,16).contentEquals(sender.address) ||
+                    !raw.copyOfRange(16,20).contentEquals(target.address))continue
+                fun u16(offset:Int)=((raw[offset].toInt() and 255) shl 8) or (raw[offset+1].toInt() and 255)
+                if(u16(header)!=socket.localPort || u16(header+2)!=38095 || u16(header+4)!=payload.size+8)continue
+                seen=raw.copyOfRange(header+8,count).contentEquals(payload)
+                // No write or relay of any packet, including the witness.
+            }
+            check(seen) { "Exact parked IPv4 UDP packet not observed" }
+            socket.soTimeout=400
+            try {
+                socket.receive(DatagramPacket(ByteArray(128),128))
+                error("Unexpected parked UDP response")
+            }catch(_:SocketTimeoutException){ /* expected */ }
+            android.util.Log.i("ProviderRuntimeFixture","PROVIDER_PARK_SINK nonce=$nonce exact_udp=true ipv4_default=true ipv6_default=true echo=false")
+        }
+    }
+
     fun network():Network?=engine?.currentVpnProbeNetwork()
     fun noGroupAuthority():Boolean {
         val owner=engine?:return false
@@ -97,6 +198,8 @@ class NativeProviderFixtureService : VpnService() {
     internal class Request(val guard:NativeProviderStartupGuard,val readback:()->Boolean)
     internal data class PublicPolicy(val alwaysOn:Boolean?,val lockdown:Boolean?)
     companion object {
+        private const val PARK_IPV4="198.18.97.1"
+        private const val PARK_IPV6="fd42:feed:9700::1"
         @Volatile internal var prestartPublicPolicy:PublicPolicy?=null
         @Volatile internal var request:Request?=null
         @Volatile var instance:NativeProviderFixtureService?=null
@@ -108,3 +211,4 @@ class NativeProviderFixtureService : VpnService() {
         @Volatile var parked=CountDownLatch(1)
     }
 }
+

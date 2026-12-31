@@ -14,9 +14,15 @@ assert "PROVIDER_RUNTIME_PASS" in log
 # A running VPN's public flags must not be used as evidence of a detached
 # interval without measuring those intervals independently. Preserve the
 # exact per-API observations rather than expecting detached flags to be true.
-observed=re.findall(r"PUBLIC_LOCKDOWN phase=(before_establish|active|after_park) always_on=(true|false|unknown) lockdown=(true|false|unknown)",log)
-assert [phase for phase,_,_ in observed]==["before_establish","active","after_park"],observed
-assert observed[1]==("active","true","true"),observed
+observed=re.findall(r"PUBLIC_LOCKDOWN phase=(before_establish|parked|active|after_park) always_on=(true|false|unknown) lockdown=(true|false|unknown)",log)
+assert [phase for phase,_,_ in observed]==["before_establish","parked","active","after_park"],observed
+assert observed[1]==("parked","true","true") and observed[2]==("active","true","true"),observed
+parked=re.findall(r"PROVIDER_PARK_SINK nonce=([a-f0-9]{32}) exact_udp=true ipv4_default=true ipv6_default=true echo=false",log)
+assert len(parked)==1,parked
+assert "PROVIDER_PARK_HANDOVER native_replaced=true lockdown=true no_forwarder=true" in log
+assert log.index("PROVIDER_PARK_SINK")<log.index("PROVIDER_PARK_HANDOVER")<log.index("PROVIDER_RUNTIME_ACTIVE")
+assert not any(e.get("nonce")==parked[0] for e in events),events
+print("PROVIDER_PARK_PREFLIGHT_PASS",parked[0],"observed_in_tun=1 peer=0")
 assert "LOCKDOWN_READBACK mode=ON valid=true" in log
 assert "LOCKDOWN_READBACK mode=READ valid=true" in log
 assert "LOCKDOWN_READBACK mode=OFF valid=true" in log
@@ -60,3 +66,4 @@ closed=[i for i,e in enumerate(events) if e["kind"]=="udp_closed"]
 assert ue[0]<closed[0]<a and ue[1]<closed[1]<ue[2]<closed[2],events
 print("PROVIDER_EXACT_SOURCE_UDP_PASS",*udp)
 print("PROVIDER_HELD_UDP_RETIRE_PASS",held[0][0],held[0][1],"native_control_closed=1 direct=0")
+
