@@ -142,6 +142,24 @@ def selection():
     return s.get("group")=="1" and s.get("row")=="1" and bool(s.get("snapshot"))
 try:
     add_tile()
+    # A cold API29 SystemUI can display a just-added custom tile before its
+    # TileService has received onStartListening. The capture showed only the
+    # manifest label "Vento Xray" and no Rendered log. Request one fresh bind
+    # exclusively before the first click, never retry a delivered command.
+    shell("cmd","statusbar","expand-settings")
+    def initial_rendered():
+        return "Rendered: Отключено" in shell("logcat","-d","-s","VentoXrayTile:I")
+    try:
+        wait("Initial custom tile rendered by app",initial_rendered,12)
+    except AssertionError:
+        (out/"cold-tile-before-rebind.txt").write_text(shell("dumpsys","activity","services",pkg))
+        hierarchy("cold-tile-before-rebind")
+        shell("cmd","statusbar","collapse")
+        shell("cmd","statusbar","remove-tile",tile)
+        wait("Cold tile removed",lambda: "custom("+tile+")" not in shell("settings","get","secure","sysui_qs_tiles"),15)
+        add_tile()
+        shell("cmd","statusbar","expand-settings")
+        wait("Initial custom tile rendered after one rebind",initial_rendered,25)
     tile_click("tile-empty", "Отключено")
     wait("No-profile tile did not open activity",app_visible)
     assert not tun()
