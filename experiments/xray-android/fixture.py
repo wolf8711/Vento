@@ -260,7 +260,7 @@ threading.Thread(target=decoy.serve_forever,daemon=True).start()
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2"): self.send_error(404); return
+        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b"): self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
 def dns_response(packet,transport):
@@ -391,6 +391,18 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
             else:self.wfile.write(body)
             return
+        if path.path in ("/clash-scheduled/same","/clash-scheduled/changed"):
+            proxied=self.server.server_port==18460
+            mode=path.path.rsplit("/",1)[1]
+            print("CLASH_SCHEDULED_SUBSCRIPTION route="+("VPN" if proxied else "DIRECT")+" mode="+mode,flush=True)
+            if not proxied:
+                self.send_error(403);return
+            config={"proxy-groups":[{"name":"Scheduled choice","type":"select","proxies":["Choice B","Choice A"]}],"proxies":[
+                {"name":"Choice A","type":"vless","server":"10.0.2.2","port":19512 if mode=="changed" else 19510,"uuid":user["id"]},
+                {"name":"Choice B","type":"vless","server":"10.0.2.2","port":19511,"uuid":user["id"]}
+            ]}
+            body=json.dumps(config,ensure_ascii=False).encode()
+            self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if path.path=="/clash-choice":
             proxied=self.server.server_port==18460
             with self.lock:

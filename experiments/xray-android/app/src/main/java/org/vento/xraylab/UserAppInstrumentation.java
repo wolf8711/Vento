@@ -970,6 +970,110 @@ public final class UserAppInstrumentation extends Instrumentation {
             if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Opt-out Activity not destroyed");}
         }
     }
+    /** Both sources publish the same selector/member names. Only an exact
+     * per-source member is retained when the real background job replaces the
+     * provider catalog; a changed endpoint must return to pending. */
+    private void scheduledSelectorFixture()throws Exception{
+        Context context=getTargetContext();
+        TestSubscriptions.Snapshot initial=TestSubscriptions.snapshot(context);
+        require(initial.groups.isEmpty()&&!TestRefreshSchedule.read(context).enabled,"Selector schedule fixture not empty");
+        javax.net.ssl.SSLSocketFactory before=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+        String yaml="proxy-groups:\n  - {name: Scheduled choice, type: select, proxies: ['Choice A','Choice B']}\nproxies:\n"
+            +"  - {name: 'Choice A', type: vless, server: 10.0.2.2, port: 19510, uuid: "+UUID+"}\n"
+            +"  - {name: 'Choice B', type: vless, server: 10.0.2.2, port: 19511, uuid: "+UUID+"}\n";
+        TestProfiles.Result rows=TestProfiles.parse(yaml);
+        require(rows.rows.size()==3&&rows.pendingChoices()==1,"Selector schedule source inventory");
+        ArrayList<TestSubscriptions.Group> seeded=new ArrayList<>();
+        seeded.add(new TestSubscriptions.Group("Same source","https://10.0.2.2:18456/clash-scheduled/same",rows,"BASE"));
+        seeded.add(new TestSubscriptions.Group("Changed source","https://10.0.2.2:18456/clash-scheduled/changed",rows,"BASE"));
+        seeded.add(new TestSubscriptions.Group("Route fixture","",TestProfiles.parse(first().replace("#Test-TCP","#Route-fixture")),"BASE"));
+        TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
+        try{
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->groups()==3&&importReady(),"Selector schedule catalog missing");
+            for(int i=0;i<2;i++){
+                final int choice=1-i;
+                selectGroup(i,3);
+                runOnMainSync(()->{
+                    ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                    require(list.performItemClick(null,0,0),"Scheduled selector row click");
+                    AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Scheduled selector dialog");
+                    require(dialog.getListView().performItemClick(null,choice,choice),"Scheduled selector member click");
+                    require(dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Explicit choice not available");
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                });
+                waitFor(()->importReady()&&ui.selectedProfileIndex()==0,"Scheduled selector choice not saved");
+            }
+            TestSubscriptions.Snapshot chosen=TestSubscriptions.snapshot(context);
+            require(chosen.groups.get(0).result.rows.get(0).memberIndex==1
+                &&chosen.groups.get(1).result.rows.get(0).memberIndex==0,"Initial choices crossed sources");
+            selectGroup(2,1);
+            // The product requires a verified live AUTO tunnel for background
+            // refresh. Establish it with a separate local source; neither
+            // selector may be auto-selected or change the active VPN.
+            setScheduleForFixture(true,0);
+            forceRefreshJob();
+            waitFor(()->{String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");return at>=0
+                &&log.substring(at).contains("SCHEDULED_JOB_DEFERRED reason=NO_ROUTE")&&log.substring(at).contains("SCHEDULED_JOB_FINISHED");},"Selector no-route schedule not deferred");
+            require(TestSubscriptions.snapshot(context).revision==chosen.revision,"No-route selector changed catalog");
+            javax.net.ssl.SSLSocketFactory trust=fixtureTls();
+            runOnMainSync(()->{
+                ui.autoProbeForTest=(vpn,current)->TestAuto.https204(vpn,new URL("https://198.18.0.1:18456/auto204"),trust,current);
+                ui.findViewById(TestActivity.AUTO_ID).performClick();
+            });
+            waitFor(()->TestVpnService.active&&!TestVpnService.busy&&TestVpnService.status.endsWith("HTTPS доступен"),"Selector background verified route unavailable");
+            require("Route-fixture".equals(TestVpnService.connectedName),"Wrong background active route");
+            long session=TestVpnService.connectedAtElapsed;
+            runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Selector Activity not closed before refresh");
+            String beforeJob=TestDiagnostics.snapshot();int beforeStart=beforeJob.lastIndexOf("SCHEDULED_JOB_STARTED");
+            require(beforeStart>=0&&beforeJob.substring(beforeStart).contains("SCHEDULED_JOB_DEFERRED reason=NO_ROUTE")
+                &&!beforeJob.substring(beforeStart).contains("SCHEDULED_REFRESH_START")
+                &&TestSubscriptions.snapshot(context).revision==chosen.revision,"Selector fetch started before Activity closed");
+            forceRefreshJob();
+            waitFor(()->{
+                String log=TestDiagnostics.snapshot();int at=log.lastIndexOf("SCHEDULED_JOB_STARTED");if(at<0)return false;
+                String recent=log.substring(at);int committed=recent.indexOf("SCHEDULED_REFRESH_COMMITTED");
+                return committed>=0&&recent.indexOf("SCHEDULED_REFRESH_COMMITTED",committed+1)>=0&&recent.contains("SCHEDULED_JOB_FINISHED");
+            },"Both selector sources were not refreshed in background");
+            TestSubscriptions.Snapshot updated=TestSubscriptions.snapshot(context);
+            require(updated.revision==chosen.revision+2&&ui.isDestroyed(),"Unexpected background selector commit count");
+            TestSubscriptions.Group same=updated.groups.get(0),changed=updated.groups.get(1);
+            TestProfiles.Row retained=same.result.rows.get(0),pending=changed.result.rows.get(0);
+            require(!same.snapshotId.equals(chosen.groups.get(0).snapshotId)&&!changed.snapshotId.equals(chosen.groups.get(1).snapshotId)
+                &&same.result.rows.size()==3&&changed.result.rows.size()==3
+                &&retained.selector.names.equals(java.util.Arrays.asList("Choice B","Choice A"))
+                &&pending.selector.names.equals(java.util.Arrays.asList("Choice B","Choice A"))
+                &&retained.memberIndex==0&&retained.profile!=null&&retained.profile.outbound.getJSONObject("settings").getInt("port")==19511
+                &&pending.memberIndex==-1&&pending.profile==null
+                &&updated.groups.get(2).snapshotId.equals(chosen.groups.get(2).snapshotId),"Scheduled selector exact per-source preservation failed");
+            require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&"Route-fixture".equals(TestVpnService.connectedName),"Background selector refresh restarted tunnel");
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(()->groups()==3&&count()==1,"Selector catalog not reopened");
+            setScheduleForFixture(false,0);
+            stopped();
+            selectGroup(1,3);
+            runOnMainSync(()->{
+                ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                require(list.performItemClick(null,0,0),"Changed selector row not actionable");
+                AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing()
+                    &&!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Changed selector silently picked another member");
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            });
+            selectGroup(0,3);
+            clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Retained scheduled choice cannot start TUN");
+            http("198.18.0.1","10.78.0.2","/clash-scheduled-b");
+            stopped();
+            report.append("CLASH_SELECTOR_SCHEDULED_PASS exact=1 changed_pending=1 isolated_sources=1 closed_activity=1 session_stable=1 real_tun=1\n");
+        }finally{
+            TestRefreshSchedule.configure(context,false,TestRefreshTiming.DEFAULT_MS);
+            TestRefreshOwnership.SHARED.retireAutomatic();stopped();
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(before);
+            TestSubscriptions.Snapshot current=TestSubscriptions.snapshot(context);
+            TestSubscriptions.saveIfCurrent(context,new ArrayList<>(),current.revision);
+            if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Selector schedule Activity not destroyed");}
+        }
+    }
     private android.service.notification.StatusBarNotification expiryNotification(){
         android.app.NotificationManager manager=getTargetContext().getSystemService(android.app.NotificationManager.class);
         if(manager==null)return null;
@@ -1119,7 +1223,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 else check("Invalid archive phase",()->require(false,"Invalid phase"));
                 return;
             }
-            if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);if(failures==0)check("Active source opt-out cancels held schedule and preserves manual refresh",this::activeSourceOptOutFixture);if(failures==0)check("Local expiry reminder through framework without VPN",this::expiryFixture);return;}
+            if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);if(failures==0)check("Active source opt-out cancels held schedule and preserves manual refresh",this::activeSourceOptOutFixture);if(failures==0)check("Scheduled selector exact member and changed endpoint isolation",this::scheduledSelectorFixture);if(failures==0)check("Local expiry reminder through framework without VPN",this::expiryFixture);return;}
             if(lanOnly){check("Authenticated LAN proxy actual UI, independent UID TLS and teardown",this::lanFixture);return;}
             if(leakOnly){qaAutomation=getUiAutomation();android.accessibilityservice.AccessibilityServiceInfo ai=qaAutomation.getServiceInfo();ai.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;qaAutomation.setServiceInfo(ai);IntentFilter ackFilter=new IntentFilter("org.vento.leakprobe.PROBE_ACK");if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(probeReceiver,ackFilter,Context.RECEIVER_EXPORTED);else getTargetContext().registerReceiver(probeReceiver,ackFilter);try{check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);if(failures==0)check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);}finally{getTargetContext().unregisterReceiver(probeReceiver);}return;}
             if(!transportOnly.isEmpty()){

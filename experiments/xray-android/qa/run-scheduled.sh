@@ -21,13 +21,31 @@ adb shell svc wifi enable
 adb shell svc data disable
 sleep 3
 check_peer(){ printf 'GET /check HTTP/1.0\r\nHost: fixture.test\r\n\r\n' | timeout 6 adb shell 'toybox nc -w 3 10.0.2.2 18080' | grep -F VENTO_XRAY_FIXTURE_OK; }
-for attempt in {1..10};do if check_peer;then echo PHYSICAL_PEER_READY_WIFI;break;fi;sleep 1;done
-if ! check_peer;then
+# Require two consecutive actual peer responses before accepting either
+# disposable transport. A one-off preflight success is not a stable route.
+wait_peer(){
+  local stable=0
+  for attempt in {1..10};do
+    if check_peer;then
+      stable=$((stable+1))
+      if [[ "$stable" = 2 ]];then return 0;fi
+    else stable=0;fi
+    sleep 1
+  done
+  return 1
+}
+if wait_peer;then
+  echo PHYSICAL_PEER_READY_WIFI
+else
   adb shell svc data enable
   adb shell svc wifi disable
-  for attempt in {1..10};do if check_peer;then echo PHYSICAL_PEER_READY_CELLULAR;break;fi;sleep 1;done
+  if wait_peer;then echo PHYSICAL_PEER_READY_CELLULAR
+  else
+    adb shell ip addr > "$OUT/pre-test-interfaces.log" || true
+    adb shell dumpsys connectivity > "$OUT/pre-test-connectivity.log" || true
+    echo PHYSICAL_PEER_UNAVAILABLE;exit 1
+  fi
 fi
-if ! check_peer;then echo PHYSICAL_PEER_UNAVAILABLE;exit 1;fi
 adb shell ip addr > "$OUT/pre-test-interfaces.log"
 adb install -r "$LAB/app-debug.apk" | tee "$OUT/apk.log"
 # Test fixture only. Android 13+ notification permission is explicitly granted
@@ -44,7 +62,7 @@ adb logcat -d > "$OUT/android.log"
 set -e
 test "$rc" = 0
 grep -Fx 'APP_FAILURES=0' "$OUT/user-app.log"
-test "$(grep -c '^PASS ' "$OUT/user-app.log")" = 3
+test "$(grep -c '^PASS ' "$OUT/user-app.log")" = 4
 grep -Fx 'PASS Framework schedule background refresh and interval generation' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_SOURCE_MINIMUM_PASS skipped_slow=1 updated_preserved=1 exact_identity=1' "$OUT/user-app.log"
 grep -Fx 'SCHEDULED_SOURCE_OVERRIDE_PASS opt_out=1 reenabled=1 persisted=1 exact_identity=1 skipped=1' "$OUT/user-app.log"
@@ -87,4 +105,15 @@ done
 if grep -F 'SCHEDULED_SUBSCRIPTION route=DIRECT' "$OUT/http.log";then exit 1;fi
 test "$(grep -c '^SCHEDULED_SUBSCRIPTION route=VPN' "$OUT/http.log")" = 4
 printf 'SCHEDULED_HOST_ROUTE_PASS exact=4 direct=0\n' | tee "$OUT/host-proof.log"
+grep -Fx 'PASS Scheduled selector exact member and changed endpoint isolation' "$OUT/user-app.log"
+grep -Fx 'CLASH_SELECTOR_SCHEDULED_PASS exact=1 changed_pending=1 isolated_sources=1 closed_activity=1 session_stable=1 real_tun=1' "$OUT/user-app.log"
+for mode in same changed; do
+  test "$(grep -c "^CLASH_SCHEDULED_SUBSCRIPTION route=VPN mode=$mode$" "$OUT/http.log")" = 1
+done
+if grep -F 'CLASH_SCHEDULED_SUBSCRIPTION route=DIRECT' "$OUT/http.log";then exit 1;fi
+test "$(grep -c '^CLASH_SCHEDULED_SUBSCRIPTION route=VPN' "$OUT/http.log")" = 2
+test "$(grep -Fc '[clash-select-b -> http-fixture]' "$OUT/server.log")" = 1
+test "$(grep -Fc 'GET /clash-scheduled-b HTTP/1.0' "$OUT/http.log")" = 1
+printf 'CLASH_SELECTOR_SCHEDULED_HOST_PASS exact=2 direct=0 route_b=1\n' | tee -a "$OUT/host-proof.log"
+
 adb shell dumpsys jobscheduler > "$OUT/jobs-final.log"
