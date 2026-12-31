@@ -6,6 +6,8 @@ import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -54,6 +56,56 @@ class AutoScanDnsBatchTest {
             assertTrue(batch.resolve("host.example") { false }.isEmpty())
             assertEquals(1, closed.get())
         } finally { batch.close(); executor.shutdownNow() }
+    }
+
+    @Test fun batchCloseWaitsForConcurrentDeadlineToRetirePlatformRequest() {
+        val started = CountDownLatch(1)
+        val expiry = AtomicBoolean(false)
+        val retiring = CountDownLatch(1)
+        val releaseRetirement = CountDownLatch(1)
+        val retired = AtomicBoolean(false)
+        val calls = AtomicInteger()
+        val batch = AutoScanDnsBatch {
+            object : AutoScanDnsRequest {
+                override fun start(answer: (List<InetAddress>) -> Unit) {
+                    started.countDown()
+                }
+                override fun close() {
+                    calls.incrementAndGet()
+                    retiring.countDown()
+                    check(releaseRetirement.await(5, TimeUnit.SECONDS))
+                    retired.set(true)
+                }
+            }
+        }
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val result = executor.submit<List<InetAddress>> {
+                batch.resolve("host.example") { expiry.get() }
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            expiry.set(true)
+            assertTrue(retiring.await(5, TimeUnit.SECONDS))
+            val closing = CountDownLatch(1)
+            val close = executor.submit {
+                closing.countDown()
+                batch.close()
+                assertTrue("platform request must be retired on return", retired.get())
+            }
+            assertTrue(closing.await(5, TimeUnit.SECONDS))
+            try {
+                close.get(200, TimeUnit.MILLISECONDS)
+                fail("batch close returned while platform cancellation was pending")
+            } catch (_: TimeoutException) { }
+            releaseRetirement.countDown()
+            close.get(2, TimeUnit.SECONDS)
+            assertTrue(result.get(2, TimeUnit.SECONDS).isEmpty())
+            assertEquals(1, calls.get())
+        } finally {
+            releaseRetirement.countDown()
+            batch.close()
+            executor.shutdownNow()
+        }
     }
 
     @Test fun expiredBeforeQueryDoesNotConstructOrStartRequest() {

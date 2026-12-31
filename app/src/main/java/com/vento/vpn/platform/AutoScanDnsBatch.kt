@@ -21,10 +21,12 @@ internal class AutoScanDnsBatch(private val create: (String) -> AutoScanDnsReque
         val started = AtomicBoolean(false)
         val stopped = AtomicBoolean(false)
         val result = CompletableFuture<List<InetAddress>>()
-        fun stop() {
+        // A concurrent batch close must not return before the winning
+        // deadline/cancellation path has actually retired the platform request.
+        @Synchronized fun stop() {
             if (stopped.compareAndSet(false, true)) {
-                result.complete(emptyList())
-                runCatching { request.close() }
+                try { runCatching { request.close() } }
+                finally { result.complete(emptyList()) }
             }
         }
     }
@@ -59,7 +61,7 @@ internal class AutoScanDnsBatch(private val create: (String) -> AutoScanDnsReque
         return emptyList()
     }
 
-    override fun close() {
+    @Synchronized override fun close() {
         if (closed.compareAndSet(false, true)) entries.values.forEach { it.stop() }
     }
 }
