@@ -1454,6 +1454,11 @@ public final class UserAppInstrumentation extends Instrumentation {
                     .put("outbounds",new JSONArray().put(new JSONObject().put("type","selector").put("tag","entry").put("outbounds",new JSONArray().put("hidden")))
                         .put(new JSONObject().put("type","vless").put("tag","hidden").put("server","10.0.2.2").put("server_port",18443).put("uuid",UUID)))
                     .put("route",new JSONObject().put("final","entry"));
+                TestProfiles.Result fixed=TestProfiles.parse(sing.toString());
+                require(fixed.rows.size()==1&&fixed.profiles.size()==1&&fixed.rows.get(0).profile==fixed.profiles.get(0)&&"Published AUTO".equals(fixed.rows.get(0).name)&&"Single logical row".equals(fixed.rows.get(0).providerDescription)&&"GROUP".equals(fixed.rows.get(0).protocol),"Fixed selector did not preserve exactly one logical publication");
+                require(fixed.rows.get(0).profile.outbound.getJSONObject("settings").getInt("port")==18443,"Fixed selector did not preserve its exact member");
+                // A custom default policy is outside the deliberately supported subset. Never publish its hidden leaf separately.
+                sing.getJSONArray("outbounds").getJSONObject(0).put("default","hidden");
                 TestProfiles.Result unsupported=TestProfiles.parse(sing.toString());
                 require(unsupported.rows.size()==1&&unsupported.profiles.isEmpty()&&"Published AUTO".equals(unsupported.rows.get(0).name),"Hidden member published independently");
             });
