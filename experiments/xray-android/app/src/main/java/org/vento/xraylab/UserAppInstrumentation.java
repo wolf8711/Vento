@@ -16,7 +16,7 @@ import org.json.*;
 public final class UserAppInstrumentation extends Instrumentation {
     private static final String UUID="b020a110-e78c-4c64-a819-dfcd29b82ea8";
     private static final String MARKER="VENTO_XRAY_FIXTURE_OK";
-    private String key,pin,certDer,transportOnly;
+    private String key,pin,certDer,transportOnly,archivePhase,archiveExpected;
     private boolean leakOnly,leakLockdownOnly,lanOnly,physicalDns,scheduleOnly;
     private int lanPeerUser;
     private UiAutomation qaAutomation;
@@ -24,7 +24,7 @@ public final class UserAppInstrumentation extends Instrumentation {
     private final StringBuilder report=new StringBuilder();
     private int failures=0;
     private interface Step{void run()throws Exception;}
-    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));scheduleOnly="true".equals(args.getString("scheduleOnly",""));lanPeerUser=Integer.parseInt(args.getString("lanPeerUser","0"));physicalDns="true".equals(args.getString("physicalDns",""));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);key=args.getString("realityKey","");pin=args.getString("certPin","");certDer=args.getString("certDer","");transportOnly=args.getString("transportOnly","");leakOnly="true".equals(args.getString("leakOnly",""));leakLockdownOnly="true".equals(args.getString("leakLockdownOnly",""));lanOnly="true".equals(args.getString("lanOnly",""));scheduleOnly="true".equals(args.getString("scheduleOnly",""));archivePhase=args.getString("archivePhase","");archiveExpected=args.getString("archiveExpected","");lanPeerUser=Integer.parseInt(args.getString("lanPeerUser","0"));physicalDns="true".equals(args.getString("physicalDns",""));start();}
     private void require(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     private void check(String name,Step step){
         try{step.run();report.append("PASS ").append(name).append('\n');}
@@ -852,6 +852,21 @@ public final class UserAppInstrumentation extends Instrumentation {
             java.util.List<TestTraffic.Interval> intervals=TestVpnService.trafficHistory();
             require(!TestVpnService.trafficHistoryRecording()&&intervals.size()==1&&intervals.get(0).up>0
                 &&intervals.get(0).down>0&&intervals.get(0).elapsedMs>0,"Background measured history missing");
+            // The archive must remain absent even after real measured background traffic.
+            require(!archiveFilesPresent(context)&&!archiveKeyPresent()&&TestHistoryStore.read(context).isEmpty(),"Unrequested archive/key created");
+            TestTraffic.Interval measured=intervals.get(0);
+            trafficDialogFixture(true,true,()->{
+                AlertDialog d=ui.trafficForFixture();TextView archive=d.findViewById(TestActivity.TRAFFIC_ARCHIVE_TEXT_ID);
+                require("Сохранено: 0/30".contentEquals(archive.getText()),"Fresh archive unexpectedly populated");
+                View save=d.findViewById(TestActivity.TRAFFIC_ARCHIVE_SAVE_ID);
+                require(save.isEnabled()&&save.performClick(),"Explicit background archive save unavailable");
+            });
+            waitFor(()->{try{return TestHistoryStore.read(context).size()==1;}catch(Exception ex){return false;}},"Background archive save not complete");
+            TestHistoryCodec.Entry saved=TestHistoryStore.read(context).get(0);
+            require(saved.elapsedMs==measured.elapsedMs&&saved.up==measured.up&&saved.down==measured.down&&archiveKeyPresent(),"Background archive not exact");
+            require(TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Saving archive interrupted VPN");
+            report.append("TUN_TRAFFIC_ARCHIVE_SEED pid=").append(android.os.Process.myPid()).append(" ms=").append(saved.elapsedMs)
+                .append(" up=").append(saved.up).append(" down=").append(saved.down).append(" sha=").append(archiveHash(context)).append('\n');
             runOnMainSync(()->TestVpnService.clearTrafficHistory());
             require(TestVpnService.trafficHistory().isEmpty(),"Background history clear");
             report.append("TUN_TRAFFIC_HISTORY_BACKGROUND_PASS activity_destroyed=1 positive=1 stopped=1 cleared=1\n");
@@ -1051,8 +1066,58 @@ public final class UserAppInstrumentation extends Instrumentation {
             if(ui!=null&&!ui.isDestroyed()){runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Expiry Activity not destroyed");}
         }
     }
+    private static File archiveFile(Context context){return new File(context.getNoBackupFilesDir(),"measured-history-v1.enc");}
+    private static boolean archiveFilesPresent(Context context){File f=archiveFile(context);return f.exists()||new File(f.getPath()+".bak").exists()||new File(f.getPath()+".new").exists();}
+    private static boolean archiveKeyPresent()throws Exception{
+        java.security.KeyStore keystore=java.security.KeyStore.getInstance("AndroidKeyStore");keystore.load(null);
+        return keystore.containsAlias("vento.xray.measured-history.v1");
+    }
+    private static String archiveHash(Context context)throws Exception{
+        java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+        try(FileInputStream in=new FileInputStream(archiveFile(context))){byte[] buf=new byte[128];int n;while((n=in.read(buf))!=-1)digest.update(buf,0,n);}
+        StringBuilder out=new StringBuilder();for(byte b:digest.digest())out.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return out.toString();
+    }
+    private void archiveColdFixture(boolean empty)throws Exception{
+        Context context=getTargetContext();
+        String[] parts=archiveExpected.split(":",-1);require(parts.length==5,"Missing exact archive seed");
+        long oldPid=Long.parseLong(parts[0]),elapsed=Long.parseLong(parts[1]),up=Long.parseLong(parts[2]),down=Long.parseLong(parts[3]);
+        String hash=parts[4];require(oldPid!=android.os.Process.myPid()&&elapsed>=100&&up>0&&down>0&&hash.matches("[0-9a-f]{64}"),"Cold process/seed witness invalid");
+        require(!TestVpnService.active&&!TestVpnService.busy&&!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().isEmpty()&&TestVpnService.trafficSample()==null,"Cold process resumed recording/VPN");
+        require(!TestRefreshSchedule.read(context).enabled&&TestSubscriptions.snapshot(context).groups.isEmpty(),"Unexpected active catalog/scheduling on cold start");
+        if(empty){require(!archiveFilesPresent(context)&&!archiveKeyPresent()&&TestHistoryStore.read(context).isEmpty(),"Deleted archive recovered after cold restart");}
+        else{
+            java.util.List<TestHistoryCodec.Entry> saved=TestHistoryStore.read(context);
+            require(saved.size()==1&&saved.get(0).elapsedMs==elapsed&&saved.get(0).up==up&&saved.get(0).down==down&&archiveKeyPresent()&&hash.equals(archiveHash(context)),"Cold archive exact data/key/hash mismatch");
+        }
+        ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        waitFor(()->groups()==0&&importReady(),"Cold empty catalog not ready");
+        trafficDialogFixture(false,true,()->{
+            AlertDialog d=ui.trafficForFixture();TextView archive=d.findViewById(TestActivity.TRAFFIC_ARCHIVE_TEXT_ID);
+            require(!d.findViewById(TestActivity.TRAFFIC_HISTORY_RECORD_ID).isEnabled()&&!d.findViewById(TestActivity.TRAFFIC_ARCHIVE_SAVE_ID).isEnabled(),"Archive cold start enabled recording/save without samples");
+            String expected=empty?"Сохранено: 0/30":"Сохранено: 1/30\n"+String.format(java.util.Locale.ROOT,"%.1f с · ↑ %s · ↓ %s",elapsed/1000.0,TestTraffic.bytes(up),TestTraffic.bytes(down));
+            require(expected.contentEquals(archive.getText()),"Cold archive UI not exact");
+        });
+        require(!TestVpnService.active&&!TestVpnService.trafficHistoryRecording()&&TestVpnService.trafficHistory().isEmpty(),"Reading archive resumed recording/VPN");
+        if(empty){
+            require(!archiveFilesPresent(context)&&!archiveKeyPresent(),"Reading empty archive regenerated key/file");
+            report.append("TUN_TRAFFIC_ARCHIVE_COLD_EMPTY pid=").append(android.os.Process.myPid()).append(" deleted=1 no_key=1 no_resume=1\n");
+            return;
+        }
+        require(hash.equals(archiveHash(context)),"Read-only reopen changed encrypted archive");
+        trafficDialogFixture(false,true,()->{
+            View delete=ui.trafficForFixture().findViewById(TestActivity.TRAFFIC_ARCHIVE_DELETE_ID);require(delete.isEnabled()&&delete.performClick(),"Explicit cold archive deletion unavailable");
+        });
+        waitFor(()->{try{return !archiveFilesPresent(context)&&!archiveKeyPresent()&&TestHistoryStore.read(context).isEmpty();}catch(Exception ex){return false;}},"Cold archive/key deletion not complete");
+        report.append("TUN_TRAFFIC_ARCHIVE_COLD_READ pid=").append(android.os.Process.myPid()).append(" exact=1 ciphertext_unchanged=1 no_resume=1 deleted=1 no_key=1\n");
+    }
     @Override public void onStart(){
         try{
+            if(!archivePhase.isEmpty()){
+                if("read".equals(archivePhase))check("Cold process exact read-only traffic archive and explicit deletion",()->archiveColdFixture(false));
+                else if("empty".equals(archivePhase))check("Cold process archive deletion persisted without recreating key",()->archiveColdFixture(true));
+                else check("Invalid archive phase",()->require(false,"Invalid phase"));
+                return;
+            }
             if(scheduleOnly){check("Framework schedule background refresh and interval generation",this::backgroundScheduleFixture);if(failures==0)check("Active source opt-out cancels held schedule and preserves manual refresh",this::activeSourceOptOutFixture);if(failures==0)check("Local expiry reminder through framework without VPN",this::expiryFixture);return;}
             if(lanOnly){check("Authenticated LAN proxy actual UI, independent UID TLS and teardown",this::lanFixture);return;}
             if(leakOnly){qaAutomation=getUiAutomation();android.accessibilityservice.AccessibilityServiceInfo ai=qaAutomation.getServiceInfo();ai.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;qaAutomation.setServiceInfo(ai);IntentFilter ackFilter=new IntentFilter("org.vento.leakprobe.PROBE_ACK");if(Build.VERSION.SDK_INT>=33)getTargetContext().registerReceiver(probeReceiver,ackFilter,Context.RECEIVER_EXPORTED);else getTargetContext().registerReceiver(probeReceiver,ackFilter);try{check("Independent UID dual-stack VLESS/Shadowsocks/dead manual TUN",this::leakFixture);if(failures==0)check("Independent UID system lockdown startup and dead TUN",this::lockdownFixture);}finally{getTargetContext().unregisterReceiver(probeReceiver);}return;}

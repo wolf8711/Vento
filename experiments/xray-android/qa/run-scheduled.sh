@@ -53,6 +53,32 @@ grep -Fx 'TUN_TRAFFIC_BACKGROUND_PASS positive=1 same_generation=1 monotonic=1' 
 grep -Fx 'TUN_TRAFFIC_HISTORY_BACKGROUND_PASS activity_destroyed=1 positive=1 stopped=1 cleared=1' "$OUT/user-app.log"
 grep -Fx 'PASS Active source opt-out cancels held schedule and preserves manual refresh' "$OUT/user-app.log"
 grep -Fx 'ACTIVE_SOURCE_OPT_OUT_PASS retired=1 no_overwrite=1 skipped=1 manual=1 persisted=1 session_stable=1' "$OUT/user-app.log"
+# Exact persisted archive from measured background traffic, not synthetic counters.
+seed=$(grep -E '^TUN_TRAFFIC_ARCHIVE_SEED pid=[1-9][0-9]* ms=[1-9][0-9]* up=[1-9][0-9]* down=[1-9][0-9]* sha=[0-9a-f]{64}$' "$OUT/user-app.log")
+test "$(printf '%s\n' "$seed" | wc -l)" = 1
+expected=$(printf '%s\n' "$seed" | sed -E 's/^TUN_TRAFFIC_ARCHIVE_SEED pid=([0-9]+) ms=([0-9]+) up=([0-9]+) down=([0-9]+) sha=([0-9a-f]{64})$/\1:\2:\3:\4:\5/')
+http_before=$(sha256sum "$OUT/http.log" | cut -d' ' -f1)
+# Isolated CI emulator only: force-stop removes the actual process, then start
+# instrumentation in a new process without resuming recording or modifying network.
+for phase in read empty; do
+  adb shell am force-stop org.vento.xraylab.safety
+  for n in {1..20};do [[ -z "$(adb shell pidof org.vento.xraylab.safety | tr -d '\r')" ]] && break;sleep 1;done
+  test -z "$(adb shell pidof org.vento.xraylab.safety | tr -d '\r')"
+  printf 'ARCHIVE_PROCESS_STOPPED phase=%s\n' "$phase" | tee -a "$OUT/archive-cold.log"
+  timeout 90 adb shell am instrument -w -r -e archivePhase "$phase" -e archiveExpected "$expected" org.vento.xraylab.safety/org.vento.xraylab.UserAppInstrumentation | tee "$OUT/archive-$phase.log"
+  grep -Fx 'APP_FAILURES=0' "$OUT/archive-$phase.log"
+  test "$(grep -c '^PASS ' "$OUT/archive-$phase.log")" = 1
+  if [[ "$phase" = read ]]; then
+    marker=$(grep -E '^TUN_TRAFFIC_ARCHIVE_COLD_READ pid=[1-9][0-9]* exact=1 ciphertext_unchanged=1 no_resume=1 deleted=1 no_key=1$' "$OUT/archive-$phase.log")
+    pid=$(printf '%s\n' "$marker"|sed -E 's/^TUN_TRAFFIC_ARCHIVE_COLD_READ pid=([0-9]+) .*/\1/')
+    test "$pid" != "${expected%%:*}"
+    expected="$pid:${expected#*:}"
+  else
+    grep -E '^TUN_TRAFFIC_ARCHIVE_COLD_EMPTY pid=[1-9][0-9]* deleted=1 no_key=1 no_resume=1$' "$OUT/archive-$phase.log"
+  fi
+done
+test "$http_before" = "$(sha256sum "$OUT/http.log" | cut -d' ' -f1)"
+printf 'ARCHIVE_COLD_HOST_PASS distinct_processes=1 no_http=1\n' | tee -a "$OUT/archive-cold.log"
 grep -Fx 'PASS Local expiry reminder through framework without VPN' "$OUT/user-app.log"
 grep -Fx 'EXPIRY_LOCAL_JOB_PASS default_off=1 background=1 counts=1 dedupe=1 lead=1 cancelled=1 private=1 no_vpn=1' "$OUT/user-app.log"
 for mode in background interval-hold optout-hold optout-manual; do
