@@ -1761,6 +1761,68 @@ public final class UserAppInstrumentation extends Instrumentation {
                     TestPingSettings.replace(c,TestPingSettings.read(c),initial);
                 }
             });
+            check("Explicit ping STOP retains only completed exact samples",()->{
+                Context c=getTargetContext();ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
+                Network net=TestPing.physical(cm);require(net!=null,"Missing physical fixture network");
+                TestProfiles.Result tcpRows=TestProfiles.parse(first()+"\n"+first().replace("10.0.2.2","parked.invalid").replace("Test-TCP","Held-DNS"));
+                require(tcpRows.rows.size()==2,"TCP cancellation rows missing");
+                final String tcpKey="fixture-partial-tcp",httpsKey="fixture-partial-https";
+                java.util.concurrent.ExecutorService exec=java.util.concurrent.Executors.newSingleThreadExecutor();
+                try{
+                    for(boolean explicit:new boolean[]{true,false}){
+                        AtomicReference<CancellationSignal> signal=new AtomicReference<>();
+                        TestPing.Check test=new TestPing.Check(cm,net,(network,host,cancel,callback)->{
+                            require(net.equals(network)&&"parked.invalid".equals(host),"Wrong held TCP resolver target");
+                            signal.set(cancel);
+                        });
+                        java.util.concurrent.Future<TestPing.Batch> future=exec.submit(()->test.run(tcpRows.rows,null));
+                        try{
+                            waitFor(()->test.completed.get()==1&&signal.get()!=null,"First TCP result not completed before held DNS");
+                            if(explicit)test.cancelExplicit();else test.cancel();
+                            TestPing.Batch partial=future.get(5,java.util.concurrent.TimeUnit.SECONDS);
+                            require(partial.cancelled&&partial.partial==explicit&&signal.get().isCanceled(),"Wrong TCP retirement mode");
+                            if(explicit){
+                                require(partial.values.size()==1&&partial.lookup(tcpRows.rows.get(0)).ms>0&&partial.lookup(tcpRows.rows.get(1))==null&&test.explicitStillValid(),"TCP STOP lost or fabricated a measurement");
+                                TestPing.remember(tcpKey,partial);
+                                require(TestPing.cached(tcpKey)==partial,"Stopped exact TCP sample not retained");
+                            }else{
+                                require(partial.values.isEmpty()&&!test.explicitStillValid(),"Invalidated TCP result escaped");
+                                TestPing.remember(tcpKey,partial);
+                                require(TestPing.cached(tcpKey)!=null&&TestPing.cached(tcpKey).values.size()==1,"Invalidation overwrote prior TCP result");
+                            }
+                        }finally{test.cancel();future.cancel(true);}
+                    }
+                    if(physicalDns){
+                        TestProfiles.Result httpsRows=TestProfiles.parse(first()+"\n"+first().replace("10.0.2.2","probe-hold.vento-fixture.test").replace("Test-TCP","Held-DNS"));
+                        require(httpsRows.rows.size()==2,"HTTPS cancellation rows missing");
+                        for(boolean explicit:new boolean[]{true,false}){
+                            TestHttpsBatch.Check test=new TestHttpsBatch.Check(c,cm,net,TestHttpsProbe.Method.GET,certDer);
+                            java.util.concurrent.Future<TestHttpsBatch.Batch> future=exec.submit(()->test.run(httpsRows.rows,null));
+                            try{
+                                waitFor(()->{
+                                    if(test.completed.get()!=1||test.permit.get()==null||test.service.getNow(null)==null)return false;
+                                    try{return TestProbeReservationService.fixtureDnsSent(test.service.getNow(null),test.permit.get());}
+                                    catch(Exception e){return false;}
+                                },"First HTTPS exact result not completed before held DNS");
+                                if(explicit)test.cancelExplicit();else test.cancel();
+                                TestHttpsBatch.Batch partial=future.get(6,java.util.concurrent.TimeUnit.SECONDS);
+                                require(partial.cancelled&&partial.partial==explicit,"Wrong HTTPS retirement mode");
+                                if(explicit){
+                                    require(partial.values.size()==1&&partial.lookup(0)!=null&&partial.lookup(0).result.ok&&partial.lookup(1)==null&&test.explicitStillValid(),"HTTPS STOP lost or fabricated a measurement");
+                                    TestHttpsBatch.remember(httpsKey,partial);
+                                    require(TestHttpsBatch.cached(httpsKey,TestHttpsProbe.Method.GET)==partial,"Completed HTTPS sample not retained");
+                                }else{
+                                    require(partial.values.isEmpty()&&!test.explicitStillValid(),"Invalidated HTTPS result escaped");
+                                    TestHttpsBatch.remember(httpsKey,partial);
+                                    require(TestHttpsBatch.cached(httpsKey,TestHttpsProbe.Method.GET)!=null&&TestHttpsBatch.cached(httpsKey,TestHttpsProbe.Method.GET).values.size()==1,"Invalidation overwrote prior HTTPS result");
+                                }
+                                try(TestNativeLease available=TestNativeLease.tryAcquire(c.getNoBackupFilesDir())){require(available!=null,"Cancelled HTTPS worker leaked native lease");}
+                            }finally{test.cancel();future.cancel(true);}
+                        }
+                    }
+                    report.append("PING_EXPLICIT_STOP_PASS tcp=1 invalidation=1 https=").append(physicalDns?1:0).append(" no_fabricated=1\n");
+                }finally{exec.shutdownNow();TestPing.forget(tcpKey);TestHttpsBatch.forget(httpsKey);}
+            });
             check("HTTPS ping UI selects exact profile and separate GET HEAD cache",()->{
                 selectGroup(0,2);
                 String snapshot=TestSubscriptions.load(getTargetContext()).get(0).snapshotId;

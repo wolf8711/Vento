@@ -57,11 +57,14 @@ final class TestPing {
     static final class Batch {
         final Network network;
         final Map<Endpoint,Measurement> values;
-        final boolean cancelled;
+        final boolean cancelled,partial;
         final int eligible,unsupported;
         Batch(Network network,Map<Endpoint,Measurement> values,boolean cancelled,int eligible,int unsupported){
+            this(network,values,cancelled,false,eligible,unsupported);
+        }
+        Batch(Network network,Map<Endpoint,Measurement> values,boolean cancelled,boolean partial,int eligible,int unsupported){
             this.network=network;this.values=Collections.unmodifiableMap(new LinkedHashMap<>(values));
-            this.cancelled=cancelled;this.eligible=eligible;this.unsupported=unsupported;
+            this.cancelled=cancelled;this.partial=partial;this.eligible=eligible;this.unsupported=unsupported;
         }
         Measurement lookup(TestProfiles.Row row){Measurement m=values.get(endpoint(row));return m!=null&&m.fresh()?m:null;}
     }
@@ -70,7 +73,7 @@ final class TestPing {
     private static final LinkedHashMap<String,Batch> cache=new LinkedHashMap<>(16,0.75f,true);
     static synchronized Batch cached(String id){return id==null?null:cache.get(id);}
     static synchronized void remember(String id,Batch batch){
-        if(id==null||batch==null||batch.cancelled)return;
+        if(id==null||batch==null||(batch.cancelled&&!batch.partial))return;
         cache.put(id,batch);
         while(cache.size()>TestSubscriptions.MAX_GROUPS)cache.remove(cache.keySet().iterator().next());
     }
@@ -87,7 +90,8 @@ final class TestPing {
         final ConnectivityManager cm;
         final Network network;
         final TestPingSettings limits;
-        final AtomicBoolean cancelled=new AtomicBoolean();
+        final AtomicBoolean cancelled=new AtomicBoolean(),retired=new AtomicBoolean(),explicit=new AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicInteger completed=new java.util.concurrent.atomic.AtomicInteger();
         final Set<Socket> open=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
         final ConcurrentHashMap<String,Lookup> lookups=new ConcurrentHashMap<>();
         // Android 10+ offers a network-scoped, explicitly cancellable resolver.
@@ -109,7 +113,10 @@ final class TestPing {
         // Fixture seam; production always uses Android's network-bound resolver.
         Check(ConnectivityManager cm,Network network,Resolver resolver){this(cm,network,TestPingSettings.DEFAULT,resolver);}
         Check(ConnectivityManager cm,Network network,TestPingSettings limits,Resolver resolver){this.cm=cm;this.network=network;this.limits=Objects.requireNonNull(limits);this.resolver=resolver;}
-        void cancel(){
+        void cancel(){retired.set(true);stop();}
+        void cancelExplicit(){explicit.set(true);stop();}
+        boolean explicitStillValid(){return explicit.get()&&!retired.get()&&network.equals(physical(cm));}
+        private void stop(){
             cancelled.set(true);
             for(Socket s:open)try{s.close();}catch(Exception ignored){}
             for(Lookup task:lookups.values())task.cancel();
@@ -189,7 +196,7 @@ final class TestPing {
             Iterator<Endpoint> iterator=pending.iterator();
             ExecutorCompletionService<Map.Entry<Endpoint,Measurement>> completion=new ExecutorCompletionService<>(sockets);
             long deadline=SystemClock.elapsedRealtime()+limits.budgetMs;
-            boolean invalid;
+            boolean invalid,partial;
             try{
                 while(valid()&&SystemClock.elapsedRealtime()<deadline){
                     while(iterator.hasNext()&&submitted.size()<8){
@@ -201,17 +208,22 @@ final class TestPing {
                     if(f==null)continue;submitted.remove(f);
                     try{
                         Map.Entry<Endpoint,Measurement> value=f.get();
-                        if(value.getValue()!=null)values.put(value.getKey(),value.getValue());
+                        if(value.getValue()!=null){values.put(value.getKey(),value.getValue());completed.incrementAndGet();}
                     }catch(ExecutionException|CancellationException ignored){}
                 }
             }catch(InterruptedException e){Thread.currentThread().interrupt();}
             finally{
                 invalid=!valid()||Thread.currentThread().isInterrupted();
-                cancel();
+                partial=invalid&&explicitStillValid()&&!Thread.currentThread().isInterrupted();
+                // Only already completed, exact observations may survive the
+                // user's STOP. Invalidation by lifecycle/network never publishes.
+                stop();
                 for(Future<?> f:submitted)f.cancel(true);
             }
-            if(invalid)values.clear();
-            return new Batch(network,values,invalid,eligible,unsupported);
+            if(invalid&&!partial)values.clear();
+            if(partial&&previous!=null&&network.equals(previous.network))
+                for(TestProfiles.Row row:rows){Endpoint ep=endpoint(row);Measurement old=previous.lookup(row);if(ep!=null&&old!=null)values.putIfAbsent(ep,old);}
+            return new Batch(network,values,invalid,partial,eligible,unsupported);
         }
     }
 }

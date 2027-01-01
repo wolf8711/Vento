@@ -24,9 +24,12 @@ final class TestHttpsBatch {
         final TestHttpsProbe.Method method;
         final Map<Integer,Measurement> values;
         final int eligible,unsupported;
-        final boolean cancelled;
+        final boolean cancelled,partial;
         Batch(Network n,TestHttpsProbe.Method m,Map<Integer,Measurement> v,int e,int u,boolean c){
-            network=n;method=m;values=Collections.unmodifiableMap(new LinkedHashMap<>(v));eligible=e;unsupported=u;cancelled=c;
+            this(n,m,v,e,u,c,false);
+        }
+        Batch(Network n,TestHttpsProbe.Method m,Map<Integer,Measurement> v,int e,int u,boolean c,boolean partial){
+            network=n;method=m;values=Collections.unmodifiableMap(new LinkedHashMap<>(v));eligible=e;unsupported=u;cancelled=c;this.partial=partial;
         }
         Measurement lookup(int row){Measurement m=values.get(row);return m!=null&&m.fresh()?m:null;}
     }
@@ -36,7 +39,7 @@ final class TestHttpsBatch {
         return snapshot==null||method==null?null:cache.get(key(snapshot,method));
     }
     static synchronized void remember(String snapshot,Batch batch){
-        if(snapshot==null||batch==null||batch.cancelled)return;
+        if(snapshot==null||batch==null||(batch.cancelled&&!batch.partial))return;
         cache.put(key(snapshot,batch.method),batch);
         while(cache.size()>2*TestSubscriptions.MAX_GROUPS)cache.remove(cache.keySet().iterator().next());
     }
@@ -67,7 +70,8 @@ final class TestHttpsBatch {
         final Context context;final ConnectivityManager manager;final Network network;
         final TestHttpsProbe.Method method;
         final TestPingSettings limits;
-        final AtomicBoolean cancelled=new AtomicBoolean();
+        final AtomicBoolean cancelled=new AtomicBoolean(),retired=new AtomicBoolean(),explicit=new AtomicBoolean();
+        final AtomicInteger completed=new AtomicInteger();
         final AtomicReference<TestProbeAuthority.Permit> permit=new AtomicReference<>();
         final CompletableFuture<IBinder> service=new CompletableFuture<>();
         final String fixtureCert;
@@ -77,7 +81,10 @@ final class TestHttpsBatch {
         Check(Context c,ConnectivityManager manager,Network network,TestHttpsProbe.Method method,String fixtureCert,TestPingSettings limits){
             this.context=c.getApplicationContext();this.manager=manager;this.network=network;this.method=method;this.fixtureCert=fixtureCert;this.limits=Objects.requireNonNull(limits);
         }
-        void cancel(){
+        void cancel(){retired.set(true);stop();}
+        void cancelExplicit(){explicit.set(true);stop();}
+        boolean explicitStillValid(){return explicit.get()&&!retired.get()&&network.equals(TestPing.physical(manager));}
+        private void stop(){
             cancelled.set(true);
             TestProbeAuthority.Permit p=permit.get();if(p!=null)p.close();
             service.cancel(false);
@@ -135,11 +142,16 @@ final class TestHttpsBatch {
                     if(remaining<1500)break;
                     TestHttpsProbe.Result r=measure(remote,item.getValue(),(int)Math.min(limits.httpsMs,remaining-500));
                     if(r==null){failed=true;break;}
-                    values.put(item.getKey(),new Measurement(r));
+                    values.put(item.getKey(),new Measurement(r));completed.incrementAndGet();
                 }
             }catch(Exception e){failed=true;}
             finally{if(bound)try{context.unbindService(connection);}catch(RuntimeException ignored){}}
-            return new Batch(network,method,values,candidates.size(),unsupported,failed||!valid());
+            boolean invalid=failed||!valid();
+            boolean partial=invalid&&explicitStillValid();
+            if(partial&&previous!=null&&network.equals(previous.network)&&method==previous.method)
+                for(int index:candidates.keySet()){Measurement old=previous.lookup(index);if(old!=null)values.putIfAbsent(index,old);}
+            if(invalid&&!partial)values.clear();
+            return new Batch(network,method,values,candidates.size(),unsupported,invalid,partial);
         }
     }
 }

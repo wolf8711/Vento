@@ -97,6 +97,7 @@ public final class TestActivity extends Activity {
     private String pingMethodName(){return httpsMethod==null?"TCP":"HTTPS "+httpsMethod.name();}
     private TestHttpsBatch.Batch cachedHttps(){return TestHttpsBatch.cached(currentSnapshot(),httpsMethod);}
     private void cancelPing(){pingCancelled=true;if(pingCheck!=null)pingCheck.cancel();if(httpsCheck!=null)httpsCheck.cancel();}
+    private void stopPingExplicitly(){pingCancelled=true;if(pingCheck!=null)pingCheck.cancelExplicit();if(httpsCheck!=null)httpsCheck.cancelExplicit();}
 
     // Only the exact immutable group snapshot can restore fresh TCP measurements.
     private String currentSnapshot(){
@@ -993,16 +994,17 @@ public final class TestActivity extends Activity {
             runOnUiThread(()->{
                 if(isDestroyed()||httpsCheck!=check)return;
                 boolean stopped=pingCancelled||batch==null||batch.cancelled||!check.valid();
+                boolean exact=imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot())&&httpsMethod==check.method;
+                boolean retain=stopped&&batch!=null&&exact&&check.explicitStillValid()&&(batch.partial||!batch.cancelled);
                 httpsCheck=null;pingCancelled=false;
-                if(!stopped&&imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot())&&httpsMethod==check.method)
-                    TestHttpsBatch.remember(snapshot,batch);
+                if((!stopped&&exact)||retain)TestHttpsBatch.remember(snapshot,batch);
                 refreshState();refreshCatalogOrder();showPingSummary();
-                if(stopped)pingInfo.setText("Проверка остановлена или недоступна. Старые измерения не изменены.");
+                if(stopped)pingInfo.setText(retain?"Проверка остановлена. Завершённые замеры сохранены.":"Проверка остановлена или недоступна. Старые измерения не изменены.");
             });
         });
     }
     private void checkPing(){
-        if(pingBusy()){cancelPing();ping.setEnabled(false);pingInfo.setText("Остановка проверки…");return;}
+        if(pingBusy()){stopPingExplicitly();ping.setEnabled(false);pingInfo.setText("Остановка проверки…");return;}
         if(httpsMethod!=null){if(!importing&&!initializing&&!storageError&&!TestVpnService.hasTunnelingPolicy())runHttpsCheck();return;}
         if(importing||initializing||storageError||TestVpnService.hasTunnelingPolicy())return;
         final TestProfiles.Result scope=imported;
@@ -1026,13 +1028,15 @@ public final class TestActivity extends Activity {
             runOnUiThread(()->{
                 if(isDestroyed()||pingCheck!=check)return;
                 boolean stopped=pingCancelled||result==null||result.cancelled;
-                pingCheck=null;pingCancelled=false;
                 Network current=TestPing.physical(cm);
-                if(!stopped&&network.equals(current)&&imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot()))TestPing.remember(snapshot,result);
+                boolean exact=network.equals(current)&&imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot())&&httpsMethod==null;
+                boolean retain=stopped&&result!=null&&exact&&check.explicitStillValid()&&(result.partial||!result.cancelled);
+                pingCheck=null;pingCancelled=false;
+                if((!stopped&&exact)||retain)TestPing.remember(snapshot,result);
                 refreshState();
                 refreshCatalogOrder();
                 showPingSummary();
-                if(stopped)pingInfo.setText("Проверка остановлена или сеть изменилась. Старые измерения не изменены.");
+                if(stopped)pingInfo.setText(retain?"Проверка остановлена. Завершённые замеры сохранены.":"Проверка остановлена или сеть изменилась. Старые измерения не изменены.");
             });
         });
     }
