@@ -14,6 +14,9 @@ on:
       - 'app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt'
       - 'app/src/main/java/com/vento/vpn/platform/AutoStartupPolicy.kt'
       - 'app/src/main/java/com/vento/vpn/platform/AutoScanDnsBatch.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/DirectScanGate.kt'
+      - 'app/src/main/java/com/vento/vpn/ui/PingHub.kt'
+      - 'app/src/androidTest/java/com/vento/vpn/platform/DirectScanRuntimeFixtureTest.kt'
       - 'app/src/main/java/com/vento/vpn/platform/AndroidAutoScanDns.kt'
       - '.github/fixtures/native-provider-source-runtime/**'
       - '.github/workflows/native-provider-source-runtime.yml'
@@ -277,6 +280,11 @@ jobs:
           grep -Fx 'OK (1 test)' "$fix/auto-dns-instrument.txt"
           adb logcat -d -s AutoScanDnsFixture:I | tee "$fix/auto-dns-fixture-log.txt"
           grep -F 'AUTO_DNS_CANCELLATION_SIGNAL_PASS' "$fix/auto-dns-fixture-log.txt"
+          adb logcat -c
+          timeout 90 adb shell am instrument -w -r -e class com.vento.vpn.platform.DirectScanRuntimeFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/direct-scan-instrument.txt"
+          grep -Fx 'OK (1 test)' "$fix/direct-scan-instrument.txt"
+          adb logcat -d -s DirectScanRuntimeFixture:I | tee "$fix/direct-scan-log.txt"
+          grep -F 'DIAGNOSTIC_TCP_ANDROID_PASS real_tcp=1 held_dns=1 partial=1 late=0 joined=1 reopen=1 vpn_started=0' "$fix/direct-scan-log.txt"
           adb logcat -c
           timeout 180 adb shell am instrument -w -r -e class com.vento.vpn.platform.NativeProviderRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           adb logcat -d -s ProviderRuntimeFixture:I > "$fix/fixture-log.txt"
