@@ -1244,9 +1244,10 @@ internal fun HomeDashboard(
                     { network.socketFactory.createSocket() },
                     if (icmp) ({ address, timeout ->
                         check(ownsEchoInterface()) { "ICMP: physical network changed" }
-                        VentoProbeSession.icmpDelay(address, iface, timeout, cancelled).also {
-                            check(ownsEchoInterface()) { "ICMP: physical network changed" }
-                        }
+                        val echo = com.vento.vpn.platform.PhysicalIcmpEcho.measure(manager, network, address, timeout) { !cancelled() }
+                        check(ownsEchoInterface()) { "ICMP: physical network changed" }
+                        check(echo.status == com.vento.vpn.platform.PhysicalIcmpEcho.Status.REPLY) { "ICMP: " + echo.stage }
+                        echo.ms.toLong()
                     }) else null,
                     isCancelled = cancelled)
                 val backgroundWatch = if (automatic) watchAutomaticDirectPing(context) {

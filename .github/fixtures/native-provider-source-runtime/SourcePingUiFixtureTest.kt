@@ -222,10 +222,18 @@ class SourcePingUiFixtureTest {
             click("Сохранить")
             waitFor("Persisted source ICMP") { sources.getString(prefA,null) == "icmp" }
             sourceControl("Ping Source A","Проверить пинг этой подписки")
-            waitFor("Real source ICMP result",20000L) {
-                pings.getString(echoA,null)?.let {
-                    it.endsWith(" · ICMP") && it.substringBefore(' ').toLongOrNull()?.let { ms -> ms > 0 } == true
-                } == true
+            try {
+                waitFor("Real source ICMP result",20000L) {
+                    pings.getString(echoA,null)?.let {
+                        it.endsWith(" · ICMP") && it.substringBefore(' ').toLongOrNull()?.let { ms -> ms > 0 } == true
+                    } == true
+                }
+            } catch (failure: AssertionError) {
+                Log.i("SourcePingUiFixture","SOURCE_ICMP_DIAGNOSTIC cache=" + pings.getString(echoA,null))
+                val physical = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
+                val proof = PhysicalIcmpEcho.measure(cm, physical, java.net.InetAddress.getByName("10.0.2.2"), 1000) { true }
+                Log.i("SourcePingUiFixture","SOURCE_ICMP_DIAGNOSTIC native=" + proof.status + " stage=" + proof.stage)
+                throw failure
             }
             assertEquals(tcpA,pings.getString(pa.identity,null))
             assertNull(pings.getString(pb.identity,null))
@@ -238,12 +246,12 @@ class SourcePingUiFixtureTest {
             assertEquals("icmp", sources.getString(prefA,null))
             assertNotNull(pings.getString(echoA,null))
             val address = java.net.InetAddress.getByName("10.0.2.2")
-            assertTrue(runCatching { VentoProbeSession.icmpDelay(address,null,700) }.isFailure)
+            val denied = PhysicalIcmpEcho.measure(cm,null,address,700) { true }
+            assertEquals(PhysicalIcmpEcho.Status.CANCELLED, denied.status)
             val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
             assertNotNull(network)
-            val iface = cm.getLinkProperties(network!!)?.interfaceName
-            assertFalse(iface.isNullOrBlank())
-            assertTrue(runCatching { VentoProbeSession.icmpDelay(address,iface,700) { true } }.isFailure)
+            val cancelled = PhysicalIcmpEcho.measure(cm,network,address,700) { false }
+            assertEquals(PhysicalIcmpEcho.Status.CANCELLED, cancelled.status)
             assertTrue(noVpn())
             Log.i("SourcePingUiFixture","SOURCE_ICMP_UI_PASS exact=1 method_isolation=1 persisted=1 no_binding_rejected=1 cancelled_rejected=1 vpn_started=0")
         } finally {
