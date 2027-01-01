@@ -434,6 +434,11 @@ shutil.copyfile(here/"ProviderMetadataRuntimeFixtureTest.kt",Path("app/src/andro
 shutil.copyfile(here/"AutoScanDnsRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/AutoScanDnsRuntimeFixtureTest.kt"))
 p=root/"AndroidManifest.xml"
 s=p.read_text()
+# Android 11+ hides the disposable device-owner package because it has
+# no launcher activity. Expose only this fixture peer to the fixture APK;
+# the production manifest and its launcher-app visibility are unchanged.
+assert s.count("</queries>")==1
+s=s.replace("</queries>",'<package android:name="com.vento.fixture.admin" /></queries>')
 s,n=re.subn(r'<service\s+android:name="\.platform\.VentoVpnService"[^>]*>.*?</service>',"",s,flags=re.S)
 assert n==1
 assert s.count("</application>")==1
