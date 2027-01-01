@@ -147,7 +147,9 @@ object SingBoxConfigImporter {
         }.groupingBy { it }.eachCount()
         val order = mutableListOf<String>()
         val serviceTags = hashSetOf<String>()
-        val unsupportedTags = hashSetOf<String>()
+        // The source namespace must not choose a last/first declaration when
+        // a provider repeats a tag across outbounds or endpoints.
+        val unsupportedTags = sourceTagCounts.filterValues { it != 1 }.keys.toHashSet()
         val unsupportedPolicyGroupTags = hashSetOf<String>()
         val stagedOnlyUrlTestTags = hashSetOf<String>()
         val usedRowTags = (0 until outbounds.length()).mapNotNullTo(hashSetOf()) {
@@ -159,7 +161,7 @@ object SingBoxConfigImporter {
             while (!usedRowTags.add(tag)) tag = "$base:${++suffix}"
             return tag
         }
-        fun sourceTag(o: JSONObject): String? = o.optString("tag").takeIf(String::isNotBlank)
+        fun sourceTag(o: JSONObject): String? = (o.opt("tag") as? String)?.takeIf(String::isNotBlank)
         fun recordEntry(o: JSONObject, entry: Pair<String, VpnProfile>) {
             val profile = entry.second
             entries.putIfAbsent(profile.identity, entry)
@@ -197,7 +199,16 @@ object SingBoxConfigImporter {
             if (type in setOf("selector", "urltest", "fallback", "clash-load-balance")) {
                 val rawMembers = outbound.optJSONArray("outbounds")
                 val members = rawMembers?.strings().orEmpty()
-                val tag = sourceTag(outbound) ?: newRowTag("$type-${i + 1}")
+                val rawTag = sourceTag(outbound)
+                val malformedTag = outbound.has("tag") && (rawTag == null || sourceTagCounts[rawTag] != 1)
+                // Keep each ambiguous publication separately visible. No reference
+                // to its original source tag can resolve to this synthetic row.
+                val tag = if (malformedTag) newRowTag("unavailable-group:${i + 1}")
+                    else rawTag ?: newRowTag("$type-${i + 1}")
+                if (malformedTag) {
+                    unsupportedPolicyGroupTags += tag
+                    unsupportedTags += tag
+                }
                 // JSONObject.optString coerces integers, booleans and objects
                 // to strings. Keep the row for display, but never allow such
                 // malformed references to select a real matching proxy tag.
@@ -238,8 +249,9 @@ object SingBoxConfigImporter {
                     if (sourceTagCounts[tag] == 1 && outbound.opt("tag") == tag)
                         nativeUrlTestSources[tag] = outbound
                 }
-                groups += Group(tag, meaningfulProviderLabel(explicitProviderConfigTitle(outbound), tag,
-                    providerNameHintFromDescription(providerConfigDescription(outbound))) ?: tag,
+                val publicationTag = rawTag ?: tag
+                groups += Group(tag, meaningfulProviderLabel(explicitProviderConfigTitle(outbound), publicationTag,
+                    providerNameHintFromDescription(providerConfigDescription(outbound))) ?: publicationTag,
                     type, members, outbound.optString("default").takeIf(String::isNotBlank),
                     description = providerConfigDescription(outbound), sourceFormat = "JSON")
                 continue

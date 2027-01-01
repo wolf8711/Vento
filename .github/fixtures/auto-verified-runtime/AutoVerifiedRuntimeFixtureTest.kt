@@ -186,6 +186,11 @@ class AutoVerifiedRuntimeFixtureTest {
             // our second live fixture server. It must not reach the core.
             val malformedJson=unsupportedJson.replace("\"tag\":\"b\"", "\"tag\":\"2\"")
                 .replace("\"a\",\"b\"", "\"a\",2").replace(",\"interrupt_exist_connections\":true", "")
+            val duplicateGroupJson=unsupportedJson.replace(
+                """"type":"selector","tag":"Blocked","outbounds":["a","b"],"interrupt_exist_connections":true""",
+                """"type":"selector","tag":"Blocked","remarks":"Duplicate A","outbounds":["a","b"]},{"type":"selector","tag":"Blocked","remarks":"Duplicate B","outbounds":["b","a"]""")
+            val duplicateLeafJson=unsupportedJson.replace("\"tag\":\"a\"", "\"tag\":\"b\"")
+                .replace("\"a\",\"b\"", "\"b\",\"b\"").replace(",\"interrupt_exist_connections\":true", "")
             val labelJson=unsupportedJson.replace("\"interrupt_exist_connections\":true",
                 "\"remarks\":\"🌍 Игры\",\"meta\":{\"serverDescription\":\"Provider choice\"},\"default\":\"b\"")
             val labeled=SubscriptionImportPipeline.parseDetailed(labelJson,null,emptyMap(),null)
@@ -199,11 +204,17 @@ class AutoVerifiedRuntimeFixtureTest {
             Log.i("AutoVerifiedFixture","SELECTOR_LABEL_IMPORT_PASS manual=1 default=1 names=1 persisted=1")
             var blockedCommands = 0
             try {
-                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml,unknownSelectorJson,malformedJson)) {
+                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml,unknownSelectorJson,malformedJson,duplicateGroupJson,duplicateLeafJson)) {
                     val parsed = SubscriptionImportPipeline.parseDetailed(raw,null,emptyMap(),null)
                     assertEquals(2,parsed.entries.size)
-                    assertEquals(listOf("Blocked","Parent"),parsed.groups.map{it.name})
-                    assertTrue(parsed.groups.all{it.isUnavailable() && it.memberTags.size==2})
+                    if (raw == duplicateGroupJson) {
+                        assertEquals(listOf("Duplicate A","Duplicate B","Parent"),parsed.groups.map{it.name})
+                        assertEquals(3,parsed.groups.map{it.tag}.toSet().size)
+                        assertTrue(parsed.groups.all{it.isUnavailable()})
+                    } else {
+                        assertEquals(listOf("Blocked","Parent"),parsed.groups.map{it.name})
+                        assertTrue(parsed.groups.all{it.isUnavailable() && it.memberTags.size==2})
+                    }
                     if (raw == unsupportedModeJson) {
                         assertNotNull(parsed.groups.first().nativeUrlTest)
                         assertEquals("urltest", parsed.groups.first().type)
@@ -253,10 +264,11 @@ class AutoVerifiedRuntimeFixtureTest {
                         .remove("groups_$keyA").commit())
                 }
             }
-            assertEquals(24,blockedCommands)
+            assertEquals(34,blockedCommands)
             Log.i("AutoVerifiedFixture","UNSUPPORTED_SELECTOR_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","UNSUPPORTED_URLTEST_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","MALFORMED_SELECTOR_POLICY_PASS variants=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
+            Log.i("AutoVerifiedFixture","AMBIGUOUS_SOURCE_TAG_PASS variants=2 blocked=10 no_tun=1 no_candidate=1 browse_preserved=1")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)

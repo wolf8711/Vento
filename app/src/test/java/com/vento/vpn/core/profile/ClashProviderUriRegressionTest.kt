@@ -297,6 +297,40 @@ class ClashProviderUriRegressionTest {
         assertFalse(SingBoxConfigImporter.decodeGroups(stored.toString()).single { it.tag == "manual" }.manualSelector)
     }
 
+    @Test fun ambiguousSourceTagsPreserveEveryGroupWithoutChoosingAnArbitraryPeer() {
+        val raw = """{"outbounds":[
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"b","server":"b.example","server_port":1080},
+            {"type":"socks","tag":"duplicate-leaf","server":"one.example","server_port":1080},
+            {"type":"socks","tag":"duplicate-leaf","server":"two.example","server_port":1080},
+            {"type":"selector","tag":"duplicate-group","remarks":"Group A","outbounds":["a","b"]},
+            {"type":"selector","tag":"duplicate-group","remarks":"Group B","outbounds":["b","a"]},
+            {"type":"selector","tag":"parent","remarks":"Parent","outbounds":["duplicate-group"]},
+            {"type":"urltest","tag":"leaf-parent","remarks":"Ambiguous leaves","outbounds":["duplicate-leaf"]},
+            {"type":"selector","tag":"b","remarks":"Conflicting group","outbounds":["a"]},
+            {"type":"selector","tag":"collision-parent","remarks":"Collision parent","outbounds":["b"]},
+            {"type":"selector","tag":123,"remarks":"Malformed group","outbounds":["a"]},
+            {"type":"selector","tag":"numeric-parent","remarks":"Numeric group parent","outbounds":["123"]},
+            {"type":"socks","tag":"456","server":"string.example","server_port":1080},
+            {"type":"socks","tag":456,"server":"number.example","server_port":1080},
+            {"type":"selector","tag":"valid","remarks":"Valid exact","outbounds":["456"]}
+        ]}"""
+        val parsed = VpnSubscriptionParser.parseDetailed(raw)
+        val blocked = listOf("Group A","Group B","Parent","Ambiguous leaves","Conflicting group",
+            "Collision parent","Malformed group","Numeric group parent")
+        val providerRows = rows(parsed)
+        assertEquals(blocked, providerRows.filter { it.title in blocked }.map { it.title })
+        val groups = parsed.groups.filter { it.name in blocked }
+        assertEquals(blocked.size, groups.map { it.tag }.toSet().size)
+        assertTrue(groups.all { it.isUnavailable() && !it.isAutomatic() && !it.manualSelector && it.defaultTag == null })
+        assertTrue(providerRows.filter { it.title in blocked }.all { it.unavailable && it.profile == null && it.probeIds.isEmpty() })
+        val valid = parsed.groups.single { it.name == "Valid exact" }
+        val stringPeer = parsed.entries.single { it.second.server == "string.example" }.second.identity
+        assertTrue(valid.manualSelector)
+        assertEquals(listOf(stringPeer),valid.memberTags)
+        assertEquals(parsed.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
+    }
+
     @Test fun jsonSelectorDisplayMetadataDoesNotTurnManualChoiceIntoAuto() {
         val raw = """{"outbounds":[
             {"type":"socks","tag":"a","server":"a.example","server_port":1080},
