@@ -351,6 +351,9 @@ class AutoVerifiedRuntimeFixtureTest {
             assertEquals(b.identity,manualIdentity)
             store.select(a)
             assertFalse(hasTun())
+            // Disposable fixture: pre-grant notification permission so a real
+            // row click does not open a system dialog on API 33+.
+            if (Build.VERSION.SDK_INT >= 33) shell("pm grant ${app.packageName} android.permission.POST_NOTIFICATIONS")
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()
             val manualActivity=instrumentation.startActivitySync(Intent(app,MainActivity::class.java)
@@ -360,26 +363,50 @@ class AutoVerifiedRuntimeFixtureTest {
                 val label="Manual Nested Default"
                 val ui=instrumentation.uiAutomation
                 var clicked=false
-                repeat(12) {
+                fun exactTitle(text: CharSequence?): Boolean {
+                    val raw=text?.toString()?.trim().orEmpty()
+                    return raw==label || raw.startsWith("$label\n") || raw.startsWith("$label, ")
+                }
+                fun dumpVisibleTree(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int=0) {
+                    if (node==null || depth>15 || node.packageName?.toString()!=app.packageName) return
+                    if (node.isVisibleToUser) {
+                        val rect=android.graphics.Rect().also(node::getBoundsInScreen)
+                        Log.i("DefaultRowUI", "depth=$depth text=${node.text} desc=${node.contentDescription} click=${node.isClickable} enabled=${node.isEnabled} bounds=$rect")
+                    }
+                    for (i in 0 until node.childCount) dumpVisibleTree(node.getChild(i),depth+1)
+                }
+                repeat(18) { attempt ->
                     if (!clicked) {
+                        instrumentation.waitForIdleSync()
                         val root=ui.rootInActiveWindow
                         val matches=root?.findAccessibilityNodeInfosByText(label).orEmpty().filter {
-                            it.text?.toString()==label && it.packageName?.toString()==app.packageName && it.isVisibleToUser
+                            (exactTitle(it.text) || exactTitle(it.contentDescription)) && it.packageName?.toString()==app.packageName && it.isVisibleToUser
                         }
-                        if (matches.size==1) {
-                            var node: android.view.accessibility.AccessibilityNodeInfo?=matches.single()
+                        if (attempt==0 || attempt==5 || attempt==17) dumpVisibleTree(root)
+                        // Compose can merge the title and protocol subtitle in
+                        // one accessibility node. Require an exact first title,
+                        // then deduplicate the actual enabled clickable row.
+                        val targets=matches.mapNotNull { match ->
+                            var node: android.view.accessibility.AccessibilityNodeInfo?=match
+                            var target: android.view.accessibility.AccessibilityNodeInfo?=null
                             for (i in 0..5) {
                                 val current=node ?: break
                                 if (current.isClickable && current.isEnabled && current.isVisibleToUser &&
                                     current.packageName?.toString()==app.packageName) {
-                                    val rect=android.graphics.Rect()
-                                    current.getBoundsInScreen(rect)
-                                    assertTrue("Real row bounds",!rect.isEmpty)
-                                    shell("input tap ${rect.centerX()} ${rect.centerY()}")
-                                    clicked=true
-                                    break
+                                    target=current; break
                                 }
                                 node=current.parent
+                            }
+                            target
+                        }.distinctBy { android.graphics.Rect().also(it::getBoundsInScreen).toShortString() }
+                        if (targets.size==1) {
+                            val target=targets.single()
+                            val rect=android.graphics.Rect().also(target::getBoundsInScreen)
+                            assertTrue("Real row bounds",!rect.isEmpty)
+                            clicked=target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            if (!clicked) {
+                                shell("input tap ${rect.centerX()} ${rect.centerY()}")
+                                clicked=true
                             }
                         }
                         if (!clicked) {
