@@ -65,12 +65,20 @@ class AppRoutingUiFixtureTest {
         // The small emulator viewport can clip a card after a fling. Sweep at
         // a controlled speed in both directions, exercising the real Compose
         // accessibility click action rather than tapping clipped coordinates.
-        repeat(40) { step ->
+        fun collect(node: AccessibilityNodeInfo?, result: MutableList<AccessibilityNodeInfo>) {
+            if (node == null) return
+            if (node.text?.toString()?.contains(target) == true || node.contentDescription?.toString()?.contains(target) == true) result.add(node)
+            for (index in 0 until node.childCount) collect(node.getChild(index), result)
+        }
+        repeat(60) { step ->
             device.waitForIdle(1000L)
-            val nodes = instrumentation.uiAutomation.rootInActiveWindow
-                ?.findAccessibilityNodeInfosByText(target).orEmpty()
+            val foundByUi = device.findObject(By.textContains(target))
+            val nodes = mutableListOf<AccessibilityNodeInfo>()
+            collect(instrumentation.uiAutomation.rootInActiveWindow, nodes)
+            if (foundByUi != null || nodes.isNotEmpty()) {
+                Log.i("AppRoutingUiFixture", "ROUTING_ROW_SEEN step=$step ui=${foundByUi?.visibleBounds} accessibility=${nodes.size}")
+            }
             for (node in nodes) {
-                if (node.text?.toString()?.contains(target) != true) continue
                 var action: AccessibilityNodeInfo? = node
                 while (action != null && !action.isClickable) action = action.parent
                 if (action == null || !action.isVisibleToUser) continue
@@ -81,10 +89,10 @@ class AppRoutingUiFixtureTest {
                 dumpUi("routing-action-no-warning")
                 fail("Routing accessibility action succeeded but invalid-setting warning did not appear")
             }
-            val forward = step < 20
-            val upper = h * 42 / 100
-            val lower = h * 70 / 100
-            device.swipe(w / 2, if (forward) lower else upper, w / 2, if (forward) upper else lower, 80)
+            val forward = step < 30
+            val upper = h * 32 / 100
+            val lower = h * 76 / 100
+            device.swipe(w / 2, if (forward) lower else upper, w / 2, if (forward) upper else lower, 100)
             SystemClock.sleep(350L)
         }
         dumpUi("routing-unreachable")
