@@ -151,14 +151,15 @@ class Catalog(socketserver.BaseRequestHandler):
                 method,path,_=lines[0].decode("ascii").split(" ")
                 if method!="GET":return
                 prefix,nonce,kind=path.strip("/").split("/")
-                if prefix!="nested-auto" or str(uuid.UUID(nonce))!=nonce or kind not in {"root","plain","encoded"}:return
-                if path!=f"/nested-auto/{nonce}/{kind}":return
+                if prefix not in {"nested-auto","manual-default"} or str(uuid.UUID(nonce))!=nonce or kind not in {"root","plain","encoded"}:return
+                if path!=f"/{prefix}/{nonce}/{kind}":return
                 names={line.split(b":",1)[0].strip().lower() for line in lines[1:] if b":" in line}
                 identifying=bool(names.intersection({b"x-hwid",b"x-device-os",b"x-device-model",b"x-ver-os",b"x-client",b"authorization",b"cookie"}))
                 if kind=="root":
-                    body=(f"proxy-providers:\n  z_good:\n    type: http\n    url: /nested-auto/{nonce}/encoded\n"
-                          f"  a_bad:\n    type: http\n    url: /nested-auto/{nonce}/plain\n"
-                          "proxy-groups:\n- {name: AUTO Nested Games, type: fallback, include-all-providers: true, use: [z_good]}\n").encode()
+                    body=(f"proxy-providers:\n  z_good:\n    type: http\n    url: /{prefix}/{nonce}/encoded\n"
+                          f"  a_bad:\n    type: http\n    url: /{prefix}/{nonce}/plain\n" +
+                          ("proxy-groups:\n- {name: AUTO Nested Games, type: fallback, include-all-providers: true, use: [z_good]}\n" if prefix=="nested-auto" else
+                           "proxy-groups:\n- {name: Manual Nested Default, type: select, use: [a_bad, z_good], default-selected: Nested Working}\n")).encode()
                     ct="application/x-yaml"
                 elif kind=="plain":
                     body=b"socks5://10.0.2.2:38082#Nested%20Rejected\n"
@@ -166,7 +167,7 @@ class Catalog(socketserver.BaseRequestHandler):
                 else:
                     body=base64.urlsafe_b64encode(b"socks5://10.0.2.2:38081#Nested%20Working\n").rstrip(b"=")
                     ct="text/plain"
-                record(event="nested_auto_catalog",nonce=nonce,kind=kind,identifying=identifying)
+                record(event="nested_auto_catalog" if prefix=="nested-auto" else "manual_default_catalog",nonce=nonce,kind=kind,identifying=identifying)
                 conn.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()+body)
         except (OSError, EOFError, ValueError, UnicodeError):
             pass

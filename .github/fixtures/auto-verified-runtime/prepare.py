@@ -63,6 +63,34 @@ object NestedAutoRuntimeBridge {
         check(prefs.edit().putString("runtime_policy_$key", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
         return scope
     }
+
+    fun importDefault(context: Context, url: String): String {
+        val prefs=context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE)
+        val store=VpnProfileStore(context)
+        val key=SubscriptionKey.stable(url)
+        synchronized(SubscriptionMutationLock.lock) {
+            check(prefs.edit().putStringSet("urls",prefs.getStringSet("urls",emptySet()).orEmpty()+url)
+                .putString("client_mode_$key","@vento").commit())
+        }
+        check(com.vento.vpn.ui.refreshHomeSubscriptionResult(context,prefs,store,url).getOrThrow()==2)
+        val ids=prefs.getStringSet("profiles_$key",emptySet()).orEmpty()
+        check(ids.size==2)
+        val profiles=profilesForSubscription(store.profiles(),ids,prefs.getString("profile_names_$key",null),null)
+        val groups=SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key",null))
+        val present=subscriptionListPresentation(profiles,groups,true).groups.single()
+        check(present.group.name=="Manual Nested Default" && present.group.type=="selector")
+        check(present.members.map{it.name}==listOf("Nested Rejected","Nested Working"))
+        check(!present.group.isAutomatic() && !present.group.isUnavailable())
+        val primary=checkNotNull(present.primaryMember())
+        check(primary.name=="Nested Working" && present.group.defaultTag==primary.identity)
+        // Isolated fixture: display only this source so the real Home row is reachable.
+        check(prefs.edit().putStringSet("urls",setOf(url))
+            .putString("home_expanded_subscription",url)
+            .putString("home_last_selected_subscription",url)
+            .putBoolean("home_all_subscriptions_collapsed",false)
+            .putString("runtime_policy_$key", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
+        return primary.identity
+    }
 }
 ''')
 shutil.copyfile(here / "AutoVerifiedRuntimeFixtureTest.kt",
@@ -82,4 +110,5 @@ with Path("app/proguard-runtime-smoke.pro").open("a") as out:
 -keep class com.vento.vpn.core.profile.SingBoxConfigImporter** { *; }
 -keep class com.vento.vpn.core.diagnostics.DiagnosticsStore { *; }
 """)
+
 

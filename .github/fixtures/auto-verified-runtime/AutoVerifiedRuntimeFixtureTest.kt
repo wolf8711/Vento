@@ -341,6 +341,70 @@ class AutoVerifiedRuntimeFixtureTest {
                 await("Nested AUTO released"){!autoRuns.busy()}
                 Log.i("AutoVerifiedFixture","NESTED_AUTO_ACTUAL_PASS nonce=$nestedNonce imported=2 ordered=1 rejected_first=1 verified_second=1 exact_source=1 fixture_dns=1 include_all_sorted=1")
             } finally {nestedStart.set(true);stop()}
+
+            // Actual Home row: explicit provider default must select the exact
+            // published leaf without launching the AUTO scan or probing the bad sibling.
+            val manualNonce=java.util.UUID.randomUUID().toString()
+            val manualUrl="https://1.1.1.1:38094/manual-default/$manualNonce/root"
+            val manualKey=SubscriptionKey.stable(manualUrl)
+            val manualIdentity=NestedAutoRuntimeBridge.importDefault(app,manualUrl)
+            assertEquals(b.identity,manualIdentity)
+            store.select(a)
+            assertFalse(hasTun())
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+            val manualActivity=instrumentation.startActivitySync(Intent(app,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            try {
+                instrumentation.waitForIdleSync()
+                val label="Manual Nested Default"
+                val ui=instrumentation.uiAutomation
+                var clicked=false
+                repeat(12) {
+                    if (!clicked) {
+                        val root=ui.rootInActiveWindow
+                        val matches=root?.findAccessibilityNodeInfosByText(label).orEmpty().filter {
+                            it.text?.toString()==label && it.packageName?.toString()==app.packageName && it.isVisibleToUser
+                        }
+                        if (matches.size==1) {
+                            var node: android.view.accessibility.AccessibilityNodeInfo?=matches.single()
+                            for (i in 0..5) {
+                                val current=node ?: break
+                                if (current.isClickable && current.isEnabled && current.isVisibleToUser &&
+                                    current.packageName?.toString()==app.packageName) {
+                                    val rect=android.graphics.Rect()
+                                    current.getBoundsInScreen(rect)
+                                    assertTrue("Real row bounds",!rect.isEmpty)
+                                    shell("input tap ${rect.centerX()} ${rect.centerY()}")
+                                    clicked=true
+                                    break
+                                }
+                                node=current.parent
+                            }
+                        }
+                        if (!clicked) {
+                            val dm=app.resources.displayMetrics
+                            shell("input swipe ${dm.widthPixels/2} ${dm.heightPixels*4/5} ${dm.widthPixels/2} ${dm.heightPixels/2} 350")
+                            SystemClock.sleep(350)
+                        }
+                    }
+                }
+                assertTrue("Exact enabled manual group row was clicked",clicked)
+                await("Manual exact default verified through product TUN",110000) {
+                    status.getString(VentoVpnService.KEY_STATE,null)==VentoVpnService.STATUS_CONNECTED &&
+                        status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID,null)==manualIdentity &&
+                        status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY,null)==manualKey
+                }
+                assertTrue(hasTun())
+                assertEquals(manualIdentity,store.selected()?.identity)
+                assertEquals(manualUrl,prefs.getString("home_last_selected_subscription",null))
+                assertEquals(label,prefs.getString("selected_row_title",null))
+                assertFalse(autoRuns.busy())
+                Log.i("AutoVerifiedFixture","DEFAULT_SELECTED_ACTUAL_PASS nonce=$manualNonce clicked=1 selected=1 exact_source=1 real_tun=1 no_auto=1")
+            } finally {
+                stop()
+                instrumentation.runOnMainSync { manualActivity.finish() }
+            }
         } finally {
             if (hasTun() || VentoVpnService.serviceLive) stop()
             instrumentation.runOnMainSync { activity.finish() }
