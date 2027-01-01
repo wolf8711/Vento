@@ -277,8 +277,11 @@ class SplitSocks(socketserver.BaseRequestHandler):
             s.sendall(b"\x05\x00\x00\x01"+b"\x00"*6)
             split_payload(s,"PROXY")
         except (OSError,EOFError,ValueError):pass
+class SourcePingWitness(socketserver.BaseRequestHandler):
+    def handle(self):
+        log(kind="source_ping_tcp",leaf=self.server.leaf)
 servers=[]
-for port,handler,leaf in [(38083,SplitSocks,"PROXY"),(38097,SplitDirect,"DIRECT"),(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
+for port,handler,leaf in [(38098,SourcePingWitness,"A"),(38099,SourcePingWitness,"B"),(38083,SplitSocks,"PROXY"),(38097,SplitDirect,"DIRECT"),(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
     s=Server(("127.0.0.1",port),handler);s.leaf=leaf;servers.append(s)
     threading.Thread(target=s.serve_forever,daemon=True).start()
 direct_udp=UdpServer(("127.0.0.1",38095),DirectUdp);servers.append(direct_udp)

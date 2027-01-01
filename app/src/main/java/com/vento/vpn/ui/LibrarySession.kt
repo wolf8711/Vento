@@ -13,6 +13,12 @@ internal class LibrarySession {
     var verified by mutableStateOf(false)
     var pending by mutableStateOf<String?>(null)
     var pings by mutableStateOf<Map<String, String>>(emptyMap())
+    var sourcePings by mutableStateOf<Map<String, Map<String, String>>>(emptyMap())
+    var sourceChecking by mutableStateOf<Map<String, Set<String>>>(emptyMap())
+    var globalPingMethod by mutableStateOf("tcp")
+    var manualSource by mutableStateOf<String?>(null)
+    var sourcePingSaving by mutableStateOf(false)
+    lateinit var saveSourcePing: (SourcePingMethodSnapshot, String) -> Unit
     var checking by mutableStateOf<Set<String>>(emptySet())
     var manual by mutableStateOf(false)
     var message by mutableStateOf("")

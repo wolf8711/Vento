@@ -762,27 +762,39 @@ internal fun HomeDashboard(
         }
     }
     val pingPrefs = remember { context.getSharedPreferences("vento_server_ping", Context.MODE_PRIVATE) }
-    var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var pingCheckedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var pingHistory by remember { mutableStateOf(ListPingHistory()) }
     var pingHistoryLoaded by remember { mutableStateOf(false) }
-    var listMethod by remember { mutableStateOf(pingPrefs.getString("ping_method", "tcp") ?: "tcp") }
+    var listMethod by remember { mutableStateOf(SourcePingMethodPrefs.global(pingPrefs)) }
+    val pingResults = pingHistory.labels[listMethod].orEmpty()
+    val pingCheckedAt = pingHistory.times[listMethod].orEmpty()
+    var sourcePingSettingsRevision by remember { mutableStateOf(0) }
+    DisposableEffect(subscriptionPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key.startsWith(SourcePingMethodPrefs.PREFIX)) sourcePingSettingsRevision++
+        }
+        subscriptionPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { subscriptionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val sourcePingMethods = remember(subscriptionUrls, sourcePingSettingsRevision, listMethod) {
+        subscriptionUrls.associateWith { SourcePingMethodPrefs.effective(subscriptionPrefs, it, listMethod) }
+    }
+    val sourcePingLabels = remember(sourcePingMethods, pingHistory.labels) {
+        sourcePingMethods.mapValues { (_, method) -> pingHistory.labels[method].orEmpty() }
+    }
+    fun publishPing(method: String, labels: Map<String, String>, times: Map<String, Long>) {
+        pingHistory = pingHistory.withMeasurements(method, labels, times)
+    }
     DisposableEffect(pingPrefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-            if (key == "ping_method") listMethod = prefs.getString("ping_method", "tcp") ?: "tcp"
+            if (key == "ping_method" || key == null) listMethod = SourcePingMethodPrefs.global(prefs)
         }
         pingPrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { pingPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val pingProfileIdentities = remember(profiles) { profiles.map { it.identity } }
-    LaunchedEffect(pingProfileIdentities, listMethod) {
+    LaunchedEffect(pingProfileIdentities) {
         pingHistoryLoaded = false
-        val history = withContext(Dispatchers.IO) {
-            profiles.mapNotNull { profile ->
-                readListPing(pingPrefs, profile)?.let { profile.identity to it }
-            }.toMap()
-        }
-        pingResults = history.mapValues { it.value.first }
-        pingCheckedAt = history.mapValues { it.value.second }
+        pingHistory = withContext(Dispatchers.IO) { readAllListPing(pingPrefs, profiles) }
         pingHistoryLoaded = true
     }
     LaunchedEffect(refreshProfilesRequest) {
@@ -800,20 +812,16 @@ internal fun HomeDashboard(
     // Read once on return; don't restart a scan or invalidate the catalog.
     LaunchedEffect(homeVisible) {
         if (homeVisible && pingHistoryLoaded && pingingKey == null) {
-            val history = withContext(Dispatchers.IO) {
-                profiles.mapNotNull { profile ->
-                    readListPing(pingPrefs, profile)?.let { profile.identity to it }
-                }.toMap()
-            }
-            if (pingingKey == null) {
-                pingResults = history.mapValues { it.value.first }
-                pingCheckedAt = history.mapValues { it.value.second }
-            }
+            val history = withContext(Dispatchers.IO) { readAllListPing(pingPrefs, profiles) }
+            if (pingingKey == null) pingHistory = history
         }
     }
     var manualPingRequest by remember { mutableStateOf(0) }
     var pingTargetIdentities by remember { mutableStateOf<Set<String>?>(null) }
     var manualPingSource by remember { mutableStateOf<String?>(null) }
+    var manualPingMethod by remember { mutableStateOf<String?>(null) }
+    var sourcePingSavingFor by remember { mutableStateOf<String?>(null) }
+    var sourcePingDialog by remember { mutableStateOf<SourcePingMethodSnapshot?>(null) }
     var importPingRequest by remember { mutableStateOf(false) }
     val pingBatchGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var pingActiveIdentities by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -836,17 +844,35 @@ internal fun HomeDashboard(
             DiagnosticsStore(context.applicationContext).add(message)
         }
     }
+    fun saveSourcePing(snapshot: SourcePingMethodSnapshot, method: String) {
+        if (manualPingRequest != 0 || sourcePingSavingFor != null) return
+        sourcePingSavingFor = snapshot.url
+        subscriptionUiScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { SourcePingMethodPrefs.save(subscriptionPrefs, snapshot, method) }
+            }
+            sourcePingSavingFor = null
+            sourcePingSettingsRevision++
+            result.onFailure { pingStatus = "Не удалось сохранить метод пинга. Откройте настройки подписки снова." }
+        }
+    }
     fun requestHomePing(ids: Set<String>, source: String? = null, afterImport: Boolean = false) {
         logHomeAction("HOME_PING build=${BuildConfig.CI_RUN_NUMBER} request count=${ids.size} busy=${manualPingRequest != 0}")
-        if (ids.isEmpty() || manualPingRequest != 0) {
-            Toast.makeText(context, if (ids.isEmpty()) "Нет серверов для проверки" else "Проверка уже запущена", Toast.LENGTH_SHORT).show()
+        if (ids.isEmpty() || manualPingRequest != 0 || sourcePingSavingFor != null) {
+            Toast.makeText(context, if (ids.isEmpty()) "Нет серверов для проверки"
+                else if (sourcePingSavingFor != null) "Сохраняются настройки пинга" else "Проверка уже запущена", Toast.LENGTH_SHORT).show()
             return
         }
         // An explicit check replaces the periodic background check instead of being silently ignored.
         importPingRequest = afterImport
         manualPingSource = source
+        // Explicit source checks use the saved method captured at the tap.
+        // Import and global checks keep their existing global policy.
+        val requestedMethod = if (afterImport || source == null) listMethod
+            else SourcePingMethodPrefs.effective(subscriptionPrefs, source, listMethod)
+        manualPingMethod = requestedMethod
         pingTargetIdentities = ids
-        val pathLabel = if (listMethod in setOf("tcp", "icmp")) " · напрямую (мимо VPN)" else ""
+        val pathLabel = if (requestedMethod in setOf("tcp", "icmp")) " · напрямую (мимо VPN)" else ""
         pingStatus = if (autoConnectRunning) "Пинг запустится после AUTO" else "Проверка: ${ids.size} серверов$pathLabel"
         Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
         manualPingRequest++
@@ -1057,13 +1083,15 @@ internal fun HomeDashboard(
     val openedSort = openedSource?.let { homeSubscriptionSort[it.url] ?: it.defaultSort } ?: 0
     val openedFlat = openedSource?.url?.let { it in flatHomeUrls } ?: false
     val openedQuery = openedSource?.url?.let { homeSubscriptionSearch[it].orEmpty() }.orEmpty()
-    val openedPings = if (openedSort == 2 && pingingKey == null) pingResults else emptyMap()
+    val openedPings = if (openedSort == 2 && pingingKey == null)
+        openedSource?.url?.let { sourcePingLabels[it] }.orEmpty() else emptyMap()
     val openedRows = remember(openedSource, openedSort, openedFlat, openedQuery, openedPings) {
         openedSource?.let { homePreparedRows(it, openedSort, openedFlat, openedQuery, openedPings) }.orEmpty()
     }
 
     // Automatic checks sample a small batch; manual and per-subscription checks run in parallel.
-    LaunchedEffect(pingProfileIdentities, listMethod, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick,
+    val activePingMethod = if (manualPingRequest > 0 && !importPingRequest) manualPingMethod ?: listMethod else listMethod
+    LaunchedEffect(pingProfileIdentities, activePingMethod, manualPingRequest, pingHistoryLoaded, autoPingRefreshTick,
         autoConnectRunning, isConnecting, isStopping, isConnected) {
         // Manual TCP/ICMP is an explicit direct diagnostic. A background or
         // import-triggered check must not expose physical DNS/TCP while any
@@ -1074,6 +1102,7 @@ internal fun HomeDashboard(
                 pingBatchGeneration.incrementAndGet()
                 manualPingRequest = 0
                 manualPingSource = null
+                manualPingMethod = null
                 pingTargetIdentities = null
                 importPingRequest = false
                 pingActiveIdentities = emptySet()
@@ -1086,11 +1115,12 @@ internal fun HomeDashboard(
         if (!pingHistoryLoaded || autoConnectRunning || isConnecting || isStopping) return@LaunchedEffect
         val batchGeneration = pingBatchGeneration.incrementAndGet()
         val forceAll = manualPingRequest > 0
-        val method = listMethod
+        val method = activePingMethod
         if (importPingRequest && method != "tcp") {
             importPingRequest = false
             manualPingRequest = 0
             manualPingSource = null
+            manualPingMethod = null
             pingTargetIdentities = null
             return@LaunchedEffect
         }
@@ -1139,12 +1169,12 @@ internal fun HomeDashboard(
                         job?.isActive == false || pingBatchGeneration.get() != batchGeneration
                     }
                     for (chunk in candidates.chunked(com.vento.vpn.platform.VentoMethodBatchConfig.MAX_PARALLEL)) {
-                        if (stopped() || method != listMethod) break
+                        if (stopped() || method != (manualPingMethod ?: listMethod)) break
                         pingStatus = "Proxy $verb · ${checked + 1}–${checked + chunk.size} из ${candidates.size}"
                         val measured = withContext(Dispatchers.IO) {
                             VentoProbeSession.measureHttpChunk(context, chunk, verb, stopped)
                         } ?: break
-                        if (stopped() || method != listMethod) break
+                        if (stopped() || method != (manualPingMethod ?: listMethod)) break
                         // A stopped or displaced session returns no results; never
                         // persist a cancellation as a failed server or as freshness.
                         val at = System.currentTimeMillis()
@@ -1163,8 +1193,7 @@ internal fun HomeDashboard(
                             times[id] = at
                         }
                         history.apply()
-                        pingResults = pingResults + values
-                        pingCheckedAt = pingCheckedAt + times
+                        publishPing(method, values, times)
                         pingActiveIdentities = pingActiveIdentities - values.keys
                     }
                     if (pingBatchGeneration.get() == batchGeneration) {
@@ -1176,6 +1205,7 @@ internal fun HomeDashboard(
                 }
                 if (pingBatchGeneration.get() != batchGeneration) return@LaunchedEffect
                 manualPingSource = null
+                manualPingMethod = null
                 pingTargetIdentities = null
                 importPingRequest = false
                 manualPingRequest = 0
@@ -1244,8 +1274,7 @@ internal fun HomeDashboard(
                         val completed = results.size
                         withContext(Dispatchers.Main) {
                             if (pingBatchGeneration.get() == batchGeneration) {
-                                pingResults = pingResults + batch
-                                pingCheckedAt = pingCheckedAt + batch.keys.associateWith { checkedAt }
+                                publishPing(method, batch, batch.keys.associateWith { checkedAt })
                                 pingActiveIdentities = pingActiveIdentities - batch.keys
                                 pingStatus = "Проверено: $completed из ${candidates.size}"
                             }
@@ -1280,6 +1309,7 @@ internal fun HomeDashboard(
                     importPingRequest = false
                     manualPingRequest = 0
                     manualPingSource = null
+                    manualPingMethod = null
                     pingTargetIdentities = null
                     pingStatus = "Автопинг остановлен: сеть или VPN изменились"
                 }
@@ -1318,8 +1348,7 @@ internal fun HomeDashboard(
                 if (pingBatchGeneration.get() != batchGeneration) return@LaunchedEffect
                 udpChecked++
                 if (measurement.first.firstOrNull()?.isDigit() == true) udpOk++
-                pingResults = pingResults + (profile.identity to measurement.first)
-                pingCheckedAt = pingCheckedAt + (profile.identity to measurement.second)
+                publishPing(method, mapOf(profile.identity to measurement.first), mapOf(profile.identity to measurement.second))
                 pingActiveIdentities = pingActiveIdentities - profile.identity
             }
             pingActiveIdentities = emptySet()
@@ -1340,6 +1369,7 @@ internal fun HomeDashboard(
             importPingRequest = false
             manualPingRequest = 0
             manualPingSource = null
+            manualPingMethod = null
             pingTargetIdentities = null
         }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1352,6 +1382,7 @@ internal fun HomeDashboard(
                     importPingRequest = false
                     manualPingRequest = 0
                     manualPingSource = null
+                    manualPingMethod = null
                     pingTargetIdentities = null
                     Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
                 }
@@ -1498,6 +1529,7 @@ internal fun HomeDashboard(
         importPingRequest = false
         manualPingRequest = 0
         manualPingSource = null
+        manualPingMethod = null
         pingTargetIdentities = null
         pingActiveIdentities = emptySet()
         pingingKey = null
@@ -1519,6 +1551,15 @@ internal fun HomeDashboard(
         library.verified = isVerified
         library.pending = sessionPending
         library.pings = sessionPings
+        library.sourcePings = sourcePingLabels
+        library.sourceChecking = sourcePingMethods.mapValues { (url, method) ->
+            if (method != activePingMethod || (manualPingRequest != 0 && manualPingSource != null && manualPingSource != url))
+                emptySet() else pingActiveIdentities
+        }
+        library.globalPingMethod = listMethod
+        library.manualSource = manualPingSource
+        library.sourcePingSaving = sourcePingSavingFor != null
+        library.saveSourcePing = ::saveSourcePing
         library.checking = sessionChecking
         library.manual = sessionManual
         library.message = sessionMessage
@@ -1773,6 +1814,10 @@ internal fun HomeDashboard(
         androidx.compose.runtime.key(url) {
             val expanded = expandedHomeSubscription == url
             val sourceProfiles = prepared.profiles
+            val sourcePings = sourcePingLabels[url].orEmpty()
+            val sourceChecking = if (sourcePingMethods[url] != activePingMethod ||
+                (manualPingRequest != 0 && manualPingSource != null && manualPingSource != url))
+                emptySet() else pingActiveIdentities
             val subscriptionKey = prepared.key
             val subscriptionGroups = prepared.groups
             val displaySubscriptionTitle = prepared.title
@@ -1821,13 +1866,13 @@ internal fun HomeDashboard(
                         ) {
                             if (group.isAutomatic() && !group.isUnavailable() && members.isNotEmpty()) {
                                 val ids = members.map { it.identity }
-                                HomePingAction(bestGroupMemberPing(ids.map { pingResults[it] }),
-                                    ids.any { it in pingActiveIdentities }, manualPingRequest == 0,
+                                HomePingAction(bestGroupMemberPing(ids.map { sourcePings[it] }),
+                                    ids.any { it in sourceChecking }, manualPingRequest == 0,
                                     groupMemberMeasurement = true) {
                                     requestHomePing(ids.toSet(), url)
                                 }
                             } else if (group.isAutomatic()) ProviderRowChevron()
-                            else if (primary != null && !group.isUnavailable()) HomePingAction(pingResults[primary.identity], primary.identity in pingActiveIdentities, manualPingRequest == 0) {
+                            else if (primary != null && !group.isUnavailable()) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, manualPingRequest == 0) {
                                 requestHomePing(setOf(primary.identity), url)
                             }
                         }
@@ -1841,7 +1886,7 @@ internal fun HomeDashboard(
                             description = profile.description, selected = active, enabled = !autoConnectRunning,
                             status = when { active && isConnected && profile.identity == connectedProfileIdentity -> activeTunnelLabel; pending -> "Подключение…"; else -> null },
                             onClick = { selectSubscriptionProfile(url, profile) }) {
-                            HomePingAction(pingResults[profile.identity], profile.identity in pingActiveIdentities, manualPingRequest == 0) {
+                            HomePingAction(sourcePings[profile.identity], profile.identity in sourceChecking, manualPingRequest == 0) {
                                 requestHomePing(setOf(profile.identity), url)
                             }
                         }
@@ -1911,7 +1956,7 @@ internal fun HomeDashboard(
                                 SubscriptionToolbarIcon(
                                     icon = Icons.Default.Speed,
                                     description = if (manualPingRequest != 0 && manualPingSource == url) "Остановить пинг" else "Проверить пинг этой подписки",
-                                    enabled = sourceProfiles.isNotEmpty() && (manualPingRequest == 0 || manualPingSource == url),
+                                    enabled = sourceProfiles.isNotEmpty() && sourcePingSavingFor == null && (manualPingRequest == 0 || manualPingSource == url),
                                     running = manualPingRequest != 0 && manualPingSource == url,
                                     onClick = {
                                         if (manualPingRequest != 0) cancelManualPing()
@@ -1940,6 +1985,15 @@ internal fun HomeDashboard(
                                             }
                                         )
                                         if (url.startsWith("https://", true)) {
+                                            DropdownMenuItem(
+                                                text = { Text("Метод пинга") },
+                                                leadingIcon = { Icon(Icons.Default.Speed, null) },
+                                                enabled = manualPingRequest == 0 && sourcePingSavingFor == null,
+                                                onClick = {
+                                                    subscriptionMenuFor = null
+                                                    sourcePingDialog = SourcePingMethodPrefs.capture(subscriptionPrefs, url)
+                                                }
+                                            )
                                             DropdownMenuItem(
                                                 text = { Text("Автообновление") },
                                                 leadingIcon = { Icon(Icons.Default.Autorenew, null) },
@@ -2308,6 +2362,15 @@ internal fun HomeDashboard(
                     }
                 }
 
+    sourcePingDialog?.let { snapshot ->
+        SourcePingMethodDialog(snapshot, listMethod,
+            onDismiss = { sourcePingDialog = null },
+            onSave = { method ->
+                sourcePingDialog = null
+                saveSourcePing(snapshot, method)
+            })
+    }
+
     subscriptionAutoSettingsUrl?.let { url ->
         val key = remember(url) { com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url) }
         val initialEnabled = remember(url) { subscriptionPrefs.getBoolean("auto_refresh_$key", true) }
@@ -2474,7 +2537,7 @@ internal fun HomeDashboard(
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                 "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_", "launch_attempt_",
-                                "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
+                                "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_", SourcePingMethodPrefs.PREFIX
                             ).forEach { prefix -> editor.remove(prefix + currentDeleteKey) }
                             if (subscriptionPrefs.getString("home_expanded_subscription", null) == deleteUrl) {
                                 editor.putString("home_expanded_subscription", nextUrls.firstOrNull())
@@ -2719,6 +2782,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
     var flatProfileUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var intervalMenuFor by remember { mutableStateOf<String?>(null) }
+    var profileSourcePingDialog by remember { mutableStateOf<SourcePingMethodSnapshot?>(null) }
     var pendingDeleteSubscription by remember { mutableStateOf<String?>(null) }
     fun subscriptionProfileIds(url: String): Set<String> =
         subscriptionPrefs.getStringSet("profiles_${com.vento.vpn.platform.SubscriptionKey.key(subscriptionPrefs, url)}", emptySet()).orEmpty()
@@ -3171,13 +3235,16 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                     val prepared = catalog?.sources?.get(url) ?: return@forEach
                     val isExpanded = expandedSubscription == url
                     val linkedProfiles = prepared.profiles
+                    val sourcePings = library.sourcePings[url].orEmpty()
+                    val sourceRunning = library.manual && library.manualSource == url
+                    val sourceChecking = library.sourceChecking[url].orEmpty()
                     val subscriptionKey = prepared.key
                     val isRemoteSubscription = url.startsWith("https://", true)
                     val linkedGroups = prepared.groups
                     val showLinkedGroups = linkedGroups.isNotEmpty() && url !in flatProfileUrls
                     val linkedSortMode = profileSort[url] ?: orderPrefs.getInt("sort_$subscriptionKey", prepared.defaultSort)
                     val query = subscriptionQueries[url].orEmpty()
-                    val settled = if (linkedSortMode == 2 && library.checking.isEmpty()) pingResults else emptyMap()
+                    val settled = if (linkedSortMode == 2 && sourceChecking.isEmpty()) sourcePings else emptyMap()
                     val allLinkedRows = remember(isExpanded, prepared, showLinkedGroups, linkedSortMode, query, settled) {
                         if (isExpanded) homePreparedRows(prepared, linkedSortMode, !showLinkedGroups, query, settled) else emptyList()
                     }
@@ -3233,16 +3300,24 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                 if (isRemoteSubscription) SubscriptionToolbarIcon(Icons.Default.Refresh, "Обновить подписку",
                                     enabled = !loading && !library.bulkRunning && url !in library.refreshing,
                                     running = url in library.refreshing, onClick = { library.refresh(url) })
-                                SubscriptionToolbarIcon(if (library.manual) Icons.Default.Stop else Icons.Default.Speed,
-                                    if (library.manual) "Остановить пинг" else "Проверить пинг подписки",
-                                    enabled = linkedProfiles.isNotEmpty(), running = library.manual,
-                                    onClick = { if (library.manual) library.cancelPing() else library.ping(prepared.autoScope.identities, url) })
+                                SubscriptionToolbarIcon(if (sourceRunning) Icons.Default.Stop else Icons.Default.Speed,
+                                    if (sourceRunning) "Остановить пинг" else "Проверить пинг подписки",
+                                    enabled = linkedProfiles.isNotEmpty() && !library.sourcePingSaving && (!library.manual || sourceRunning),
+                                    running = sourceRunning,
+                                    onClick = { if (sourceRunning) library.cancelPing() else library.ping(prepared.autoScope.identities, url) })
                                 Box {
                                     SubscriptionToolbarIcon(Icons.Default.MoreVert, "Настройки подписки", selected = sourceMenu, onClick = { sourceMenu = true })
                                     DropdownMenu(sourceMenu, { sourceMenu = false }, containerColor = Panel) {
-                                        if (isRemoteSubscription) DropdownMenuItem(text = { Text("Автообновление") },
-                                            leadingIcon = { Icon(Icons.Default.Autorenew, null) },
-                                            onClick = { sourceMenu = false; intervalMenuFor = url })
+                                        if (isRemoteSubscription) {
+                                            DropdownMenuItem(text = { Text("Метод пинга") },
+                                                leadingIcon = { Icon(Icons.Default.Speed, null) },
+                                                enabled = !library.manual && !library.sourcePingSaving,
+                                                onClick = { sourceMenu = false
+                                                    profileSourcePingDialog = SourcePingMethodPrefs.capture(subscriptionPrefs, url) })
+                                            DropdownMenuItem(text = { Text("Автообновление") },
+                                                leadingIcon = { Icon(Icons.Default.Autorenew, null) },
+                                                onClick = { sourceMenu = false; intervalMenuFor = url })
+                                        }
                                         if (linkedGroups.isNotEmpty()) DropdownMenuItem(
                                             text = { Text(if (showLinkedGroups) "Физические узлы" else "Список провайдера") },
                                             onClick = { sourceMenu = false; expandedSubscription = url
@@ -3304,12 +3379,12 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                             }) {
                                                             if (group.isAutomatic() && !group.isUnavailable() && members.isNotEmpty()) {
                                                                 val ids = members.map { it.identity }
-                                                                HomePingAction(bestGroupMemberPing(ids.map { pingResults[it] }),
-                                                                    ids.any { it in library.checking }, !library.manual, groupMemberMeasurement = true) {
+                                                                HomePingAction(bestGroupMemberPing(ids.map { sourcePings[it] }),
+                                                                    ids.any { it in sourceChecking }, !library.manual, groupMemberMeasurement = true) {
                                                                     library.ping(ids.toSet(), url)
                                                                 }
                                                             } else if (group.isAutomatic()) ProviderRowChevron()
-                                                            else if (primary != null && !group.isUnavailable()) HomePingAction(pingResults[primary.identity], primary.identity in library.checking, !library.manual) {
+                                                            else if (primary != null && !group.isUnavailable()) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, !library.manual) {
                                                                 library.ping(setOf(primary.identity), url)
                                                             }
                                                         }
@@ -3318,7 +3393,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                         val profile = row.profile
                                                         ProviderServerRow(profile.displayServerTitle(), profile, description = profile.description,
                                                             selected = highlighted, status = status, onClick = { library.select(url, profile) }) {
-                                                            HomePingAction(pingResults[profile.identity], profile.identity in library.checking, !library.manual) {
+                                                            HomePingAction(sourcePings[profile.identity], profile.identity in sourceChecking, !library.manual) {
                                                                 library.ping(setOf(profile.identity), url)
                                                             }
                                                         }
@@ -3404,6 +3479,14 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
         }
     }
     }
+    profileSourcePingDialog?.let { snapshot ->
+        SourcePingMethodDialog(snapshot, library.globalPingMethod,
+            onDismiss = { profileSourcePingDialog = null },
+            onSave = { method ->
+                profileSourcePingDialog = null
+                library.saveSourcePing(snapshot, method)
+            })
+    }
     pendingDeleteSubscription?.let { url ->
         val linkedIds = subscriptionProfileIds(url)
         val alsoLinkedElsewhere = subscriptions.filterNot { it == url }
@@ -3438,7 +3521,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
                                     "provider_interval_hours_", "interval_hours_", "auto_refresh_", "custom_interval_hours_", "launch_attempt_",
-                                    "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_"
+                                    "local_group_", "initial_ping_pending_", "custom_title_", "selected_profile_", SourcePingMethodPrefs.PREFIX
                                 ).forEach { prefix -> editor.remove(prefix + key) }
                                 if (subscriptionPrefs.getString("home_expanded_subscription", null) == url) {
                                     editor.putString("home_expanded_subscription", next.firstOrNull())

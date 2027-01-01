@@ -433,6 +433,7 @@ shutil.copyfile(here/"NativeProviderRuntimeFixtureTest.kt",Path("app/src/android
 shutil.copyfile(here/"ProviderMetadataRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/ProviderMetadataRuntimeFixtureTest.kt"))
 shutil.copyfile(here/"AutoScanDnsRuntimeFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/AutoScanDnsRuntimeFixtureTest.kt"))
 shutil.copyfile(here/"AppRoutingUiFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/AppRoutingUiFixtureTest.kt"))
+shutil.copyfile(here/"SourcePingUiFixtureTest.kt",Path("app/src/androidTest/java/com/vento/vpn/platform/SourcePingUiFixtureTest.kt"))
 p=root/"AndroidManifest.xml"
 s=p.read_text()
 # Android 11+ hides the disposable device-owner package because it has
