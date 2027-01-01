@@ -87,7 +87,9 @@ object LaunchRefreshFixtureBridge {
         val dual="https://1.1.1.1:38094/refresh-dual/$dualNonce"
         val manualHeldNonce=java.util.UUID.randomUUID().toString()
         val manualHeld="https://1.1.1.1:38094/refresh-hold/$manualHeldNonce"
-        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held,periodicPositive,periodicHeld,dual,manualHeld)
+        val nestedNonce=java.util.UUID.randomUUID().toString()
+        val nestedUrl="https://1.1.1.1:38094/nested-catalog/$nestedNonce"
+        val urls=listOf("$stem/eligible","$stem/paused","$stem/fresh","$stem/due",positive,held,periodicPositive,periodicHeld,dual,manualHeld,nestedUrl)
         val store=com.vento.vpn.core.profile.VpnProfileStore(context)
         val beforeIds=store.profiles().map{it.identity}.toSet()
         val keys=urls.map(SubscriptionKey::stable)
@@ -107,6 +109,7 @@ object LaunchRefreshFixtureBridge {
             editor.putString("client_mode_${keys[7]}","@vento")
             editor.putString("client_mode_${keys[8]}","@vento")
             editor.putString("client_mode_${keys[9]}","@vento")
+            editor.putString("client_mode_${keys[10]}","@vento")
             check(editor.commit())
             SubscriptionAutoRefresh.setLaunchEnabled(context,true)
             SubscriptionAutoRefresh.syncOnLaunch(context)
@@ -438,6 +441,32 @@ object LaunchRefreshFixtureBridge {
             } finally {
                 if(!obsolete.isDone)obsolete.cancel(true)
             }
+            // Exercise the real network-bound nested-provider loader, not just
+            // the parser. The peer returns plain URI and Base64 URI providers
+            // as two same-origin TLS requests in provider declaration order.
+            val nestedKey=keys[10]
+            val generation=SubscriptionMutationLock.generation(prefs,nestedUrl)
+            check(com.vento.vpn.ui.refreshHomeSubscriptionResult(context,prefs,store,nestedUrl).getOrThrow()==4)
+            check(SubscriptionMutationLock.generation(prefs,nestedUrl)==generation+1L)
+            val nestedIds=prefs.getStringSet("profiles_$nestedKey",emptySet()).orEmpty()
+            check(nestedIds.size==4&&nestedIds.intersect(savedIds+periodicIds+beforeIds).isEmpty())
+            val storedNames=com.vento.vpn.core.profile.decodeSubscriptionProfileNames(prefs.getString("profile_names_$nestedKey",null))
+            val expectedNames=listOf("Nested Plain A","Nested Plain B","Nested Base64 A","Nested Base64 B")
+            check(storedNames.values.toSet()==expectedNames.toSet())
+            check(store.profiles().filter{it.identity in nestedIds}.map{it.name}.toSet()==expectedNames.toSet())
+            val group=com.vento.vpn.core.profile.SingBoxConfigImporter.decodeGroups(
+                prefs.getString("groups_$nestedKey",null)).single { it.name=="AUTO Mobile" }
+            check(group.type=="fallback:ordered"&&group.memberTags.map{storedNames[it]}==expectedNames)
+            check(group.defaultTag==group.memberTags.first())
+            val nestedSnapshot=prefs.all.filterKeys{it.endsWith("_$nestedKey")}
+            val catalogSnapshot=store.profiles().map{it.identity to it.name}.toSet()
+            // The second root response advertises the same providers, but the
+            // encoded provider now fails. No partial catalog or new metadata.
+            check(com.vento.vpn.ui.refreshHomeSubscriptionResult(context,prefs,store,nestedUrl).isFailure)
+            check(prefs.all.filterKeys{it.endsWith("_$nestedKey")}==nestedSnapshot)
+            check(store.profiles().map{it.identity to it.name}.toSet()==catalogSnapshot)
+            check(SubscriptionMutationLock.generation(prefs,nestedUrl)==generation+1L)
+            android.util.Log.i("ProviderMetadataFixture","NESTED_URI_PROVIDER_REFRESH_PASS nonce=$nestedNonce profiles=4 ordered=1 retained=1")
             return true
         } finally {
             SubscriptionAutoRefresh.setLaunchEnabled(context,false)

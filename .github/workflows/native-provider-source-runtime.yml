@@ -266,6 +266,7 @@ jobs:
           grep -F 'SUBSCRIPTION_PERIODIC_INTERVAL_ONLY_UPDATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_MANUAL_WITH_PERIODIC_UPDATE_PASS' "$fix/metadata-fixture-log.txt"
           grep -F 'SUBSCRIPTION_MANUAL_HELD_SOURCE_CANCEL_PASS' "$fix/metadata-fixture-log.txt"
+          grep -F 'NESTED_URI_PROVIDER_REFRESH_PASS' "$fix/metadata-fixture-log.txt"
           sudo iptables -t nat -L OUTPUT -nvx | grep 'vento-launch-fixture' | tee "$fix/launch-local-nat.txt"
           sudo iptables -L OUTPUT -nvx | grep 'vento-launch-deny' | tee "$fix/launch-no-egress.txt"
           sudo iptables -L FORWARD -nvx | grep 'vento-launch-deny' | tee -a "$fix/launch-no-egress.txt"
@@ -295,7 +296,15 @@ jobs:
           dual=[r for r in records if r.get("nonce")==manual[0]]
           assert [r["kind"] for r in dual]==["dual_auto_prefix","dual_manual_prefix","dual_auto_closed","dual_manual_success"],dual
           assert dual[2]["ms"]<=10000 and dual[3]["bytes"]>100,dual
-          assert int(Path(sys.argv[3]).read_text().split()[0])==7
+          nested=re.findall(r"NESTED_URI_PROVIDER_REFRESH_PASS nonce=([0-9a-f-]{36}) profiles=4 ordered=1 retained=1",log)
+          assert len(nested)==1,nested
+          nw=[r for r in records if r.get("nonce")==nested[0]]
+          assert [(r["kind"],r["sequence"],r.get("format")) for r in nw]==[
+              ("nested_root",1,None),("nested_leaf",1,"plain"),("nested_leaf",1,"base64"),
+              ("nested_root",2,None),("nested_leaf",2,"plain"),("nested_leaf_rejected",2,"base64")],nw
+          assert all(not r.get("identifying",False) for r in nw),nw
+          assert len([r for r in records if r.get("kind","").startswith("nested_")])==6,nw
+          assert int(Path(sys.argv[3]).read_text().split()[0])==13
           deny=Path(sys.argv[4]).read_text().splitlines()
           assert len(deny)==2 and all(int(line.split()[0])==0 for line in deny),deny
           print("REAL_LAUNCH_AND_PERIODIC_HTTPS_PEER_AND_LOCAL_ROUTE_PASS")

@@ -8,6 +8,7 @@ lock = threading.Lock()
 failover = threading.Event()
 launch_holds = set()
 dual = {}
+nested_roots = {}
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(cert,key)
 def log(**fields):
@@ -22,7 +23,9 @@ def readn(s,n):
 def path(s):
     b=b""
     while b"\r\n\r\n" not in b and len(b)<8192:b+=readn(s,1)
-    return b.split(b"\r\n",1)[0].decode("ascii").split(" ")[1]
+    lines=b.split(b"\r\n")
+    names={line.split(b":",1)[0].strip().lower() for line in lines[1:] if b":" in line}
+    return lines[0].decode("ascii").split(" ")[1], names
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address=True
     daemon_threads=True
@@ -31,8 +34,45 @@ class Origin(socketserver.BaseRequestHandler):
         try:
             self.request.settimeout(4)
             with tls.wrap_socket(self.request,server_side=True) as s:
-                p=path(s)
+                p,headers=path(s)
                 if self.server.leaf=="REFRESH":
+                    if p.startswith("/nested-catalog/"):
+                        import uuid
+                        nonce=str(uuid.UUID(p.rsplit("/",1)[1]))
+                        if p!="/nested-catalog/"+nonce:return
+                        with lock:
+                            sequence=nested_roots.get(nonce,0)+1
+                            nested_roots[nonce]=sequence
+                        if sequence>2:
+                            log(kind="nested_unexpected_root",nonce=nonce)
+                            return
+                        body=(f"proxy-providers:\n  z_plain:\n    type: http\n    url: /nested-leaf/{nonce}/plain\n"
+                              f"  a_encoded:\n    type: http\n    url: /nested-leaf/{nonce}/base64\n"
+                              "proxy-groups:\n- {name: AUTO Mobile, type: fallback, use: [z_plain, a_encoded]}\n").encode()
+                        log(kind="nested_root",nonce=nonce,sequence=sequence,bytes=len(body))
+                        s.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: application/x-yaml\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()+body)
+                        return
+                    if p.startswith("/nested-leaf/"):
+                        import uuid,base64
+                        _,_,raw,kind=p.split("/") if p.count("/")==3 else ("","","","")
+                        nonce=str(uuid.UUID(raw))
+                        if kind not in {"plain","base64"} or p!=f"/nested-leaf/{nonce}/{kind}":return
+                        with lock:sequence=nested_roots.get(nonce,0)
+                        identifying=bool(headers.intersection({b"x-hwid",b"x-device-os",b"x-device-model",b"x-ver-os",b"x-client",b"authorization",b"cookie"}))
+                        if sequence not in {1,2}:return
+                        if sequence==2 and kind=="base64":
+                            log(kind="nested_leaf_rejected",nonce=nonce,sequence=sequence,format=kind,identifying=identifying)
+                            s.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            return
+                        prefix="Plain" if kind=="plain" else "Base64"
+                        a=uuid.uuid5(uuid.UUID(nonce),kind+"-a")
+                        b=uuid.uuid5(uuid.UUID(nonce),kind+"-b")
+                        body=(f"vless://{a}@192.0.2.20:443?security=tls&type=tcp#Nested%20{prefix}%20A\n"
+                              f"vless://{b}@192.0.2.21:443?security=tls&type=tcp#Nested%20{prefix}%20B\n").encode()
+                        if kind=="base64":body=base64.urlsafe_b64encode(body).rstrip(b"=")
+                        log(kind="nested_leaf",nonce=nonce,sequence=sequence,format=kind,identifying=identifying,bytes=len(body))
+                        s.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()+body)
+                        return
                     if p.startswith("/refresh-dual/"):
                         import uuid
                         nonce=str(uuid.UUID(p.rsplit("/",1)[1]))
