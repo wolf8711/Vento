@@ -17,6 +17,7 @@ import com.vento.vpn.MainActivity
 import com.vento.vpn.core.routing.AppRoutingMode
 import com.vento.vpn.core.routing.AppRoutingSettings
 import com.vento.vpn.core.routing.AppRoutingStore
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,23 +43,47 @@ class AppRoutingUiFixtureTest {
         node!!.click()
     }
 
+    private fun dumpUi(reason: String) {
+        val xml = ByteArrayOutputStream()
+        device.dumpWindowHierarchy(xml)
+        xml.toString("UTF-8").chunked(2500).forEachIndexed { index, part ->
+            Log.i("AppRoutingUiFixture", "UI_DIAGNOSTIC $reason $index $part")
+        }
+    }
+
     private fun visible(text: String) {
-        assertTrue("Missing visible text: $text", device.wait(Until.hasObject(By.text(text)), 7500L))
+        val found = device.wait(Until.hasObject(By.textContains(text)), 7500L)
+        if (!found) dumpUi("missing-text")
+        assertTrue("Missing visible text: $text", found)
     }
 
     private fun enterRouting() {
-        val target = By.text("Маршрутизация приложений")
+        val target = By.textContains("Маршрутизация приложений")
         repeat(18) {
             val node = device.wait(Until.findObject(target), 350L)
             if (node != null) {
-                node.click()
-                return
+                device.waitForIdle(1000L)
+                val fresh = device.findObject(target)
+                if (fresh != null) {
+                    var clickable = fresh
+                    while (!clickable.isClickable && clickable.parent != null) clickable = clickable.parent
+                    val bounds = clickable.visibleBounds
+                    if (bounds.height() >= 26 && bounds.centerY() in 1 until device.displayHeight) {
+                        clickable.click()
+                        if (device.wait(Until.hasObject(By.textContains("Правила требуют проверки")), 4000L)) return
+                        if (device.wait(Until.hasObject(By.text(normal)), 1000L)) {
+                            dumpUi("unexpected-normal-routing")
+                            fail("Routing opened but persisted invalid rules not displayed")
+                        }
+                    }
+                }
             }
             val w = device.displayWidth
             val h = device.displayHeight
             device.swipe(w / 2, h * 80 / 100, w / 2, h * 27 / 100, 25)
             SystemClock.sleep(250L)
         }
+        dumpUi("routing-unreachable")
         fail("Routing row not reachable in actual Settings")
     }
 
@@ -101,7 +126,7 @@ class AppRoutingUiFixtureTest {
             assertEquals(bad, prefs.all)
             click(By.text("Сброс правил"))
             visible(confirm)
-            click(By.text("Сброс"))
+            click(By.text("Сбросить"))
             visible(normal)
             assertEquals(AppRoutingSettings(), store.load())
             assertEquals("untouched", prefs.getString(key, null))
@@ -119,7 +144,7 @@ class AppRoutingUiFixtureTest {
             store.save(restored)
             assertEquals(restored, store.load())
             val before = prefs.all.toMap()
-            click(By.text("Сброс"))
+            click(By.text("Сбросить"))
             visible(normal)
             visible("Через VPN идут все приложения, кроме отмеченных.")
             assertEquals(restored, store.load())
