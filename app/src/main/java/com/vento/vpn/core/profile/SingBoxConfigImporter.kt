@@ -317,7 +317,11 @@ object SingBoxConfigImporter {
                 if (leave) { active.remove(tag); continue }
                 if (tag in active) { if (ordered) incomplete = true; continue }
                 if (!visited.add(tag)) continue
-                if (tag in unsupportedTags) incomplete = true
+                // A service member (direct/block/dns) is a real provider policy,
+                // not an optional missing leaf. Dropping it would reinterpret the
+                // group as proxy-only AUTO. Never resolve display-generated tags
+                // either: only unique original source declarations are references.
+                if (tag in unsupportedTags || tag in serviceTags || sourceTagCounts[tag] != 1) incomplete = true
                 val direct = profileIdentitiesByTag[tag]
                 if (direct != null) {
                     if (ordered && direct.distinct().size != 1) incomplete = true

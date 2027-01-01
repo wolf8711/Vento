@@ -331,6 +331,35 @@ class ClashProviderUriRegressionTest {
         assertEquals(parsed.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
     }
 
+    @Test fun singBoxServiceAndSyntheticTagsNeverBecomeProxyOnlyAuto() {
+        val raw = """{"outbounds":[
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"b","server":"b.example","server_port":1080},
+            {"type":"selector","remarks":"Anonymous display","outbounds":["a","b"]},
+            {"type":"direct","tag":"direct"},
+            {"type":"block","tag":"block"},
+            {"type":"dns","tag":"dns"},
+            {"type":"selector","tag":"service","outbounds":["a","direct"],"default":"direct"},
+            {"type":"urltest","tag":"dns-test","outbounds":["a","dns"]},
+            {"type":"selector","tag":"block-test","outbounds":["a","block"]},
+            {"type":"selector","tag":"parent","outbounds":["service","b"]},
+            {"type":"selector","tag":"synthetic","outbounds":["selector-3","a"]},
+            {"type":"selector","tag":"valid","outbounds":["a","b"]}
+        ]}"""
+        val parsed = VpnSubscriptionParser.parseDetailed(raw)
+        assertEquals(2,parsed.entries.size)
+        val blocked = setOf("service","dns-test","block-test","parent","synthetic")
+        val g = parsed.groups.associateBy { it.tag }
+        assertTrue(g.keys.containsAll(blocked))
+        assertTrue(blocked.all { g.getValue(it).let { group -> group.isUnavailable() && !group.isAutomatic() && !group.manualSelector && group.defaultTag == null && group.memberTags.isNotEmpty() } })
+        val visible = rows(parsed).associateBy { it.title }
+        assertTrue(blocked.all { visible.getValue(it).let { row -> row.unavailable && row.profile == null && row.probeIds.isEmpty() } })
+        assertEquals("Anonymous display",g.getValue("selector-3").name)
+        assertFalse(g.getValue("selector-3").isUnavailable())
+        assertTrue(g.getValue("valid").manualSelector)
+        assertEquals(parsed.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
+    }
+
     @Test fun xrayBalancerSourceReferencesMustBeExactAndUnambiguous() {
         fun leaf(tag: String, host: String) = """{"protocol":"socks","tag":$tag,
             "settings":{"servers":[{"address":"$host","port":1080}]}}"""
