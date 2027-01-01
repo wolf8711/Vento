@@ -444,7 +444,7 @@ class VentoVpnService : VpnService() {
                             // a second full-route engine. FullRouteConnectivityCheck below is
                             // the authoritative end-to-end verification, so the extra engine
                             // lifecycle only added latency without increasing final confidence.
-                            val appRouting = AppRoutingStore(this).load()
+                            val appRouting = AppRoutingStore(this).load().requireValid()
                             diagnostics.add(
                                 "${selectedProfile.protocol}: ${selectedProfile.server}:${selectedProfile.port}; запускаю полный TUN без промежуточного probe"
                             )
@@ -481,7 +481,7 @@ class VentoVpnService : VpnService() {
                             return@Thread
                         }
                         val profile = selectedProfile.value
-                        val appRouting = AppRoutingStore(this).load()
+                        val appRouting = AppRoutingStore(this).load().requireValid()
                         DiagnosticsStore(this).add("Маршрутизация приложений: режим=" + appRouting.mode + ", выбрано=" + appRouting.packages.size)
                         DiagnosticsStore(this).add(
                             "VLESS-профиль: ${profile.server}:${profile.port}, transport=${profile.network}, " +

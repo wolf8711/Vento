@@ -45,6 +45,7 @@ object CidrRouting {
     }
 
     fun appendRules(route: JSONObject, settings: AppRoutingSettings) {
+        settings.requireValid()
         val rules = JSONArray()
         if (settings.directCidrs.isNotEmpty()) {
             rules.put(JSONObject()

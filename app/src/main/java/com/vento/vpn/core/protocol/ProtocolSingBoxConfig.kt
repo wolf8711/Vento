@@ -21,6 +21,7 @@ object ProtocolSingBoxConfig {
         quicProcessing: String = "allow",
         dnsStrategy: String? = null
     ): String {
+        appRouting.requireValid()
         val options = TunnelOptions(tunMtu, dnsStrategy, quicProcessing == "reject", muxEnabled, tlsRecordFragment)
         return options.applyTo(baseConfig(profile, fullRoute, appRouting, runtimePolicy))
     }

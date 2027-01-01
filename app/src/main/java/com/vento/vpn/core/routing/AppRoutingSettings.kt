@@ -10,31 +10,40 @@ data class AppRoutingSettings(
     val mode: AppRoutingMode = AppRoutingMode.ALL,
     val packages: Set<String> = emptySet(),
     val directCidrs: List<String> = emptyList(),
-    val proxyCidrs: List<String> = emptyList()
-)
+    val proxyCidrs: List<String> = emptyList(),
+    // Invalid persisted data stays invalid until an explicit reset; do not
+    // interpret damaged policy as unrestricted VPN or empty CIDR lists.
+    val valid: Boolean = true
+) {
+    fun requireValid(): AppRoutingSettings {
+        check(valid) { "Повреждены правила маршрутизации VPN. Проверьте настройки." }
+        return this
+    }
+}
 
 class AppRoutingStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(): AppRoutingSettings {
-        val mode = runCatching {
-            AppRoutingMode.valueOf(prefs.getString(KEY_MODE, AppRoutingMode.ALL.name) ?: AppRoutingMode.ALL.name)
-        }.getOrDefault(AppRoutingMode.ALL)
-        // Preserve the saved policy exactly. In particular a missing INCLUDE
-        // package must not silently disappear and become unprotected if Android
-        // reinstalls it later. The native startup preflight rejects invalid
-        // active lists; the UI allows explicit removal of an unavailable entry.
-        val selected = prefs.getStringSet(KEY_PACKAGES, emptySet())?.toSet().orEmpty()
-        return AppRoutingSettings(
-            mode = mode,
-            packages = selected,
-            directCidrs = CidrRouting.parseStored(prefs.getString(KEY_DIRECT_CIDRS, null)),
-            proxyCidrs = CidrRouting.parseStored(prefs.getString(KEY_PROXY_CIDRS, null))
-        )
+    fun load(): AppRoutingSettings = try {
+        decode(prefs.all)
+    } catch (_: Exception) {
+        AppRoutingSettings(valid = false)
     }
 
-    fun save(settings: AppRoutingSettings) {
+    /** Explicit reset only; never overwrite a restored valid policy. */
+    fun resetInvalid(): AppRoutingSettings = synchronized(writeLock) {
+        val current = load()
+        if (current.valid) return@synchronized current
+        check(prefs.edit().remove(KEY_MODE).remove(KEY_PACKAGES)
+            .remove(KEY_DIRECT_CIDRS).remove(KEY_PROXY_CIDRS).commit()) {
+            "Не удалось сбросить правила маршрутизации"
+        }
+        load().requireValid()
+    }
+
+    fun save(settings: AppRoutingSettings) = synchronized(writeLock) {
+        settings.requireValid()
         val directCidrs = CidrRouting.parseLines(settings.directCidrs.joinToString("\n"))
         val proxyCidrs = CidrRouting.parseLines(settings.proxyCidrs.joinToString("\n"))
         prefs.edit()
@@ -46,10 +55,32 @@ class AppRoutingStore(context: Context) {
     }
 
     companion object {
+        private val writeLock = Any()
         private const val PREFS = "vento_app_routing"
         private const val KEY_MODE = "mode"
         private const val KEY_PACKAGES = "packages"
         private const val KEY_DIRECT_CIDRS = "direct_cidrs"
         private const val KEY_PROXY_CIDRS = "proxy_cidrs"
+
+        internal fun decode(raw: Map<String, *>): AppRoutingSettings = try {
+            fun string(key: String, default: String): String =
+                if (!raw.containsKey(key)) default else raw[key] as? String ?: error("invalid")
+            val mode = AppRoutingMode.valueOf(string(KEY_MODE, AppRoutingMode.ALL.name))
+            val packages = if (!raw.containsKey(KEY_PACKAGES)) emptySet() else {
+                val values = raw[KEY_PACKAGES] as? Set<*> ?: error("invalid")
+                values.map { v ->
+                    val name = v as? String ?: error("invalid")
+                    require(name.isNotBlank() && name == name.trim())
+                    name
+                }.toSet()
+            }
+            AppRoutingSettings(mode, packages,
+                CidrRouting.parseLines(string(KEY_DIRECT_CIDRS, "")),
+                CidrRouting.parseLines(string(KEY_PROXY_CIDRS, "")))
+        } catch (_: Exception) {
+            // Corrupt values, including package names and CIDRs, must not
+            // appear in log/UI messages or silently become an all-app policy.
+            AppRoutingSettings(valid = false)
+        }
     }
 }

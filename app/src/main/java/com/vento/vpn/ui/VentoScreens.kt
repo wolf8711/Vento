@@ -3587,6 +3587,37 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
     }
+    if (!settings.valid) {
+        val resetScope = rememberCoroutineScope()
+        var confirmReset by remember { mutableStateOf(false) }
+        var resetting by remember { mutableStateOf(false) }
+        var resetError by remember { mutableStateOf(false) }
+        ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
+            Header("Маршрутизация", "Правила требуют проверки")
+            PanelCard {
+                Text("Сохранённые правила повреждены. VPN не применит их автоматически.", color = Color(0xFFFFB68A))
+                if (confirmReset) {
+                    Text("Сбросить выбор приложений и CIDR-правила?", color = Muted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { confirmReset = false }, enabled = !resetting) { Text("Отмена") }
+                        TextButton(onClick = {
+                            resetting = true
+                            resetScope.launch {
+                                val result = withContext(Dispatchers.IO) { runCatching { store.resetInvalid() } }
+                                result.onSuccess { settings = it }
+                                resetError = result.isFailure
+                                resetting = false
+                            }
+                        }, enabled = !resetting) { Text("Сбросить") }
+                    }
+                } else {
+                    TextButton(onClick = { confirmReset = true }) { Text("Сброс правил") }
+                }
+                if (resetError) Text("Не удалось сохранить настройки. Повторите попытку.", color = Color(0xFFFFB68A))
+            }
+        }
+        return
+    }
     var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
     var appSearch by remember { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }

@@ -82,6 +82,27 @@ class NativeProviderFixtureService : VpnService() {
                 check(com.vento.vpn.core.routing.AppRoutingStore(this).load() == wanted.copy(packages=setOf(valid)))
             }
             android.util.Log.i("ProviderRuntimeFixture", "NATIVE_APP_ROUTING_STORE_PASS preserved=2 explicit_removed=2")
+            val prefs = getSharedPreferences("vento_app_routing", MODE_PRIVATE)
+            val entry = VpnSubscriptionParser.parseDetailed("socks://10.0.2.2:38083#invalid-routing-fixture").entries.single().second
+            for (kind in listOf("mode", "cidr")) {
+                store.save(before.copy(mode=com.vento.vpn.core.routing.AppRoutingMode.INCLUDE, packages=setOf(valid)))
+                val corrupted = if (kind == "mode") prefs.edit().putString("mode", "fixture-unknown-mode")
+                    else prefs.edit().putString("proxy_cidrs", "192.0.2.0/99")
+                check(corrupted.commit())
+                val raw = prefs.all
+                val invalid = com.vento.vpn.core.routing.AppRoutingStore(this).load()
+                check(!invalid.valid && prefs.all == raw)
+                val owner = SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
+                val failure = runCatching { owner.startProfile(entry,fullRoute=true,appRouting=invalid) }.exceptionOrNull()
+                check(failure is IllegalStateException && failure.message == "Повреждены правила маршрутизации VPN. Проверьте настройки.")
+                check(prefs.all == raw)
+                check(store.resetInvalid() == com.vento.vpn.core.routing.AppRoutingSettings())
+                check(com.vento.vpn.core.routing.AppRoutingStore(this).load() == com.vento.vpn.core.routing.AppRoutingSettings())
+                val restored = before.copy(mode=com.vento.vpn.core.routing.AppRoutingMode.EXCLUDE, packages=setOf(valid))
+                store.save(restored)
+                check(store.resetInvalid() == restored && store.load() == restored)
+            }
+            android.util.Log.i("ProviderRuntimeFixture", "NATIVE_APP_ROUTING_CORRUPT_PASS rejected=2 untouched=2 explicit_reset=2 valid_preserved=2")
         } finally { store.save(before) }
 
     }

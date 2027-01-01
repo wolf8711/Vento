@@ -152,6 +152,7 @@ object VlessSingBoxConfig {
         wsHostMode: VlessWsHostMode = VlessWsHostMode.PROFILE,
         runtimePolicy: String? = null
     ): String {
+        appRouting.requireValid()
         require(profile.network in setOf("tcp", "ws", "grpc", "http", "httpupgrade", "xhttp")) {
             "Транспорт VLESS ${profile.network} пока не поддерживается."
         }
