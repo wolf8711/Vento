@@ -80,18 +80,49 @@ internal object VentoProbeSession : CommandServerHandler {
     fun start(context: Context, profile: com.vento.vpn.core.profile.VpnProfile): Long = open(context, profile, null)
 
     @androidx.annotation.Keep
-    fun icmpDelay(address: java.net.InetAddress, iface: String?, timeout: Int): Long {
+    fun icmpDelay(address: java.net.InetAddress, iface: String?, timeout: Int): Long =
+        icmpDelay(address, iface, timeout) { false }
+
+    /** Explicitly bound kernel echo; never fall back to another interface or TCP. */
+    fun icmpDelay(address: java.net.InetAddress, iface: String?, timeout: Int,
+                  cancelled: () -> Boolean): Long {
+        require(!iface.isNullOrBlank() && android.system.Os.if_nametoindex(iface) > 0) { "ICMP: no physical interface" }
+        require(timeout > 0)
+        fun checkCurrent() {
+            if (cancelled() || Thread.currentThread().isInterrupted)
+                throw java.io.InterruptedIOException("ICMP cancelled")
+        }
+        checkCurrent()
         val executable = if (address is java.net.Inet6Address) "/system/bin/ping6" else "/system/bin/ping"
-        val args = mutableListOf(executable, "-n", "-c", "1", "-W", ((timeout + 999) / 1000).toString())
-        if (!iface.isNullOrBlank()) args.addAll(listOf("-I", iface))
-        args.add(checkNotNull(address.hostAddress))
+        val args = listOf(executable, "-n", "-c", "1", "-W", ((timeout + 999) / 1000).toString(),
+            "-I", iface, checkNotNull(address.hostAddress))
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeout
         val process = ProcessBuilder(args).redirectErrorStream(true).start()
         try {
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            check(process.waitFor() == 0)
-            val time = Regex("time[=<]([0-9.,]+)").find(output)?.groupValues?.get(1) ?: error("ICMP")
-            return time.replace(',', '.').toDouble().toLong().coerceAtLeast(1)
-        } finally { process.destroy() }
+            // The command uses whole seconds. Enforce the caller's millisecond
+            // budget rather than blocking on readText or waiting for the tool.
+            while (true) {
+                checkCurrent()
+                val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                if (remaining <= 0L) throw java.net.SocketTimeoutException("ICMP")
+                val exit = try { process.exitValue() } catch (_: IllegalThreadStateException) { null }
+                if (exit != null) {
+                    check(exit == 0) { "ICMP: no echo" }
+                    val output = process.inputStream.bufferedReader().use { it.readText() }
+                    checkCurrent()
+                    val time = Regex("time[=<]([0-9.,]+)").find(output)?.groupValues?.get(1) ?: error("ICMP")
+                    return time.replace(',', '.').toDouble().toLong().coerceAtLeast(1)
+                }
+                Thread.sleep(minOf(remaining, 25L))
+            }
+        } finally {
+            // Interrupt/cancel/timeout also terminate the actual child.
+            if (android.os.Build.VERSION.SDK_INT >= 26) runCatching { process.destroyForcibly() }
+            else runCatching { process.destroy() }
+            runCatching { process.inputStream.close() }
+            runCatching { process.outputStream.close() }
+            runCatching { process.errorStream.close() }
+        }
     }
 
     fun measureHttp(context: Context, profile: com.vento.vpn.core.profile.VpnProfile, method: String,

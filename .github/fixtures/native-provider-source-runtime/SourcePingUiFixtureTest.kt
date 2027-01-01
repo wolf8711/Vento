@@ -208,6 +208,44 @@ class SourcePingUiFixtureTest {
             assertEquals("proxy_head",pings.getString("ping_method",null))
             assertTrue(noVpn())
             Log.i("SourcePingUiFixture","SOURCE_PING_UI_PASS cancel=1 persisted=1 stale=1 global_unchanged=1 peer_a=1 peer_b=0 vpn_started=0")
+            val tcpA = pings.getString(pa.identity,null)
+            val echoA = "${pa.identity}:list:icmp"
+            val echoB = "${pb.identity}:list:icmp"
+            assertTrue(pings.edit().remove(echoA).remove(echoB).commit())
+            // The second scan must use the actual ICMP choice and preserve the
+            // independent TCP cache, source B and global Proxy HEAD setting.
+            close(requireNotNull(activity))
+            activity = null
+            activity = openHome()
+            openMethod("Ping Source A")
+            click("ICMP · напрямую")
+            click("Сохранить")
+            waitFor("Persisted source ICMP") { sources.getString(prefA,null) == "icmp" }
+            sourceControl("Ping Source A","Проверить пинг этой подписки")
+            waitFor("Real source ICMP result",20000L) {
+                pings.getString(echoA,null)?.let {
+                    it.endsWith(" · ICMP") && it.substringBefore(' ').toLongOrNull()?.let { ms -> ms > 0 } == true
+                } == true
+            }
+            assertEquals(tcpA,pings.getString(pa.identity,null))
+            assertNull(pings.getString(pb.identity,null))
+            assertNull(pings.getString(echoB,null))
+            assertFalse(sources.contains(prefB))
+            assertEquals("proxy_head",pings.getString("ping_method",null))
+            close(requireNotNull(activity))
+            activity = null
+            activity = openHome()
+            assertEquals("icmp", sources.getString(prefA,null))
+            assertNotNull(pings.getString(echoA,null))
+            val address = java.net.InetAddress.getByName("10.0.2.2")
+            assertTrue(runCatching { VentoProbeSession.icmpDelay(address,null,700) }.isFailure)
+            val network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
+            assertNotNull(network)
+            val iface = cm.getLinkProperties(network!!)?.interfaceName
+            assertFalse(iface.isNullOrBlank())
+            assertTrue(runCatching { VentoProbeSession.icmpDelay(address,iface,700) { true } }.isFailure)
+            assertTrue(noVpn())
+            Log.i("SourcePingUiFixture","SOURCE_ICMP_UI_PASS exact=1 method_isolation=1 persisted=1 no_binding_rejected=1 cancelled_rejected=1 vpn_started=0")
         } finally {
             activity?.let { close(it) }
             old.forEach { (prefs, snapshot) -> restore(prefs,snapshot) }

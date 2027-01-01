@@ -330,6 +330,7 @@ jobs:
           adb logcat -d -s SourcePingUiFixture:I > "$fix/source-ping-ui-log.txt"
           grep -Fx 'OK (1 test)' "$fix/source-ping-ui-instrument.txt"
           grep -F 'SOURCE_PING_UI_PASS cancel=1 persisted=1 stale=1 global_unchanged=1 peer_a=1 peer_b=0 vpn_started=0' "$fix/source-ping-ui-log.txt"
+          grep -F 'SOURCE_ICMP_UI_PASS exact=1 method_isolation=1 persisted=1 no_binding_rejected=1 cancelled_rejected=1 vpn_started=0' "$fix/source-ping-ui-log.txt"
           python - "$fix/peer.jsonl" <<'PY_PING'
           import json, sys
           records = [json.loads(line) for line in open(sys.argv[1])]

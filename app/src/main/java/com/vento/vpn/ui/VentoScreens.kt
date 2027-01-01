@@ -1225,17 +1225,30 @@ internal fun HomeDashboard(
                 // Aliases share a direct port/echo measurement, never a proxy result.
                 // Keep bounded parallelism independent of the number of published rows.
                 val parallelism = minOf(16, endpoints.size)
-                val iface = (context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager)
-                    .getLinkProperties(network)?.interfaceName
+                val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val iface = manager.getLinkProperties(network)?.interfaceName
                 val job = coroutineContext[kotlinx.coroutines.Job]
                 val backgroundBlocked = java.util.concurrent.atomic.AtomicBoolean(false)
+                val cancelled = {
+                    job?.isActive == false || pingBatchGeneration.get() != batchGeneration ||
+                        (automatic && (backgroundBlocked.get() || !directBackgroundStateAllowed(vpnStatusPrefs)))
+                }
+                fun ownsEchoInterface(): Boolean = runCatching {
+                    val caps = manager.getNetworkCapabilities(network) ?: return@runCatching false
+                    !iface.isNullOrBlank() &&
+                        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) &&
+                        manager.getLinkProperties(network)?.interfaceName == iface
+                }.getOrDefault(false)
                 val batch = DirectPingBatch(connectTimeout, { network.getAllByName(it).toList() },
                     { network.socketFactory.createSocket() },
-                    if (icmp) ({ address, timeout -> VentoProbeSession.icmpDelay(address, iface, timeout) }) else null,
-                    isCancelled = {
-                        job?.isActive == false || pingBatchGeneration.get() != batchGeneration ||
-                            (automatic && (backgroundBlocked.get() || !directBackgroundStateAllowed(vpnStatusPrefs)))
-                    })
+                    if (icmp) ({ address, timeout ->
+                        check(ownsEchoInterface()) { "ICMP: physical network changed" }
+                        VentoProbeSession.icmpDelay(address, iface, timeout, cancelled).also {
+                            check(ownsEchoInterface()) { "ICMP: physical network changed" }
+                        }
+                    }) else null,
+                    isCancelled = cancelled)
                 val backgroundWatch = if (automatic) watchAutomaticDirectPing(context) {
                     backgroundBlocked.set(true)
                     batch.close()
