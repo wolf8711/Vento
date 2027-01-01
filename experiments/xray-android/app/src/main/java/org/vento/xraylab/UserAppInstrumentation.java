@@ -3723,7 +3723,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                 final String outcome="PING_FINISHED measured=2 answered=2 no_answer=0 eligible=2 cancelled=0";
                 waitFor(()->{
                     String current=TestDiagnostics.snapshot();
-                    int start=current.lastIndexOf("PING_START rows=2");
+                    int start=current.lastIndexOf("PING_START method=TCP rows=2");
                     int finish=current.lastIndexOf(outcome);
                     if(start<0||finish<start||!importReady())return false;
                     int end=current.indexOf('\n',finish);
