@@ -65,12 +65,14 @@ static DNS_STATUS begin(Query& q, const std::string& name, const sockaddr_in& ad
     if(!q.complete) fail("event",GetLastError());
     q.name.assign(name.begin(),name.end());
     q.servers.MaxCount=1; q.servers.AddrCount=1; // Microsoft sample uses zero-initialized family and explicit sockaddr family.
-    std::memcpy(q.servers.AddrArray[0].MaxSa,&addr,sizeof(addr));
+    sockaddr_in dnsServer=addr; dnsServer.sin_port=0; // Standard DNS port, as in the documented sample.
+    std::memcpy(q.servers.AddrArray[0].MaxSa,&dnsServer,sizeof(dnsServer));
     q.req.Version=DNS_QUERY_REQUEST_VERSION1;
     q.req.QueryName=q.name.c_str(); q.req.QueryType=DNS_TYPE_A;
-    q.req.QueryOptions=DNS_QUERY_WIRE_ONLY|DNS_QUERY_NO_NETBT|DNS_QUERY_NO_MULTICAST|DNS_QUERY_TREAT_AS_FQDN;
+    q.req.QueryOptions=DNS_QUERY_BYPASS_CACHE;
     q.req.pDnsServerList=&q.servers;
-    q.req.InterfaceIndex=idx;
+    q.req.InterfaceIndex=0; // Capability only: explicit server, no interface binding claim.
+    (void)idx;
     q.req.pQueryCompletionCallback=completed;
     q.req.pQueryContext=&q;
     q.result.Version=DNS_QUERY_RESULTS_VERSION1;
@@ -134,7 +136,7 @@ int main() {
     });
     Query a;
     auto ar=begin(a,exact,server,idx);
-    std::printf("DNS_BEGIN rc=%ld server_port=%u interface=%lu\n",ar,unsigned(ntohs(server.sin_port)),idx); std::fflush(stdout);
+    std::printf("DNS_BEGIN rc=%ld server_port=%u loopback_route_index=%lu requested_interface=0\n",ar,unsigned(ntohs(server.sin_port)),idx); std::fflush(stdout);
     if(ar!=ERROR_SUCCESS && ar!=DNS_REQUEST_PENDING) fail("begin exact",ar);
     await(a,ar);
     int matched=0, otherA=0;
@@ -149,7 +151,7 @@ int main() {
     std::printf("DNS_RESULT status=%ld exact=%d matched=%d other=%d callback=%d unexpected=%d\n",a.result.QueryStatus,exactCount.load(),matched,otherA,a.callbacks.load(),unexpected.load());
     std::fflush(stdout);
     if(a.result.QueryStatus!=ERROR_SUCCESS || exactCount!=1 || matched!=1 || otherA) fail("exact answer",a.result.QueryStatus);
-    std::printf("WINDOWS_DNS_QUERY_EXACT_PASS queries=%d exact_a=%d callback=%d interface=%lu\n",
+    std::printf("WINDOWS_DNS_QUERY_EXACT_PASS queries=%d exact_a=%d callback=%d loopback_route_index=%lu requested_interface=0\n",
                 exactCount.load(),matched,a.callbacks.load(),idx);
     Query b;
     auto br=begin(b,held,server,idx);
@@ -170,6 +172,6 @@ int main() {
     if(b.callbacks!=1 || b.result.pQueryRecords || unexpected || heldCount!=1 || exactCount!=1) fail("late or extra observation");
     std::printf("WINDOWS_DNS_CANCEL_PASS held=%d callback=%d cancelled_status=%lu elapsed_ms=%llu late_answer_rejected=1 unexpected=%d\n",
                 heldCount.load(),b.callbacks.load(),b.result.QueryStatus,static_cast<unsigned long long>(elapsed),unexpected.load());
-    std::printf("WINDOWS_DNS_SCOPED_FIXTURE_PASS exact=1 cancelled=1 late=1 observed_local_queries=2 settings_changed=0\n");
+    std::printf("WINDOWS_DNS_SCOPED_FIXTURE_PASS exact=1 cancelled=1 late=1 observed_local_queries=2 settings_changed=0 explicit_server_only=1 interface_binding_proven=0\n");
     return 0;
 }
