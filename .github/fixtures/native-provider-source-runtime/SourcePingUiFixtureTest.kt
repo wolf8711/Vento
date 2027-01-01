@@ -98,8 +98,20 @@ class SourcePingUiFixtureTest {
         click("Метод пинга")
         waitFor("Source ping dialog") { device.hasObject(By.text("Метод пинга подписки")) }
     }
-    private fun openHome(): Activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    private fun openHome(): Activity {
+        // The preceding routing fixture deliberately leaves last_tab=ROUTING.
+        // Set the disposable fixture's normal persisted launch tab, and start a
+        // new task so Android cannot restore the preceding Activity's state.
+        assertTrue(prefs("vento_navigation").edit().putString("last_tab", "HOME").commit())
+        val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        waitFor("Home navigation") {
+            prefs("vento_navigation").getString("last_tab", null) == "HOME" &&
+                device.hasObject(By.desc("Настройки"))
+        }
+        Log.i("SourcePingUiFixture", "SOURCE_PING_HOME_READY")
+        return activity
+    }
     private fun close(activity: Activity) {
         instrumentation.runOnMainSync { activity.finish() }
         val end = SystemClock.elapsedRealtime() + 5000
@@ -130,7 +142,8 @@ class SourcePingUiFixtureTest {
         val storedProfiles = prefs("vento_profiles")
         val pings = prefs("vento_server_ping")
         val layout = prefs("vento_home_layout")
-        val old = listOf(sources, storedProfiles, pings, layout).associateWith { it.all.toMap() }
+        val navigation = prefs("vento_navigation")
+        val old = listOf(sources, storedProfiles, pings, layout, navigation).associateWith { it.all.toMap() }
         val a = "https://fixture.invalid/ping-a"
         val b = "https://fixture.invalid/ping-b"
         val ka = SubscriptionKey.stable(a)
