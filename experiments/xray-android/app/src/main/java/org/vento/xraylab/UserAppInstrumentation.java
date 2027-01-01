@@ -3226,14 +3226,18 @@ public final class UserAppInstrumentation extends Instrumentation {
                     waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Nested protected refresh unavailable");
                     long session=TestVpnService.connectedAtElapsed, revision=TestSubscriptions.currentRevision();
                     runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
-                    waitFor(()->TestSubscriptions.currentRevision()>revision&&importReady(),"Nested protected refresh not committed");
+                    waitFor(()->TestSubscriptions.currentRevision()>revision,"Nested protected refresh not committed");
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Nested protected refresh UI not applied");
                     TestSubscriptions.Group updated=TestSubscriptions.load(getTargetContext()).get(before);
                     java.util.ArrayList<String> updatedNames=new java.util.ArrayList<>();
                     for(TestProfiles.Row row:updated.result.rows)updatedNames.add(row.name);
                     require(updatedNames.equals(expected)&&updated.provider.interval==25&&!updated.snapshotId.equals(initial.snapshotId),"Nested refresh changed catalog");
                     long retainedRevision=TestSubscriptions.currentRevision();
-                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
-                    waitFor(()->importReady(),"Nested failed refresh did not finish");
+                    runOnMainSync(()->{
+                        View button=ui.findViewById(TestActivity.UPDATE_ID);
+                        require(button.isEnabled()&&button.performClick()&&!button.isEnabled(),"Nested failed refresh was not started");
+                    });
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Nested failed refresh did not finish");
                     TestSubscriptions.Group retained=TestSubscriptions.load(getTargetContext()).get(before);
                     require(TestSubscriptions.currentRevision()==retainedRevision&&retained.snapshotId.equals(updated.snapshotId)&&retained.provider.received==updated.provider.received
                         &&retained.result.rows.size()==7&&TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Failed nested response replaced old catalog or restarted VPN");
