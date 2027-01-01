@@ -475,13 +475,21 @@ class NativeProviderRuntimeFixtureTest {
             // Mutate the other source (including its stored profile IDs) while
             // both exact active sessions are blocked in real network reads.
             // Global raw profile cache changes are not active-source retirement.
+            // The initial cache snapshot predates both intentional startup
+            // revision cancellations. Compare with the LIVE attempt instead.
+            val activeBeforeSibling=checkNotNull(stage())
+            val activeGenerationBefore=prefs.getLong("refresh_generation_$key",-1)
+            assertEquals(3L,activeGenerationBefore)
             val siblingBefore=prefs.getStringSet("profiles_$siblingKey",emptySet()).orEmpty().toSet()
             siblingCatalog(2L,38183)
             val siblingAfter=prefs.getStringSet("profiles_$siblingKey",emptySet()).orEmpty().toSet()
             assertEquals(2,siblingBefore.size)
             assertEquals(2,siblingAfter.size)
             assertNotEquals(siblingBefore,siblingAfter)
-            assertTrue(guard.isCurrent() && snapshot.matches(stage()))
+            assertEquals("sibling refresh changed active revision",activeGenerationBefore,
+                prefs.getLong("refresh_generation_$key",-1))
+            assertTrue("sibling refresh invalidated the active guard",guard.isCurrent())
+            assertTrue("sibling refresh changed active fingerprint",activeBeforeSibling.matches(stage()))
             assertFalse("sibling refresh cancelled active UDP",udpDone.await(350,TimeUnit.MILLISECONDS))
             assertFalse("sibling refresh cancelled active TCP",tcpDone.count==0L)
             assertTrue(service.network()==network && NativeProviderFixtureService.sourcePublished)
