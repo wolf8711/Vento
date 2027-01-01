@@ -65,7 +65,11 @@ class NativeProviderRuntimeFixtureTest {
         val fields=splitPolicy(mode)
         return fields["owner"]=="true" && fields["vpn"]==app.packageName && fields["lockdown"]=="false"
     }
-    @Test fun actualTwoAppRouting() {
+    @Test fun splitIncludeSelf() = actualTwoAppRouting(AppRoutingMode.INCLUDE, true)
+    @Test fun splitExcludeSelf() = actualTwoAppRouting(AppRoutingMode.EXCLUDE, true)
+    @Test fun splitIncludePeer() = actualTwoAppRouting(AppRoutingMode.INCLUDE, false)
+    @Test fun splitExcludePeer() = actualTwoAppRouting(AppRoutingMode.EXCLUDE, false)
+    private fun actualTwoAppRouting(mode:AppRoutingMode,selectSelf:Boolean) {
         assertTrue(Build.HARDWARE.contains("ranchu")||Build.HARDWARE.contains("goldfish"))
         assertEquals("isolated-disposable",InstrumentationRegistry.getArguments().getString("fixture"))
         assertTrue(noVpn())
@@ -73,14 +77,17 @@ class NativeProviderRuntimeFixtureTest {
         instrumentation.waitForIdleSync()
         val intent=Intent(app,NativeProviderFixtureService::class.java).setAction("vento.fixture.SPLIT_ROUTING")
         try {
-            for(mode in listOf(AppRoutingMode.INCLUDE,AppRoutingMode.EXCLUDE)) {
+            run {
+                val case=mode.name+if(selectSelf) "_SELF" else "_PEER"
+                val selectedPackage=if(selectSelf) app.packageName else "com.vento.fixture.admin"
+                Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_TUN_START case=$case")
                 assertTrue(isSplitPolicy("SPLIT"));assertNull(android.net.VpnService.prepare(app))
                 NativeProviderFixtureService.ready=java.util.concurrent.CountDownLatch(1)
                 NativeProviderFixtureService.parked=java.util.concurrent.CountDownLatch(1)
                 NativeProviderFixtureService.error=null;NativeProviderFixtureService.stopError=null
                 try {
                     NativeProviderFixtureService.splitRequest=NativeProviderFixtureService.SplitRequest(
-                        AppRoutingSettings(mode=mode,packages=setOf(app.packageName))){isSplitPolicy("READ")}
+                        AppRoutingSettings(mode=mode,packages=setOf(selectedPackage))){isSplitPolicy("READ")}
                     app.startForegroundService(intent)
                     assertTrue("split startup timeout",NativeProviderFixtureService.ready.await(25,TimeUnit.SECONDS))
                     NativeProviderFixtureService.error?.let{throw AssertionError("split startup failed",it)}
@@ -88,8 +95,11 @@ class NativeProviderRuntimeFixtureTest {
                     assertFalse(service.isLockdownEnabled)
                     val own=java.util.UUID.randomUUID().toString().replace("-","")
                     val peer=java.util.UUID.randomUUID().toString().replace("-","")
-                    val ownExpected=if(mode==AppRoutingMode.INCLUDE) "PROXY::" else "DIRECT:"
-                    val otherExpected=if(mode==AppRoutingMode.INCLUDE) "DIRECT" else "PROXY:"
+                    val ownProxy=(mode==AppRoutingMode.INCLUDE)==selectSelf
+                    val ownExpected=if(ownProxy) "PROXY::" else "DIRECT:"
+                    val otherExpected=if(ownProxy) "DIRECT" else "PROXY:"
+                    assertTrue(isSplitPolicy("READ"))
+                    Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_OWN_BEGIN case=$case")
                     java.net.Socket().use { socket ->
                         socket.connect(java.net.InetSocketAddress("10.0.2.2",38097),4000)
                         socket.soTimeout=4000
@@ -97,12 +107,13 @@ class NativeProviderRuntimeFixtureTest {
                         val data=ByteArray(39);java.io.DataInputStream(socket.getInputStream()).readFully(data)
                         assertEquals(ownExpected+own,String(data,Charsets.US_ASCII))
                     }
+                    Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_OWN_PASS case=$case")
                     val fields=splitPolicy("PROBE -e nonce $peer")
                     assertEquals(otherExpected,fields["split"])
                     assertEquals("true",fields["owner"])
                     val otherUid=checkNotNull(fields["uid"]).toInt()
                     assertTrue(otherUid>0 && otherUid!=android.os.Process.myUid())
-                    Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_TUN_PASS mode=${mode.name} own_nonce=$own own_route=${if(mode==AppRoutingMode.INCLUDE) "PROXY" else "DIRECT"} peer_nonce=$peer peer_route=${if(mode==AppRoutingMode.INCLUDE) "DIRECT" else "PROXY"} distinct_uid=true")
+                    Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_TUN_PASS case=$case own_nonce=$own own_route=${if(ownProxy) "PROXY" else "DIRECT"} peer_nonce=$peer peer_route=${if(ownProxy) "DIRECT" else "PROXY"} distinct_uid=true")
                 } finally {
                     NativeProviderFixtureService.instance?.requestStop()
                     if(NativeProviderFixtureService.instance!=null)assertTrue(NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))

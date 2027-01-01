@@ -3,13 +3,15 @@ import json,re,sys
 from pathlib import Path
 log=Path(sys.argv[1]).read_text()
 events=[json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()]
-split=re.findall(r"NATIVE_SPLIT_TUN_PASS mode=(INCLUDE|EXCLUDE) own_nonce=([0-9a-f]{32}) own_route=(PROXY|DIRECT) peer_nonce=([0-9a-f]{32}) peer_route=(PROXY|DIRECT) distinct_uid=true",log)
-assert [(mode,own_route,peer_route) for mode,_,own_route,_,peer_route in split]==[("INCLUDE","PROXY","DIRECT"),("EXCLUDE","DIRECT","PROXY")],split
+split=re.findall(r"NATIVE_SPLIT_TUN_PASS case=(INCLUDE_SELF|EXCLUDE_SELF|INCLUDE_PEER|EXCLUDE_PEER) own_nonce=([0-9a-f]{32}) own_route=(PROXY|DIRECT) peer_nonce=([0-9a-f]{32}) peer_route=(PROXY|DIRECT) distinct_uid=true",log)
+assert sorted((mode,own_route,peer_route) for mode,_,own_route,_,peer_route in split)==sorted([
+    ("INCLUDE_SELF","PROXY","DIRECT"),("EXCLUDE_SELF","DIRECT","PROXY"),
+    ("INCLUDE_PEER","DIRECT","PROXY"),("EXCLUDE_PEER","PROXY","DIRECT")]),split
 wanted=[{"kind":"split_payload","leaf":leaf,"nonce":n} for _,a,ar,b,br in split for n,leaf in [(a,ar),(b,br)]]
-assert len({x["nonce"] for x in wanted})==4
+assert len({x["nonce"] for x in wanted})==8
 assert [e for e in events if e["kind"]=="split_payload"]==wanted
 assert not any(e["kind"]=="split_bad_payload" for e in events)
-print("NATIVE_TWO_APP_ROUTING_PASS include_proxy=1 include_direct=1 exclude_proxy=1 exclude_direct=1 distinct_uid=1")
+print("NATIVE_TWO_APP_ROUTING_PASS include_proxy=2 include_direct=2 exclude_proxy=2 exclude_direct=2 distinct_uid=1")
 # The explicit split-routing direct canaries belong to this isolated test only,
 # and must not weaken the existing staged group no-direct checks.
 events=[e for e in events if e["kind"]!="split_payload"]

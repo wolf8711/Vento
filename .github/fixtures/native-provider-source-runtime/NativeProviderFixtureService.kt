@@ -70,6 +70,36 @@ class NativeProviderFixtureService : VpnService() {
         android.util.Log.i("ProviderRuntimeFixture", "NATIVE_APP_ROUTING_GUARD_PASS valid=2 missing_rejected=2 unpublished=2")
     }
 
+    // Fixture-only, observes fixed synthetic socket contexts on the native log stream.
+    private class SplitTrace : io.nekohasekai.libbox.CommandClientHandler {
+        private val contexts=mutableSetOf<String>()
+        private var count=0
+        override fun connected() {}
+        override fun disconnected(message:String) {}
+        override fun clearLogs() {}
+        override fun setDefaultLogLevel(level:Int) {}
+        override fun initializeClashMode(modeList:io.nekohasekai.libbox.StringIterator?,currentMode:String?) {}
+        override fun updateClashMode(newMode:String?) {}
+        override fun writeStatus(message:io.nekohasekai.libbox.StatusMessage?) {}
+        override fun writeGroups(groups:io.nekohasekai.libbox.OutboundGroupIterator?) {}
+        override fun writeOutbounds(outbounds:io.nekohasekai.libbox.OutboundGroupItemIterator?) {}
+        override fun writeDNSQuery(query:io.nekohasekai.libbox.DnsQuery?) {}
+        override fun writeConnectionEvents(message:io.nekohasekai.libbox.ConnectionEvents?) {}
+        @Synchronized override fun writeLogs(messageList:io.nekohasekai.libbox.LogIterator?) {
+            if(messageList==null)return
+            try {
+                while(messageList.hasNext() && count<80) {
+                    val message=messageList.next().getMessage().orEmpty()
+                    val id=Regex("\\[([0-9]{1,20}) ").find(message)?.groupValues?.get(1)
+                    val synthetic=message.contains("10.0.2.2:38097")||message.contains("10.0.2.2:38083")
+                    if(synthetic && id!=null && contexts.size<12)contexts.add(id)
+                    if(!synthetic && (id==null || id !in contexts))continue
+                    android.util.Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_TRACE "+message.take(300));count++
+                }
+            }catch(t:Throwable){android.util.Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_TRACE unavailable")}
+        }
+    }
+
     override fun onStartCommand(intent:Intent?, flags:Int, startId:Int):Int {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("native-source-fixture","Native source fixture",NotificationManager.IMPORTANCE_LOW))
@@ -82,12 +112,22 @@ class NativeProviderFixtureService : VpnService() {
             check(instance==null && engine==null)
             instance=this;splitRequest=null
             Thread({
+                val diagnostics=com.vento.vpn.core.diagnostics.DiagnosticsStore(this)
+                val oldDetailed=diagnostics.detailedNativeLogs()
+                var traceClient:io.nekohasekai.libbox.CommandClient?=null
                 try {
+                    diagnostics.setDetailedNativeLogs(true)
                     check(split.readback())
                     val entry=VpnSubscriptionParser.parseDetailed("socks://10.0.2.2:38083#split-fixture").entries.single().second
                     val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                     engine=owner
                     owner.startProfile(entry,fullRoute=true,appRouting=split.routing)
+                    val opts=io.nekohasekai.libbox.CommandClientOptions().apply {
+                        addCommand(io.nekohasekai.libbox.Libbox.CommandLog)
+                        setStatusInterval(250_000_000L)
+                    }
+                    val trace=io.nekohasekai.libbox.CommandClient(SplitTrace(),opts)
+                    traceClient=trace;trace.connect()
                     check(!isLockdownEnabled && isAlwaysOn && split.readback())
                     owner.assertUpstreamSocketsProtected()
                     ready.countDown()
@@ -95,6 +135,8 @@ class NativeProviderFixtureService : VpnService() {
                     owner.assertUpstreamSocketsProtected()
                 } catch(t:Throwable) { error=t;android.util.Log.e("ProviderRuntimeFixture","SPLIT_WORKER_ERROR",t) }
                 finally {
+                    runCatching {traceClient?.disconnect()}
+                    diagnostics.setDetailedNativeLogs(oldDetailed)
                     try{engine?.stop()}catch(t:Throwable){stopError=t}
                     finally{engine=null;ready.countDown();parked.countDown()}
                 }
