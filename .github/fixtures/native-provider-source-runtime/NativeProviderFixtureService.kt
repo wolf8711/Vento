@@ -121,7 +121,8 @@ class NativeProviderFixtureService : VpnService() {
                     val entry=VpnSubscriptionParser.parseDetailed("socks://10.0.2.2:38083#split-fixture").entries.single().second
                     val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                     engine=owner
-                    owner.startProfile(entry,fullRoute=true,appRouting=split.routing)
+                    owner.startProfile(entry,fullRoute=true,appRouting=split.routing,fixtureTunStack="gvisor")
+                    android.util.Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_STACK explicit=gvisor")
                     val opts=io.nekohasekai.libbox.CommandClientOptions().apply {
                         addCommand(io.nekohasekai.libbox.Libbox.CommandLog)
                         setStatusInterval(250_000_000L)
