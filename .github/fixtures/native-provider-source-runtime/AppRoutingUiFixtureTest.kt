@@ -72,11 +72,13 @@ class AppRoutingUiFixtureTest {
         }
         repeat(60) { step ->
             device.waitForIdle(1000L)
-            val foundByUi = device.findObject(By.textContains(target))
             val nodes = mutableListOf<AccessibilityNodeInfo>()
             collect(instrumentation.uiAutomation.rootInActiveWindow, nodes)
-            if (foundByUi != null || nodes.isNotEmpty()) {
-                Log.i("AppRoutingUiFixture", "ROUTING_ROW_SEEN step=$step ui=${foundByUi?.visibleBounds} accessibility=${nodes.size}")
+            if (nodes.isNotEmpty()) {
+                // A UiObject2 obtained separately is a stale snapshot during Compose
+                // recomposition (API 33 failure was diagnostic getVisibleBounds).
+                // Only report the same virtual accessibility nodes used for the action.
+                Log.i("AppRoutingUiFixture", "ROUTING_ROW_SEEN step=$step accessibility=${nodes.size}")
             }
             for (node in nodes) {
                 var action: AccessibilityNodeInfo? = node
