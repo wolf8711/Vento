@@ -18,7 +18,7 @@ import java.util.function.BooleanSupplier;
 public final class SplitRoutingInstrumentation extends Instrumentation {
     private static final String PEER="com.vento.leakprobe";
     private static final String ACK="org.vento.leakprobe.SPLIT_ACK";
-    private static final String PROFILE="vless://b020a110-e78c-4c64-a819-dfcd29b82ea8@10.0.2.2:39081?encryption=none&type=tcp&security=none#SplitFixture";
+    private String profile;
     private final StringBuilder report=new StringBuilder();
     private final ConcurrentHashMap<String,ArrayBlockingQueue<Intent>> waiting=new ConcurrentHashMap<>();
     private Context context;
@@ -31,7 +31,16 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
             if(queue!=null)queue.offer(i);
         }
     };
-    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    @Override public void onCreate(Bundle args){
+        super.onCreate(args);
+        String raw=args==null?null:args.getString("split_core_port");
+        require(raw!=null&&raw.matches("[0-9]{4,5}"),"Missing isolated Xray port");
+        int port=Integer.parseInt(raw);
+        require(port>=1024&&port<=65535&&port!=39130&&port!=39131,"Invalid isolated Xray port");
+        profile="vless://b020a110-e78c-4c64-a819-dfcd29b82ea8@10.0.2.2:"+port+"?encryption=none&type=tcp&security=none#SplitFixture";
+        report.append("SPLIT_CORE_PORT port=").append(port).append("\n");
+        start();
+    }
     private static void require(boolean value,String message){if(!value)throw new AssertionError(message);}
     private static void waitFor(BooleanSupplier condition,String message)throws Exception{
         long deadline=SystemClock.elapsedRealtime()+18000;
@@ -50,7 +59,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
     }
     private void startService(){
         Intent intent=new Intent(context,TestVpnService.class).setAction(TestVpnService.START)
-            .putExtra(TestVpnService.EXTRA_OUTBOUND,PROFILE).putExtra(TestVpnService.EXTRA_LABEL,"Split fixture");
+            .putExtra(TestVpnService.EXTRA_OUTBOUND,profile).putExtra(TestVpnService.EXTRA_LABEL,"Split fixture");
         context.startForegroundService(intent);
     }
     private void stopService()throws Exception{

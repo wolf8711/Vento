@@ -7,27 +7,86 @@ LAB=/tmp/xray-lab
 OUT="$LAB/split-routing"
 mkdir -p "$OUT"
 sha256sum "$LAB/app-debug.apk" "$LAB/probe.apk" > "$OUT/apk.log"
-cat > "$OUT/server.json" <<'JSON'
+cat > "$OUT/server.template.json" <<'JSON'
 {
  "log":{"loglevel":"debug"},
- "inbounds":[{"listen":"127.0.0.1","port":39081,"protocol":"vless","settings":{"clients":[{"id":"b020a110-e78c-4c64-a819-dfcd29b82ea8"}],"decryption":"none"},"streamSettings":{"network":"tcp"}}],
+ "inbounds":[{"listen":"127.0.0.1","port":__CORE_PORT__,"protocol":"vless","settings":{"clients":[{"id":"b020a110-e78c-4c64-a819-dfcd29b82ea8"}],"decryption":"none"},"streamSettings":{"network":"tcp"}}],
  "outbounds":[{"tag":"blocked","protocol":"blackhole","settings":{}},{"tag":"split-peer","protocol":"freedom","settings":{"redirect":"127.0.0.1:39131","firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":"39131"},{"action":"block"}]}}],
  "routing":{"rules":[{"type":"field","ip":["10.0.2.2/32"],"network":"tcp","port":"39130","outboundTag":"split-peer"}]}
 }
 JSON
 python3 experiments/xray-android/qa/split-routing-peer.py "$OUT/peer.jsonl" > "$OUT/peer.log" 2>&1 &
 PEER_PID=$!
-"$LAB/libxray-linux-x64/xray" run -config "$OUT/server.json" -set-dns=false > "$OUT/server.log" 2>&1 &
-XRAY_PID=$!
+XRAY_PID=""
 cleanup(){
   adb logcat -d -t 20000 > "$OUT/logcat.txt" 2>&1 || true
   adb shell dumpsys connectivity > "$OUT/after-connectivity.txt" 2>&1 || true
-  kill "$XRAY_PID" "$PEER_PID" 2>/dev/null || true
+  if [[ -n "$XRAY_PID" ]]; then kill "$XRAY_PID" 2>/dev/null || true; fi
+  kill "$PEER_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
 for n in {1..20};do grep -q SPLIT_PEERS_READY "$OUT/peer.log" && break;sleep 1;done
 grep -Fx SPLIT_PEERS_READY "$OUT/peer.log"
+# One prior fixture failed before app installation because host port 39081
+# was occupied. Choose a free ephemeral loopback port and verify its owner
+# before any client request; never adopt a pre-existing listener.
+owned_core_listener(){
+  python3 - "$1" "$2" <<'PY_OWNER'
+import pathlib, sys
+pid, port = int(sys.argv[1]), int(sys.argv[2])
+proc = pathlib.Path("/proc") / str(pid)
+local = f"0100007F:{port:04X}"
+try:
+    sockets = {p.readlink().as_posix() for p in (proc/"fd").iterdir() if p.is_symlink()}
+    matches = []
+    for line in (proc/"net/tcp").read_text().splitlines()[1:]:
+        cols = line.split()
+        if len(cols) >= 10 and cols[1] == local and cols[3] == "0A" and f"socket:[{cols[9]}]" in sockets:
+            matches.append(cols[9])
+except (OSError, ValueError):
+    sys.exit(1)
+if len(matches) != 1:
+    sys.exit(1)
+print(f"OWNED_TCP_LISTENER pid={pid} port={port} inode={matches[0]}")
+PY_OWNER
+}
+core_ready=0
+for attempt in {1..5}; do
+  core_port="$(python3 - <<'PY_PORT'
+import socket
+with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+    s.bind(("127.0.0.1",0))
+    print(s.getsockname()[1])
+PY_PORT
+)"
+  test "$core_port" -ge 1024
+  test "$core_port" -le 65535
+  test "$core_port" != 39130
+  test "$core_port" != 39131
+  sed "s/__CORE_PORT__/$core_port/" "$OUT/server.template.json" > "$OUT/server.json"
+  "$LAB/libxray-linux-x64/xray" run -config "$OUT/server.json" -set-dns=false > "$OUT/server-attempt-$attempt.log" 2>&1 &
+  XRAY_PID=$!
+  for sample in {1..25}; do
+    if ! kill -0 "$XRAY_PID" 2>/dev/null; then break; fi
+    if owned_core_listener "$XRAY_PID" "$core_port" > "$OUT/core-owner.txt"; then
+      core_ready=1
+      break
+    fi
+    sleep 0.2
+  done
+  cp "$OUT/server-attempt-$attempt.log" "$OUT/server.log"
+  if [[ "$core_ready" == 1 ]]; then break; fi
+  if kill -0 "$XRAY_PID" 2>/dev/null; then
+    echo "Xray started without verified listener ownership" >&2
+    exit 1
+  fi
+  wait "$XRAY_PID" || true
+  XRAY_PID=""
+  grep -Fq 'address already in use' "$OUT/server-attempt-$attempt.log" || exit 1
+done
+test "$core_ready" = 1
 kill -0 "$XRAY_PID"
+echo "SPLIT_CORE_PORT_OWNED port=$core_port pid=$XRAY_PID" | tee "$OUT/core-port.txt"
 adb install -r "$LAB/app-debug.apk"
 adb install -r "$LAB/probe.apk"
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
@@ -69,7 +128,8 @@ adb shell dumpsys connectivity > "$OUT/before-connectivity.txt"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
-timeout 240 adb shell am instrument -w -r org.vento.xraylab.safety/org.vento.xraylab.SplitRoutingInstrumentation | tee "$OUT/instrumentation.txt"
+timeout 240 adb shell am instrument -w -r -e split_core_port "$core_port" org.vento.xraylab.safety/org.vento.xraylab.SplitRoutingInstrumentation | tee "$OUT/instrumentation.txt"
+grep -Fx "SPLIT_CORE_PORT port=$core_port" "$OUT/instrumentation.txt"
 grep -Fx APP_FAILURES=0 "$OUT/instrumentation.txt"
 grep -Fx 'XRAY_ICMP_CAPABILITY_PASS ipv4_echo=2 ipv6_parser=1 cancel_before=1 vpn_denied=1 no_tcp_fallback=1' "$OUT/instrumentation.txt"
 python3 experiments/xray-android/qa/verify-split-routing.py "$OUT/instrumentation.txt" "$OUT/peer.jsonl" | tee "$OUT/verification.txt"
