@@ -3179,6 +3179,99 @@ public final class UserAppInstrumentation extends Instrumentation {
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove sing selector fixture");}
                 }
             });
+            check("Sing-box exact TCP REALITY publication and selector through TUN",()->{
+                JSONObject tls=new JSONObject().put("enabled",true).put("server_name","fixture.test")
+                    .put("utls",new JSONObject().put("enabled",true).put("fingerprint","chrome"))
+                    .put("reality",new JSONObject().put("enabled",true).put("public_key",key).put("short_id","0123456789abcdef"));
+                JSONObject a=new JSONObject().put("type","vless").put("tag","Reality A").put("server","10.0.2.2")
+                    .put("server_port",19630).put("uuid",UUID).put("tls",tls);
+                JSONObject b=new JSONObject(a.toString()).put("tag","Reality B").put("server_port",19631);
+                JSONObject single=new JSONObject().put("remarks","REALITY published leaf").put("description","Original leaf note")
+                    .put("outbounds",new JSONArray().put(a)).put("route",new JSONObject().put("final","Reality A"));
+                JSONObject group=new JSONObject().put("remarks","REALITY provider selection").put("description","Original selection note")
+                    .put("outbounds",new JSONArray().put(new JSONObject().put("type","selector").put("tag","Reality selector")
+                        .put("outbounds",new JSONArray().put("Reality A").put("Reality B")).put("default","Reality B")).put(a).put(b))
+                    .put("route",new JSONObject().put("final","Reality selector"));
+                TestProfiles.Result parsed=TestProfiles.parse(group.toString());
+                require(parsed.rows.size()==1&&parsed.skipped==0&&parsed.profiles.size()==1
+                    &&"default".equals(parsed.rows.get(0).choiceOrigin)&&parsed.rows.get(0).memberIndex==1
+                    &&"REALITY provider selection".equals(parsed.rows.get(0).name),"REALITY group publication");
+                for(TestProfiles.Result r:java.util.Arrays.asList(TestProfiles.parse(single.toString()),parsed,parsed.withChoice(0,0))){
+                    JSONObject stream=r.rows.get(0).profile.outbound.getJSONObject("streamSettings");
+                    JSONObject auth=stream.getJSONObject("realitySettings");
+                    require("reality".equals(stream.getString("security"))&&"tcp".equals(stream.getString("network"))
+                        &&key.equals(auth.getString("password"))&&"0123456789abcdef".equals(auth.getString("shortId"))
+                        &&"fixture.test".equals(auth.getString("serverName"))&&"chrome".equals(auth.getString("fingerprint")),"REALITY route parameters changed");
+                }
+                require(TestSelection.same(parsed.rows.get(0).selector.serialized(),TestProfiles.restoreSelector(parsed.rows.get(0).selector.serialized()).serialized()),"REALITY selector codec");
+                ArrayList<JSONObject> bad=new ArrayList<>();
+                for(String extra:new String[]{"flow","packet_encoding","transport","detour"}){
+                    JSONObject row=new JSONObject(a.toString()).put(extra,"unsupported");bad.add(row);
+                }
+                for(Object invalid:new Object[]{false,"true",JSONObject.NULL}){
+                    JSONObject row=new JSONObject(a.toString());row.getJSONObject("tls").put("enabled",invalid);bad.add(row);
+                }
+                for(Object invalid:new Object[]{true,"false"}){
+                    JSONObject row=new JSONObject(a.toString());row.getJSONObject("tls").put("insecure",invalid);bad.add(row);
+                }
+                JSONObject unknown=new JSONObject(a.toString());unknown.getJSONObject("tls").put("certificate","ignored");bad.add(unknown);
+                JSONObject disabled=new JSONObject(a.toString());disabled.getJSONObject("tls").getJSONObject("utls").put("enabled",false);bad.add(disabled);
+                JSONObject fp=new JSONObject(a.toString());fp.getJSONObject("tls").getJSONObject("utls").put("fingerprint","random");bad.add(fp);
+                JSONObject noKey=new JSONObject(a.toString());noKey.getJSONObject("tls").getJSONObject("reality").remove("public_key");bad.add(noKey);
+                JSONObject keyType=new JSONObject(a.toString());keyType.getJSONObject("tls").getJSONObject("reality").put("public_key",123);bad.add(keyType);
+                JSONObject sid=new JSONObject(a.toString());sid.getJSONObject("tls").getJSONObject("reality").put("short_id","123");bad.add(sid);
+                JSONObject sni=new JSONObject(a.toString());sni.getJSONObject("tls").put("server_name","127.0.0.1");bad.add(sni);
+                for(JSONObject invalid:bad){
+                    JSONObject publication=new JSONObject(single.toString()).put("outbounds",new JSONArray().put(invalid));
+                    TestProfiles.Result unavailable=TestProfiles.parse(publication.toString());
+                    require(unavailable.rows.size()==1&&unavailable.skipped==1&&unavailable.profiles.isEmpty()
+                        &&"REALITY published leaf".equals(unavailable.rows.get(0).name),"Unsupported REALITY route admitted");
+                }
+                int before=groups();
+                try{
+                    paste(single.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"REALITY single import");
+                    TestProfiles.Row saved=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0);
+                    require("REALITY published leaf".equals(saved.name)&&"Original leaf note".equals(saved.providerDescription),"REALITY single persisted name");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"REALITY single TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-reality-single");singSelectorUdp("reality-single");stopped();
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove REALITY single");
+                    paste(group.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"REALITY selector import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"REALITY default TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-reality-default");singSelectorUdp("reality-default");stopped();
+                    runOnMainSync(()->{
+                        android.widget.ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,0,0),"REALITY selector row action");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"REALITY selector dialog missing");
+                        require(dialog.getListView().performItemClick(null,0,0),"REALITY explicit override");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==0,"REALITY explicit override saved");
+                    TestProfiles.Row override=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0);
+                    require("user".equals(override.choiceOrigin)&&override.memberIndex==0,"REALITY override persistence");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"REALITY explicit TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-reality-override");singSelectorUdp("reality-override");stopped();
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove REALITY selector");
+                    JSONObject wrong=new JSONObject(group.toString());
+                    byte[] wrongKey=android.util.Base64.decode(key,android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP|android.util.Base64.NO_PADDING);
+                    wrongKey[0]^=1;
+                    wrong.getJSONArray("outbounds").getJSONObject(2).getJSONObject("tls").getJSONObject("reality")
+                        .put("public_key",android.util.Base64.encodeToString(wrongKey,android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP|android.util.Base64.NO_PADDING));
+                    paste(wrong.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"Wrong REALITY key import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Wrong REALITY key TUN");
+                    try(Socket socket=new Socket(java.net.Proxy.NO_PROXY)){
+                        socket.connect(new InetSocketAddress("198.18.0.1",18080),4000);
+                        require(InetAddress.getByName("10.78.0.2").equals(socket.getLocalAddress()),"Wrong REALITY key outside TUN");
+                        socket.setSoTimeout(4000);
+                        socket.getOutputStream().write("GET /sing-select-reality-denied HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().flush();
+                        require(socket.getInputStream().read()==-1,"Wrong REALITY key delivered payload");
+                    }catch(java.io.IOException denied){}
+                    stopped();
+                    report.append("SINGBOX_REALITY_ROUTE_PASS single=1 default=1 override=1 exact_tcp=3 exact_udp=3 wrong_key_blocked=1 invalid="+bad.size()+" persisted=1\n");
+                }finally{
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove REALITY route fixture");}
+                }
+            });
             check("Bounded AUTO health retry only before HTTP on exact TUN",()->{
                 int before=groups();
                 paste(first().replace("#Test-TCP","#Health-retry"));

@@ -347,6 +347,19 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 require(session==TestVpnService.connectedAtElapsed&&TestVpnService.active,"Live edit restarted VPN");
             }
             require(session==TestVpnService.connectedAtElapsed&&TestVpnService.active,"Scoped session changed");
+        }catch(Exception|AssertionError failure){
+            // Preserve a bounded runtime snapshot before teardown. Fixture only;
+            // keep the original first-packet assertion and the same timing.
+            report.append("SPLIT_RUNTIME_FAILURE phase=").append(phase)
+                .append(" elapsed=").append(SystemClock.elapsedRealtime())
+                .append(" session=").append(TestVpnService.connectedAtElapsed)
+                .append(" revision=").append(TestVpnService.tileRevision())
+                .append(" lease=").append(TestNativeLease.heldInProcess())
+                .append(" active=").append(TestVpnService.active)
+                .append(" busy=").append(TestVpnService.busy)
+                .append(" own_vpn=").append(ownVpnDefault())
+                .append("\n").append(TestDiagnostics.snapshot());
+            throw failure;
         }finally{stopService();}
     }
     @Override public void onStart(){
@@ -403,3 +416,4 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         }
     }
 }
+

@@ -655,7 +655,12 @@ final class TestProfiles {
         return onlyKeys(document,"outbounds","route","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description");
     }
     private static Profile singBoxExactVless(JSONObject leaf,String ref)throws Exception{
-        require(leaf!=null&&"vless".equals(leaf.opt("type"))&&onlyKeys(leaf,"type","tag","server","server_port","uuid","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
+        require(leaf!=null&&"vless".equals(leaf.opt("type"))&&onlyKeys(leaf,"type","tag","server","server_port","uuid","tls","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
+        // Preserve only the explicit raw TCP REALITY subset with one
+        // authenticated peer and an explicitly selected Chrome fingerprint.
+        // No Vision, custom packet encoding, transport, TLS trust override
+        // or unrecognized behavior is inferred from a provider route.
+        if(leaf.has("tls"))require(exactSingBoxReality(leaf.optJSONObject("tls")),"JSON_SCHEMA");
         require(leaf.opt("tag") instanceof String&&safeSelectName(ref)&&ref.equals(leaf.getString("tag")),"JSON_SCHEMA");
         Object port=leaf.opt("server_port");
         require(leaf.opt("server") instanceof String&&leaf.opt("uuid") instanceof String&&port instanceof Integer&&(Integer)port>0&&(Integer)port<=65535,"JSON_SCHEMA");
@@ -663,6 +668,28 @@ final class TestProfiles {
         Profile member=fromSingBox(leaf,ref);
         require(member.group==null&&member.dependencies.length()==0,"JSON_SCHEMA");
         return member;
+    }
+    private static boolean exactSingBoxReality(JSONObject tls){
+        if(tls==null||!onlyKeys(tls,"enabled","server_name","insecure","utls","reality")||!Boolean.TRUE.equals(tls.opt("enabled"))
+            ||(tls.has("insecure")&&!Boolean.FALSE.equals(tls.opt("insecure"))))return false;
+        Object host=tls.opt("server_name");
+        if(!(host instanceof String))return false;
+        String sni=(String)host;
+        if(sni.length()>253||!sni.contains(".")||!sni.matches("[A-Za-z0-9.-]+")||!sni.matches(".*[A-Za-z].*"))return false;
+        for(String label:sni.split("\\.",-1))if(!label.matches("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"))return false;
+        JSONObject u=tls.optJSONObject("utls"),r=tls.optJSONObject("reality");
+        if(u==null||!onlyKeys(u,"enabled","fingerprint")||!Boolean.TRUE.equals(u.opt("enabled"))||!"chrome".equals(u.opt("fingerprint"))
+            ||r==null||!onlyKeys(r,"enabled","public_key","short_id")||!Boolean.TRUE.equals(r.opt("enabled")))return false;
+        Object pub=r.opt("public_key"),sid=r.opt("short_id");
+        if(!(pub instanceof String)||!(sid instanceof String)||!((String)pub).matches("[A-Za-z0-9_-]{43}")
+            ||!((String)sid).matches("(?:[0-9a-fA-F]{2}){0,8}"))return false;
+        try{
+            int flags=Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP;
+            byte[] decoded=Base64.decode((String)pub,flags);
+            if(decoded.length!=32||!pub.equals(Base64.encodeToString(decoded,flags)))return false;
+            for(byte b:decoded)if(b!=0)return true;
+        }catch(IllegalArgumentException invalid){}
+        return false;
     }
     /** A route-bearing document is one publication, not a catalog of its
      * internal outbounds. Only the exact one-leaf or exact selector case
