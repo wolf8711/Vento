@@ -55,6 +55,43 @@ class NativeAppRoutingGuardTest {
         }
     }
 
+    @Test fun packageUIDSnapshotRequiresExactlyOneUnsharedVisiblePackage() {
+        val accepted = NativeAppRoutingGuard.snapshot(listOf("a", "b", "a")) {
+            NativeAppRoutingGuard.PackageIdentity(if(it=="a") 111 else 222, false, setOf(it))
+        }
+        assertEquals(mapOf("a" to 111, "b" to 222), accepted)
+        val invalid = listOf(
+            NativeAppRoutingGuard.PackageIdentity(0, false, setOf("a")),
+            NativeAppRoutingGuard.PackageIdentity(111, true, setOf("a")),
+            NativeAppRoutingGuard.PackageIdentity(111, false, setOf("a","hidden")),
+            NativeAppRoutingGuard.PackageIdentity(111, false, emptySet())
+        )
+        for (identity in invalid) {
+            val failure = runCatching { NativeAppRoutingGuard.snapshot(listOf("a")) { identity } }.exceptionOrNull()
+            assertEquals("Не удалось подтвердить приложения VPN", failure?.message)
+            assertNull(failure?.cause)
+        }
+        assertTrue(runCatching { NativeAppRoutingGuard.snapshot(listOf("a","b")) {
+            NativeAppRoutingGuard.PackageIdentity(111,false,setOf(it))
+        } }.isFailure)
+    }
+
+    @Test fun removedOrReassignedUIDIsRejectedBeforeCoreReceivesDescriptor() {
+        val expected = mapOf("private.app" to 111)
+        NativeAppRoutingGuard.requireUnchanged(expected) { NativeAppRoutingGuard.PackageIdentity(111,false,setOf(it)) }
+        for (uid in listOf(0,222)) {
+            val failure = runCatching { NativeAppRoutingGuard.requireUnchanged(expected) {
+                NativeAppRoutingGuard.PackageIdentity(uid,false,setOf(it))
+            } }.exceptionOrNull()
+            assertEquals("Не удалось подтвердить приложения VPN", failure?.message)
+            assertNull(failure?.cause)
+        }
+        assertEquals("Не удалось подтвердить приложения VPN", runCatching {
+            NativeAppRoutingGuard.requireUnchanged(expected) { error("private.app") }
+        }.exceptionOrNull()?.message)
+        NativeAppRoutingGuard.requireUnchanged(emptyMap()) { fail("unexpected lookup"); error("unused") }
+    }
+
     private fun config(fields:String="") =
         """{"inbounds":[{"type":"tun","auto_route":true$fields},{"type":"mixed"}]}"""
 

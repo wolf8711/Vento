@@ -853,6 +853,16 @@ internal class SingBoxEngine(
         val excludePackages = options.excludePackage
         while (excludePackages.hasNext()) excluded += excludePackages.next()
         NativeAppRoutingGuard.requireNativePolicy(activeConfig, autoRoute, included, excluded)
+        val packageManager = vpnService.packageManager
+        @Suppress("DEPRECATION")
+        fun packageIdentity(name: String): NativeAppRoutingGuard.PackageIdentity {
+            val info = packageManager.getPackageInfo(name, 0)
+            val uid = packageManager.getPackageUid(name, 0)
+            return NativeAppRoutingGuard.PackageIdentity(
+                uid, info.sharedUserId != null, packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
+            )
+        }
+        val routingIdentities = NativeAppRoutingGuard.snapshot(included + excluded, ::packageIdentity)
         if (autoRoute) {
             val dnsServers = options.dnsServerAddress
             while (dnsServers.hasNext()) {
@@ -913,8 +923,16 @@ internal class SingBoxEngine(
             )
         }
 
+        NativeAppRoutingGuard.requireUnchanged(routingIdentities, ::packageIdentity)
         val descriptor = builder.establish()
             ?: throw IllegalStateException("Android не создал TUN для sing-box")
+        try {
+            // Do not hand a descriptor with a changed app identity to the core.
+            NativeAppRoutingGuard.requireUnchanged(routingIdentities, ::packageIdentity)
+        } catch (e: Exception) {
+            runCatching { descriptor.close() }
+            throw e
+        }
         val previous = tunDescriptor
         tunDescriptor = descriptor
         vpnFlowWitnesses.clear()

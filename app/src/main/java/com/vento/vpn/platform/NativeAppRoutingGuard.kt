@@ -36,6 +36,27 @@ internal object NativeAppRoutingGuard {
     }
 
 
+    data class PackageIdentity(val uid: Int, val sharedUser: Boolean, val visibleAliases: Set<String>)
+
+    /** PackageManager is visibility-filtered on modern Android. Reject
+     * declared shared UIDs even if the visible alias list looks complete. */
+    fun snapshot(packages: Collection<String>, lookup: (String) -> PackageIdentity): Map<String, Int> {
+        try {
+            return packages.distinct().associateWith { pkg ->
+                val identity = lookup(pkg)
+                require(identity.uid > 0 && !identity.sharedUser && identity.visibleAliases == setOf(pkg))
+                identity.uid
+            }.also { require(it.values.toSet().size == it.size) }
+        } catch (_: Exception) {
+            throw IllegalStateException("Не удалось подтвердить приложения VPN")
+        }
+    }
+
+    fun requireUnchanged(expected: Map<String, Int>, lookup: (String) -> PackageIdentity) {
+        if (snapshot(expected.keys, lookup) != expected)
+            throw IllegalStateException("Не удалось подтвердить приложения VPN")
+    }
+
     fun configure(
         included: List<String>,
         excluded: List<String>,
