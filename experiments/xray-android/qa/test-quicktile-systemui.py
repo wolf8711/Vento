@@ -65,22 +65,35 @@ def add_tile():
     print(f"TILE_PLACEMENT_READY api={api} exact_first=1",flush=True)
     time.sleep(2)
 def tile_click(name, expected):
-    shell("input","keyevent","KEYCODE_HOME")
-    # HOME and the launcher animation are asynchronous on some AOSP images.
-    # Do not open the shade until the home window has had time to settle.
-    time.sleep(1.5)
-    shell("cmd","statusbar","expand-settings")
+    def exact_tile(h):
+        return next((n for n in h.iter("node") if n.get("package")=="com.android.systemui"
+                     and "Vento" in n.get("content-desc","") and expected in n.get("content-desc","")
+                     and n.get("clickable")=="true"),None)
+    # The initial cold-render proof has already opened the shade. On API36
+    # sending HOME after that proof can asynchronously collapse NotificationShade
+    # (run 53194507155 captured Launcher before any click). Reuse only the
+    # freshly observed exact clickable tile; no simulated product command.
+    n=None
+    if name=="tile-empty":
+        try:
+            n=exact_tile(hierarchy(name))
+        except (subprocess.SubprocessError,ET.ParseError,OSError):pass
+        if n is not None:
+            print("SYSTEMUI_EXACT_COLD_SHADE_REUSED",flush=True)
+    if n is None:
+        shell("input","keyevent","KEYCODE_HOME")
+        # HOME and the launcher animation are asynchronous on some AOSP images.
+        # Do not open the shade until the home window has had time to settle.
+        time.sleep(1.5)
+        shell("cmd","statusbar","expand-settings")
     attempts = 0
     page_swipes=0
     def find():
         nonlocal attempts,page_swipes
         h=hierarchy(name)
         nodes=list(h.iter("node"))
-        for n in nodes:
-            desc=n.get("content-desc","")
-            label=n.get("text","")
-            if n.get("package")=="com.android.systemui" and "Vento" in desc and expected in desc and n.get("clickable")=="true":
-                return n
+        exact=exact_tile(h)
+        if exact is not None:return exact
         # AOSP API33 can restore page 3 after tile ordering. Navigate only when an
         # actual off-first-page indicator is observed; never accept a wrong tile state.
         for n in nodes:
@@ -107,7 +120,13 @@ def tile_click(name, expected):
                     shell("input","swipe",str(x),"0",str(x),str(height*3//4),"450")
                     time.sleep(.6)
         return None
-    n=wait("SystemUI tile with exact state "+expected,find,35)
+    if n is None:
+        try:
+            n=wait("SystemUI tile with exact state "+expected,find,35)
+        except AssertionError:
+            (out/(name+"-focus-failure.txt")).write_text(shell("dumpsys","window"))
+            screenshot(name+"-focus-failure")
+            raise
     screenshot(name)
     if name.startswith("tile-stop-"): assert tun(), "TUN vanished before stop click"
     if name.startswith("tile-start-"): assert not tun(), "TUN already active before start click"
