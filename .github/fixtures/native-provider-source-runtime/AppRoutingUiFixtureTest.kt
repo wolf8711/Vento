@@ -88,6 +88,18 @@ class AppRoutingUiFixtureTest {
                 Log.i("AppRoutingUiFixture", "ROUTING_ACCESSIBILITY_ACTION result=$clicked step=$step")
                 if (!clicked) continue
                 if (device.wait(Until.hasObject(By.textContains(expectedText)), 7500L)) return
+                // A re-opened valid routing page restores its previous scroll
+                // position. API29 reached the actual CIDR section, not the top
+                // mode heading. Confirm a unique routing-page marker, then
+                // scroll back to the required heading without bypassing it.
+                if (expectedText == normal && device.hasObject(By.textContains("Маршрутизация по IP / CIDR"))) {
+                    Log.i("AppRoutingUiFixture", "ROUTING_VALID_PAGE_RESTORED_SCROLL")
+                    repeat(16) {
+                        device.swipe(w / 2, h * 30 / 100, w / 2, h * 76 / 100, 100)
+                        device.waitForIdle(1000L)
+                        if (device.hasObject(By.textContains(expectedText))) return
+                    }
+                }
                 dumpUi("routing-action-no-warning")
                 fail("Routing accessibility action succeeded but expected screen did not appear")
             }
