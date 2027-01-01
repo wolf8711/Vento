@@ -38,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.platform.AndroidDefaultNetworkMonitor
+import com.vento.vpn.platform.DirectScanGate
+import com.vento.vpn.platform.diagnosticDirectScanGate
 import com.vento.vpn.platform.DirectPingBatch
 import com.vento.vpn.platform.DirectPingTarget
 import com.vento.vpn.platform.directPingEndpoints
@@ -53,7 +55,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -128,7 +129,8 @@ internal fun PingHub(
         library.select(source?.url, display)
     }
     var directTesting by remember { mutableStateOf(false) }
-    val directScanGeneration = remember { java.util.concurrent.atomic.AtomicLong() }
+    var directLease by remember { mutableStateOf<DirectScanGate.Lease?>(null) }
+    var directStopping by remember { mutableStateOf(false) }
     var batchTesting by remember { mutableStateOf(false) }
     var outboundTesting by remember { mutableStateOf(false) }
     var outboundProgress by remember { mutableStateOf("") }
@@ -230,15 +232,14 @@ internal fun PingHub(
     val idle = !reading && !autoConnectRunning && !listBusy &&
         library.pending == null && !directTesting && !outboundTesting && !batchTesting && !tunnelTesting
     fun stopScan() {
-        directScanGeneration.incrementAndGet()
-        directTesting = false
-        scanningKeys = emptySet()
-        activeScanKeys = emptySet()
-        status = "Проверка TCP остановлена"
+        directLease?.stop()
+        directStopping = true
+        status = "Останавливаю TCP-проверку…"
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {
-            directScanGeneration.incrementAndGet()
+            directLease?.retire()
+            directLease = null
             batchCancel?.set(true)
             outboundCancel?.set(true)
             val run = outboundActiveRunId.getAndSet(-1L)
@@ -317,138 +318,172 @@ internal fun PingHub(
             Button(
                 onClick = {
                     if (directTesting) stopScan() else if (idle && profiles.isNotEmpty()) {
-                        val generation = directScanGeneration.incrementAndGet()
-                        val snapshot = profiles.toList()
+                        val lease = diagnosticDirectScanGate.begin()
+                        if (lease == null) {
+                            status = "Предыдущая TCP-проверка ещё завершается"
+                            return@Button
+                        }
+                        directLease = lease
+                        val snapshot = profiles.distinctBy { it.identity }
                         directTesting = true
+                        directStopping = false
                         status = "Подключаюсь к физической сети для проверки…"
                         scanningKeys = snapshot.mapTo(mutableSetOf()) { it.identity }
                         activeScanKeys = emptySet()
                         scanCompleted = 0
                         scanTotal = snapshot.size
                         Thread({
-                            // Wait asynchronously for Android to publish the physical Wi-Fi/mobile network.
-                            // The first tap starts the scan and is not discarded when the network is briefly unavailable.
-                            var network: android.net.Network? = null
-                            val deadline = android.os.SystemClock.elapsedRealtime() + 10_000L
-                            while (network == null && directScanGeneration.get() == generation && android.os.SystemClock.elapsedRealtime() < deadline) {
-                                network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                                if (network == null) {
-                                    try { Thread.sleep(300L) } catch (_: InterruptedException) {
-                                        Thread.currentThread().interrupt()
-                                        break
-                                    }
-                                }
-                            }
-                            val physicalNetwork = network
-                            if (physicalNetwork == null) {
-                                Handler(Looper.getMainLooper()).post {
-                                    if (directScanGeneration.get() != generation) return@post
-                                    directTesting = false
-                                    scanningKeys = emptySet()
-                                    activeScanKeys = emptySet()
-                                    status = "Не удалось получить физическую Wi-Fi/мобильную сеть за 10 секунд. Проверьте интернет и нажмите один раз ещё раз."
-                                }
-                                return@Thread
-                            }
-                            Handler(Looper.getMainLooper()).post {
-                                if (directScanGeneration.get() == generation) status = "TCP напрямую (мимо VPN): ${snapshot.size} серверов…"
-                            }
-                            val completed = AtomicInteger(0)
-                            val pendingResults = ConcurrentHashMap<String, String>()
-                            val pendingTimes = ConcurrentHashMap<String, Long>()
+                            val handler = Handler(Looper.getMainLooper())
+                            val pendingResults = linkedMapOf<String, String>()
+                            val pendingTimes = linkedMapOf<String, Long>()
                             val activeKeys = ConcurrentHashMap.newKeySet<String>()
                             val allKeys = snapshot.mapTo(hashSetOf()) { it.identity }
-                            val handler = Handler(Looper.getMainLooper())
                             val updatePosted = java.util.concurrent.atomic.AtomicBoolean(false)
                             val persistLock = Any()
                             val persistBuffer = linkedMapOf<String, Pair<String, Long>>()
                             var lastPersisted = android.os.SystemClock.elapsedRealtime()
+                            var batch: DirectPingBatch? = null
+                            var executor: java.util.concurrent.ExecutorService? = null
+                            var failure: String? = null
+
+                            fun flush() {
+                                if (persistBuffer.isEmpty()) return
+                                val editor = pingPrefs.edit()
+                                persistBuffer.forEach { (identity, measurement) ->
+                                    editor.putString(identity, measurement.first)
+                                        .putLong("${identity}:checked_at", measurement.second)
+                                }
+                                editor.apply()
+                                persistBuffer.clear()
+                                lastPersisted = android.os.SystemClock.elapsedRealtime()
+                            }
                             fun publishBatch() {
                                 if (!updatePosted.compareAndSet(false, true)) return
                                 handler.postDelayed({
                                     updatePosted.set(false)
-                                    if (directScanGeneration.get() != generation) return@postDelayed
-                                    val results = pendingResults.toMap()
+                                    if (!lease.running() || directLease !== lease) return@postDelayed
+                                    val (results, times) = synchronized(persistLock) {
+                                        pendingResults.toMap() to pendingTimes.toMap()
+                                    }
                                     directResults = directResults + results
-                                    checkedAt = checkedAt + pendingTimes.toMap()
+                                    checkedAt = checkedAt + times
                                     scanningKeys = allKeys - results.keys
                                     activeScanKeys = activeKeys.toSet() - results.keys
-                                    val done = completed.get()
-                                    scanCompleted = done
-                                    status = "Пинг: $done из ${snapshot.size}"
-                                    if (done == snapshot.size) {
-                                        // Completion count is recorded after the result, so the final
-                                        // snapshot always has the entire batch.
-                                        directResults = directResults + pendingResults.toMap()
-                                        checkedAt = checkedAt + pendingTimes.toMap()
-                                        directTesting = false
-                                        scanningKeys = emptySet()
-                                        activeScanKeys = emptySet()
-                                        status = "Быстрый TCP-пинг завершён: $done из ${snapshot.size}. Это предварительный замер порта; рабочие серверы подтверждаются HTTPS-этапом."
-                                    }
+                                    scanCompleted = results.size
+                                    status = "Пинг: ${results.size} из ${snapshot.size}"
+                                    // Keep the lane busy until all workers are joined.
                                 }, 100L)
                             }
-                            val tcpProfiles = snapshot.filterNot { isUdpAutoProtocol(it.protocol) }
-                            val endpoints = directPingEndpoints(tcpProfiles.map {
-                                DirectPingTarget(it.identity, it.server, it.port)
-                            })
-                            val batch = DirectPingBatch(pingPrefs.getInt("list_timeout_ms", 700).coerceIn(500, 3000),
-                                { physicalNetwork.getAllByName(it).toList() },
-                                { physicalNetwork.socketFactory.createSocket() },
-                                isCancelled = { directScanGeneration.get() != generation })
-                            val executor = Executors.newFixedThreadPool(minOf(16, endpoints.size.coerceAtLeast(1))) { task ->
-                                Thread(task, "Vento-ping-tcp").apply { isDaemon = true }
-                            }
                             fun record(keys: Collection<String>, value: String) {
-                                if (directScanGeneration.get() != generation) return
-                                val checkedTime = System.currentTimeMillis()
-                                synchronized(persistLock) {
-                                    keys.forEach { key ->
-                                        pendingResults[key] = value
-                                        pendingTimes[key] = checkedTime
-                                        persistBuffer[key] = value to checkedTime
-                                    }
-                                    val count = completed.addAndGet(keys.size)
-                                    if (persistBuffer.size >= 8 || count == snapshot.size ||
-                                        android.os.SystemClock.elapsedRealtime() - lastPersisted >= 150L) {
-                                        val editor = pingPrefs.edit()
-                                        persistBuffer.forEach { (identity, measurement) ->
-                                            editor.putString(identity, measurement.first)
-                                                .putLong("${identity}:checked_at", measurement.second)
+                                if (value == "Отменено") return
+                                val accepted = lease.accept {
+                                    val checkedTime = System.currentTimeMillis()
+                                    synchronized(persistLock) {
+                                        keys.forEach { key ->
+                                            pendingResults[key] = value
+                                            pendingTimes[key] = checkedTime
+                                            persistBuffer[key] = value to checkedTime
                                         }
-                                        editor.apply()
-                                        persistBuffer.clear()
-                                        lastPersisted = android.os.SystemClock.elapsedRealtime()
+                                        if (persistBuffer.size >= 8 || pendingResults.size == snapshot.size ||
+                                            android.os.SystemClock.elapsedRealtime() - lastPersisted >= 150L) flush()
                                     }
                                 }
-                                publishBatch()
+                                if (accepted) publishBatch()
                             }
-                            val udp = snapshot.filter { isUdpAutoProtocol(it.protocol) }.map { it.identity }
-                            if (udp.isNotEmpty()) record(udp, "UDP · TCP не применяется")
-                            endpoints.forEach { endpoint ->
-                                executor.execute {
-                                    if (directScanGeneration.get() != generation) return@execute
-                                    activeKeys.addAll(endpoint.identities)
-                                    publishBatch()
-                                    val value = batch.measure(endpoint)
-                                    activeKeys.removeAll(endpoint.identities.toSet())
-                                    record(endpoint.identities, value)
-                                }
-                            }
-                            executor.shutdown()
                             try {
-                                while (!executor.awaitTermination(150, TimeUnit.MILLISECONDS)) {
-                                    if (generation != directScanGeneration.get()) break
+                                // Wait for the physical network without blocking Compose.
+                                var network: android.net.Network? = null
+                                val deadline = android.os.SystemClock.elapsedRealtime() + 10_000L
+                                while (network == null && lease.running() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                                    network = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+                                    if (network == null) Thread.sleep(300L)
                                 }
+                                val physicalNetwork = network
+                                if (physicalNetwork == null) {
+                                    failure = "Не удалось получить физическую Wi-Fi/мобильную сеть за 10 секунд."
+                                } else if (lease.running()) {
+                                    handler.post {
+                                        if (lease.running() && directLease === lease) status = "TCP напрямую (мимо VPN): ${snapshot.size} серверов…"
+                                    }
+                                    val tcpProfiles = snapshot.filterNot { isUdpAutoProtocol(it.protocol) }
+                                    val endpoints = directPingEndpoints(tcpProfiles.map {
+                                        DirectPingTarget(it.identity, it.server, it.port)
+                                    })
+                                    val currentBatch = DirectPingBatch(pingPrefs.getInt("list_timeout_ms", 700).coerceIn(500, 3000),
+                                        { physicalNetwork.getAllByName(it).toList() },
+                                        { physicalNetwork.socketFactory.createSocket() },
+                                        isCancelled = { !lease.running() })
+                                    batch = currentBatch
+                                    val workers = Executors.newFixedThreadPool(minOf(16, endpoints.size.coerceAtLeast(1))) { task ->
+                                        Thread(task, "Vento-ping-tcp").apply { isDaemon = true }
+                                    }
+                                    executor = workers
+                                    val udp = snapshot.filter { isUdpAutoProtocol(it.protocol) }.map { it.identity }
+                                    if (udp.isNotEmpty()) record(udp, "UDP · TCP не применяется")
+                                    endpoints.forEach { endpoint ->
+                                        if (!lease.running()) return@forEach
+                                        workers.execute {
+                                            if (!lease.running()) return@execute
+                                            activeKeys.addAll(endpoint.identities)
+                                            publishBatch()
+                                            try {
+                                                val value = currentBatch.measure(endpoint)
+                                                record(endpoint.identities, value)
+                                            } finally {
+                                                activeKeys.removeAll(endpoint.identities.toSet())
+                                            }
+                                        }
+                                    }
+                                    workers.shutdown()
+                                    while (lease.running() && !workers.awaitTermination(150, TimeUnit.MILLISECONDS)) { }
+                                }
+                            } catch (_: InterruptedException) {
+                                failure = "TCP-проверка прервана"
+                            } catch (_: Exception) {
+                                failure = "Не удалось завершить TCP-проверку"
                             } finally {
-                                batch.close()
-                                executor.shutdownNow()
+                                batch?.close()
+                                executor?.shutdownNow()
+                                // After close the bounded endpoint workers can return;
+                                // a DNS resolver escaping interruption remains in DirectPingBatch's
+                                // existing bounded process pool, not in this scan's workers.
+                                var interrupted = false
+                                executor?.let { workers ->
+                                    while (!workers.isTerminated) {
+                                        try { workers.awaitTermination(100, TimeUnit.MILLISECONDS) }
+                                        catch (_: InterruptedException) { interrupted = true }
+                                    }
+                                }
+                                if (interrupted) Thread.currentThread().interrupt()
+                                try { lease.flushCommitted { synchronized(persistLock) { flush() } } }
+                                catch (_: Exception) { failure = "Не удалось сохранить TCP-проверку" }
+                                val (results, times) = synchronized(persistLock) {
+                                    pendingResults.toMap() to pendingTimes.toMap()
+                                }
+                                handler.post {
+                                    val reason = lease.finish()
+                                    if (directLease !== lease) return@post
+                                    directLease = null
+                                    directTesting = false
+                                    directStopping = false
+                                    scanningKeys = emptySet()
+                                    activeScanKeys = emptySet()
+                                    if (reason == null || reason == DirectScanGate.End.RETIRED) return@post
+                                    directResults = directResults + results
+                                    checkedAt = checkedAt + times
+                                    scanCompleted = results.size
+                                    status = when {
+                                        reason == DirectScanGate.End.STOPPED -> "TCP-проверка остановлена: ${results.size} из ${snapshot.size}"
+                                        failure != null -> failure!!
+                                        else -> "Быстрый TCP-пинг завершён: ${results.size} из ${snapshot.size}. Рабочие серверы подтверждаются HTTPS-этапом."
+                                    }
+                                }
                             }
                         }, "Vento-ping-scan-start").start()
                     }
                 },
-                enabled = directTesting || (idle && profiles.isNotEmpty())
-            ) { Text(if (directTesting) "Стоп" else "Запустить TCP") }
+                enabled = (directTesting && !directStopping) || (idle && profiles.isNotEmpty())
+            ) { Text(if (directStopping) "Остановка…" else if (directTesting) "Стоп" else "Запустить TCP") }
                 }
             }
         }
