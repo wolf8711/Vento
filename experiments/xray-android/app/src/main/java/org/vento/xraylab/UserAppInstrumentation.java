@@ -3749,6 +3749,97 @@ public final class UserAppInstrumentation extends Instrumentation {
                 waitForIdleSync();
                 sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             });
+            check("Source ping method exact catalog, durable choice and real HTTPS",()->{
+                Context context=getTargetContext();
+                TestSubscriptions.Snapshot initial=TestSubscriptions.snapshot(context);
+                int n=initial.groups.size();
+                SharedPreferences prefs=context.getSharedPreferences("ping-settings",Context.MODE_PRIVATE);
+                boolean hadMethod=prefs.contains("method");String oldMethod=prefs.getString("method","TCP");
+                TestProfiles.Result rows=TestProfiles.parse(first().replace("#Test-TCP","#Source-ping"));
+                require(rows.rows.size()==1,"Source ping fixture");
+                TestSubscriptions.Group a=new TestSubscriptions.Group("Source A","https://10.0.2.2:18456/source-ping-a",rows,"BASE");
+                TestSubscriptions.Group b=new TestSubscriptions.Group("Source B","https://10.0.2.2:18456/source-ping-b",TestProfiles.parse(first().replace("#Test-TCP","#Source-ping")),"BASE");
+                require(a.sourcePingMethod.isEmpty()&&b.sourcePingMethod.isEmpty(),"Legacy inherit");
+                require(a.withPingMethod("invalid").sourcePingMethod.isEmpty()&&
+                    new TestSubscriptions.Group("Local","",rows,"BASE").withPingMethod("HEAD").sourcePingMethod.isEmpty(),"Invalid override accepted");
+                require(a.withPingMethod("HEAD").withSort("name").withRefreshSettings(false,0).withResult(rows).sourcePingMethod.equals("HEAD"),"Local setting lost");
+                require(TestRefreshPolicy.scheduledReplacement(rows,"BASE",a.provider,a.withPingMethod("HEAD")).sourcePingMethod.equals("HEAD"),"Scheduled setting lost");
+                ArrayList<TestSubscriptions.Group> seeded=new ArrayList<>(initial.groups);seeded.add(a);seeded.add(b);
+                try{
+                    TestSubscriptions.saveIfCurrent(context,seeded,initial.revision);
+                    require(prefs.edit().putString("method","GET").commit(),"Set fixture global GET");
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Close source ping setup");
+                    ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==n+2&&importReady(),"Open source ping fixture");
+                    selectGroup(n,1);
+                    Step open=()->{
+                        runOnMainSync(()->ui.findViewById(TestActivity.PING_MODE_ID).performClick());
+                        waitFor(()->{
+                            AtomicBoolean ok=new AtomicBoolean();runOnMainSync(()->{AlertDialog d=ui.pingModeDialogForFixture();ok.set(d!=null&&d.isShowing()&&d.getButton(AlertDialog.BUTTON_POSITIVE)!=null);});return ok.get();
+                        },"Source ping entry missing");
+                        runOnMainSync(()->ui.pingModeDialogForFixture().getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+                        waitFor(()->{
+                            AtomicBoolean ok=new AtomicBoolean();runOnMainSync(()->{AlertDialog d=ui.sourcePingDialogForFixture();ok.set(d!=null&&d.isShowing()&&d.getListView().getChildCount()>=4);});return ok.get();
+                        },"Source ping choice missing");
+                    };
+                    open.run();
+                    long beforeCancel=TestSubscriptions.currentRevision();
+                    runOnMainSync(()->{
+                        AlertDialog d=ui.sourcePingDialogForFixture();ListView list=d.getListView();
+                        list.performItemClick(list.getChildAt(3),3,list.getItemIdAtPosition(3));
+                        d.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+                    });
+                    require(TestSubscriptions.currentRevision()==beforeCancel&&TestSubscriptions.load(context).get(n).sourcePingMethod.isEmpty(),"Cancel edited catalog");
+                    open.run();
+                    runOnMainSync(()->{
+                        AlertDialog d=ui.sourcePingDialogForFixture();ListView list=d.getListView();
+                        list.performItemClick(list.getChildAt(3),3,list.getItemIdAtPosition(3));
+                        d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady(),"Save source HEAD");
+                    TestSubscriptions.Snapshot chosen=TestSubscriptions.snapshot(context);
+                    require(chosen.groups.get(n).sourcePingMethod.equals("HEAD")&&chosen.groups.get(n+1).sourcePingMethod.isEmpty()&&
+                        chosen.groups.get(n).snapshotId.equals(a.snapshotId)&&chosen.groups.get(n+1).snapshotId.equals(b.snapshotId),"Wrong source changed");
+                    require("GET".equals(prefs.getString("method","")),"Global method changed");
+                    runOnMainSync(()->{ui.httpsFixtureCertForTest=certDer;ui.findViewById(TestActivity.PING_ID).performClick();});
+                    waitFor(()->importReady(),"Source HEAD check");
+                    TestHttpsBatch.Batch head=TestHttpsBatch.cached(a.snapshotId,TestHttpsProbe.Method.HEAD);
+                    require(head!=null&&head.lookup(0)!=null&&head.lookup(0).result.ok&&TestHttpsBatch.cached(b.snapshotId,TestHttpsProbe.Method.HEAD)==null,"HEAD source witness");
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*HTTPS HEAD [0-9]+ мс$"),"HEAD label missing"));
+                    selectGroup(n+1,1);
+                    runOnMainSync(()->ui.findViewById(TestActivity.PING_ID).performClick());
+                    waitFor(()->importReady(),"Inherited source GET check");
+                    TestHttpsBatch.Batch get=TestHttpsBatch.cached(b.snapshotId,TestHttpsProbe.Method.GET);
+                    require(get!=null&&get.lookup(0)!=null&&get.lookup(0).result.ok&&TestHttpsBatch.cached(a.snapshotId,TestHttpsProbe.Method.GET)==null,"GET source witness");
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*HTTPS GET [0-9]+ мс$"),"GET label missing"));
+                    selectGroup(n,1);
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Close source ping Activity");
+                    ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==n+2&&importReady(),"Reopen source ping Activity");
+                    selectGroup(n,1);
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*HTTPS HEAD [0-9]+ мс$"),"Persisted source HEAD not rendered"));
+                    open.run();
+                    TestSubscriptions.Snapshot newer=TestSubscriptions.snapshot(context);
+                    ArrayList<TestSubscriptions.Group> changed=new ArrayList<>(newer.groups);changed.set(n,changed.get(n).withPingMethod("TCP"));
+                    TestSubscriptions.saveIfCurrent(context,changed,newer.revision);
+                    runOnMainSync(()->{
+                        AlertDialog d=ui.sourcePingDialogForFixture();ListView list=d.getListView();
+                        list.performItemClick(list.getChildAt(2),2,list.getItemIdAtPosition(2));
+                        d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady(),"Retire stale source choice");
+                    require(TestSubscriptions.load(context).get(n).sourcePingMethod.equals("TCP"),"Stale choice overwrote newer catalog");
+                    require(TestHttpsBatch.cached(a.snapshotId,TestHttpsProbe.Method.HEAD)==head&&TestHttpsBatch.cached(b.snapshotId,TestHttpsProbe.Method.GET)==get,"Settings performed a probe");
+                    report.append("SOURCE_PING_OVERRIDE_PASS inherited=1 head=1 get=1 cancel=1 persisted=1 stale=1 policy=1 exact=2\n");
+                }finally{
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Close source ping fixture");
+                    TestSubscriptions.saveIfCurrent(context,initial.groups,TestSubscriptions.currentRevision());
+                    SharedPreferences.Editor restore=prefs.edit();if(hadMethod)restore.putString("method",oldMethod);else restore.remove("method");require(restore.commit(),"Restore global ping");
+                    TestHttpsBatch.forget(a.snapshotId);TestHttpsBatch.forget(b.snapshotId);TestPing.forget(a.snapshotId);TestPing.forget(b.snapshotId);
+                    ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==n&&importReady(),"Restore previous catalog");
+                }
+            });
         } finally {
             if(ui!=null)runOnMainSync(()->ui.finish());
             Bundle b=new Bundle();b.putString("stream","\n"+report+"APP_FAILURES="+failures+"\n");
@@ -3756,4 +3847,5 @@ public final class UserAppInstrumentation extends Instrumentation {
         }
     }
 }
+
 

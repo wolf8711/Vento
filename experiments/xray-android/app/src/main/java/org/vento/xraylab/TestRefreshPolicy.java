@@ -28,6 +28,6 @@ final class TestRefreshPolicy {
     static TestSubscriptions.Group scheduledReplacement(TestProfiles.Result parsed,String format,
             TestSubscriptions.ProviderInfo provider,TestSubscriptions.Group old){
         if(!acceptsScheduled(parsed,format,old))throw new IllegalArgumentException("Incomplete refresh");
-        return new TestSubscriptions.Group(old.name,old.url,parsed.preserveChoices(old.result),format,provider).withSort(old.localSort).withRefreshSettings(old.autoRefresh,old.refreshMinimumMs);
+        return new TestSubscriptions.Group(old.name,old.url,parsed.preserveChoices(old.result),format,provider).withSort(old.localSort).withRefreshSettings(old.autoRefresh,old.refreshMinimumMs).withPingMethod(old.sourcePingMethod);
     }
 }

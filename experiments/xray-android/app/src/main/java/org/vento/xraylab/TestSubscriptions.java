@@ -74,19 +74,22 @@ final class TestSubscriptions {
         final ProviderInfo provider;
         final boolean autoRefresh;
         final long refreshMinimumMs;
+        final String sourcePingMethod; // empty = inherit global method; local/pasted groups always inherit
         Group(String name,String url,TestProfiles.Result result,String format){this(name,url,result,format,ProviderInfo.empty());}
         Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider){
-            this(name,url,result,format,provider,UUID.randomUUID().toString(),"",true,0);
+            this(name,url,result,format,provider,UUID.randomUUID().toString(),"",true,0,"");
         }
-        private Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider,String snapshotId,String localSort,boolean autoRefresh,long minimumMs){
-            this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;this.snapshotId=snapshotId;this.localSort=TestCatalogSort.valid(localSort);this.autoRefresh=autoRefresh;this.refreshMinimumMs=TestRefreshTiming.sourceMinimum(minimumMs);
+        private Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider,String snapshotId,String localSort,boolean autoRefresh,long minimumMs,String pingMethod){
+            this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;this.snapshotId=snapshotId;this.localSort=TestCatalogSort.valid(localSort);this.autoRefresh=autoRefresh;this.refreshMinimumMs=TestRefreshTiming.sourceMinimum(minimumMs);this.sourcePingMethod=url.isEmpty()?"":validPingMethod(pingMethod);
         }
-        Group withSort(String sort){return new Group(name,url,result,format,provider,snapshotId,sort,autoRefresh,refreshMinimumMs);}
+        static String validPingMethod(String value){return "TCP".equals(value)||"GET".equals(value)||"HEAD".equals(value)?value:"";}
+        Group withPingMethod(String value){return new Group(name,url,result,format,provider,snapshotId,localSort,autoRefresh,refreshMinimumMs,value);}
+        Group withSort(String sort){return new Group(name,url,result,format,provider,snapshotId,sort,autoRefresh,refreshMinimumMs,sourcePingMethod);}
         Group withResult(TestProfiles.Result replacement){
-            return new Group(name,url,replacement,format,provider,UUID.randomUUID().toString(),localSort,autoRefresh,refreshMinimumMs);
+            return new Group(name,url,replacement,format,provider,UUID.randomUUID().toString(),localSort,autoRefresh,refreshMinimumMs,sourcePingMethod);
         }
         Group withAutoRefresh(boolean allowed){return withRefreshSettings(allowed,refreshMinimumMs);}
-        Group withRefreshSettings(boolean allowed,long minimumMs){return new Group(name,url,result,format,provider,snapshotId,localSort,allowed,minimumMs);}
+        Group withRefreshSettings(boolean allowed,long minimumMs){return new Group(name,url,result,format,provider,snapshotId,localSort,allowed,minimumMs,sourcePingMethod);}
         @Override public String toString(){return name+" · "+result.rows.size()+" записей";}
     }
     private static SecretKey key() throws Exception {
@@ -163,7 +166,7 @@ final class TestSubscriptions {
                 snapshot=android.util.Base64.encodeToString(digest,android.util.Base64.NO_WRAP|android.util.Base64.URL_SAFE|android.util.Base64.NO_PADDING);
             }
             if(!snapshotIds.add(snapshot))throw new IOException("Duplicate snapshot");
-            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN"),ProviderInfo.read(row.optJSONObject("provider")),snapshot,row.optString("localSort",""),row.optBoolean("autoRefresh",true),row.optLong("refreshMinimumMs",0)));
+            groups.add(new Group(row.getString("name"),row.optString("url",""),result,row.optString("format","UNKNOWN"),ProviderInfo.read(row.optJSONObject("provider")),snapshot,row.optString("localSort",""),row.optBoolean("autoRefresh",true),row.optLong("refreshMinimumMs",0),row.optString("sourcePingMethod","")));
         }
         return groups;
     }
@@ -181,7 +184,7 @@ final class TestSubscriptions {
                     rows.put(new JSONObject().put("accepted",true));
                 }else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason).put("providerDescription",entry.providerDescription));
             }
-            a.put(new JSONObject().put("snapshotId",group.snapshotId).put("localSort",group.localSort).put("autoRefresh",group.autoRefresh).put("refreshMinimumMs",group.refreshMinimumMs).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
+            a.put(new JSONObject().put("snapshotId",group.snapshotId).put("localSort",group.localSort).put("autoRefresh",group.autoRefresh).put("refreshMinimumMs",group.refreshMinimumMs).put("sourcePingMethod",group.sourcePingMethod).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
         }
         byte[] plain=a.toString().getBytes(StandardCharsets.UTF_8);
         if(plain.length>MAX_BYTES)throw new IOException("Store size limit");

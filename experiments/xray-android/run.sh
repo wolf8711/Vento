@@ -82,11 +82,12 @@ python3 - "$LAB/http.log" "$LAB/server.log" "$PHYSICAL_DNS_TEST" <<'PROBE_WITNES
 import sys
 http=open(sys.argv[1]).read().splitlines(); peer=open(sys.argv[2]).read().splitlines()
 named=2 if sys.argv[3]=='1' else 0
-for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',17+2*named),('HEAD','/probe-remote-head',15+named)]:
+for method,path,count in [('GET','/probe-get',2),('HEAD','/probe-head',2),('GET','/probe-status',1),('GET','/probe-redirect',1),('GET','/probe-remote-get',18+2*named),('HEAD','/probe-remote-head',16+named)]:
     n=sum(f'"{method} {path} HTTP/1.1"' in l for l in http)
     assert n==count,(method,path,n,count)
 assert sum('REMOTE_PROBE_HOLD_RECEIVED' in l for l in http)==1,'missing or repeated held peer request'
 assert not any('/probe-forbidden' in l for l in http),'unexpected payload or followed redirect'
+assert not any('/source-ping-a' in l or '/source-ping-b' in l for l in http),'editing the source ping setting fetched a subscription'
 assert sum('accepted tcp:198.18.0.1:18456' in l for l in peer)>=6, 'missing controlled Xray accepted routes'
 for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
     n=sum('accepted tcp:198.18.0.1:18456' in l and f'[probe-transport-{transport} -> https-fixture]' in l for l in peer)
@@ -94,7 +95,8 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 64
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 65
+grep -Fx 'SOURCE_PING_OVERRIDE_PASS inherited=1 head=1 get=1 cancel=1 persisted=1 stale=1 policy=1 exact=2' "$LAB/user-app.log"
 if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
   grep -Fx 'PING_EXPLICIT_STOP_PASS tcp=1 invalidation=1 https=1 no_fabricated=1' "$LAB/user-app.log"
 else
@@ -342,4 +344,5 @@ grep -Fx 'PASS UPGRADE_SEED' "$LAB/upgrade-seed.log"
 test "$(cat "$LAB/side-old-uid.log")" = "$(adb shell pm list packages -U org.vento.xraylab | grep '^package:org.vento.xraylab uid:')"
 test "$(cat "$LAB/side-old-hash.log")" = "$(adb exec-out run-as org.vento.xraylab cat no_backup/subscriptions-v1.enc | sha256sum)"
 echo "PASS SIDE_BY_SIDE_OLD_DATA_RETAINED_AFTER_FULL_SUITE" | tee -a "$LAB/side-by-side.log"
+
 
