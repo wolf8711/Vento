@@ -297,6 +297,67 @@ class ClashProviderUriRegressionTest {
         assertFalse(SingBoxConfigImporter.decodeGroups(stored.toString()).single { it.tag == "manual" }.manualSelector)
     }
 
+    @Test fun jsonSelectorDisplayMetadataDoesNotTurnManualChoiceIntoAuto() {
+        val raw = """{"outbounds":[
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"b","server":"b.example","server_port":1080},
+            {"type":"selector","tag":"manual","outbounds":["b","a"],"remarks":"🌍 Игры","serverDescription":"Choose a server"},
+            {"type":"selector","tag":"default","outbounds":["a","b"],"default":"b","meta":{"name":"🌍 LTE","serverDescription":"Provider description"}},
+            {"type":"selector","tag":"alias","outbounds":["a","b"],"displayName":"My choice","label":"Secondary"}
+        ]}"""
+        val parsed = VpnSubscriptionParser.parseDetailed(raw)
+        val groups = parsed.groups.associateBy { it.tag }
+        val endpoints = parsed.entries.associate { it.second.identity to it.second.server }
+        assertEquals(2, parsed.entries.size)
+        assertEquals(listOf("🌍 Игры", "🌍 LTE", "My choice"), parsed.groups.map { it.name })
+        assertTrue(parsed.groups.all { it.manualSelector && !it.isUnavailable() && !it.isAutomatic() })
+        assertEquals("Choose a server", groups.getValue("manual").description)
+        assertEquals("Provider description", groups.getValue("default").description)
+        assertNull(groups.getValue("manual").defaultTag)
+        assertEquals(listOf("b.example", "a.example"), groups.getValue("manual").memberTags.map(endpoints::getValue))
+        assertEquals("b.example", groups.getValue("default").defaultTag?.let(endpoints::getValue))
+        assertEquals(parsed.groups, SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
+    }
+
+    @Test fun malformedJsonGroupReferencesAndUnknownSelectorPolicyStayVisibleButCannotConnect() {
+        // The numeric/boolean/null-looking references have real matching tags.
+        // JSON string coercion must never authorize those leaves.
+        val leaves = """
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"123","server":"numeric.example","server_port":1080},
+            {"type":"socks","tag":"true","server":"boolean.example","server_port":1080},
+            {"type":"socks","tag":"null","server":"null.example","server_port":1080}
+        """.trimIndent()
+        for (type in listOf("selector", "urltest", "fallback")) {
+            for (badMembers in listOf("[\"a\",123]", "[\"a\",true]", "[\"a\",null]", "[\"a\",\"\"]")) {
+                val raw = """{"outbounds":[$leaves,
+                    {"type":"$type","tag":"Blocked","outbounds":$badMembers},
+                    {"type":"selector","tag":"Parent","outbounds":["Blocked"]}
+                ]}"""
+                val parsed = VpnSubscriptionParser.parseDetailed(raw)
+                assertEquals(4, parsed.entries.size)
+                assertEquals(listOf("Blocked", "Parent"), parsed.groups.map { it.name })
+                assertTrue("$type $badMembers", parsed.groups.all { it.isUnavailable() && !it.manualSelector && !it.isAutomatic() && it.defaultTag == null })
+            }
+        }
+        for (extra in listOf("\"detour\":\"a\"", "\"unknownPolicy\":true", "\"routing_mark\":42")) {
+            val raw = """{"outbounds":[$leaves,
+                {"type":"selector","tag":"Blocked","outbounds":["a","123"],$extra},
+                {"type":"urltest","tag":"Parent","outbounds":["Blocked"]}
+            ]}"""
+            val parsed = VpnSubscriptionParser.parseDetailed(raw)
+            assertEquals(4, parsed.entries.size)
+            assertTrue(extra, parsed.groups.all { it.isUnavailable() && !it.manualSelector && it.defaultTag == null })
+            assertTrue(rows(parsed).filter { it.title in setOf("Blocked", "Parent") }.all { it.unavailable && it.probeIds.isEmpty() && it.profile == null })
+        }
+        // Genuine strings are not blocked just because they look numeric.
+        val valid = VpnSubscriptionParser.parseDetailed("""{"outbounds":[$leaves,
+            {"type":"selector","tag":"Valid","outbounds":["a","123","true","null"]}
+        ]}""")
+        assertTrue(valid.groups.single().manualSelector)
+        assertEquals(4, valid.groups.single().memberTags.size)
+    }
+
     @Test fun unsupportedSelectorPolicyCannotEnterGlobalAutoFromEitherFormat() {
         val json = """{"outbounds":[
             {"type":"socks","tag":"a","server":"a.example","server_port":1080},

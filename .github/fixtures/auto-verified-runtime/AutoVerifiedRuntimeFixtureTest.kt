@@ -21,6 +21,7 @@ import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.ProviderAutoGroupTarget
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import com.vento.vpn.core.profile.isUnavailable
+import com.vento.vpn.core.profile.isAutomatic
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.concurrent.atomic.AtomicBoolean
@@ -180,9 +181,25 @@ class AutoVerifiedRuntimeFixtureTest {
                 """"type":"urltest","tag":"Blocked","outbounds":["a","b"],"mode":"balancer","balancer":{"pool":2}""")
             val unsupportedModeYaml = unsupportedYaml.replace("type: select, proxies: [A, B], disable-udp: true",
                 "type: url-test, proxies: [A, B], disable-udp: true")
+            val unknownSelectorJson=unsupportedJson.replace("\"interrupt_exist_connections\":true", "\"detour\":\"a\"")
+            // The non-string reference actually matches the textual tag of
+            // our second live fixture server. It must not reach the core.
+            val malformedJson=unsupportedJson.replace("\"tag\":\"b\"", "\"tag\":\"2\"")
+                .replace("\"a\",\"b\"", "\"a\",2").replace(",\"interrupt_exist_connections\":true", "")
+            val labelJson=unsupportedJson.replace("\"interrupt_exist_connections\":true",
+                "\"remarks\":\"🌍 Игры\",\"meta\":{\"serverDescription\":\"Provider choice\"},\"default\":\"b\"")
+            val labeled=SubscriptionImportPipeline.parseDetailed(labelJson,null,emptyMap(),null)
+            val labeledSelector=labeled.groups.first()
+            assertEquals("🌍 Игры",labeledSelector.name)
+            assertEquals("Provider choice",labeledSelector.description)
+            assertTrue(labeledSelector.manualSelector)
+            assertFalse(labeledSelector.isAutomatic())
+            assertEquals(labeled.entries.single{it.second.port==38081}.second.identity,labeledSelector.defaultTag)
+            assertEquals(labeled.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(labeled.groups)))
+            Log.i("AutoVerifiedFixture","SELECTOR_LABEL_IMPORT_PASS manual=1 default=1 names=1 persisted=1")
             var blockedCommands = 0
             try {
-                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml)) {
+                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml,unknownSelectorJson,malformedJson)) {
                     val parsed = SubscriptionImportPipeline.parseDetailed(raw,null,emptyMap(),null)
                     assertEquals(2,parsed.entries.size)
                     assertEquals(listOf("Blocked","Parent"),parsed.groups.map{it.name})
@@ -236,9 +253,10 @@ class AutoVerifiedRuntimeFixtureTest {
                         .remove("groups_$keyA").commit())
                 }
             }
-            assertEquals(16,blockedCommands)
+            assertEquals(24,blockedCommands)
             Log.i("AutoVerifiedFixture","UNSUPPORTED_SELECTOR_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","UNSUPPORTED_URLTEST_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
+            Log.i("AutoVerifiedFixture","MALFORMED_SELECTOR_POLICY_PASS variants=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)
