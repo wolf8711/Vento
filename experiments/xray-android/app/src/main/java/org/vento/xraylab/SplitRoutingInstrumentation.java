@@ -92,9 +92,54 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         report.append("SPLIT_PAYLOAD phase=").append(phase).append(" own=").append(a).append(":").append(expectedOwn)
             .append(" peer=").append(b).append(":").append(expectedPeer).append("\n");
     }
+    // Use the ordinary settings entry point for every valid policy, rather
+    // than obtaining proof only for directly written preferences.
+    private void editThroughUI(TestAppRouting.Mode mode,String name,boolean save)throws Exception{
+        TestAppRouting.Policy before=TestAppRouting.read(context);
+        runOnMainSync(()->{
+            android.view.View v=ui.findViewById(TestActivity.NETWORK_SETTINGS_ID);
+            require(v!=null&&v.performClick(),"Network settings not accessible");
+        });
+        waitForIdleSync();
+        runOnMainSync(()->{
+            android.app.AlertDialog settings=ui.networkSettingsForFixture();
+            require(settings!=null&&settings.findViewById(TestActivity.APP_ROUTING_ID).performClick(),"Routing editor not accessible");
+        });
+        java.util.concurrent.atomic.AtomicReference<android.app.AlertDialog> ref=new java.util.concurrent.atomic.AtomicReference<>();
+        waitFor(()->{
+            runOnMainSync(()->ref.set(ui.appRoutingForFixture()));
+            return ref.get()!=null;
+        },"App routing editor did not open");
+        android.app.AlertDialog dialog=ref.get();
+        runOnMainSync(()->{
+            android.widget.Spinner spinner=dialog.findViewById(TestActivity.APP_ROUTING_MODE_ID);
+            require(spinner!=null,"Missing routing mode");
+            spinner.setSelection(mode.ordinal());
+        });
+        waitForIdleSync();
+        runOnMainSync(()->{
+            android.widget.ListView list=dialog.findViewById(TestActivity.APP_ROUTING_LIST_ID);
+            require(list!=null,"Missing app list");
+            boolean found=name==null;
+            for(int i=0;i<list.getCount();i++){
+                boolean pick=name!=null&&String.valueOf(list.getItemAtPosition(i)).endsWith("\n"+name);
+                list.setItemChecked(i,pick);found|=pick;
+            }
+            require(found,"Selected package not visible in editor");
+            dialog.getButton(save?android.app.AlertDialog.BUTTON_POSITIVE:android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+        });
+        waitFor(()->{
+            runOnMainSync(()->ref.set(ui.appRoutingForFixture()));
+            return ref.get()==null;
+        },"App routing editor refused explicit valid selection");
+        runOnMainSync(()->ui.networkSettingsForFixture().getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick());
+        TestAppRouting.Policy read=TestAppRouting.read(context);
+        if(save)require(read.mode==mode&&read.packages.equals(name==null?Collections.emptySet():Collections.singleton(name)),"UI policy retention mismatch");
+        else require(read.mode==before.mode&&read.packages.equals(before.packages),"Cancelled editor changed policy");
+    }
     private void scenario(String phase,TestAppRouting.Mode mode,String name,boolean own,boolean peer,boolean editWhileActive)throws Exception{
         TestAppRouting.Policy selected=new TestAppRouting.Policy(mode,name==null?Collections.emptySet():Collections.singleton(name));
-        require(TestAppRouting.save(context,selected),"Policy save failed");
+        editThroughUI(mode,name,true);
         TestAppRouting.Policy read=TestAppRouting.read(context);
         require(read.mode==mode&&read.packages.equals(selected.packages),"Policy retention changed");
         require(read.resolve(context).includesOwn==own,"Own policy resolution mismatch");
@@ -112,7 +157,9 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
             long session=TestVpnService.connectedAtElapsed;
             payloads(phase,own,peer);
             if(editWhileActive){
-                require(TestAppRouting.save(context,TestAppRouting.Policy.all()),"Live policy save failed");
+                editThroughUI(TestAppRouting.Mode.ALL,null,false);
+                require(TestAppRouting.read(context).mode==mode,"Cancelled edit changed policy");
+                editThroughUI(TestAppRouting.Mode.ALL,null,true);
                 payloads("live-edit",own,peer);
                 require(session==TestVpnService.connectedAtElapsed&&TestVpnService.active,"Live edit restarted VPN");
             }
@@ -152,6 +199,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 payloads("after-reject",false,false);
                 require(TestAppRouting.save(context,TestAppRouting.Policy.all()),"Restore fixture policy");
                 report.append("XRAY_SPLIT_ROUTING_PASS all=1 include=2 exclude=2 live_edit=1 missing_rejected=1 no_false_https=2\n");
+                report.append("XRAY_APP_ROUTING_UI_PASS saved=6 canceled=1 live_restart=0\n");
             }finally{context.unregisterReceiver(receiver);}
             result.putString("stream",report.toString()+"APP_FAILURES=0\n");
             finish(Activity.RESULT_OK,result);

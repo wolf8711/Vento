@@ -4,6 +4,7 @@ report=open(sys.argv[1],encoding="utf-8").read()
 # am instrument -r prefixes the first stream line; normalize only that exact header.
 report= re.sub(r"\AINSTRUMENTATION_RESULT: stream=(?=SPLIT_PAYLOAD phase=baseline )", "", report, count=1)
 assert re.search(r"^APP_FAILURES=0$",report,re.M)
+assert re.search(r"^XRAY_APP_ROUTING_UI_PASS saved=6 canceled=1 live_restart=0$",report,re.M)
 assert re.search(r"^XRAY_SPLIT_ROUTING_PASS all=1 include=2 exclude=2 live_edit=1 missing_rejected=1 no_false_https=2$",report,re.M)
 expected={
  "baseline":("direct","direct"), "all":("proxy","proxy"),

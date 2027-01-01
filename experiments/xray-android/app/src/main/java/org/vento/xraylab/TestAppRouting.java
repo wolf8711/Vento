@@ -30,6 +30,11 @@ final class TestAppRouting {
             Map<String,Integer> ids=new TreeMap<>();
             Map<Integer,Set<String>> shared=new TreeMap<>();
             for(String name:packages){
+                // Android 11+ package visibility can hide other packages
+                // that share this UID. Never act on a partial shared group.
+                // Even a seemingly complete visible list is insufficient.
+                android.content.pm.PackageInfo packageInfo=pm.getPackageInfo(name,0);
+                if(packageInfo.sharedUserId!=null)throw new IllegalArgumentException("Shared application UID");
                 int uid=pm.getPackageUid(name,0);
                 if(uid<=0)throw new PackageManager.NameNotFoundException();
                 String[] aliases=pm.getPackagesForUid(uid);
@@ -37,7 +42,7 @@ final class TestAppRouting {
                 Set<String> group=new TreeSet<>(Arrays.asList(aliases));
                 // Builder rules target UIDs, not labels. An incomplete shared
                 // UID selection would route an app the user did not choose.
-                if(!group.contains(name)||!packages.containsAll(group))throw new IllegalArgumentException("Shared application UID");
+                if(!group.contains(name)||group.size()!=1)throw new IllegalArgumentException("Shared application UID");
                 ids.put(name,uid);shared.put(uid,group);
             }
             int own=pm.getPackageUid(context.getPackageName(),0);

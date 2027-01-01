@@ -452,7 +452,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);mainHandler.removeCallbacks(expiryTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){closeTraffic();mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(selectorDialog!=null)selectorDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){closeTraffic();mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(appRoutingDialog!=null)appRoutingDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(selectorDialog!=null)selectorDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -1332,10 +1332,106 @@ public final class TestActivity extends Activity {
         dialog.show();archiveAction.accept(0);tick.run();
     }
     AlertDialog trafficForFixture(){return trafficDialog;}
-    private AlertDialog networkSettingsDialog;
+    private AlertDialog networkSettingsDialog, appRoutingDialog;
+    static final int APP_ROUTING_ID=0x7000002a, APP_ROUTING_MODE_ID=0x7000002b, APP_ROUTING_LIST_ID=0x7000002c;
+    private static String appRoutingTitle(TestAppRouting.Policy p){
+        if(p.mode==TestAppRouting.Mode.ALL)return "Все приложения";
+        return (p.mode==TestAppRouting.Mode.INCLUDE?"Только выбранные":"Кроме выбранных")+" · "+p.packages.size();
+    }
+    private void showAppRouting(Button owner){
+        if(appRoutingDialog!=null)return;
+        final TestAppRouting.Policy initial;
+        try{initial=TestAppRouting.read(this);}
+        catch(RuntimeException e){
+            new AlertDialog.Builder(this).setTitle("Маршрутизация приложений")
+                .setMessage("Сохранённый список повреждён. Сбросить его только по вашему выбору?")
+                .setNegativeButton("Отмена",null).setPositiveButton("Все приложения",(d,w)->{
+                    try{TestAppRouting.read(this);Toast.makeText(this,"Список уже изменён. Откройте настройки заново.",Toast.LENGTH_SHORT).show();return;}
+                    catch(RuntimeException ignored){}
+                    if(TestAppRouting.save(this,TestAppRouting.Policy.all()))owner.setText("Приложения · Все приложения");
+                    else Toast.makeText(this,"Не удалось сохранить",Toast.LENGTH_SHORT).show();
+                }).show();return;
+        }
+        owner.setEnabled(false);
+        worker.execute(()->{
+            final java.util.TreeMap<String,String> labels=new java.util.TreeMap<>();
+            android.content.pm.PackageManager pm=getPackageManager();
+            try{
+                // Android supplies a visibility-filtered list. The launcher
+                // query in the manifest exposes ordinary launchable apps; add
+                // other already-visible packages and saved identities.
+                for(android.content.pm.ApplicationInfo app:pm.getInstalledApplications(0))
+                    labels.put(app.packageName,String.valueOf(pm.getApplicationLabel(app)));
+                Intent launcher=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                for(android.content.pm.ResolveInfo row:pm.queryIntentActivities(launcher,0)){
+                    if(row.activityInfo==null)continue;
+                    String name=row.activityInfo.packageName;
+                    labels.put(name,String.valueOf(row.loadLabel(pm)));
+                }
+                labels.put(getPackageName(),"Vento");
+                for(String name:initial.packages)if(!labels.containsKey(name)){
+                    try{labels.put(name,String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(name,0))));}
+                    catch(android.content.pm.PackageManager.NameNotFoundException e){labels.put(name,"Недоступно · сохранено");}
+                }
+            }catch(RuntimeException e){
+                runOnUiThread(()->{if(!isDestroyed()){owner.setEnabled(true);Toast.makeText(this,"Не удалось получить список",Toast.LENGTH_SHORT).show();}});return;
+            }
+            runOnUiThread(()->{
+                if(isDestroyed()||!owner.isAttachedToWindow())return;
+                owner.setEnabled(true);
+                if(appRoutingDialog!=null)return;
+                java.util.ArrayList<String> names=new java.util.ArrayList<>(labels.keySet());
+                names.sort((a,b)->{int cmp=labels.get(a).compareToIgnoreCase(labels.get(b));return cmp==0?a.compareTo(b):cmp;});
+                java.util.ArrayList<String> rows=new java.util.ArrayList<>();
+                for(String name:names)rows.add(labels.get(name)+"\n"+name);
+                LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(16),dp(8),dp(16),dp(8));
+                Spinner mode=new Spinner(this);mode.setId(APP_ROUTING_MODE_ID);
+                ArrayAdapter<String> modes=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
+                    new String[]{"Все приложения","Только выбранные через VPN","Исключить выбранные из VPN"});
+                modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                mode.setAdapter(modes);mode.setSelection(initial.mode.ordinal());content.addView(mode);
+                content.addView(label("Показаны приложения, доступные Vento в Android. Изменения действуют при следующем подключении. Если Vento исключён, проверка HTTPS и обновление через VPN недоступны.",13,MUTED));
+                ListView list=new ListView(this);list.setId(APP_ROUTING_LIST_ID);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+                list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_multiple_choice,rows));
+                for(int i=0;i<names.size();i++)list.setItemChecked(i,initial.packages.contains(names.get(i)));
+                list.setEnabled(initial.mode!=TestAppRouting.Mode.ALL);
+                mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                    public void onItemSelected(AdapterView<?> v,View row,int pos,long id){list.setEnabled(pos!=0);list.setAlpha(pos==0?0.45f:1f);}
+                    public void onNothingSelected(AdapterView<?> v){}
+                });
+                content.addView(list,new LinearLayout.LayoutParams(-1,dp(300)));
+                AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Маршрутизация приложений").setView(content)
+                    .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+                appRoutingDialog=dialog;
+                dialog.setOnDismissListener(d->{if(appRoutingDialog==dialog)appRoutingDialog=null;});
+                dialog.show();
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                    try{
+                        TestAppRouting.Policy current=TestAppRouting.read(this);
+                        if(current.mode!=initial.mode||!current.packages.equals(initial.packages))
+                            throw new IllegalStateException("Список уже изменён");
+                        TestAppRouting.Mode chosen=TestAppRouting.Mode.values()[mode.getSelectedItemPosition()];
+                        java.util.TreeSet<String> selected=new java.util.TreeSet<>();
+                        if(chosen!=TestAppRouting.Mode.ALL)for(int i=0;i<names.size();i++)
+                            if(list.isItemChecked(i))selected.add(names.get(i));
+                        TestAppRouting.Policy next=new TestAppRouting.Policy(chosen,selected);
+                        next.resolve(this);
+                        if(!TestAppRouting.save(this,next))throw new IllegalStateException("Ошибка сохранения");
+                        owner.setText("Приложения · "+appRoutingTitle(next));dialog.dismiss();
+                    }catch(android.content.pm.PackageManager.NameNotFoundException|RuntimeException e){
+                        Toast.makeText(this,"Не удалось сохранить: проверьте список приложений (приложения с общим UID и недоступные записи нельзя выбирать).",Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+        });
+    }
     private void showNetworkSettings(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(18),dp(8),dp(18),dp(8));
+        Button appRouting=button("Приложения");appRouting.setId(APP_ROUTING_ID);
+        try{appRouting.setText("Приложения · "+appRoutingTitle(TestAppRouting.read(this)));}
+        catch(RuntimeException e){appRouting.setText("Приложения · Ошибка сохранённого списка");}
+        appRouting.setOnClickListener(v->showAppRouting(appRouting));content.addView(appRouting);
         Button traffic=button("Статистика трафика");traffic.setId(TRAFFIC_ID);traffic.setOnClickListener(v->showTraffic());content.addView(traffic);
         CheckBox fragment=new CheckBox(this);fragment.setId(FRAGMENT_ID);
         fragment.setText("TLS-фрагментация");fragment.setChecked(TestVpnService.fragmentEnabled(this));
@@ -1407,6 +1503,7 @@ public final class TestActivity extends Activity {
         dialog.show();
     }
     AlertDialog networkSettingsForFixture(){return networkSettingsDialog;}
+    AlertDialog appRoutingForFixture(){return appRoutingDialog;}
     private void showLogs(){
         String snapshot=TestDiagnostics.snapshot();
         TextView log=label(snapshot,12,FG);log.setTextIsSelectable(true);
