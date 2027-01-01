@@ -204,14 +204,24 @@ internal object AndroidDefaultNetworkMonitor {
         val observerMode = physicalObserverMode(Build.VERSION.SDK_INT)
         fun preferredCallback(network: Network): Network? = callbackPreferredPhysicalNetwork(observerMode, network)
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
+            // start() seeds the same fields while Android may immediately dispatch
+            // callbacks. Serialize the entire publication (including the native
+            // listener acknowledgment), and reject callbacks from retired starts.
+            private fun ifCurrent(block: () -> Unit) {
+                synchronized(this@AndroidDefaultNetworkMonitor) {
+                    if (callback !== this || manager !== cm) return
+                    block()
+                }
+            }
+
+            override fun onAvailable(network: Network) = ifCurrent {
                 if (isPhysicalInternet(cm, network)) {
                     physicalNetworks.add(network)
                     chooseAndPublish(cm, preferredCallback(network))
                 }
             }
 
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = ifCurrent {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
                     !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                     physicalNetworks.remove(network)
@@ -222,11 +232,11 @@ internal object AndroidDefaultNetworkMonitor {
                 }
             }
 
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = ifCurrent {
                 if (physicalNetworks.contains(network)) chooseAndPublish(cm, preferredCallback(network))
             }
 
-            override fun onLost(network: Network) {
+            override fun onLost(network: Network) = ifCurrent {
                 physicalNetworks.remove(network)
                 chooseAndPublish(cm)
             }
@@ -326,6 +336,7 @@ internal object AndroidDefaultNetworkMonitor {
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }.getOrDefault(false)
 
+    @Synchronized
     private fun chooseAndPublish(cm: ConnectivityManager, preferred: Network? = null) {
         val active = runCatching { cm.activeNetwork }.getOrNull()
         // While the VPN is active, ConnectivityManager.activeNetwork commonly
@@ -366,20 +377,23 @@ internal object AndroidDefaultNetworkMonitor {
                     previousName != resolved.name ||
                     publishedInterfaceIndex != resolved.index ||
                     lastLinkSignature != linkSignature)
+            val previousIndex = publishedInterfaceIndex
+            if (!notifyListener(resolved.name, resolved.index, resolved.metered, false)) return false
+            // Publish one acknowledged snapshot. A concurrent callback must not
+            // observe lastNetwork set while the interface index is still zero.
+            lastInterfaceName = resolved.name
+            lastNetwork = network
+            lastLinkSignature = linkSignature
+            publishedInterfaceName = resolved.name
+            publishedInterfaceIndex = resolved.index
             if (changed) {
                 scheduleNetworkReset()
                 Log.i(
                     TAG,
-                    "Physical network changed: ${previousName ?: "unknown"}#${publishedInterfaceIndex} -> " +
+                    "Physical network changed: ${previousName ?: "unknown"}#$previousIndex -> " +
                         "${resolved.name}#${resolved.index}; networkChanged=${previousNetwork != network}"
                 )
             }
-            lastInterfaceName = resolved.name
-            lastNetwork = network
-            lastLinkSignature = linkSignature
-            if (!notifyListener(resolved.name, resolved.index, resolved.metered, false)) return false
-            publishedInterfaceName = resolved.name
-            publishedInterfaceIndex = resolved.index
             Log.i(TAG, "Published physical interface: ${resolved.diagnostic()}")
             synchronized(networkChanged) { networkChanged.notifyAll() }
             return true

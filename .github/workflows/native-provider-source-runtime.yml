@@ -276,7 +276,7 @@ jobs:
           adb logcat -c
           timeout 180 adb shell am instrument -w -r -e class com.vento.vpn.platform.NativeProviderRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           adb logcat -d -s ProviderRuntimeFixture:I > "$fix/fixture-log.txt"
-          grep -Fx 'OK (1 test)' "$fix/instrument.txt"
+          grep -Fx 'OK (5 tests)' "$fix/instrument.txt"
           python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
       - uses: actions/upload-artifact@v7
         if: always()
