@@ -44,13 +44,25 @@ def wait(label, pred, seconds=25):
         time.sleep(.5)
     raise AssertionError(f"{label}; last={last}; state={state()}")
 def add_tile():
-    # One atomic order update on this disposable emulator. The former
-    # add-tile followed immediately by reorder created two QSTileHost rebuilds
-    # before the first binding settled. Require the registered component to be
-    # first; actual TileService render and physical clicks are still asserted.
-    desired=f"custom({tile}),wifi,bt"
-    shell(f"settings put secure sysui_qs_tiles '{desired}'")
-    wait("Registered tile positioned once",lambda: shell("settings","get","secure","sysui_qs_tiles").split(",")[0]==f"custom({tile})",15)
+    spec=f"custom({tile})"
+    def specs():
+        return shell("settings","get","secure","sysui_qs_tiles").split(",")
+    api=int(shell("getprop","ro.build.version.sdk"))
+    # API36 can overwrite an unregistered component during package/tile
+    # reconciliation (single settings update in run 53088645539 was lost
+    # before any tile click). Register using the platform command, wait for
+    # the exact persisted custom component, then reorder only if needed.
+    # Older AOSP images accepted one settings transaction and passed all
+    # actual render/click checks; do not reintroduce a double rebuild there.
+    if api >= 36:
+        if spec not in specs():
+            shell("cmd","statusbar","add-tile",tile)
+        wait("Registered tile present",lambda: spec in specs(),30)
+        time.sleep(2)
+    if specs()[0] != spec:
+        shell(f"settings put secure sysui_qs_tiles '{spec},wifi,bt'")
+    wait("Registered tile positioned once",lambda: specs()[0]==spec,25)
+    print(f"TILE_PLACEMENT_READY api={api} exact_first=1",flush=True)
     time.sleep(2)
 def tile_click(name, expected):
     shell("input","keyevent","KEYCODE_HOME")
