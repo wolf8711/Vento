@@ -19,6 +19,7 @@ import com.vento.vpn.core.profile.AutoUpstream
 import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.ProviderAutoGroupTarget
+import com.vento.vpn.core.profile.SubscriptionImportPipeline
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.concurrent.atomic.AtomicBoolean
@@ -156,6 +157,77 @@ class AutoVerifiedRuntimeFixtureTest {
             assertTrue("Controlled physical Wi-Fi default before AUTO", wifiReady)
             Log.i("AutoVerifiedFixture", "PHYSICAL_WIFI_STABLE_BEFORE_AUTO")
             if (Build.VERSION.SDK_INT == 29) Log.i("AutoVerifiedFixture", "API29_CELLULAR_ABSENT_BEFORE_AUTO")
+            // Reparse both real subscription formats in the product. A stale
+            // AUTO command or an attempted binding to the new unavailable row
+            // must fail before a candidate, DNS scan or TUN is started.
+            val unsupportedJson = """{"outbounds":[
+                {"type":"socks","tag":"a","server":"10.0.2.2","server_port":38082},
+                {"type":"socks","tag":"b","server":"10.0.2.2","server_port":38081},
+                {"type":"selector","tag":"Blocked","outbounds":["a","b"],"interrupt_exist_connections":true},
+                {"type":"urltest","tag":"Parent","outbounds":["Blocked"]}
+            ]}"""
+            val unsupportedYaml = """
+                proxies:
+                  - {name: A, type: socks5, server: 10.0.2.2, port: 38082}
+                  - {name: B, type: socks5, server: 10.0.2.2, port: 38081}
+                proxy-groups:
+                  - {name: Blocked, type: select, proxies: [A, B], disable-udp: true}
+                  - {name: Parent, type: url-test, proxies: [Blocked]}
+            """.trimIndent()
+            var blockedCommands = 0
+            try {
+                for (raw in listOf(unsupportedJson,unsupportedYaml)) {
+                    val parsed = SubscriptionImportPipeline.parseDetailed(raw,null,emptyMap(),null)
+                    assertEquals(2,parsed.entries.size)
+                    assertEquals(listOf("Blocked","Parent"),parsed.groups.map{it.name})
+                    assertTrue(parsed.groups.all{it.type=="provider-unavailable" && it.memberTags.size==2})
+                    val ids=parsed.entries.map{it.second.identity}.toSet()
+                    synchronized(SubscriptionMutationLock.lock) {
+                        check(prefs.edit().putStringSet("profiles_$keyA",ids)
+                            .putString("groups_$keyA",SingBoxConfigImporter.encodeGroups(parsed.groups))
+                            .putString("home_last_selected_subscription",urlA).commit())
+                        store.select(a)
+                    }
+                    val candidate=parsed.entries.first().second.identity
+                    for (group in parsed.groups) {
+                        val legacy=group.copy(type="selector",unavailableReason=null)
+                        for (requested in listOf(legacy,group)) {
+                            val encoded=SingBoxConfigImporter.encodeGroups(listOf(requested))
+                            val fingerprint=java.security.MessageDigest.getInstance("SHA-256")
+                                .digest(encoded.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+                            val blockedScope=AutoCandidateScope(mapOf(candidate to AutoCandidateChoice(urlA,group.name)),
+                                subscriptionUrl=urlA,filterByUpstream=false,orderedFallback=true,
+                                providerGroup=ProviderAutoGroupTarget(group.tag,fingerprint))
+                            val result=AtomicReference<Pair<Boolean,String>?>(null)
+                            val attempted=AtomicBoolean(false)
+                            val cancel=AutoConnectCoordinator.start(app,scope=blockedScope,
+                                onProgress={if(it.contains("подключаю"))attempted.set(true)},
+                                onFinished={ok,message,winner->assertNull(winner);result.set(ok to message)})
+                            try {
+                                await("Unsupported selector action denied"){result.get()!=null}
+                                val actual=checkNotNull(result.get())
+                                assertFalse(actual.first)
+                                assertTrue(actual.second,actual.second.contains("Группа AUTO изменилась"))
+                                assertFalse(attempted.get())
+                                assertFalse(hasTun())
+                                assertFalse(VentoVpnService.serviceLive)
+                                assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED,false))
+                                assertEquals(a.identity,store.selected()?.identity)
+                                assertEquals(urlA,prefs.getString("home_last_selected_subscription",null))
+                                await("Unsupported selector lease released"){!autoRuns.busy()}
+                                blockedCommands++
+                            } finally {cancel.set(true);if(hasTun()||VentoVpnService.serviceLive)stop()}
+                        }
+                    }
+                }
+            } finally {
+                synchronized(SubscriptionMutationLock.lock) {
+                    check(prefs.edit().putStringSet("profiles_$keyA",setOf(a.identity))
+                        .remove("groups_$keyA").commit())
+                }
+            }
+            assertEquals(8,blockedCommands)
+            Log.i("AutoVerifiedFixture","UNSUPPORTED_SELECTOR_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)
