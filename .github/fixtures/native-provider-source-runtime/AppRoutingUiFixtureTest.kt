@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -46,7 +47,7 @@ class AppRoutingUiFixtureTest {
     private fun dumpUi(reason: String) {
         val xml = ByteArrayOutputStream()
         device.dumpWindowHierarchy(xml)
-        xml.toString("UTF-8").chunked(2500).forEachIndexed { index, part ->
+        xml.toString("UTF-8").replace("\n", " ").replace("\r", " ").chunked(2000).forEachIndexed { index, part ->
             Log.i("AppRoutingUiFixture", "UI_DIAGNOSTIC $reason $index $part")
         }
     }
@@ -58,30 +59,33 @@ class AppRoutingUiFixtureTest {
     }
 
     private fun enterRouting() {
-        val target = By.textContains("Маршрутизация приложений")
-        repeat(18) {
-            val node = device.wait(Until.findObject(target), 350L)
-            if (node != null) {
-                device.waitForIdle(1000L)
-                val fresh = device.findObject(target)
-                if (fresh != null) {
-                    var clickable = fresh
-                    while (!clickable.isClickable && clickable.parent != null) clickable = clickable.parent
-                    val bounds = clickable.visibleBounds
-                    if (bounds.height() >= 26 && bounds.centerY() in 1 until device.displayHeight) {
-                        clickable.click()
-                        if (device.wait(Until.hasObject(By.textContains("Правила требуют проверки")), 4000L)) return
-                        if (device.wait(Until.hasObject(By.text(normal)), 1000L)) {
-                            dumpUi("unexpected-normal-routing")
-                            fail("Routing opened but persisted invalid rules not displayed")
-                        }
-                    }
-                }
+        val target = "Маршрутизация приложений"
+        val w = device.displayWidth
+        val h = device.displayHeight
+        // The small emulator viewport can clip a card after a fling. Sweep at
+        // a controlled speed in both directions, exercising the real Compose
+        // accessibility click action rather than tapping clipped coordinates.
+        repeat(40) { step ->
+            device.waitForIdle(1000L)
+            val nodes = instrumentation.uiAutomation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByText(target).orEmpty()
+            for (node in nodes) {
+                if (node.text?.toString()?.contains(target) != true) continue
+                var action: AccessibilityNodeInfo? = node
+                while (action != null && !action.isClickable) action = action.parent
+                if (action == null || !action.isVisibleToUser) continue
+                val clicked = action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                Log.i("AppRoutingUiFixture", "ROUTING_ACCESSIBILITY_ACTION result=$clicked step=$step")
+                if (!clicked) continue
+                if (device.wait(Until.hasObject(By.textContains("Правила требуют проверки")), 7500L)) return
+                dumpUi("routing-action-no-warning")
+                fail("Routing accessibility action succeeded but invalid-setting warning did not appear")
             }
-            val w = device.displayWidth
-            val h = device.displayHeight
-            device.swipe(w / 2, h * 80 / 100, w / 2, h * 27 / 100, 25)
-            SystemClock.sleep(250L)
+            val forward = step < 20
+            val upper = h * 42 / 100
+            val lower = h * 70 / 100
+            device.swipe(w / 2, if (forward) lower else upper, w / 2, if (forward) upper else lower, 80)
+            SystemClock.sleep(350L)
         }
         dumpUi("routing-unreachable")
         fail("Routing row not reachable in actual Settings")
