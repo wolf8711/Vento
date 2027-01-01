@@ -130,18 +130,30 @@ if [ "$API" = 29 ]; then
   done
   echo "SPLIT_STATIC_CELLULAR_PREFLIGHT api=29 samples=3" | tee "$OUT/transport-preflight.txt"
 elif [ "$API" = 33 ]; then
-  # Require the exact validated Wi-Fi default and local peer three times.
-  # Do not silently retry a split scenario after a real traffic failure.
+  # The disposable Wi-Fi can briefly lose the local peer even with an unchanged
+  # validated default. Require three consecutive exact samples before admitting
+  # the instrumentation, restarting only this preflight streak. Never retry
+  # any instrumented split scenario or weaken the independent host assertions.
   default_id=""
-  for sample in 1 2 3; do
-    adb shell dumpsys connectivity > "$OUT/default-$sample.txt"
-    current="$(sed -n 's/.*Active default network: *\([0-9][0-9]*\).*/\1/p' "$OUT/default-$sample.txt" | head -1)"
-    test -n "$current"
-    grep -qE "NetworkAgentInfo.*network\{$current\}.*WIFI CONNECTED.*VALIDATED" "$OUT/default-$sample.txt"
-    if [ -z "$default_id" ]; then default_id="$current"; else test "$current" = "$default_id"; fi
-    check_peer
+  stable=0
+  for attempt in {1..20}; do
+    dump="$OUT/default-attempt-$attempt.txt"
+    adb shell dumpsys connectivity > "$dump"
+    current="$(sed -n 's/.*Active default network: *\([0-9][0-9]*\).*/\1/p' "$dump" | head -1)"
+    if [ -n "$current" ] && grep -qE "NetworkAgentInfo.*network\{$current\}.*WIFI CONNECTED.*Capabilities: [^]]*(&| )VALIDATED(&| |])" "$dump" && check_peer; then
+      if [ "$current" != "$default_id" ]; then stable=0; default_id="$current"; fi
+      stable=$((stable+1))
+      cp "$dump" "$OUT/default-$stable.txt"
+      echo "SPLIT_WIFI_PREFLIGHT_SAMPLE attempt=$attempt netId=$current consecutive=$stable" | tee -a "$OUT/transport-attempts.txt"
+      if [ "$stable" = 3 ]; then break; fi
+    else
+      echo "SPLIT_WIFI_PREFLIGHT_RESET attempt=$attempt netId=${current:-none}" | tee -a "$OUT/transport-attempts.txt"
+      default_id=""
+      stable=0
+    fi
     sleep 2
   done
+  test "$stable" = 3
   echo "SPLIT_STATIC_WIFI_PREFLIGHT api=33 samples=3 netId=$default_id" | tee "$OUT/transport-preflight.txt"
 fi
 adb shell ip -4 addr show > "$OUT/interfaces.txt"
@@ -155,3 +167,4 @@ test "$(grep -Fxc "INSTRUMENTATION_RESULT: stream=SPLIT_CORE_PORT port=$core_por
 grep -Fx APP_FAILURES=0 "$OUT/instrumentation.txt"
 grep -Fx 'XRAY_ICMP_CAPABILITY_PASS ipv4_echo=2 ipv6_parser=1 cancel_before=1 vpn_denied=1 no_tcp_fallback=1' "$OUT/instrumentation.txt"
 python3 experiments/xray-android/qa/verify-split-routing.py "$OUT/instrumentation.txt" "$OUT/peer.jsonl" | tee "$OUT/verification.txt"
+
