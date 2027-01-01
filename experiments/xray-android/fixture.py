@@ -296,7 +296,7 @@ threading.Thread(target=decoy.serve_forever,daemon=True).start()
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-denied","/nested-select-fixed","/nested-select-b","/nested-select-b-refresh","/nested-select-dead","/nested-inline-fixed","/nested-inline-b","/nested-inline-all-b","/nested-inline-default-b","/nested-inline-default-user-a"): self.send_error(404); return
+        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-denied","/nested-select-fixed","/nested-select-b","/nested-select-b-refresh","/nested-select-b-shrink-active","/nested-select-shrink-selected-a","/nested-select-dead","/nested-inline-fixed","/nested-inline-b","/nested-inline-all-b","/nested-inline-default-b","/nested-inline-default-user-a"): self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
 def dns_response(packet,transport):
@@ -365,6 +365,7 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     clash_vpn=0
     nested_direct=0
     nested_vpn=0
+    nested_select_vpn=0
     registered_hwid=None
     lock=threading.Lock()
     def do_HEAD(self):
@@ -449,7 +450,10 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
             print(f"NESTED_SELECT_FIXTURE route={route} kind={kind}",flush=True)
             if kind=="root":
                 order="a, b"
-                if proxied:order="b, a"
+                if proxied:
+                    with self.lock:
+                        SubscriptionHandler.nested_select_vpn+=1
+                        order="b, a" if SubscriptionHandler.nested_select_vpn==1 else "a"
                 body=(
                     "proxy-groups:\n"
                     "  - {name: Nested Fixed, type: select, use: [a]}\n"

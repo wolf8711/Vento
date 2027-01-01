@@ -153,7 +153,11 @@ final class TestSubscriptions {
                     }else{
                         String reason=entry.optString("reason","MALFORMED");
                         if(!reason.matches("[A-Z_0-9]{1,60}"))reason="MALFORMED";
-                        result.skip(entry.optString("protocol"),reason,entry.optString("name"),entry.optString("providerDescription",""));
+                        String protocol=entry.optString("protocol"),name=entry.optString("name"),description=entry.optString("providerDescription","");
+                        Object retired=entry.opt("choiceOrigin");
+                        if(retired!=null&&(!"pending".equals(retired)||!"GROUP".equals(protocol)))throw new IOException("Invalid retired selector marker");
+                        result.skip(protocol,reason,name,description);
+                        if("pending".equals(retired))result.rows.set(result.rows.size()-1,new TestProfiles.Row(name,"GROUP",reason,description,"pending"));
                     }
                 }
                 if(consumed!=accepted.size())throw new IOException("Missing profile row");
@@ -184,7 +188,11 @@ final class TestSubscriptions {
                     TestProfiles.Profile p=entry.profile;
                     profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()).put("providerDescription",p.providerDescription));
                     rows.put(new JSONObject().put("accepted",true));
-                }else rows.put(new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason).put("providerDescription",entry.providerDescription));
+                }else {
+                    JSONObject retired=new JSONObject().put("accepted",false).put("name",entry.name).put("protocol",entry.protocol).put("reason",entry.reason).put("providerDescription",entry.providerDescription);
+                    if("pending".equals(entry.choiceOrigin))retired.put("choiceOrigin","pending");
+                    rows.put(retired);
+                }
             }
             a.put(new JSONObject().put("snapshotId",group.snapshotId).put("localSort",group.localSort).put("autoRefresh",group.autoRefresh).put("refreshMinimumMs",group.refreshMinimumMs).put("sourcePingMethod",group.sourcePingMethod).put("name",group.name).put("url",group.url).put("format",group.format).put("bodyFormat",group.result.format).put("skipped",group.result.skipped).put("ignored",group.result.ignored).put("capped",group.result.capped).put("profiles",profiles).put("rows",rows).put("provider",group.provider.json()));
         }

@@ -89,7 +89,13 @@ final class TestProfiles {
             name=selector.name;protocol="GROUP";reason=profile==null?"SELECT_CHOICE_REQUIRED":"";providerDescription=selector.description;
         }
         Row(String name,String protocol,String reason){this(name,protocol,reason,"");}
-        Row(String name,String protocol,String reason,String publisherDescription){this.profile=null;selector=null;memberIndex=-1;choiceOrigin="none";this.name=displayName(name);this.protocol=protocol;this.reason=reason;this.providerDescription=safeDescription(publisherDescription);}
+        Row(String name,String protocol,String reason,String publisherDescription){this(name,protocol,reason,publisherDescription,"none");}
+        Row(String name,String protocol,String reason,String publisherDescription,String origin){
+            if(!"none".equals(origin)&&!("pending".equals(origin)&&"GROUP".equals(protocol)&&!displayName(name).isEmpty()))
+                throw new IllegalArgumentException("Invalid retired selector origin");
+            this.profile=null;selector=null;memberIndex=-1;choiceOrigin=origin;this.name=displayName(name);this.protocol=protocol;this.reason=reason;this.providerDescription=safeDescription(publisherDescription);
+        }
+        boolean explicitOrPending(){return "user".equals(choiceOrigin)||"pending".equals(choiceOrigin);}
         @Override public String toString(){return profile!=null?profile.toString():(name.isEmpty()?"Запись без названия":name)+"  ·  "+(providerDescription.isEmpty()?"":providerDescription+" · ")+protocol+" · "+reasonLabel(reason);}
     }
     private static String displayName(String name){
@@ -157,6 +163,16 @@ final class TestProfiles {
     static final class Result {
         final ArrayList<Profile> profiles=new ArrayList<>();
         final ArrayList<Row> rows=new ArrayList<>();
+        // A newly parsed single exact choice is initially usable like the old fixed
+        // row. This transient identity map is not public or serialized; it allows
+        // refresh to recognize the one exact surviving member of a prior selector.
+        final IdentityHashMap<Row,Selector> singleSelectorProof=new IdentityHashMap<>();
+        void acceptFixedSelector(Selector selector){
+            if(full())return;
+            if(selector.names.size()!=1)throw new IllegalArgumentException("Invalid fixed selector");
+            Profile profile=selector.choices.get(0);Row row=new Row(profile);
+            profiles.add(profile);rows.add(row);singleSelectorProof.put(row,selector);
+        }
         boolean full(){if(rows.size()<MAX_ROWS)return false;capped=true;return true;}
         void accept(Profile profile){if(full())return;profiles.add(profile);rows.add(new Row(profile));}
         void acceptSelector(Selector selector,int choice){acceptSelector(selector,choice,choice<0?"none":"user");}
@@ -176,27 +192,53 @@ final class TestProfiles {
                 Row old=rows.get(i),entry=i==row?new Row(old.selector,choice,choice<0?"pending":"user"):old;
                 next.rows.add(entry);if(entry.profile!=null)next.profiles.add(entry.profile);
             }
-            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);next.resolvedProviderNames.addAll(resolvedProviderNames);
+            next.copyMetadata(this);next.selectorMembers=selectorMembers;
+            for(Row entry:next.rows){Selector proof=singleSelectorProof.get(entry);if(proof!=null)next.singleSelectorProof.put(entry,proof);}
             return next;
         }
+        private void copyMetadata(Result source){
+            skipped=source.skipped;ignored=source.ignored;capped=source.capped;format=source.format;
+            rejected.putAll(source.rejected);resolvedProviderNames.addAll(source.resolvedProviderNames);
+            nestedExactLeafNames.addAll(source.nestedExactLeafNames);
+        }
         Result preserveChoices(Result previous){
-            if(previous==null||selectorMembers==0||previous.selectorMembers==0)return this;
-            Map<String,Row> oldChoices=new HashMap<>();Set<String> duplicates=new HashSet<>();
-            for(Row r:previous.rows)if(r.selector!=null){if(oldChoices.put(r.name,r)!=null)duplicates.add(r.name);}
-            Set<String> incoming=new HashSet<>();for(Row row:rows)if(row.selector!=null&&!incoming.add(row.name))duplicates.add(row.name);
-            Result next=new Result();boolean changed=false;
+            if(previous==null)return this;
+            Map<String,Row> oldChoices=new HashMap<>();Map<String,Integer> priorCounts=new HashMap<>(),incomingCounts=new HashMap<>();
+            for(Row r:previous.rows)if(previous.groupRow(r)&&!r.name.isEmpty()){
+                priorCounts.merge(r.name,1,Integer::sum);
+                if(r.explicitOrPending())oldChoices.putIfAbsent(r.name,r);
+            }
+            if(oldChoices.isEmpty())return this;
+            for(Row r:rows)if(groupRow(r)&&!r.name.isEmpty())incomingCounts.merge(r.name,1,Integer::sum);
+            Result next=new Result();next.copyMetadata(this);boolean changed=false;
+            int extraBudget=MAX_ROWS-selectorMembers;
             for(Row row:rows){
-                if(row.selector!=null&&!duplicates.contains(row.name)){
-                    Row old=oldChoices.get(row.name);
-                    if(old!=null && ("user".equals(old.choiceOrigin)||"pending".equals(old.choiceOrigin))){
-                        int matched=row.selector.matching(old);
+                Row old=groupRow(row)?oldChoices.get(row.name):null;
+                Selector single=singleSelectorProof.get(row);
+                if(old!=null){
+                    boolean unique=priorCounts.getOrDefault(row.name,0)==1&&incomingCounts.getOrDefault(row.name,0)==1;
+                    Selector candidate=row.selector!=null?row.selector:single;
+                    if(unique&&candidate!=null&&(row.selector!=null||extraBudget>=candidate.names.size())){
+                        if(row.selector==null)extraBudget-=candidate.names.size();
+                        int matched=candidate.matching(old);
                         String origin=matched>=0?"user":"pending";
-                        if(matched!=row.memberIndex||!origin.equals(row.choiceOrigin)){row=new Row(row.selector,matched,origin);changed=true;}
+                        if(row.selector==null||matched!=row.memberIndex||!origin.equals(row.choiceOrigin)){row=new Row(candidate,matched,origin);changed=true;}
+                    }else if(!"pending".equals(row.choiceOrigin)||row.profile!=null||row.selector!=null){
+                        // No proven candidate (unavailable, ambiguous, or unsupported).
+                        // Keep only the pending source-local name, never the old credentials
+                        // or a runnable row with the same label. Explicit re-selection is
+                        // required after a future publication supplies exact candidates.
+                        String reason=row.profile==null&&row.selector==null?row.reason:"SELECT_CHOICE_REQUIRED";
+                        if(row.profile!=null||row.selector!=null){
+                            next.skipped++;next.rejected.merge("GROUP_"+reason,1,Integer::sum);
+                        }
+                        row=new Row(row.name,"GROUP",reason,row.providerDescription,"pending");changed=true;
                     }
                 }
                 next.rows.add(row);if(row.profile!=null)next.profiles.add(row.profile);
+                if(row.selector!=null)next.selectorMembers+=row.selector.names.size();
+                else if(single!=null&&row.profile!=null)next.singleSelectorProof.put(row,single);
             }
-            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);next.resolvedProviderNames.addAll(resolvedProviderNames);
             return changed?next:this;
         }
         int namedRows(){int count=0;for(Row row:rows)if(!row.name.isEmpty())count++;return count;}
@@ -208,10 +250,11 @@ final class TestProfiles {
         // Transient proof of a name in a complete fetched leaf. Never decoded
         // from the public input or stored as a substitute for revalidation.
         final Set<String> nestedExactLeafNames=new HashSet<>();
+        private boolean groupRow(Row row){return "GROUP".equals(row.protocol)||singleSelectorProof.containsKey(row);}
         Map<String,Integer> logicalLabels(){return logicalLabels(Collections.emptySet());}
         Map<String,Integer> logicalLabels(Set<String> resolved){
             Map<String,Integer> names=new LinkedHashMap<>();
-            for(Row r:rows)if("GROUP".equals(r.protocol)&&!r.name.isEmpty()
+            for(Row r:rows)if(groupRow(r)&&!r.name.isEmpty()
                 &&!("CLASH_EXTERNAL_PROVIDER".equals(r.reason)&&resolved.contains(r.name)))names.merge(r.name,1,Integer::sum);
             return names;
         }
@@ -615,7 +658,7 @@ final class TestProfiles {
     static Selector restoreSelector(JSONObject data)throws Exception{
         require(onlyKeys(data,"name","description","members","default")&&data.opt("name") instanceof String&&data.opt("description") instanceof String,"CLASH_GROUP");
         String name=data.getString("name"),description=data.getString("description");JSONArray members=data.getJSONArray("members");
-        require(safeSelectName(name)&&members.length()>=2&&members.length()<=32,"CLASH_GROUP");
+        require(safeSelectName(name)&&members.length()>=1&&members.length()<=32,"CLASH_GROUP");
         ArrayList<String> names=new ArrayList<>();ArrayList<Profile> choices=new ArrayList<>();Set<String> seen=new HashSet<>();
         for(int i=0;i<members.length();i++){
             JSONObject row=members.getJSONObject(i);
@@ -648,7 +691,7 @@ final class TestProfiles {
                         Selector selector=group!=null&&(group.has("use")||group.has("include-all-providers"))
                             ?nestedClashSelect(group,index,obj.optJSONObject("proxy-providers"),resolved,policyFree):clashSelect(group,index);
                         if(selector.names.size()>1)require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"CLASH_GROUP");
-                        if(selector.names.size()==1)result.accept(selector.choices.get(0));
+                        if(selector.names.size()==1)result.acceptFixedSelector(selector);
                         else result.acceptPublishedSelector(selector);
                     }
                     catch(Exception rejected){result.skip("group","CLASH_GROUP",jsonName(group),jsonDescription(group));}
@@ -1034,7 +1077,7 @@ final class TestProfiles {
                     try{
                         Selector selector=singBoxSelect(obj,node,outbounds,name,subtitle);
                         require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"JSON_SCHEMA");
-                        if(selector.names.size()==1)result.accept(selector.choices.get(0));
+                        if(selector.names.size()==1)result.acceptFixedSelector(selector);
                         else result.acceptSelector(selector,-1);
                     }catch(Exception unsupported){result.skip("group","JSON_SCHEMA",name,subtitle);}
                     return;

@@ -3306,7 +3306,29 @@ public final class UserAppInstrumentation extends Instrumentation {
                     TestSubscriptions.Group refreshed=TestSubscriptions.load(getTargetContext()).get(before);
                     require(refreshed.result.rows.get(1).memberIndex==0&&refreshed.result.rows.get(1).profile.outbound.getJSONObject("settings").getInt("port")==19522
                         &&TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Nested reorder changed selected member or session");
-                    http("198.18.0.1","10.78.0.2","/nested-select-b-refresh");stopped();
+                    http("198.18.0.1","10.78.0.2","/nested-select-b-refresh");
+                    long shrinkRevision=TestSubscriptions.currentRevision();
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->TestSubscriptions.currentRevision()>shrinkRevision,"Nested shrink refresh not committed");
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Nested shrink refresh UI not applied");
+                    TestProfiles.Row shrunk=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(1);
+                    require(shrunk.profile==null&&shrunk.memberIndex==-1&&shrunk.selector!=null
+                        &&shrunk.selector.names.equals(java.util.Collections.singletonList("Nested Peer A"))
+                        &&TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Nested shrink replaced choice or active session");
+                    http("198.18.0.1","10.78.0.2","/nested-select-b-shrink-active");stopped();
+                    runOnMainSync(()->{
+                        ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,1,1),"Shrunk nested group click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Shrunk nested group dialog");
+                        require(!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Shrunk selection enabled without user choice");
+                        require(dialog.getListView().performItemClick(null,0,0),"Shrunk nested member click");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==1,"Shrunk explicit selection not persisted");
+                    TestProfiles.Row explicit=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(1);
+                    require(explicit.memberIndex==0&&explicit.profile!=null&&explicit.profile.outbound.getJSONObject("settings").getInt("port")==19521,"Shrunk explicit choice incorrect");
+                    clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Shrunk explicit TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-select-shrink-selected-a");stopped();
                     clickConnect(3);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Nested dead TUN");
                     try(Socket socket=new Socket(java.net.Proxy.NO_PROXY)){
                         socket.connect(new InetSocketAddress("198.18.0.1",18080),4000);
@@ -3316,7 +3338,7 @@ public final class UserAppInstrumentation extends Instrumentation {
                         socket.getOutputStream().flush();require(socket.getInputStream().read()==-1,"Nested dead fell back");
                     }catch(java.io.IOException denied){}
                     stopped();
-                    report.append("XRAY_NESTED_SELECT_PASS fixed=1 manual=1 reorder=1 changed_pending=1 blocked=6 dead_blocked=1 exact_tun=3\n");
+                    report.append("XRAY_NESTED_SELECT_PASS fixed=1 manual=1 reorder=1 changed_pending=1 blocked=6 dead_blocked=1 exact_tun=5 shrink_pending=1 explicit_single=1 session_stable=1\n");
                 }finally{
                     stopped();javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(previousTrust);
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove nested explicit fixture");}
