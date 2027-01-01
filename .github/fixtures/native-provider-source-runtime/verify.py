@@ -17,6 +17,8 @@ print("NATIVE_TWO_APP_ROUTING_PASS include_proxy=2 include_direct=2 exclude_prox
 events=[e for e in events if e["kind"]!="split_payload"]
 assert "PROVIDER_RUNTIME_CA_PRESENT" in log
 assert log.count("NATIVE_APP_ROUTING_GUARD_PASS valid=2 missing_rejected=2 unpublished=2")==3
+assert log.count("NATIVE_APP_ROUTING_STORE_PASS preserved=2 explicit_removed=2")==3
+assert log.count("NATIVE_SPLIT_STACK product=gvisor")==4
 raw_platform=re.findall(r"NATIVE_APP_ROUTING_RAW_PLATFORM exclude=(true|false) missing_accepted=(true|false)",log)
 assert [kind for kind,_ in raw_platform]==["false","true"]*3,raw_platform
 print("NATIVE_ANDROID_BUILDER_ROUTING_GUARD_PASS valid=6 missing_rejected=6 unpublished=6 raw_platform_accepted="+str(sum(v=="true" for _,v in raw_platform)))

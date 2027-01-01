@@ -2,6 +2,7 @@ package com.vento.vpn.core.protocol
 
 import com.vento.vpn.core.profile.*
 import com.vento.vpn.core.routing.AppRoutingSettings
+import com.vento.vpn.core.routing.AppRoutingMode
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -274,6 +275,38 @@ class ProtocolSingBoxConfigTest {
         PersistentKeepalive = 25
     """.trimIndent()
 
+    @Test fun scopedAppRoutingStackAndPackageSetsAreExactAcrossProtocolFamilies() {
+        val profiles = listOf(
+            VpnShareLinkParser.parse("vless://123e4567-e89b-12d3-a456-426614174000@example.org:443?security=tls"),
+            VpnShareLinkParser.parse(vmess(
+                """{"ps":"VMess","add":"vmess.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"scy":"auto","net":"tcp","tls":"tls"}"""
+            )),
+            VpnShareLinkParser.parse(wireGuardConfig)
+        )
+        val packages = setOf("com.example.z", "com.example.a")
+        for (profile in profiles) {
+            fun tun(mode: AppRoutingMode, selected: Set<String>) = JSONObject(
+                ProtocolSingBoxConfig.create(profile, fullRoute = true,
+                    appRouting = AppRoutingSettings(mode = mode, packages = selected))
+            ).getJSONArray("inbounds").getJSONObject(0)
+            for ((mode, field, other) in listOf(
+                Triple(AppRoutingMode.INCLUDE, "include_package", "exclude_package"),
+                Triple(AppRoutingMode.EXCLUDE, "exclude_package", "include_package")
+            )) {
+                val scoped = tun(mode, packages)
+                assertEquals("gvisor", scoped.getString("stack"))
+                assertEquals("""["com.example.a","com.example.z"]""", scoped.getJSONArray(field).toString())
+                assertFalse(scoped.has(other))
+                assertTrue(scoped.getBoolean("auto_route"))
+            }
+            for (unscoped in listOf(tun(AppRoutingMode.ALL, packages), tun(AppRoutingMode.EXCLUDE, emptySet()))) {
+                assertFalse(unscoped.has("stack"))
+                assertFalse(unscoped.has("include_package"))
+                assertFalse(unscoped.has("exclude_package"))
+            }
+        }
+    }
+
     @Test fun wireGuardConfigImportsAndBuildsModernEndpoint() {
         val profile = VpnShareLinkParser.parse(wireGuardConfig) as WireGuardProfile
         assertEquals("2001:db8::1", profile.server)
@@ -470,3 +503,4 @@ class ProtocolSingBoxConfigTest {
         assertEquals("vless", config.getJSONArray("outbounds").getJSONObject(0).getString("type"))
     }
 }
+

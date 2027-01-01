@@ -3553,7 +3553,7 @@ private fun VpnProfile.serverDetails(): String = when (this) {
     is SimpleProxyProfile -> if (username != null || password != null) "Авторизация: сохранена" else "Без авторизации"
 }
 
-private data class LaunchableApp(val packageName: String, val label: String)
+private data class LaunchableApp(val packageName: String, val label: String, val unavailableInLauncher: Boolean = false)
 
 @Suppress("DEPRECATION")
 private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
@@ -3594,9 +3594,19 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
     var directCidrText by remember { mutableStateOf(settings.directCidrs.joinToString("\n")) }
     val proxyError = remember(proxyCidrText) { runCatching { CidrRouting.parseLines(proxyCidrText) }.exceptionOrNull()?.message }
     val directError = remember(directCidrText) { runCatching { CidrRouting.parseLines(directCidrText) }.exceptionOrNull()?.message }
-    val filteredApps = remember(apps, appSearch, selectedOnly, settings.packages) {
+    val unlistedPackages = remember(apps, appsLoading, settings.packages) {
+        if (appsLoading) emptySet() else settings.packages - apps.map { it.packageName }.toSet()
+    }
+    val routingApps = remember(apps, unlistedPackages) {
+        // Retain every saved selection in the UI even if Android no longer
+        // exposes its launcher entry. Clear it explicitly, never at load time.
+        apps + unlistedPackages.sorted().map {
+            LaunchableApp(it, "Сохранённое приложение", unavailableInLauncher = true)
+        }
+    }
+    val filteredApps = remember(routingApps, appSearch, selectedOnly, settings.packages) {
         val query = appSearch.trim()
-        val visible = if (selectedOnly) apps.filter { it.packageName in settings.packages } else apps
+        val visible = if (selectedOnly) routingApps.filter { it.packageName in settings.packages } else routingApps
         if (query.isEmpty()) visible else visible.filter {
             it.label.contains(query, ignoreCase = true) ||
                 it.packageName.contains(query, ignoreCase = true)
@@ -3649,6 +3659,9 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
             )
             if (settings.mode == AppRoutingMode.INCLUDE && settings.packages.isEmpty()) {
                 Text("Выберите хотя бы одно приложение. С пустым белым списком VPN не запустится.", color = Color(0xFFFFB68A))
+            }
+            if (unlistedPackages.isNotEmpty()) {
+                Text("Нет в списке Android: ${unlistedPackages.size}. Если приложение удалено, снимите выбор ниже или установите его снова.", color = Color(0xFFFFB68A), style = MaterialTheme.typography.bodySmall)
             }
             Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
             Text(proxyError ?: directError ?: message, color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -3716,7 +3729,7 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${filteredApps.size} из ${apps.size}", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                Text("${filteredApps.size} из ${routingApps.size}", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                 TextButton(onClick = { updateVisibleApps(true) }, enabled = filteredApps.isNotEmpty()) {
                     Text("Выбрать всё")
                 }
@@ -3726,7 +3739,7 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
             }
             if (appsLoading) {
                 Text("Загрузка списка приложений…", color = Muted, style = MaterialTheme.typography.bodySmall)
-            } else if (apps.isEmpty()) {
+            } else if (routingApps.isEmpty()) {
                 Text("Android не вернул список приложений с ярлыками запуска.", color = Muted)
             } else {
                 LazyColumn(
@@ -3745,13 +3758,14 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(app.label, fontWeight = FontWeight.Medium)
                                 Text(app.packageName, color = Muted, style = MaterialTheme.typography.labelSmall)
+                                if (app.unavailableInLauncher) Text("Нет в списке Android · снимите отметку для удаления", color = Color(0xFFFFB68A), style = MaterialTheme.typography.labelSmall)
                             }
                             Checkbox(checked = checked, onCheckedChange = { togglePackage() })
                         }
                         Divider(color = Color(0xFF26334A))
                     }
                 }
-                if (filteredApps.isEmpty() && apps.isNotEmpty()) {
+                if (filteredApps.isEmpty() && routingApps.isNotEmpty()) {
                     Text("По запросу ничего не найдено.", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }

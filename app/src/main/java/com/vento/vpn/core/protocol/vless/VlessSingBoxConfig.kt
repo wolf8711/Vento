@@ -296,6 +296,11 @@ object VlessSingBoxConfig {
             .put("strict_route", true)
             // DNS-only by default for limited callers; production explicitly requests fullRoute=true.
             .put("route_address", if (fullRoute) JSONArray().put("0.0.0.0/0").put("::/0") else JSONArray().put("$DNS_RESOLVER/32"))
+        // Scoped Android VPNs use the userspace stack; the default stack is
+        // unchanged for ordinary all-app routing and empty exclusions.
+        if (appRouting.mode != AppRoutingMode.ALL && appRouting.packages.isNotEmpty()) {
+            tun.put("stack", "gvisor")
+        }
         when (appRouting.mode) {
             AppRoutingMode.ALL -> Unit
             AppRoutingMode.INCLUDE -> {
@@ -339,3 +344,4 @@ object VlessSingBoxConfig {
         return XrayRuntimePolicy.apply(config, runtimePolicy)
     }
 }
+

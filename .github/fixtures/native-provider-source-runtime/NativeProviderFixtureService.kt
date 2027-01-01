@@ -68,6 +68,22 @@ class NativeProviderFixtureService : VpnService() {
             // uses a new independent builder, so the valid prefix cannot become policy.
         }
         android.util.Log.i("ProviderRuntimeFixture", "NATIVE_APP_ROUTING_GUARD_PASS valid=2 missing_rejected=2 unpublished=2")
+        // Preserve the saved selection across store instances, even when an
+        // installed application disappears. Only an explicit edit removes it.
+        val store = com.vento.vpn.core.routing.AppRoutingStore(this)
+        val before = store.load()
+        try {
+            for (mode in listOf(com.vento.vpn.core.routing.AppRoutingMode.INCLUDE,
+                com.vento.vpn.core.routing.AppRoutingMode.EXCLUDE)) {
+                val wanted = before.copy(mode=mode, packages=setOf(valid, missing))
+                store.save(wanted)
+                check(com.vento.vpn.core.routing.AppRoutingStore(this).load() == wanted)
+                store.save(wanted.copy(packages=setOf(valid)))
+                check(com.vento.vpn.core.routing.AppRoutingStore(this).load() == wanted.copy(packages=setOf(valid)))
+            }
+            android.util.Log.i("ProviderRuntimeFixture", "NATIVE_APP_ROUTING_STORE_PASS preserved=2 explicit_removed=2")
+        } finally { store.save(before) }
+
     }
 
     // Fixture-only, observes fixed synthetic socket contexts on the native log stream.
@@ -121,8 +137,11 @@ class NativeProviderFixtureService : VpnService() {
                     val entry=VpnSubscriptionParser.parseDetailed("socks://10.0.2.2:38083#split-fixture").entries.single().second
                     val owner=SingBoxEngine(this,onProtectionFailed={cancelling.set(true)},onStopped={cancelling.set(true)})
                     engine=owner
-                    owner.startProfile(entry,fullRoute=true,appRouting=split.routing,fixtureTunStack="gvisor")
-                    android.util.Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_STACK explicit=gvisor")
+                    val config = org.json.JSONObject(com.vento.vpn.core.protocol.ProtocolSingBoxConfig.create(
+                        entry, fullRoute=true, appRouting=split.routing))
+                    check(config.getJSONArray("inbounds").getJSONObject(0).getString("stack")=="gvisor")
+                    owner.startProfile(entry,fullRoute=true,appRouting=split.routing)
+                    android.util.Log.i("ProviderRuntimeFixture","NATIVE_SPLIT_STACK product=gvisor")
                     val opts=io.nekohasekai.libbox.CommandClientOptions().apply {
                         addCommand(io.nekohasekai.libbox.Libbox.CommandLog)
                         setStatusInterval(250_000_000L)

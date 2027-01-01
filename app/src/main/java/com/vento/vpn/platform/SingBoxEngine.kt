@@ -405,12 +405,8 @@ internal class SingBoxEngine(
         profile: VpnProfile,
         fullRoute: Boolean = false,
         appRouting: AppRoutingSettings = AppRoutingSettings(),
-        runtimePolicy: String? = null,
-        fixtureTunStack: String? = null
+        runtimePolicy: String? = null
     ) {
-        check(fixtureTunStack == null || (BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE &&
-            (Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")) &&
-            fixtureTunStack == "gvisor")) { "TUN stack experiment is fixture-only" }
         check(!started) { "sing-box уже запущен" }
         stopping = false
         upstreamProtectFailed.set(false)
@@ -418,14 +414,7 @@ internal class SingBoxEngine(
         val detailed = diagnosticLog.detailedNativeLogs()
         val config = NativeLogPolicy.configure(vpnService.tunnelOptions().applyTo(
             ProtocolSingBoxConfig.create(profile, fullRoute, appRouting, runtimePolicy)
-        ), detailed).let { original ->
-            if (fixtureTunStack == null) original else JSONObject(original).apply {
-                val inbounds = getJSONArray("inbounds")
-                val tun = (0 until inbounds.length()).map { inbounds.getJSONObject(it) }
-                    .single { it.getString("type") == "tun" }
-                tun.put("stack", fixtureTunStack)
-            }.toString()
-        }
+        ), detailed)
         diagnosticLog.add("sing-box: уровень журнала ${NativeLogPolicy.level(detailed)}")
         SingBoxConfigValidator.requireValid(config)
         setupLibbox()
@@ -839,7 +828,15 @@ internal class SingBoxEngine(
             probePrefixes += VpnSourcePrefix(parsed,address.prefix())
         }
 
-        if (options.autoRoute) {
+        val autoRoute = options.autoRoute
+        val included = mutableListOf<String>()
+        val includePackages = options.includePackage
+        while (includePackages.hasNext()) included += includePackages.next()
+        val excluded = mutableListOf<String>()
+        val excludePackages = options.excludePackage
+        while (excludePackages.hasNext()) excluded += excludePackages.next()
+        NativeAppRoutingGuard.requireNativePolicy(activeConfig, autoRoute, included, excluded)
+        if (autoRoute) {
             val dnsServers = options.dnsServerAddress
             while (dnsServers.hasNext()) {
                 val dns = dnsServers.next()
@@ -891,12 +888,6 @@ internal class SingBoxEngine(
                 }
             }
 
-            val included = mutableListOf<String>()
-            val includePackages = options.includePackage
-            while (includePackages.hasNext()) included += includePackages.next()
-            val excluded = mutableListOf<String>()
-            val excludePackages = options.excludePackage
-            while (excludePackages.hasNext()) excluded += excludePackages.next()
             NativeAppRoutingGuard.configure(
                 included, excluded,
                 verifyInstalled = { vpnService.packageManager.getApplicationInfo(it, 0) },

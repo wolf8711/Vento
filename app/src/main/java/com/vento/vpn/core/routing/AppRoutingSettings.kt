@@ -21,12 +21,14 @@ class AppRoutingStore(context: Context) {
         val mode = runCatching {
             AppRoutingMode.valueOf(prefs.getString(KEY_MODE, AppRoutingMode.ALL.name) ?: AppRoutingMode.ALL.name)
         }.getOrDefault(AppRoutingMode.ALL)
-        val installed = prefs.getStringSet(KEY_PACKAGES, emptySet())?.filter { packageName ->
-            runCatching { appContext.packageManager.getApplicationInfo(packageName, 0) }.isSuccess
-        }?.toSet().orEmpty()
+        // Preserve the saved policy exactly. In particular a missing INCLUDE
+        // package must not silently disappear and become unprotected if Android
+        // reinstalls it later. The native startup preflight rejects invalid
+        // active lists; the UI allows explicit removal of an unavailable entry.
+        val selected = prefs.getStringSet(KEY_PACKAGES, emptySet())?.toSet().orEmpty()
         return AppRoutingSettings(
             mode = mode,
-            packages = installed,
+            packages = selected,
             directCidrs = CidrRouting.parseStored(prefs.getString(KEY_DIRECT_CIDRS, null)),
             proxyCidrs = CidrRouting.parseStored(prefs.getString(KEY_PROXY_CIDRS, null))
         )

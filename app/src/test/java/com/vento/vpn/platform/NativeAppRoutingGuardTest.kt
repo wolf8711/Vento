@@ -55,4 +55,36 @@ class NativeAppRoutingGuardTest {
         }
     }
 
+    private fun config(fields:String="") =
+        """{"inbounds":[{"type":"tun","auto_route":true$fields},{"type":"mixed"}]}"""
+
+    @Test fun nativePackagePolicyMatchesExactRequestedSets() {
+        NativeAppRoutingGuard.requireNativePolicy(config(), true, emptyList(), emptyList())
+        NativeAppRoutingGuard.requireNativePolicy(config(""","include_package":["a","b"]"""), true, listOf("b","a"), emptyList())
+        NativeAppRoutingGuard.requireNativePolicy(config(""","exclude_package":["a","b"]"""), true, emptyList(), listOf("a","b"))
+    }
+
+    @Test fun missingNativeAllowListDoesNotBecomeUnrestricted() {
+        val wanted = config(""","include_package":["private.a","private.b"]""")
+        for (native in listOf(emptyList(), listOf("private.a"), listOf("private.a","private.b","extra"))) {
+            val error = runCatching { NativeAppRoutingGuard.requireNativePolicy(wanted,true,native,emptyList()) }.exceptionOrNull()
+            assertEquals("Политика приложений VPN не совпадает с конфигурацией",error?.message)
+            assertNull(error?.cause)
+        }
+    }
+
+    @Test fun missingNativeExcludeListAndInvertedPolicyAreRejected() {
+        val wanted = config(""","exclude_package":["private.a"]""")
+        for ((inc,exc) in listOf(emptyList<String>() to emptyList(),listOf("private.a") to emptyList(),emptyList<String>() to listOf("other"))) {
+            assertTrue(runCatching { NativeAppRoutingGuard.requireNativePolicy(wanted,true,inc,exc) }.exceptionOrNull() is IllegalStateException)
+        }
+    }
+
+    @Test fun invalidOrMissingConfigAndNativeAutoRouteMismatchAreRejected() {
+        val invalid = listOf(null,"{}",config(""","include_package":[3]"""),config(""","include_package":["a"],"exclude_package":["b"]"""))
+        for (wanted in invalid) {
+            assertTrue(runCatching { NativeAppRoutingGuard.requireNativePolicy(wanted,true,emptyList(),emptyList()) }.exceptionOrNull() is IllegalStateException)
+        }
+        assertTrue(runCatching { NativeAppRoutingGuard.requireNativePolicy(config(),false,emptyList(),emptyList()) }.exceptionOrNull() is IllegalStateException)
+    }
 }
