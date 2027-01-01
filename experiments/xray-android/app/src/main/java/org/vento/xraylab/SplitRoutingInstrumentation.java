@@ -84,6 +84,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
     private void payloads(String phase,boolean own,boolean peer)throws Exception{
         String a=token(),b=token();
         String expectedOwn=own?"proxy":"direct",expectedPeer=peer?"proxy":"direct";
+        android.util.Log.i("VentoSplitFixture","SPLIT_PHASE_START phase="+phase+" elapsed="+SystemClock.elapsedRealtime()+" own="+a+" peer="+b);
         require((expectedOwn+":"+a).equals(ownPayload(a)),"Own payload route mismatch "+phase);
         Intent response=peerPayload(b);
         String actual=response.getStringExtra("response");
@@ -96,6 +97,8 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 .append(" result=").append(result).append(" peer_vpn=").append(peerVpn)
                 .append(" expected_vpn=").append(peer).append(" own_vpn=").append(ownVpnDefault())
                 .append(" active=").append(TestVpnService.active).append(" busy=").append(TestVpnService.busy)
+                .append(" start=").append(response.getLongExtra("started",-1)).append(" connected=").append(response.getLongExtra("connected",-1)).append(" end=").append(response.getLongExtra("ended",-1))
+                .append(" network=").append(response.getLongExtra("network",0)).append(" after_network=").append(response.getLongExtra("afterNetwork",0))
                 .append("\n");
         }
         require((expectedPeer+":"+b).equals(actual),"Peer payload route mismatch "+phase);
@@ -268,6 +271,11 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 scenario("include-peer",TestAppRouting.Mode.INCLUDE,PEER,false,true,false);
                 scenario("exclude-self",TestAppRouting.Mode.EXCLUDE,context.getPackageName(),false,true,false);
                 scenario("exclude-peer",TestAppRouting.Mode.EXCLUDE,PEER,true,false,false);
+                // Alternate UID routing repeatedly. No packet retry, no extra delay: every first payload must pass.
+                for(String suffix:new String[]{"one","two","three"}){
+                    scenario("include-peer-repeat-"+suffix,TestAppRouting.Mode.INCLUDE,PEER,false,true,false);
+                    scenario("exclude-self-repeat-"+suffix,TestAppRouting.Mode.EXCLUDE,context.getPackageName(),false,true,false);
+                }
                 try{new TestAppRouting.Policy(TestAppRouting.Mode.INCLUDE,Collections.emptySet());throw new AssertionError("Empty INCLUDE accepted");}
                 catch(IllegalArgumentException expected){}
                 TestAppRouting.Policy missing=new TestAppRouting.Policy(TestAppRouting.Mode.INCLUDE,Collections.singleton("org.vento.fixture.missing"));
@@ -281,8 +289,8 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 payloads("after-reject",false,false);
                 require(TestAppRouting.save(context,TestAppRouting.Policy.all()),"Restore fixture policy");
                 corruptRoutingUI();
-                report.append("XRAY_SPLIT_ROUTING_PASS all=1 include=2 exclude=2 live_edit=1 missing_rejected=1 no_false_https=2\n");
-                report.append("XRAY_APP_ROUTING_UI_PASS saved=6 canceled=1 live_restart=0\n");
+                report.append("XRAY_SPLIT_ROUTING_PASS all=1 include=5 exclude=5 live_edit=1 missing_rejected=1 no_false_https=8\n");
+                report.append("XRAY_APP_ROUTING_UI_PASS saved=12 canceled=1 live_restart=0\n");
             }finally{context.unregisterReceiver(receiver);}
             result.putString("stream",report.toString()+"APP_FAILURES=0\n");
             finish(Activity.RESULT_OK,result);
