@@ -37,6 +37,7 @@ public final class TestVpnService extends VpnService {
     private volatile Network vpnNetwork;
     private volatile TestVpnProof proofGeneration;
     private volatile boolean lanEgressSafe;
+    private TestAppRouting.Policy routingPolicy=TestAppRouting.Policy.all();
     private boolean fragmentRequested;
     private volatile boolean fragmentApplied;
     static boolean fragmentEnabled(Context context){
@@ -279,6 +280,10 @@ public final class TestVpnService extends VpnService {
         startForeground(9,notification("Подключение"));
         update(automatic?"AUTO: поиск…":"Подключение…",true,false);
         String raw=intent.getStringExtra(EXTRA_OUTBOUND),label=intent.getStringExtra(EXTRA_LABEL);
+        // Freeze one explicit per-app policy for this connection and all AUTO
+        // retries. An edit does not mutate an established Android VPN.
+        try{routingPolicy=TestAppRouting.read(this);}
+        catch(Exception invalid){worker.execute(()->finishConnection("Ошибка: настройки выбора приложений"));return START_NOT_STICKY;}
         worker.execute(()->{if(automatic)autoConnect(request);else connect(raw,label);});
         return START_NOT_STICKY;
     }
@@ -604,13 +609,19 @@ public final class TestVpnService extends VpnService {
                 .put("type","fragment").put("settings",new JSONObject().put("packets","tlshello").put("length","64").put("delay","0").put("maxSplit","2")))));
         return runtime;
     }
-    private Network attempt(String raw,Network required,long deadline) {
+    private static final class AttemptResult {
+        final Network vpn;
+        AttemptResult(Network vpn){this.vpn=vpn;}
+    }
+    private AttemptResult attempt(String raw,Network required,long deadline) {
         lanEgressSafe=false;fragmentApplied=false;invalidateProof();
         long started=TestDiagnostics.now(),step=started;
-        String phase="NETWORK",result="Ошибка: обычная сеть недоступна";
+        String phase="APP_ROUTING",result="Ошибка: выбранные приложения недоступны";
         TestDiagnostics.event("VPN_START");
         try {
             if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
+            final TestAppRouting.Resolved selection=routingPolicy.resolve(this);
+            phase="NETWORK";result="Ошибка: обычная сеть недоступна";
             Network physical=physicalNetwork();
             if(required!=null&&!required.equals(physical))throw new IllegalStateException("Physical network changed");
             ConnectivityManager cm=getSystemService(ConnectivityManager.class);
@@ -626,7 +637,7 @@ public final class TestVpnService extends VpnService {
             ensureController();
             result="Ошибка: разрешение адреса или параметры сервера";
             JSONObject cfg=resolvedConfig(raw,physical);
-            lanEgressSafe=lanConfigSafe(cfg);
+            lanEgressSafe=selection.includesOwn&&lanConfigSafe(cfg);
             final boolean proofSafe=proofConfigSafe(cfg);
             // The original canonical config remains the authority for source
             // witness admission. The clone changes only an audited TLS option.
@@ -648,14 +659,20 @@ public final class TestVpnService extends VpnService {
             if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             // Do not call allowBypass; protect only native outbound sockets.
             result="Ошибка: настройка TUN";
-            ParcelFileDescriptor descriptor=new Builder().setSession("Vento Xray TEST")
+            Builder builder=new Builder().setSession("Vento Xray TEST")
                 .addAddress("10.78.0.2",30).addAddress("fd78::2",64)
                 .addRoute("0.0.0.0",0).addRoute("::",0)
                 .addDnsServer("1.1.1.1").addDnsServer("2606:4700:4700::1111")
                 .setUnderlyingNetworks(new Network[]{physical})
-                .setMtu(1500).setBlocking(false).establish();
+                .setMtu(1500).setBlocking(false);
+            selection.apply(this,builder);
+            ParcelFileDescriptor descriptor=builder.establish();
             if(descriptor==null)throw new IllegalStateException("No VPN descriptor");
             tun=descriptor;
+            // Do not start the native worker if a selected package changed
+            // UID during Builder setup. Never widen a rejected selection.
+            selection.requireUnchanged(this);
+            TestDiagnostics.event("VPN_APP_ROUTING mode="+routingPolicy.mode.name()+" count="+selection.count()+" own="+(selection.includesOwn?1:0));
             if(!wanted.get()||protectionFailed.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             int fd=descriptor.getFd();
             Os.setenv("XRAY_TUN_FD",Integer.toString(fd),true);
@@ -664,7 +681,7 @@ public final class TestVpnService extends VpnService {
             TestDiagnostics.elapsed("VPN_TUN_OK",step);phase="CORE";step=TestDiagnostics.now();
             // Register a generation-local exact flow witness before native start.
             // Unknown proxy policy keeps TUN manual but disables protected app payload.
-            if(proofSafe){
+            if(proofSafe&&selection.includesOwn){
                 final TestVpnProof generation=new TestVpnProof(()->owner.get()==this&&wanted.get()&&!closed.get()&&!protectionFailed.get()&&tun!=null&&startedCore&&ownVpn(cm)!=null);
                 proofGeneration=generation;
                 LibXray.setTunFlowAdmission((proto,src,sp,dst,dp)->generation.observe(proto,src,sp,dst,dp));
@@ -681,12 +698,16 @@ public final class TestVpnService extends VpnService {
             TestDiagnostics.elapsed("VPN_CORE_OK",step);phase="ROUTE";step=TestDiagnostics.now();
             if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline)return null;
             result="Ошибка: маршрут VPN не готов";
-            Network vpn=awaitVpnReady(deadline);
+            Network vpn=null;
+            if(selection.includesOwn)vpn=awaitVpnReady(deadline);
+            else awaitScopedCoreReady(physical,deadline);
             if(!wanted.get()||protectionFailed.get()||SystemClock.elapsedRealtime()>=deadline)return null;
+            selection.requireUnchanged(this);
             vpnNetwork=vpn;fragmentApplied=useFragment;
             TestVpnProof generation=proofGeneration;if(generation!=null)generation.activate(vpn);
-            TestDiagnostics.elapsed("VPN_ROUTE_OK",step);TestDiagnostics.elapsed("VPN_READY",started);
-            return vpn;
+            TestDiagnostics.elapsed(selection.includesOwn?"VPN_ROUTE_OK":"VPN_SCOPED_CORE_READY_NOT_HTTPS",step);
+            TestDiagnostics.elapsed("VPN_READY",started);
+            return new AttemptResult(vpn);
         } catch(Throwable e) {
             // Never disclose a profile, token, endpoint or native config in UI/logs.
             String category=e instanceof UnknownHostException?"DNS":e instanceof SecurityException?"PERMISSION":e instanceof java.io.IOException?"IO":"CONFIG_OR_CORE";
@@ -695,6 +716,28 @@ public final class TestVpnService extends VpnService {
         }
         lastError=result;
         return null;
+    }
+    // If the user excluded Vento itself, Android does not expose an own VPN
+    // route to this UID. Never manufacture one or run protected probes directly.
+    // The fd/core plus stable *physical* own route are startup evidence only;
+    // selected apps' connectivity is not claimed.
+    private void awaitScopedCoreReady(Network physical,long budgetDeadline)throws Exception{
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        long deadline=Math.min(budgetDeadline,SystemClock.elapsedRealtime()+10000),stable=0;
+        while(wanted.get()&&!protectionFailed.get()&&tun!=null&&startedCore&&SystemClock.elapsedRealtime()<deadline){
+            Network current=manager.getActiveNetwork();
+            NetworkCapabilities caps=current==null?null:manager.getNetworkCapabilities(current);
+            long now=SystemClock.elapsedRealtime();
+            if(physical.equals(current)&&caps!=null&&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){
+                if(stable==0)stable=now;
+                if(now-stable>=750){
+                    if(!invoke("getXrayState",null).optBoolean("running"))throw new IllegalStateException("Core stopped");
+                    return;
+                }
+            }else stable=0;
+            SystemClock.sleep(50);
+        }
+        throw new IllegalStateException("Scoped core not ready");
     }
     private Network awaitVpnReady(long budgetDeadline) throws Exception {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
@@ -726,10 +769,10 @@ public final class TestVpnService extends VpnService {
     private void connect(String raw,String label){
         boolean keep=false;
         try{
-            Network vpn=attempt(raw,null,Long.MAX_VALUE);
-            keep=vpn!=null&&publishConnected("TUN запущен · интернет не проверен",-1,label);
-            if(keep)checkManualHealth(vpn);
-            else keep=holdAfterProtectionFailure();
+            AttemptResult result=attempt(raw,null,Long.MAX_VALUE);
+            keep=result!=null&&publishConnected(result.vpn!=null?"TUN запущен · интернет не проверен":"TUN для выбранных приложений · интернет не проверен",-1,label);
+            if(keep&&result.vpn!=null)checkManualHealth(result.vpn);
+            else if(!keep)keep=holdAfterProtectionFailure();
         }finally{if(!keep)finishConnection(wanted.get()?lastError:"Отключено");}
     }
     private void checkManualHealth(Network vpn){
@@ -809,13 +852,17 @@ public final class TestVpnService extends VpnService {
         long start=TestDiagnostics.now(),deadline=start+TestAuto.BUDGET_MS;
         boolean keep=false,cleanupFailed=false;int attempts=0;java.util.Set<Integer> tried=new java.util.LinkedHashSet<>();String outcome="AUTO: рабочий сервер не найден";
         try{
+            // AUTO relies on a verified own-app TUN path. Never try to satisfy
+            // it with a physical request when the app is explicitly excluded.
+            if(!routingPolicy.resolve(this).includesOwn){outcome="AUTO недоступен: Vento исключён из VPN";return;}
             TestDiagnostics.event("AUTO_START eligible="+request.plan.candidates.size()+" mobile="+(request.plan.mobile?1:0)+" fallback="+(request.plan.ordinaryFallback?1:0));
             for(TestAuto.Candidate candidate:request.plan.candidates){
                 if(!wanted.get()||SystemClock.elapsedRealtime()>=deadline||attempts>=TestAuto.MAX_ATTEMPTS)break;
                 if(!physicalStillValid(request)||!restorePhysical(request.physical,deadline)){outcome="AUTO остановлен: сеть изменилась";break;}
                 attempts++;tried.add(candidate.index);update(request.plan.label()+" · AUTO "+attempts+"/"+request.plan.candidates.size(),true,false);
                 TestDiagnostics.event("AUTO_ATTEMPT number="+attempts);
-                Network vpn=attempt(candidate.profile.serialized().toString(),request.physical,deadline);
+                AttemptResult attempt=attempt(candidate.profile.serialized().toString(),request.physical,deadline);
+                Network vpn=attempt==null?null:attempt.vpn;
                 if(vpn!=null&&verifyAuto(request,vpn,deadline)){
                     autoReport=new TestAuto.Report(request,tried,true,false);
                     if(publishConnected("AUTO · HTTPS доступен",candidate.index,candidate.profile.name)){

@@ -36,5 +36,6 @@
     </application>
     <instrumentation android:name="org.vento.xraylab.LabInstrumentation" android:targetPackage="org.vento.xraylab.safety" android:label="Xray laboratory"/>
     <instrumentation android:name="org.vento.xraylab.UserAppInstrumentation" android:targetPackage="org.vento.xraylab.safety" android:label="Vento Xray test application"/>
+    <instrumentation android:name="org.vento.xraylab.SplitRoutingInstrumentation" android:targetPackage="org.vento.xraylab.safety" android:label="Scoped routing fixture"/>
     <instrumentation android:name="org.vento.xraylab.UpgradeInstrumentation" android:targetPackage="org.vento.xraylab.safety" android:label="Synthetic upgrade fixture"/>
 </manifest>

@@ -1,0 +1,166 @@
+package org.vento.xraylab;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.*;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
+
+/** Disposable emulator only. Real service entry point, two independent UIDs and host peers. */
+public final class SplitRoutingInstrumentation extends Instrumentation {
+    private static final String PEER="com.vento.leakprobe";
+    private static final String ACK="org.vento.leakprobe.SPLIT_ACK";
+    private static final String PROFILE="vless://b020a110-e78c-4c64-a819-dfcd29b82ea8@10.0.2.2:39081?encryption=none&type=tcp&security=none#SplitFixture";
+    private final StringBuilder report=new StringBuilder();
+    private final ConcurrentHashMap<String,ArrayBlockingQueue<Intent>> waiting=new ConcurrentHashMap<>();
+    private Context context;
+    private TestActivity ui;
+    private final BroadcastReceiver receiver=new BroadcastReceiver(){
+        @Override public void onReceive(Context c,Intent i){
+            String token=i.getStringExtra("token");
+            ArrayBlockingQueue<Intent> queue=token==null?null:waiting.get(token);
+            if(queue!=null)queue.offer(i);
+        }
+    };
+    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    private static void require(boolean value,String message){if(!value)throw new AssertionError(message);}
+    private static void waitFor(BooleanSupplier condition,String message)throws Exception{
+        long deadline=SystemClock.elapsedRealtime()+18000;
+        while(SystemClock.elapsedRealtime()<deadline){
+            if(condition.getAsBoolean())return;
+            Thread.sleep(50);
+        }
+        throw new AssertionError(message);
+    }
+    private static String token(){return UUID.randomUUID().toString().replace("-","");}
+    private boolean ownVpnDefault(){
+        ConnectivityManager manager=context.getSystemService(ConnectivityManager.class);
+        Network active=manager.getActiveNetwork();
+        NetworkCapabilities caps=active==null?null:manager.getNetworkCapabilities(active);
+        return caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+    private void startService(){
+        Intent intent=new Intent(context,TestVpnService.class).setAction(TestVpnService.START)
+            .putExtra(TestVpnService.EXTRA_OUTBOUND,PROFILE).putExtra(TestVpnService.EXTRA_LABEL,"Split fixture");
+        context.startForegroundService(intent);
+    }
+    private void stopService()throws Exception{
+        if(TestVpnService.hasTunnelingPolicy()||TestVpnService.tileServiceLive())
+            context.startService(new Intent(context,TestVpnService.class).setAction(TestVpnService.STOP));
+        waitFor(()->!TestVpnService.hasTunnelingPolicy()&&!TestVpnService.tileServiceLive(),"Previous native session not released");
+        waitFor(()->!ownVpnDefault(),"Own VPN still published");
+    }
+    private String ownPayload(String nonce)throws Exception{
+        try(Socket socket=new Socket()){
+            socket.connect(new InetSocketAddress("10.0.2.2",39130),4000);
+            socket.setSoTimeout(4000);
+            socket.getOutputStream().write((nonce+"\n").getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            return new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII)).readLine();
+        }
+    }
+    private Intent peerPayload(String nonce)throws Exception{
+        ArrayBlockingQueue<Intent> queue=new ArrayBlockingQueue<>(1);
+        waiting.put(nonce,queue);
+        try{
+            context.sendBroadcast(new Intent().setComponent(new ComponentName(PEER,PEER+".SplitProbeReceiver"))
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("token",nonce)
+                .putExtra("ackPackage",context.getPackageName()));
+            Intent response=queue.poll(12,TimeUnit.SECONDS);
+            require(response!=null,"Independent UID response absent");
+            require(response.getIntExtra("uid",-1)==context.getPackageManager().getPackageUid(PEER,0),"Wrong peer UID");
+            require(response.getIntExtra("uid",-1)!=android.os.Process.myUid(),"Peer shares app UID");
+            return response;
+        }finally{waiting.remove(nonce);}
+    }
+    private void payloads(String phase,boolean own,boolean peer)throws Exception{
+        String a=token(),b=token();
+        String expectedOwn=own?"proxy":"direct",expectedPeer=peer?"proxy":"direct";
+        require((expectedOwn+":"+a).equals(ownPayload(a)),"Own payload route mismatch "+phase);
+        Intent response=peerPayload(b);
+        require((expectedPeer+":"+b).equals(response.getStringExtra("response")),"Peer payload route mismatch "+phase);
+        require(response.getBooleanExtra("vpn",!peer)==peer,"Peer active VPN mismatch "+phase);
+        require(ownVpnDefault()==own,"Own active VPN mismatch "+phase);
+        report.append("SPLIT_PAYLOAD phase=").append(phase).append(" own=").append(a).append(":").append(expectedOwn)
+            .append(" peer=").append(b).append(":").append(expectedPeer).append("\n");
+    }
+    private void scenario(String phase,TestAppRouting.Mode mode,String name,boolean own,boolean peer,boolean editWhileActive)throws Exception{
+        TestAppRouting.Policy selected=new TestAppRouting.Policy(mode,name==null?Collections.emptySet():Collections.singleton(name));
+        require(TestAppRouting.save(context,selected),"Policy save failed");
+        TestAppRouting.Policy read=TestAppRouting.read(context);
+        require(read.mode==mode&&read.packages.equals(selected.packages),"Policy retention changed");
+        require(read.resolve(context).includesOwn==own,"Own policy resolution mismatch");
+        try{
+            startService();
+            waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Scoped core never became active "+phase+" "+TestVpnService.status);
+            ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
+            require((TestVpnService.ownVpn(cm)!=null)==own,"Own TUN proof visibility changed");
+            if(!own){
+                require(!TestVpnService.status.endsWith("HTTPS доступен"),"False verified HTTPS on excluded UID");
+                require(!TestVpnService.protectedReady(cm),"Protected request authorized outside VPN");
+                try{TestVpnService.requireProof(null);throw new AssertionError("Unexpected own VPN proof");}
+                catch(IOException expected){}
+            }
+            long session=TestVpnService.connectedAtElapsed;
+            payloads(phase,own,peer);
+            if(editWhileActive){
+                require(TestAppRouting.save(context,TestAppRouting.Policy.all()),"Live policy save failed");
+                payloads("live-edit",own,peer);
+                require(session==TestVpnService.connectedAtElapsed&&TestVpnService.active,"Live edit restarted VPN");
+            }
+            require(session==TestVpnService.connectedAtElapsed&&TestVpnService.active,"Scoped session changed");
+        }finally{stopService();}
+    }
+    @Override public void onStart(){
+        super.onStart();
+        Bundle result=new Bundle();
+        try{
+            require(Build.HARDWARE.contains("ranchu")||Build.HARDWARE.contains("goldfish"),"Emulator only");
+            context=getTargetContext();
+            ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            require(context.getPackageManager().getPackageUid(PEER,0)!=android.os.Process.myUid(),"Independent UID required");
+            IntentFilter filter=new IntentFilter(ACK);
+            if(Build.VERSION.SDK_INT>=33)context.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED);
+            else context.registerReceiver(receiver,filter);
+            try{
+                require(android.net.VpnService.prepare(context)==null,"VPN permission fixture absent");
+                stopService();
+                payloads("baseline",false,false);
+                scenario("all",TestAppRouting.Mode.ALL,null,true,true,false);
+                scenario("include-self",TestAppRouting.Mode.INCLUDE,context.getPackageName(),true,false,true);
+                scenario("include-peer",TestAppRouting.Mode.INCLUDE,PEER,false,true,false);
+                scenario("exclude-self",TestAppRouting.Mode.EXCLUDE,context.getPackageName(),false,true,false);
+                scenario("exclude-peer",TestAppRouting.Mode.EXCLUDE,PEER,true,false,false);
+                try{new TestAppRouting.Policy(TestAppRouting.Mode.INCLUDE,Collections.emptySet());throw new AssertionError("Empty INCLUDE accepted");}
+                catch(IllegalArgumentException expected){}
+                TestAppRouting.Policy missing=new TestAppRouting.Policy(TestAppRouting.Mode.INCLUDE,Collections.singleton("org.vento.fixture.missing"));
+                require(TestAppRouting.save(context,missing),"Missing policy store failed");
+                try{
+                    startService();
+                    waitFor(()->!TestVpnService.hasTunnelingPolicy()&&TestVpnService.status.contains("выбранные приложения"),"Missing package was not rejected");
+                    require(!TestVpnService.active&&!ownVpnDefault(),"Invalid policy established VPN");
+                    require(TestAppRouting.read(context).packages.equals(missing.packages),"Missing selected package silently discarded");
+                }finally{stopService();}
+                payloads("after-reject",false,false);
+                require(TestAppRouting.save(context,TestAppRouting.Policy.all()),"Restore fixture policy");
+                report.append("XRAY_SPLIT_ROUTING_PASS all=1 include=2 exclude=2 live_edit=1 missing_rejected=1 no_false_https=2\n");
+            }finally{context.unregisterReceiver(receiver);}
+            result.putString("stream",report.toString()+"APP_FAILURES=0\n");
+            finish(Activity.RESULT_OK,result);
+        }catch(Throwable failure){
+            report.append("SPLIT_FAILURE ").append(failure.getClass().getName()).append(" ").append(failure.getMessage()).append("\n");
+            android.util.Log.e("VentoSplitFixture","Split routing fixture failure",failure);
+            try{if(context!=null){stopService();TestAppRouting.save(context,TestAppRouting.Policy.all());}}catch(Throwable ignored){}
+            result.putString("stream",report.toString()+"APP_FAILURES=1\n");
+            finish(Activity.RESULT_CANCELED,result);
+        }
+    }
+}

@@ -299,6 +299,44 @@ jobs:
           path: /tmp/xray-lab/lan/
           if-no-files-found: warn
 
+  split_routing:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exact VPN app include/exclude policy and independent UID payloads
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: chmod +x /tmp/xray-lab/libxray-linux-x64/xray && bash experiments/xray-android/qa/run-split-routing.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-split-api-${{ matrix.api }}
+          path: /tmp/xray-lab/split-routing/
+          if-no-files-found: warn
+
   proof_api30:
     needs: build
     runs-on: ubuntu-latest
