@@ -99,6 +99,13 @@ API="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
 if [ "$API" = 29 ]; then
   adb shell svc wifi disable
   adb shell svc data enable
+elif [ "$API" = 33 ]; then
+  # The latest split fixture changed CELLULAR101 -> WIFI100 while a scoped
+  # TUN was starting. This matrix tests fixed split rules, not a physical
+  # handoff (the separate AUTO Wi-Fi/cellular tests retain that coverage).
+  # Use one physical transport on this disposable emulator only.
+  adb shell svc wifi enable
+  adb shell svc data disable
 else
   adb shell svc wifi enable
   adb shell svc data enable
@@ -122,6 +129,20 @@ if [ "$API" = 29 ]; then
     sleep 2
   done
   echo "SPLIT_STATIC_CELLULAR_PREFLIGHT api=29 samples=3" | tee "$OUT/transport-preflight.txt"
+elif [ "$API" = 33 ]; then
+  # Require the exact validated Wi-Fi default and local peer three times.
+  # Do not silently retry a split scenario after a real traffic failure.
+  default_id=""
+  for sample in 1 2 3; do
+    adb shell dumpsys connectivity > "$OUT/default-$sample.txt"
+    current="$(sed -n 's/.*Active default network: *\([0-9][0-9]*\).*/\1/p' "$OUT/default-$sample.txt" | head -1)"
+    test -n "$current"
+    grep -qE "NetworkAgentInfo.*network\{$current\}.*WIFI CONNECTED.*VALIDATED" "$OUT/default-$sample.txt"
+    if [ -z "$default_id" ]; then default_id="$current"; else test "$current" = "$default_id"; fi
+    check_peer
+    sleep 2
+  done
+  echo "SPLIT_STATIC_WIFI_PREFLIGHT api=33 samples=3 netId=$default_id" | tee "$OUT/transport-preflight.txt"
 fi
 adb shell ip -4 addr show > "$OUT/interfaces.txt"
 adb shell dumpsys connectivity > "$OUT/before-connectivity.txt"
