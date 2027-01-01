@@ -37,9 +37,11 @@
 -keep class com.vento.vpn.core.protocol.TunnelOptions { *; }
 
 # Lifecycle instrumentation waits for the actual service instance to finish destruction.
-# Retain the single Kotlin companion getter across the separate optimized test APK boundary.
+# Retain the companion getter and pre-dispatch failure guard invoked directly
+# across the separate optimized test APK boundary.
 -keep class com.vento.vpn.platform.VentoVpnService$Companion {
     public boolean getServiceLive*(...);
+    public boolean recordUnstartedCommandFailure*(android.content.Context,java.lang.String);
 }
 
 # Actual failed AUTO candidate + rollback exercised through the production coordinator.

@@ -54,7 +54,17 @@ assert len(catalog_tun)==2 and all(x["listener"]==38084 for x in catalog_tun),ca
 after_manual=rows[manual_indices[-1]+1:]
 assert len([x for x in after_manual if x.get("event")=="proof"])==1,after_manual
 assert [x["listener"] for x in after_manual if x.get("event")=="socks" and x["target"]==38092]==[38081],after_manual
-assert not any(x.get("event")=="socks" and x["listener"]!=38081 for x in after_manual),after_manual
+# Refresh completion is not the stop boundary: the fixture asserts that
+# the old, verified alternative remains active until the user stops it.
+# An unrelated, rejected SOCKS request can arrive in that brief interval.
+# Once the replacement opens its first connection, absolutely no old
+# listener can accept OR attempt another request.
+replacement_start=next(i for i,x in enumerate(after_manual) if x.get("event")=="socks" and x["listener"]==38081)
+before_replacement=after_manual[:replacement_start]
+assert all(x.get("event")!="socks" or (
+    x["listener"]==38084 and x["target"] is None and x["command"]==1 and x["port"]==443
+) for x in before_replacement),before_replacement
+assert not any(x.get("event")=="socks" and x["listener"]!=38081 for x in after_manual[replacement_start:]),after_manual
 shrink=[re.search(r"MANUAL_SELECTOR_SHRINK_PASS nonce=([0-9a-f-]{36}) override=1 exact_tun=3 active_preserved=1 pending=1 explicit_single=1 no_auto=1$",line) for line in lines]
 assert [m.group(1) for m in shrink if m]==selected,shrink
 print("DEFAULT_SELECTED_HOST_PASS exact_catalog=3 leaf_identity_headers=0 exact_proof=1 bad_peer=0")
