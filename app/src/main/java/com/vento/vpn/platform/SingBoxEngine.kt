@@ -66,7 +66,8 @@ internal class SingBoxEngine(
     private val onStopped: () -> Unit
 ) {
     private val diagnosticLog = DiagnosticsStore(vpnService)
-    private var commandServer: CommandServer? = null
+    @Volatile private var commandServer: CommandServer? = null
+    @Volatile private var activeMonitorOwner: VentoPlatformInterface? = null
     @Volatile private var activeConfig: String? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
     @Volatile private var tunProbeAddresses: Set<InetAddress> = emptySet()
@@ -380,8 +381,9 @@ internal class SingBoxEngine(
         val server = CommandServer(handler, platform)
 
         try {
-            server.start()
             commandServer = server
+            activeMonitorOwner = platform
+            server.start()
             activeConfig = config
             server.startOrReloadService(config, OverrideOptions())
             started = true
@@ -390,11 +392,12 @@ internal class SingBoxEngine(
                 "sing-box: ядро запущено; VLESS TCP/${profile.security}; маршрут=${if (fullRoute) "весь трафик" else "только DNS"}"
             )
         } catch (error: Exception) {
+            activeMonitorOwner = null
             commandServer = null
             activeConfig = null
             runCatching { server.close() }
             runCatching { server.closeService() }
-            AndroidDefaultNetworkMonitor.stop(vpnService)
+            AndroidDefaultNetworkMonitor.stop(vpnService, platform)
             closeTun()
             throw unwrap(error)
         }
@@ -422,8 +425,9 @@ internal class SingBoxEngine(
         val handler = VentoCommandServerHandler()
         val server = CommandServer(handler, platform)
         try {
-            server.start()
             commandServer = server
+            activeMonitorOwner = platform
+            server.start()
             activeConfig = config
             server.startOrReloadService(config, OverrideOptions())
             started = true
@@ -431,11 +435,12 @@ internal class SingBoxEngine(
                 "sing-box: ядро запущено; ${profile.protocol}; маршрут=${if (fullRoute) "весь трафик" else "только DNS"}"
             )
         } catch (error: Exception) {
+            activeMonitorOwner = null
             commandServer = null
             activeConfig = null
             runCatching { server.close() }
             runCatching { server.closeService() }
-            AndroidDefaultNetworkMonitor.stop(vpnService)
+            AndroidDefaultNetworkMonitor.stop(vpnService, platform)
             closeTun()
             throw unwrap(error)
         }
@@ -465,11 +470,13 @@ internal class SingBoxEngine(
             stopping = false
             upstreamProtectFailed.set(false)
             setupLibbox()
-            val server = CommandServer(VentoCommandServerHandler(), VentoPlatformInterface())
+            val platform = VentoPlatformInterface()
+            val server = CommandServer(VentoCommandServerHandler(), platform)
             // Assign before the blocking native call so failed partial startup
             // has the exact same disposal owner as successful startup.
             stagedGroupActive = true
             commandServer = server
+            activeMonitorOwner = platform
             activeConfig = plan.config
             server.start()
             server.startOrReloadService(plan.config, OverrideOptions())
@@ -579,6 +586,8 @@ internal class SingBoxEngine(
         stopping = true
         closeGroupDiagnostics()
         val server = commandServer
+        val owner = activeMonitorOwner
+        activeMonitorOwner = null
         commandServer = null
         activeConfig = null
         started = false
@@ -589,7 +598,7 @@ internal class SingBoxEngine(
             runCatching { server.closeService() }
                 .onFailure { Log.w(TAG, "libbox closeService failed", it) }
         }
-        AndroidDefaultNetworkMonitor.stop(vpnService)
+        owner?.let { AndroidDefaultNetworkMonitor.stop(vpnService, it) }
         closeTun()
         stagedGroupActive = false
     }
@@ -647,12 +656,20 @@ internal class SingBoxEngine(
             return ConnectionOwner().apply { userId = uid; userName = packages.firstOrNull() ?: ""; setAndroidPackageNames(VentoStringIterator(packages)) }
         }
         override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-            AndroidDefaultNetworkMonitor.start(vpnService, listener) {
-                runCatching { commandServer?.resetNetwork() }
-                    .onFailure { Log.w(TAG, "libbox resetNetwork after handover failed", it) }
+            val server = commandServer ?: return
+            val isCurrent = { activeMonitorOwner === this && commandServer === server && !stopping }
+            AndroidDefaultNetworkMonitor.start(vpnService, this, listener, isCurrent) {
+                // Capture the exact native instance. Even if retirement occurs
+                // after this check, a delayed task cannot reset its replacement.
+                if (isCurrent()) {
+                    runCatching { server.resetNetwork() }
+                        .onFailure { Log.w(TAG, "libbox resetNetwork after handover failed", it) }
+                }
             }
         }
-        override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) { AndroidDefaultNetworkMonitor.stop(vpnService) }
+        override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+            AndroidDefaultNetworkMonitor.stop(vpnService, this)
+        }
         override fun getInterfaces(): NetworkInterfaceIterator = LibboxPhysicalInterfaces.enumerate(vpnService)
         override fun underNetworkExtension(): Boolean = false
         override fun includeAllNetworks(): Boolean = false

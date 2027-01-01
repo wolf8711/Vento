@@ -191,14 +191,21 @@ internal object AndroidDefaultNetworkMonitor {
     private var lastInterfaceName: String? = null
     private var lastNetwork: Network? = null
     private var lastLinkSignature: String? = null
-    private var onNetworkSwitch: (() -> Unit)? = null
+    private val ownership = NetworkMonitorOwnership()
 
     @Synchronized
-    fun start(service: Context, updateListener: InterfaceUpdateListener?, onSwitch: (() -> Unit)? = null) {
-        if (updateListener == null) return
-        stop(service)
+    fun start(
+        service: Context,
+        owner: Any,
+        updateListener: InterfaceUpdateListener?,
+        isCurrentOwner: () -> Boolean,
+        onSwitch: (() -> Unit)? = null
+    ) {
+        // The native callback may arrive after its CommandServer was retired.
+        if (updateListener == null || !isCurrentOwner()) return
+        clearCurrent(service)
+        ownership.begin(owner, onSwitch)
         listener = updateListener
-        onNetworkSwitch = onSwitch
         val cm = service.getSystemService(ConnectivityManager::class.java)
         manager = cm
         val observerMode = physicalObserverMode(Build.VERSION.SDK_INT)
@@ -307,13 +314,20 @@ internal object AndroidDefaultNetworkMonitor {
     }
 
     @Synchronized
-    fun stop(service: Context) {
+    fun stop(service: Context, owner: Any) {
+        // A late close from a previous native platform must not clear a newer
+        // physical monitor, or cancel that newer session's pending reset.
+        if (!ownership.owns(owner)) return
+        clearCurrent(service)
+    }
+
+    private fun clearCurrent(service: Context) {
+        ownership.clear()
         val cm = manager ?: service.getSystemService(ConnectivityManager::class.java)
         callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         callback = null
         manager = null
         listener = null
-        onNetworkSwitch = null
         resetTask?.cancel(false)
         resetTask = null
         lastInterfaceName = null
@@ -418,8 +432,15 @@ internal object AndroidDefaultNetworkMonitor {
     private fun scheduleNetworkReset() {
         LanSharing.stop("Физическая сеть изменилась · раздача выключена")
         resetTask?.cancel(false)
+        val reset = ownership.schedule() ?: return
         resetTask = resetScheduler.schedule({
-            runCatching { onNetworkSwitch?.invoke() }
+            // Do not look up a mutable new session's callback after a delayed
+            // task was queued. Cancellation alone does not stop a running task.
+            val action = synchronized(this@AndroidDefaultNetworkMonitor) {
+                ownership.take(reset)
+            }
+            // Never execute native resetNetwork under the monitor lock.
+            runCatching { action?.invoke() }
                 .onFailure { Log.w(TAG, "libbox resetNetwork callback failed", it) }
         }, 1200, TimeUnit.MILLISECONDS)
     }
