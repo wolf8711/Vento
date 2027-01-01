@@ -21,7 +21,7 @@ probe.write_text(source.replace(old, new))
 # runtime acceptance, before publication. No status, TLS, or authority logic
 # is replaced. The hook exists only in this disposable CI test build.
 coordinator = Path("app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt")
-assert subprocess.check_output(["git", "hash-object", str(coordinator)], text=True).strip() == "608f70f61f303a04275ee9caa49efea7a6862137"
+assert subprocess.check_output(["git", "hash-object", str(coordinator)], text=True).strip() == "04bc21c92a100899e0395e9ff5dd2bb01eda6041"
 boundary = "                        winner = profile\n"
 source = coordinator.read_text()
 assert source.count(boundary) == 1

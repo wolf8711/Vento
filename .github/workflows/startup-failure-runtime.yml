@@ -143,6 +143,30 @@ jobs:
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
           adb shell settings put system screen_off_timeout 1800000
+          # API29's freshly booted emulator may reconnect its saved AndroidWifi
+          # mid-rollback. This lifecycle fixture tests unchanged physical
+          # upstream; the separate AUTO gate exercises real Wi-Fi replacement.
+          test "${GITHUB_ACTIONS:-}" = true
+          test "$ANDROID_SERIAL" = emulator-5580
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb shell svc wifi disable
+          adb shell svc data enable
+          stable_id=""
+          samples=0
+          for i in $(seq 1 30); do
+            adb shell dumpsys connectivity > "$RUNNER_TEMP/vento-lifecycle-network.txt"
+            current="$(sed -n 's/.*Active default network: *\([0-9][0-9]*\).*/\1/p' "$RUNNER_TEMP/vento-lifecycle-network.txt" | head -1)"
+            if [[ -n "$current" ]] && grep -Eq "NetworkAgentInfo.*network\{$current\}.*(MOBILE|CELLULAR).*VALIDATED" "$RUNNER_TEMP/vento-lifecycle-network.txt"; then
+              if [[ "$current" == "$stable_id" ]]; then samples=$((samples+1)); else stable_id="$current"; samples=1; fi
+              if (( samples >= 3 )); then break; fi
+            else
+              stable_id=""
+              samples=0
+            fi
+            sleep 2
+          done
+          test "$samples" -ge 3
+          echo "LIFECYCLE_STATIC_CELLULAR_PREFLIGHT api=29 samples=$samples netId=$stable_id" | tee -a "$RUNNER_TEMP/vento-lifecycle-network.txt"
           sha256sum app/build/outputs/apk/release/*.apk app/build/outputs/apk/androidTest/release/*.apk | tee "$RUNNER_TEMP/vento-lifecycle-apk-sha256.txt"
           timeout 90 adb install -t app/build/outputs/apk/release/*.apk
           timeout 60 adb install -t app/build/outputs/apk/androidTest/release/*.apk
@@ -162,6 +186,7 @@ jobs:
             app/build/outputs/androidTest-results/**
             app/build/reports/androidTests/**
             ${{ runner.temp }}/vento-smoke-gradle.txt
+            ${{ runner.temp }}/vento-lifecycle-network.txt
             ${{ runner.temp }}/vento-lifecycle-abi.txt
             ${{ runner.temp }}/vento-lifecycle-apk-sha256.txt
             ${{ runner.temp }}/vento-lifecycle-emulator.log

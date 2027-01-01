@@ -487,7 +487,12 @@ class AutoConnectCoordinator private constructor(
                     }
                     // Rollback uses the previously accepted engine identity/source,
                     // not the current browsing selection. No UI mutation is needed.
-                    if (switchedFromActive && original != null && !isCancelled() && !networkChanged && sameUpstream() &&
+                    // A change can arrive during failed-candidate teardown, after
+                    // awaitAttempt already returned FAILED. Keep that reason in
+                    // the terminal result instead of misreporting a dead server.
+                    if (switchedFromActive && original != null && !isCancelled() && !networkChanged &&
+                        !sameUpstream()) networkChanged = true
+                    if (switchedFromActive && original != null && !isCancelled() && !networkChanged &&
                         statusPrefs.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED) == VentoVpnService.STATUS_DISCONNECTED) {
                         // Never downgrade the previous logical provider row into an
                         // ordinary leaf, including when a refresh changed its declaration.
@@ -542,6 +547,7 @@ class AutoConnectCoordinator private constructor(
                             restoredConnection = true)
                             return@Thread
                         }
+                        if (rollback == NETWORK_CHANGED_STATUS || !sameUpstream()) networkChanged = true
                         stopAndWait()
                     }
                     finish(false, if (isCancelled()) "Автоподключение отменено."
