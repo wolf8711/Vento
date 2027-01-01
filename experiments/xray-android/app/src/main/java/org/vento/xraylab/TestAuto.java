@@ -70,7 +70,7 @@ final class TestAuto {
     static boolean https204(Network vpn,URL url,SSLSocketFactory trusted,AtomicReference<HttpsURLConnection> current)throws Exception{
         if(!"https".equals(url.getProtocol()))return false;
         // Retrying only a health probe that never sent HTTP avoids turning
-        // a transient TLS stall into a false unavailable server. Keep the
+        // a transient TLS transport failure into a false unavailable server. Keep the
         // exact same TUN generation, close the first socket, and re-witness
         // a new tuple; never replay a provider request or weaken TLS trust.
         TestVpnProof proof=TestVpnService.requireProof(vpn);
@@ -85,7 +85,7 @@ final class TestAuto {
             conn.setConnectTimeout(timeout);conn.setReadTimeout(timeout);conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
             current.set(conn);
             try{return !Thread.currentThread().isInterrupted()&&conn.getResponseCode()==204;}
-            catch(TestProofHttps.BeforeRequestTlsTimeout e){
+            catch(TestProofHttps.BeforeRequestTlsTransport e){
                 if(attempt!=0||Thread.currentThread().isInterrupted()||!proof.matches(vpn)
                     ||java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(end-System.nanoTime())<500)throw e;
             }finally{current.compareAndSet(conn,null);conn.disconnect();}

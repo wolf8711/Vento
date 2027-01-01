@@ -40,7 +40,7 @@ for port,label in ((19510,"a"),(19511,"b")):
     peer=inbound(port,"tcp");peer["tag"]="clash-select-"+label;server["inbounds"].append(peer)
 
 # Isolated TLS health retry peers. No direct or provider request path.
-for port in (19517,19518,19519):
+for port in (19517,19518,19519,19520):
     tag="health-tls-"+str(port)
     server["outbounds"].append({"tag":tag,"protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(port),"firewall":[{"action":"allow","ip":["127.0.0.1/32"],"network":"tcp","port":str(port)},{"action":"block"}]}})
     server["routing"]["rules"].append({"type":"field","ip":["198.18.0.1/32"],"network":"tcp","port":str(port),"outboundTag":tag})
@@ -588,6 +588,13 @@ class HealthTLS(socketserver.BaseRequestHandler):
                     print("HEALTH_TLS_FIRST_CLIENT_HELLO",flush=True)
                     threading.Event().wait(6.5)
                 return
+            if port==19520 and attempt==1:
+                data=self.request.recv(4096)
+                if data and data[0]==22:
+                    print("HEALTH_TLS_FIRST_RESET_CLIENT_HELLO",flush=True)
+                    self.request.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack("ii",1,0))
+                    self.request.close()
+                return
             with context.wrap_socket(self.request,server_side=True) as conn:
                 body=b""
                 while not body.endswith(b"\r\n\r\n") and len(body)<8192:
@@ -603,7 +610,7 @@ class HealthTLS(socketserver.BaseRequestHandler):
 class HealthTLSServer(socketserver.ThreadingTCPServer):
     allow_reuse_address=True
     daemon_threads=True
-for port in (19517,19518,19519):
+for port in (19517,19518,19519,19520):
     peer=HealthTLSServer(("127.0.0.1",port),HealthTLS)
     peer.attempts=0
     peer.lock=threading.Lock()
