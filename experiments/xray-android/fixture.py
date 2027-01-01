@@ -296,7 +296,7 @@ threading.Thread(target=decoy.serve_forever,daemon=True).start()
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-default-b","/sing-select-default-user-a","/sing-select-denied","/nested-select-fixed","/nested-select-b","/nested-select-b-refresh","/nested-select-b-shrink-active","/nested-select-shrink-selected-a","/nested-select-dead","/nested-inline-fixed","/nested-inline-b","/nested-inline-all-b","/nested-inline-default-b","/nested-inline-default-user-a"): self.send_error(404); return
+        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-single-route","/sing-select-a","/sing-select-b","/sing-select-default-b","/sing-select-default-user-a","/sing-select-denied","/nested-select-fixed","/nested-select-b","/nested-select-b-refresh","/nested-select-b-shrink-active","/nested-select-shrink-selected-a","/nested-select-dead","/nested-inline-fixed","/nested-inline-b","/nested-inline-all-b","/nested-inline-default-b","/nested-inline-default-user-a"): self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
 def dns_response(packet,transport):
@@ -313,7 +313,7 @@ def dns_response(packet,transport):
     qtype,qclass=struct.unpack("!HH",packet[pos:pos+4])
     name=b".".join(labels).lower()
     answer=b""
-    sing_names=(b"sing-selector-fixed.test",b"sing-selector-a.test",b"sing-selector-b.test",b"sing-selector-default-b.test",b"sing-selector-default-user-a.test")
+    sing_names=(b"sing-selector-fixed.test",b"sing-selector-single-route.test",b"sing-selector-a.test",b"sing-selector-b.test",b"sing-selector-default-b.test",b"sing-selector-default-user-a.test")
     if name in sing_names and qclass==1 and qtype==1:
         data=socket.inet_pton(socket.AF_INET,"198.18.0.1")
         answer=b"\xc0\x0c"+struct.pack("!HHIH",qtype,1,0,len(data))+data

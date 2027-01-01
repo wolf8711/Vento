@@ -3013,11 +3013,14 @@ public final class UserAppInstrumentation extends Instrumentation {
                 TestProfiles.Result fixed=TestProfiles.parse(fixedDoc.toString());
                 require(fixed.rows.size()==1&&fixed.profiles.size()==1&&fixed.rows.get(0).profile.group!=null,"Sing single-member group");
                 JSONObject defaultDoc=new JSONObject(json);
-                defaultDoc.getJSONArray("outbounds").getJSONObject(0).put("default","Sing B");
+                defaultDoc.remove("remarks");defaultDoc.remove("description");
+                defaultDoc.getJSONArray("outbounds").getJSONObject(0).put("default","Sing B")
+                    .put("displayName","Sing provider AUTO").put("serverDescription","Original note");
                 TestProfiles.Result defaultResult=TestProfiles.parse(defaultDoc.toString());
                 TestProfiles.Row defaultRow=defaultResult.rows.get(0);
                 require(defaultResult.rows.size()==1&&defaultResult.profiles.size()==1&&"default".equals(defaultRow.choiceOrigin)&&defaultRow.memberIndex==1
-                    &&19514==defaultRow.profile.outbound.getJSONObject("settings").getInt("port"),"Sing exact published default");
+                    &&"Sing provider AUTO".equals(defaultRow.name)&&"Original note".equals(defaultRow.providerDescription)
+                    &&19514==defaultRow.profile.outbound.getJSONObject("settings").getInt("port"),"Sing exact published default and aliases");
                 require(TestProfiles.parse(b64(defaultDoc.toString())).rows.get(0).memberIndex==1&&
                     TestSelection.same(defaultRow.selector.serialized(),TestProfiles.restoreSelector(defaultRow.selector.serialized()).serialized()),"Sing default encoded/canonical codec");
                 JSONObject defaultA=new JSONObject(defaultDoc.toString());
@@ -3060,8 +3063,43 @@ public final class UserAppInstrumentation extends Instrumentation {
                     TestProfiles.Result unavailable=TestProfiles.parse(invalid.toString());
                     require(unavailable.rows.size()==1&&unavailable.skipped==1&&unavailable.profiles.isEmpty()&&unavailable.pendingChoices()==0&&"Sing provider AUTO".equals(unavailable.rows.get(0).name),"Sing incompatible policy was flattened/admitted");
                 }
+                JSONObject single=new JSONObject().put("outbounds",new JSONArray().put(new JSONObject(a.toString()).put("remarks","Exact published leaf").put("description","Leaf note")))
+                    .put("route",new JSONObject().put("final","Sing A"));
+                TestProfiles.Result singleParsed=TestProfiles.parse(single.toString());
+                require(singleParsed.rows.size()==1&&singleParsed.profiles.size()==1&&"Exact published leaf".equals(singleParsed.rows.get(0).name)
+                    &&"Leaf note".equals(singleParsed.rows.get(0).providerDescription)&&singleParsed.rows.get(0).profile.group==null
+                    &&19513==singleParsed.rows.get(0).profile.outbound.getJSONObject("settings").getInt("port"),"Exact single final leaf");
+                ArrayList<JSONObject> badScope=new ArrayList<>();
+                for(Object invalidRoute:new Object[]{JSONObject.NULL,true,"Final choice",new JSONArray(),new JSONObject()})
+                    badScope.add(new JSONObject(json).put("route",invalidRoute));
+                for(Object invalidFinal:new Object[]{JSONObject.NULL,1,true,"","Missing","Sing A"})
+                    badScope.add(new JSONObject(json).put("route",new JSONObject().put("final",invalidFinal)));
+                JSONObject numeric=new JSONObject(json);numeric.getJSONArray("outbounds").getJSONObject(0).put("tag",1);
+                numeric.put("route",new JSONObject().put("final","1"));badScope.add(numeric);
+                JSONObject duplicateFinal=new JSONObject(json);duplicateFinal.getJSONArray("outbounds").getJSONObject(1).put("tag","Final choice");badScope.add(duplicateFinal);
+                JSONObject mixed=new JSONObject(json).put("routing",new JSONObject());badScope.add(mixed);
+                badScope.add(new JSONObject(json).put("proxy-groups",new JSONArray()).put("proxies",new JSONArray()));
+                badScope.add(new JSONObject(json).put("outbounds",JSONObject.NULL));
+                JSONObject extraLeaf=new JSONObject(single.toString()).put("remarks","Sing provider AUTO");extraLeaf.getJSONArray("outbounds").put(b);badScope.add(extraLeaf);
+                JSONObject directLeaf=new JSONObject(single.toString()).put("remarks","Sing provider AUTO");directLeaf.getJSONArray("outbounds").getJSONObject(0).put("type","direct");badScope.add(directLeaf);
+                JSONObject customLeaf=new JSONObject(single.toString()).put("remarks","Sing provider AUTO");customLeaf.getJSONArray("outbounds").getJSONObject(0).put("detour","hidden");badScope.add(customLeaf);
+                JSONObject ruleLeaf=new JSONObject(single.toString()).put("remarks","Sing provider AUTO");ruleLeaf.getJSONObject("route").put("rules",new JSONArray());badScope.add(ruleLeaf);
+                for(JSONObject invalid:badScope){
+                    TestProfiles.Result unavailable=TestProfiles.parse(invalid.toString());
+                    require(unavailable.rows.size()==1&&unavailable.skipped==1&&unavailable.profiles.isEmpty()&&unavailable.pendingChoices()==0
+                        &&"Sing provider AUTO".equals(unavailable.rows.get(0).name),"Explicit route escaped as independently connectable nodes");
+                }
+                JSONObject flat=new JSONObject().put("outbounds",new JSONArray().put(a).put(b));
+                require(TestProfiles.parse(flat.toString()).profiles.size()==2,"Route-free catalog incorrectly treated as hidden policy");
                 int before=groups();
                 try{
+                    paste(single.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"Exact final single import");
+                    TestProfiles.Row singleSaved=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0);
+                    require("Exact published leaf".equals(singleSaved.name)&&"Leaf note".equals(singleSaved.providerDescription)&&singleSaved.profile.group==null,"Single route persistence");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Exact final leaf TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-single-route");singSelectorUdp("single-route");stopped();
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove final leaf");
+                    report.append("SINGBOX_ROUTE_SCOPE_PASS single=1 tcp=1 udp=1 persisted=1 blocked="+badScope.size()+" flat=2\n");
                     paste(fixedDoc.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"Sing fixed selector import");
                     clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Sing fixed selector TUN");
                     http("198.18.0.1","10.78.0.2","/sing-select-fixed");singSelectorUdp("fixed");stopped();

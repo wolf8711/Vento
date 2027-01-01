@@ -628,10 +628,10 @@ final class TestProfiles {
      * Full routing/DNS, nested groups and unsupported runtime semantics
      * are not translated or discarded. */
     private static Selector singBoxSelect(JSONObject document,JSONObject group,JSONArray all,String name,String description)throws Exception{
-        require(onlyKeys(document,"outbounds","route","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
+        require(singBoxRouteDocument(document),"JSON_SCHEMA");
         JSONObject route=document.getJSONObject("route");
         require(onlyKeys(route,"final")&&route.opt("final") instanceof String&&"selector".equals(group.opt("type")),"JSON_SCHEMA");
-        require(onlyKeys(group,"type","tag","outbounds","default","description","subtitle","serverDescription","server_description")&&group.opt("tag") instanceof String,"JSON_SCHEMA");
+        require(onlyKeys(group,"type","tag","outbounds","default","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description")&&group.opt("tag") instanceof String,"JSON_SCHEMA");
         String tag=group.getString("tag");
         require(safeSelectName(name)&&safeSelectName(tag)&&tag.equals(route.getString("final")),"JSON_SCHEMA");
         JSONArray refs=group.getJSONArray("outbounds");
@@ -646,16 +646,54 @@ final class TestProfiles {
         for(int i=0;i<refs.length();i++){
             require(refs.opt(i) instanceof String,"JSON_SCHEMA");String ref=refs.getString(i);
             require(!ref.equals(tag)&&!ref.equals(name)&&seen.add(ref),"JSON_SCHEMA");
-            JSONObject leaf=index.get(ref);
-            require(leaf!=null&&"vless".equals(leaf.opt("type"))&&onlyKeys(leaf,"type","tag","server","server_port","uuid","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
-            Object port=leaf.opt("server_port");
-            require(leaf.opt("server") instanceof String&&leaf.opt("uuid") instanceof String&&port instanceof Integer&&(Integer)port>0&&(Integer)port<=65535,"JSON_SCHEMA");
-            require(leaf.getString("uuid").matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"JSON_SCHEMA");
-            Profile member=fromSingBox(leaf,ref);
-            require(member.group==null&&member.dependencies.length()==0,"JSON_SCHEMA");
+            Profile member=singBoxExactVless(index.get(ref),ref);
             names.add(ref);choices.add(selectedClashMember(name,description,member.outbound));
         }
         return new Selector(name,description,names,choices,exactSelectorDefault(group,"default",names));
+    }
+    private static boolean singBoxRouteDocument(JSONObject document){
+        return onlyKeys(document,"outbounds","route","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description");
+    }
+    private static Profile singBoxExactVless(JSONObject leaf,String ref)throws Exception{
+        require(leaf!=null&&"vless".equals(leaf.opt("type"))&&onlyKeys(leaf,"type","tag","server","server_port","uuid","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
+        require(leaf.opt("tag") instanceof String&&safeSelectName(ref)&&ref.equals(leaf.getString("tag")),"JSON_SCHEMA");
+        Object port=leaf.opt("server_port");
+        require(leaf.opt("server") instanceof String&&leaf.opt("uuid") instanceof String&&port instanceof Integer&&(Integer)port>0&&(Integer)port<=65535,"JSON_SCHEMA");
+        require(leaf.getString("uuid").matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"JSON_SCHEMA");
+        Profile member=fromSingBox(leaf,ref);
+        require(member.group==null&&member.dependencies.length()==0,"JSON_SCHEMA");
+        return member;
+    }
+    /** A route-bearing document is one publication, not a catalog of its
+     * internal outbounds. Only the exact one-leaf or exact selector case
+     * can be translated; an unknown or malformed policy stays unavailable. */
+    private static void parseSingBoxRoute(JSONObject doc,JSONArray outbounds,Result result)throws Exception{
+        JSONObject route=doc.optJSONObject("route");
+        Object rawFinal=route==null?null:route.opt("final");
+        String finalTag=rawFinal instanceof String?(String)rawFinal:"";
+        JSONObject target=null;int matches=0;
+        if(!finalTag.isEmpty())for(int i=0;i<outbounds.length();i++){
+            JSONObject row=outbounds.optJSONObject(i);
+            if(row!=null&&finalTag.equals(row.opt("tag"))){target=row;matches++;}
+        }
+        // Metadata comes from the publication, not an arbitrary hidden leaf.
+        String name=title(doc),subtitle=jsonDescription(doc);
+        if(matches==1){
+            if(name.isEmpty())name=jsonName(target);
+            if(subtitle.isEmpty())subtitle=jsonDescription(target);
+        }
+        try{
+            require(singBoxRouteDocument(doc)&&route!=null&&onlyKeys(route,"final")&&safeSelectName(finalTag)&&matches==1,"JSON_SCHEMA");
+            if("selector".equals(target.opt("type"))){
+                Selector selector=singBoxSelect(doc,target,outbounds,name,subtitle);
+                require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"JSON_SCHEMA");
+                if(selector.names.size()==1)result.acceptFixedSelector(selector);
+                else result.acceptPublishedSelector(selector);
+            }else{
+                require(outbounds.length()==1,"JSON_SCHEMA");
+                result.accept(singBoxExactVless(target,finalTag).publication(name,subtitle));
+            }
+        }catch(Exception unsupported){result.skip("group","JSON_SCHEMA",name,subtitle);}
     }
     static Selector restoreSelector(JSONObject data)throws Exception{
         require(onlyKeys(data,"name","description","members","default")&&data.opt("name") instanceof String&&data.opt("description") instanceof String,"CLASH_GROUP");
@@ -1032,6 +1070,14 @@ final class TestProfiles {
         }
         if(!(raw instanceof JSONObject)){result.skip("","MALFORMED");return;}
         JSONObject obj=(JSONObject)raw;
+        // An explicitly routed outbounds document must be classified before
+        // alternative wrapper schemas, including malformed hybrid payloads.
+        if(obj.has("route")&&obj.has("outbounds")){
+            JSONArray routed=obj.optJSONArray("outbounds");
+            if(routed==null)result.skip("group","JSON_SCHEMA",title(obj),jsonDescription(obj));
+            else parseSingBoxRoute(obj,routed,result);
+            return;
+        }
         if("amneziawg".equalsIgnoreCase(obj.optString("type"))&&obj.has("servers")){inventoryAwgEnvelope(obj,result);return;}
         if(clashContainer(obj)){parseClashSections(obj,result);return;}
         if(obj.has("type")&&obj.has("server")&&obj.has("port")&&!obj.has("server_port")){acceptClashRow(obj,result);return;}
@@ -1066,24 +1112,6 @@ final class TestProfiles {
                 try{require(usesBalancer,"GROUP_BALANCER");result.accept(parseBalancerDocument(obj,outbounds,name).publication(name,jsonDescription(obj)));}
                 catch(Exception e){result.skip("selector",reason(e),name,jsonDescription(obj));}
                 return;
-            }
-            // A complete sing-box document whose final route is a selector/urltest
-            // publishes one composite profile, not its private member outbounds.
-            JSONObject singRoute=obj.optJSONObject("route");
-            String finalTag=singRoute==null?"":singRoute.optString("final","");
-            if(!finalTag.isEmpty())for(int i=0;i<outbounds.length();i++){
-                JSONObject node=outbounds.optJSONObject(i);
-                if(node!=null&&finalTag.equals(node.optString("tag"))&&Arrays.asList("selector","urltest").contains(node.optString("type"))){
-                    String name=title(obj);if(name.isEmpty())name=jsonName(node);
-                    String subtitle=jsonDescription(obj);if(subtitle.isEmpty())subtitle=jsonDescription(node);
-                    try{
-                        Selector selector=singBoxSelect(obj,node,outbounds,name,subtitle);
-                        require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"JSON_SCHEMA");
-                        if(selector.names.size()==1)result.acceptFixedSelector(selector);
-                        else result.acceptPublishedSelector(selector);
-                    }catch(Exception unsupported){result.skip("group","JSON_SCHEMA",name,subtitle);}
-                    return;
-                }
             }
             // Do not turn a custom provider routing policy into independent
             // connectable nodes or choose an unrelated first outbound. A single
