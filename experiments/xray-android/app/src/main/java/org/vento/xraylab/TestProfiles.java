@@ -182,6 +182,9 @@ final class TestProfiles {
         // retire its old external-provider placeholder. Ordinary group
         // identities with the same label remain protected.
         final Set<String> resolvedProviderNames=new HashSet<>();
+        // Transient proof of a name in a complete fetched leaf. Never decoded
+        // from the public input or stored as a substitute for revalidation.
+        final Set<String> nestedExactLeafNames=new HashSet<>();
         Map<String,Integer> logicalLabels(){return logicalLabels(Collections.emptySet());}
         Map<String,Integer> logicalLabels(Set<String> resolved){
             Map<String,Integer> names=new LinkedHashMap<>();
@@ -254,6 +257,18 @@ final class TestProfiles {
         Result result=new Result();
         if(input==null || input.length()>MAX_INPUT) throw new IllegalArgumentException("Invalid input size");
         String raw=input.trim();if(raw.startsWith("\uFEFF"))raw=raw.substring(1);
+        // The extra strict proof is needed only for a provider publication.
+        // Do not repeatedly parse ordinary JSON or large URI lists.
+        boolean maybeInline=raw.contains("proxy-providers");
+        if(raw.startsWith("{")||raw.startsWith("["))maybeInline|=raw.contains("\\u");
+        else if(!maybeInline&&!raw.contains("://")&&!looksLikeClash(raw)){
+            try{String decoded=decode64(raw);maybeInline=decoded.contains("proxy-providers")||decoded.contains("\\u");}
+            catch(IllegalArgumentException notEncoded){/* Legacy parser handles input. */}
+        }
+        if(maybeInline)try{
+            NestedClashPlan plan=nestedClashPlan(input);
+            if(plan!=null&&plan.sources.isEmpty())return plan.resolve(Collections.emptyMap());
+        }catch(Exception unsupportedInline){/* Preserve existing inventory parsing; never execute unresolved providers. */}
         if(looksLikeWgConf(raw))inventoryWgConf(raw,result,0);
         else if(looksLikeClash(raw))parseClashYaml(raw,result,0);
         else parseText(clean(input),result,0);
@@ -462,6 +477,76 @@ final class TestProfiles {
         }
         return new Selector(name,description,names,choices);
     }
+    private static void appendNestedChoice(String groupName,String description,String ref,Profile member,
+            ClashSelectIndex index,List<String> names,List<Profile> choices,Set<String> seen)throws Exception{
+        require(safeSelectName(ref)&&index.unique(ref)&&!groupName.equals(ref)&&seen.add(ref)
+            &&names.size()<32&&member!=null&&member.group==null&&member.dependencies.length()==0
+            &&ref.equals(member.name),"CLASH_GROUP");
+        names.add(ref);choices.add(selectedClashMember(groupName,description,member.outbound));
+    }
+    // A verified, policy-free remote publication may expose explicit manual
+    // choices. Dynamic provider health, fallback and filtering are not inferred.
+    private static Selector nestedClashSelect(JSONObject group,ClashSelectIndex index,JSONObject providers,
+            Map<String,Result> resolved,boolean policyFree)throws Exception{
+        require(policyFree&&resolved!=null&&providers!=null&&group!=null
+            &&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","use","proxies","include-all-providers","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
+        Object rawName=group.opt("name");JSONArray uses=group.optJSONArray("use");
+        if(group.has("include-all-providers"))require(group.opt("include-all-providers") instanceof Boolean,"CLASH_GROUP");
+        if(Boolean.TRUE.equals(group.opt("include-all-providers"))){
+            // Mihomo includes provider sets sorted by name, replacing explicit
+            // use. Independent explicit proxy references are validated below.
+            // Compare Unicode code points to match UTF-8 lexical ordering.
+            ArrayList<String> ordered=new ArrayList<>();Iterator<String> keys=providers.keys();
+            while(keys.hasNext())ordered.add(keys.next());
+            ordered.sort((left,right)->{
+                int a=0,b=0;
+                while(a<left.length()&&b<right.length()){
+                    int x=left.codePointAt(a),y=right.codePointAt(b);
+                    if(x!=y)return Integer.compare(x,y);
+                    a+=Character.charCount(x);b+=Character.charCount(y);
+                }
+                return Integer.compare(left.length()-a,right.length()-b);
+            });
+            uses=new JSONArray();for(String key:ordered)uses.put(key);
+        }
+        require(rawName instanceof String&&uses!=null&&uses.length()>0&&uses.length()<=16,"CLASH_GROUP");
+        String name=(String)rawName,description=jsonDescription(group);
+        require(safeSelectName(name)&&index.unique(name),"CLASH_GROUP");
+        ArrayList<String> names=new ArrayList<>();ArrayList<Profile> choices=new ArrayList<>();
+        Set<String> seen=new HashSet<>(),sources=new HashSet<>();
+        if(group.has("proxies")){
+            JSONArray refs=group.optJSONArray("proxies");
+            require(refs!=null&&refs.length()<=32,"CLASH_GROUP");
+            for(int i=0;i<refs.length();i++){
+                require(refs.opt(i) instanceof String,"CLASH_GROUP");String ref=refs.getString(i);
+                JSONObject leaf=index.leaves.get(ref);require(leaf!=null,"CLASH_GROUP");
+                appendNestedChoice(name,description,ref,fromClash(leaf),index,names,choices,seen);
+            }
+        }
+        for(int i=0;i<uses.length();i++){
+            require(uses.opt(i) instanceof String,"CLASH_GROUP");String source=uses.getString(i);
+            JSONObject provider=providers.optJSONObject(source);
+            require(sources.add(source)&&provider!=null&&!provider.has("health-check"),"CLASH_GROUP");
+            if(resolved.containsKey(source)){
+                Result leaf=resolved.get(source);
+                require(leaf.rows.size()>0&&leaf.rows.size()<=32,"CLASH_GROUP");
+                for(Row row:leaf.rows){
+                    require(row.selector==null&&leaf.nestedExactLeafNames.contains(row.name),"CLASH_GROUP");
+                    appendNestedChoice(name,description,row.name,row.profile,index,names,choices,seen);
+                }
+            }else{
+                JSONArray payload=provider.optJSONArray("payload");
+                require("inline".equals(provider.optString("type"))&&payload!=null&&payload.length()>0&&payload.length()<=32,"CLASH_GROUP");
+                for(int j=0;j<payload.length();j++){
+                    JSONObject leaf=payload.optJSONObject(j);
+                    require(leaf!=null&&leaf.opt("name") instanceof String,"CLASH_GROUP");
+                    appendNestedChoice(name,description,leaf.getString("name"),fromClash(leaf),index,names,choices,seen);
+                }
+            }
+        }
+        require(!names.isEmpty(),"CLASH_GROUP");
+        return new Selector(name,description,names,choices);
+    }
     /** A simple sing-box final selector is a single publication. Only
      * independent, exactly represented VLESS TCP leaves are admitted here.
      * Full application routing/DNS, default selectors, nested groups and
@@ -511,9 +596,9 @@ final class TestProfiles {
         return new Selector(name,description,names,choices);
     }
     private static void parseClashSections(JSONObject obj,Result result)throws Exception{
-        parseClashSections(obj,result,null);
+        parseClashSections(obj,result,null,false);
     }
-    private static void parseClashSections(JSONObject obj,Result result,Map<String,Result> resolved)throws Exception{
+    private static void parseClashSections(JSONObject obj,Result result,Map<String,Result> resolved,boolean policyFree)throws Exception{
         ClashSelectIndex index=new ClashSelectIndex(obj,resolved);
         if(resolved!=null)require(index.complete,"NESTED_PROVIDER_LIMIT");
         Iterator<String> keys=obj.keys();
@@ -529,7 +614,9 @@ final class TestProfiles {
                     try{
                         JSONArray refs=group==null?null:group.optJSONArray("proxies");
                         if(refs!=null&&refs.length()>1)require(result.selectorMembers+refs.length()<=MAX_ROWS,"CLASH_GROUP");
-                        Selector selector=clashSelect(group,index);
+                        Selector selector=group!=null&&(group.has("use")||group.has("include-all-providers"))
+                            ?nestedClashSelect(group,index,obj.optJSONObject("proxy-providers"),resolved,policyFree):clashSelect(group,index);
+                        if(selector.names.size()>1)require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"CLASH_GROUP");
                         if(selector.names.size()==1)result.accept(selector.choices.get(0));
                         else result.acceptSelector(selector,-1);
                     }
@@ -564,9 +651,10 @@ final class TestProfiles {
         final Map<String,String> sources;
         final long minimumHours;
         private final String format;
-        private NestedClashPlan(JSONObject document,Map<String,String> sources,long minimumHours,String format){
+        private final boolean policyFree;
+        private NestedClashPlan(JSONObject document,Map<String,String> sources,long minimumHours,String format,boolean policyFree){
             this.document=document;this.sources=Collections.unmodifiableMap(new LinkedHashMap<>(sources));
-            this.minimumHours=minimumHours;this.format=format;
+            this.minimumHours=minimumHours;this.format=format;this.policyFree=policyFree;
         }
         Result resolve(Map<String,Result> leaves)throws Exception{
             require(leaves.keySet().equals(sources.keySet()),"NESTED_PROVIDER_INCOMPLETE");
@@ -577,7 +665,7 @@ final class TestProfiles {
                 require(count<=MAX_ROWS,"NESTED_PROVIDER_LIMIT");
             }
             Result result=new Result();result.format=format;
-            parseClashSections(document,result,leaves);
+            parseClashSections(document,result,leaves,policyFree);
             result.resolvedProviderNames.addAll(sources.keySet());
             require(!result.capped&&!result.rows.isEmpty(),"NESTED_PROVIDER_LIMIT");
             return result;
@@ -694,7 +782,10 @@ final class TestProfiles {
             String key=sectionKeys.next();
             if("proxies".equals(key)||"proxy-groups".equals(key)||"proxy-providers".equals(key))sections.put(key,doc.get(key));
         }
-        return new NestedClashPlan(sections,sources,hours,decoded?(json?"BASE64_JSON":"BASE64_YAML"):(json?"JSON":"YAML"));
+        boolean policyFree=false;
+        try{policyFree=onlyKeys(strictNestedRoot(raw),"proxies","proxy-groups","proxy-providers");}
+        catch(Exception unsupportedRootPolicy){/* Inventory is still represented; no group translation. */}
+        return new NestedClashPlan(sections,sources,hours,decoded?(json?"BASE64_JSON":"BASE64_YAML"):(json?"JSON":"YAML"),policyFree);
     }
     /** A leaf is a complete publication, never an instruction, URL fetch,
      * mixed file, error page, nested provider or serialized private marker. */
@@ -721,7 +812,10 @@ final class TestProfiles {
                     // Ordinary HTTP(S) addresses are not proxy configurations.
                     require(!("http".equalsIgnoreCase(kind)&&!explicitPlainHttpProxy(uri))
                         &&!("https".equalsIgnoreCase(kind)&&!explicitHttpsProxy(uri)),"PROTOCOL");
-                    result.accept(parseUri(uri).publication("",uriDescription(uri)));
+                    Profile profile=parseUri(uri).publication("",uriDescription(uri));
+                    String exact=uriName(uri);
+                    result.accept(profile);
+                    if(safeSelectName(exact)&&exact.equals(profile.name))result.nestedExactLeafNames.add(exact);
                 }catch(Exception e){result.skip(kind,reason(e),uriName(uri),uriDescription(uri));}
             }
         }else{
@@ -729,8 +823,14 @@ final class TestProfiles {
             require(onlyKeys(leaf,"proxies"),"NESTED_PROVIDER_SCHEMA");
             JSONArray list=leaf.optJSONArray("proxies");
             require(list!=null&&list.length()>0&&list.length()<=MAX_ROWS,"NESTED_PROVIDER_SCHEMA");
-            for(int i=0;i<list.length();i++)require(list.optJSONObject(i)!=null,"NESTED_PROVIDER_SCHEMA");
-            parseClashRows(list,result);
+            for(int i=0;i<list.length();i++){
+                JSONObject row=list.optJSONObject(i);require(row!=null,"NESTED_PROVIDER_SCHEMA");
+                int before=result.rows.size();acceptClashRow(row,result);
+                if(result.rows.size()==before+1&&row.opt("name") instanceof String){
+                    Row accepted=result.rows.get(before);String exact=row.getString("name");
+                    if(accepted.profile!=null&&safeSelectName(exact)&&exact.equals(accepted.name))result.nestedExactLeafNames.add(exact);
+                }
+            }
         }
         require(!result.rows.isEmpty()&&!result.capped,"NESTED_PROVIDER_INCOMPLETE");
         return result;

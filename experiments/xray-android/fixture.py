@@ -39,6 +39,10 @@ server={"log":{"loglevel":"debug"},"inbounds":[inbound(18443,"tcp"),inbound(1844
 for port,label in ((19510,"a"),(19511,"b")):
     peer=inbound(port,"tcp");peer["tag"]="clash-select-"+label;server["inbounds"].append(peer)
 
+# Dedicated nested manual choice peers; no shared counter with old tests.
+for port,label in ((19521,"a"),(19522,"b")):
+    peer=inbound(port,"tcp");peer["tag"]="nested-select-"+label;server["inbounds"].append(peer)
+
 # Isolated TLS health retry peers. No direct or provider request path.
 for port in (19517,19518,19519,19520):
     tag="health-tls-"+str(port)
@@ -292,7 +296,7 @@ threading.Thread(target=decoy.serve_forever,daemon=True).start()
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-denied"): self.send_error(404); return
+        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-denied","/nested-select-fixed","/nested-select-b","/nested-select-b-refresh","/nested-select-dead","/nested-inline-fixed","/nested-inline-b","/nested-inline-all-b"): self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
 def dns_response(packet,transport):
@@ -431,6 +435,40 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
             else:self.wfile.write(body)
             return
+        if path.path.startswith("/nested-select/"):
+            import base64
+            proxied=self.server.server_port==18460
+            route="VPN" if proxied else "DIRECT"
+            kind=path.path.rsplit("/",1)[1]
+            identifying=("x-hwid","x-device-os","x-ver-os","authorization","cookie","referer")
+            if kind=="root":
+                if path.query!="token=fixture" or not all(self.headers.get(k) for k in identifying[:3]):
+                    self.send_error(403);return
+            elif path.query or any(self.headers.get(k) is not None for k in identifying):
+                print("NESTED_SELECT_IDENTIFYING_LEAF",flush=True);self.send_error(403);return
+            print(f"NESTED_SELECT_FIXTURE route={route} kind={kind}",flush=True)
+            if kind=="root":
+                order="a, b"
+                if proxied:order="b, a"
+                body=(
+                    "proxy-groups:\n"
+                    "  - {name: Nested Fixed, type: select, use: [a]}\n"
+                    "  - {name: Nested Manual, type: select, use: ["+order+"]}\n"
+                    "  - {name: Nested Dynamic, type: url-test, use: [a, b]}\n"
+                    "  - {name: Nested Dead, type: select, use: [dead]}\n"
+                    "proxy-providers:\n"
+                    "  a: {type: http, url: /nested-select/a}\n"
+                    "  b: {type: http, url: /nested-select/b}\n"
+                    "  dead: {type: http, url: /nested-select/dead}\n"
+                ).encode()
+            elif kind in ("a","b","dead"):
+                port={"a":19521,"b":19522,"dead":19523}[kind]
+                name={"a":"Nested%20Peer%20A","b":"Nested%20Peer%20B","dead":"Nested%20Peer%20Dead"}[kind]
+                def uri():return ("vless://"+user["id"]+"@10.0.2.2:"+str(port)+"?encryption=none&type=tcp&security=none#"+name).encode()
+                body=base64.b64encode(uri()) if kind=="b" else uri()
+            else:
+                self.send_error(403);return
+            self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if path.path.startswith("/nested/"):
             import base64
             proxied=self.server.server_port==18460

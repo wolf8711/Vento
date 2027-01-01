@@ -145,6 +145,19 @@ done
 test "$(grep -Fc 'NESTED_FIXTURE route=DIRECT kind=unsafe' "$LAB/http.log")" = 1
 test "$(grep -Fc 'NESTED_FIXTURE route=' "$LAB/http.log")" = 13
 if grep -E 'NESTED_FIXTURE_IDENTIFYING_LEAF|NESTED_FIXTURE .*kind=foreign' "$LAB/http.log"; then exit 1; fi
+grep -Fx 'XRAY_NESTED_SELECT_PASS fixed=1 manual=1 reorder=1 changed_pending=1 blocked=6 dead_blocked=1 exact_tun=3' "$LAB/user-app.log"
+grep -Fx 'XRAY_INLINE_SELECT_PASS formats=4 blocked=6 fixed=1 manual=1 all_providers=1 exact_tun=3' "$LAB/user-app.log"
+for path in fixed b all-b; do test "$(grep -Fc "GET /nested-inline-$path HTTP/1.0" "$LAB/http.log")" = 1; done
+for kind in root a b dead; do
+  test "$(grep -Fc "NESTED_SELECT_FIXTURE route=DIRECT kind=$kind" "$LAB/http.log")" = 1
+  test "$(grep -Fc "NESTED_SELECT_FIXTURE route=VPN kind=$kind" "$LAB/http.log")" = 1
+done
+test "$(grep -Fc 'NESTED_SELECT_FIXTURE route=' "$LAB/http.log")" = 8
+test "$(grep -Fc '[nested-select-a -> http-fixture]' "$LAB/server.log")" = 2
+test "$(grep -Fc '[nested-select-b -> http-fixture]' "$LAB/server.log")" = 4
+test "$(grep -Fc '[nested-select-b -> active-sub-fixture]' "$LAB/server.log")" = 4
+for path in fixed b b-refresh; do test "$(grep -Fc "GET /nested-select-$path HTTP/1.0" "$LAB/http.log")" = 1; done
+if grep -E 'NESTED_SELECT_IDENTIFYING_LEAF|GET /nested-select-dead HTTP/' "$LAB/http.log"; then exit 1; fi
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=DIRECT request=1' "$LAB/http.log")" = 1
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=VPN request=1' "$LAB/http.log")" = 1
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=VPN request=2' "$LAB/http.log")" = 1

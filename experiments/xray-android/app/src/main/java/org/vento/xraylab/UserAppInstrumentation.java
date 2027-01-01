@@ -3248,6 +3248,178 @@ public final class UserAppInstrumentation extends Instrumentation {
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove nested provider fixture");}
                 }
             });
+            check("Mihomo nested explicit select exact runtime and reload",()->{
+                String root="proxy-groups:\n  - {name: Manual remote, type: select, use: [a, b]}\n"
+                    +"proxy-providers:\n  a: {type: http, url: /a}\n  b: {type: http, url: /b}\n";
+                String a=vless(19521,"type=tcp&security=none","Nested%20Peer%20A");
+                String b=vless(19522,"type=tcp&security=none","Nested%20Peer%20B");
+                java.util.LinkedHashMap<String,TestProfiles.Result> leaves=new java.util.LinkedHashMap<>();
+                leaves.put("a",TestProfiles.nestedClashLeaf(a));
+                leaves.put("b",TestProfiles.nestedClashLeaf(android.util.Base64.encodeToString(b.getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP)));
+                TestProfiles.Result result=TestProfiles.nestedClashPlan(root).resolve(leaves);
+                require(result.rows.size()==3&&result.rows.get(0).profile==null&&result.rows.get(0).selector!=null
+                    &&result.rows.get(0).selector.names.equals(java.util.Arrays.asList("Nested Peer A","Nested Peer B")),"Nested explicit choice/order");
+                TestProfiles.Result chosen=result.withChoice(0,1);
+                TestProfiles.Result reordered=TestProfiles.nestedClashPlan(root.replace("use: [a, b]","use: [b, a]")).resolve(leaves).preserveChoices(chosen);
+                require(reordered.rows.get(0).memberIndex==0,"Exact nested choice did not survive reordering");
+                leaves.put("b",TestProfiles.nestedClashLeaf(b.replace(":19522",":19523")));
+                require(TestProfiles.nestedClashPlan(root).resolve(leaves).preserveChoices(chosen).rows.get(0).profile==null,"Changed nested choice retained");
+                int blocked=0;
+                for(String policy:new String[]{root+"rules: ['MATCH,Manual remote']\n",root.replace("url: /a","url: /a, health-check: {enable: true}"),
+                    root.replace("use: [a, b]","use: [a, a]"),root.replace("type: select","type: fallback")}){
+                    TestProfiles.Row row=TestProfiles.nestedClashPlan(policy).resolve(leaves).rows.get(0);
+                    require(row.selector==null&&row.profile==null,"Translated unsupported nested policy");blocked++;
+                }
+                leaves.put("b",TestProfiles.nestedClashLeaf(a));
+                require(TestProfiles.nestedClashPlan(root).resolve(leaves).rows.get(0).selector==null,"Duplicate nested name admitted");blocked++;
+                leaves.put("b",TestProfiles.nestedClashLeaf(b+"\ntuic://fixture@10.0.2.2:19522#Unsupported"));
+                require(TestProfiles.nestedClashPlan(root).resolve(leaves).rows.get(0).selector==null,"Missing nested member silently dropped");blocked++;
+                int before=groups();
+                javax.net.ssl.SSLSocketFactory previousTrust=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+                try{
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());
+                    paste("https://10.0.2.2:18456/nested-select/root?token=fixture");
+                    waitFor(()->groups()==before+1&&count()==7&&importReady(),"Nested explicit root inventory");
+                    TestSubscriptions.Group initial=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(initial.result.rows.get(0).profile!=null&&initial.result.rows.get(1).selector!=null&&initial.result.rows.get(1).profile==null
+                        &&initial.result.rows.get(2).profile==null&&initial.result.rows.get(3).profile!=null,"Nested fixed/manual/dynamic/dead groups");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Nested fixed TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-select-fixed");stopped();
+                    runOnMainSync(()->{
+                        ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,1,1),"Nested remote group click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Nested remote group dialog");
+                        require(!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Unchosen nested selection enabled");
+                        require(dialog.getListView().performItemClick(null,1,1),"Nested remote member click");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==1,"Nested explicit choice persisted");
+                    TestSubscriptions.Group saved=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(saved.result.rows.get(1).memberIndex==1&&saved.result.rows.get(1).profile.outbound.getJSONObject("settings").getInt("port")==19522,"Nested selected wrong member");
+                    clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Nested chosen TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-select-b");
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Nested select refresh unavailable");
+                    long session=TestVpnService.connectedAtElapsed,revision=TestSubscriptions.currentRevision();
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->TestSubscriptions.currentRevision()>revision,"Nested select refresh not committed");
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Nested select refresh UI not applied");
+                    TestSubscriptions.Group refreshed=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(refreshed.result.rows.get(1).memberIndex==0&&refreshed.result.rows.get(1).profile.outbound.getJSONObject("settings").getInt("port")==19522
+                        &&TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Nested reorder changed selected member or session");
+                    http("198.18.0.1","10.78.0.2","/nested-select-b-refresh");stopped();
+                    clickConnect(3);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Nested dead TUN");
+                    try(Socket socket=new Socket(java.net.Proxy.NO_PROXY)){
+                        socket.connect(new InetSocketAddress("198.18.0.1",18080),4000);
+                        require(InetAddress.getByName("10.78.0.2").equals(socket.getLocalAddress()),"Nested dead outside TUN");
+                        socket.setSoTimeout(4000);
+                        socket.getOutputStream().write("GET /nested-select-dead HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().flush();require(socket.getInputStream().read()==-1,"Nested dead fell back");
+                    }catch(java.io.IOException denied){}
+                    stopped();
+                    report.append("XRAY_NESTED_SELECT_PASS fixed=1 manual=1 reorder=1 changed_pending=1 blocked=6 dead_blocked=1 exact_tun=3\n");
+                }finally{
+                    stopped();javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(previousTrust);
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove nested explicit fixture");}
+                }
+            });
+            check("Mihomo inline provider explicit selection local paste and actual TUN",()->{
+                String groupsYaml="proxy-groups:\n  - {name: Inline Fixed, type: select, use: [a]}\n"
+                    +"  - {name: Inline Manual, type: select, use: [b, a]}\n"
+                    +"  - {name: Inline Dynamic, type: fallback, use: [a, b]}\n"
+                    +"  - {name: Inline Dead, type: select, use: [dead]}\n";
+                String yaml=groupsYaml+"proxy-providers:\n"
+                    +"  a: {type: inline, payload: [{name: Inline A, type: vless, server: 10.0.2.2, port: 19521, uuid: "+UUID+"}]}\n"
+                    +"  b: {type: inline, payload: [{name: Inline B, type: vless, server: 10.0.2.2, port: 19522, uuid: "+UUID+"}]}\n"
+                    +"  dead: {type: inline, payload: [{name: Inline Dead Peer, type: vless, server: 10.0.2.2, port: 19523, uuid: "+UUID+"}]}\n";
+                JSONObject json=new JSONObject();JSONArray groups=new JSONArray();JSONObject providers=new JSONObject();
+                String[] groupNames={"Inline Fixed","Inline Manual","Inline Dynamic","Inline Dead"};
+                String[][] uses={{"a"},{"b","a"},{"a","b"},{"dead"}};
+                for(int i=0;i<groupNames.length;i++){
+                    JSONArray refs=new JSONArray();for(String ref:uses[i])refs.put(ref);
+                    groups.put(new JSONObject().put("name",groupNames[i]).put("type",i==2?"fallback":"select").put("use",refs));
+                }
+                for(int i=0;i<3;i++){
+                    String[] keys={"a","b","dead"},names={"Inline A","Inline B","Inline Dead Peer"};
+                    JSONObject member=new JSONObject().put("name",names[i]).put("type","vless").put("server","10.0.2.2").put("port",19521+i).put("uuid",UUID);
+                    providers.put(keys[i],new JSONObject().put("type","inline").put("payload",new JSONArray().put(member)));
+                }
+                json.put("proxy-groups",groups).put("proxy-providers",providers);
+                for(String representation:new String[]{yaml,b64(yaml),json.toString(),b64(json.toString())}){
+                    TestProfiles.Result rows=TestProfiles.parse(representation);
+                    require(rows.rows.size()==7&&rows.rows.get(0).profile!=null&&rows.rows.get(1).selector!=null
+                        &&rows.rows.get(1).selector.names.equals(java.util.Arrays.asList("Inline B","Inline A"))
+                        &&rows.rows.get(2).profile==null&&rows.rows.get(3).profile!=null,"Inline exact inventory");
+                    require(rows.withChoice(1,0).rows.get(1).profile.outbound.getJSONObject("settings").getInt("port")==19522,"Inline wrong choice");
+                }
+                int blocked=0;
+                for(String policy:new String[]{yaml+"rules: ['MATCH,Inline Manual']\n",
+                    yaml.replace("type: inline, payload: [{name: Inline B","type: inline, health-check: {enable: true}, payload: [{name: Inline B"),
+                    yaml.replace("name: Inline B, type: vless","name: Inline A, type: vless"),
+                    yaml.replace("name: Inline B, type: vless","name: Inline B, type: tuic"),
+                    yaml.replace("use: [b, a]","use: [b, b]"),
+                    yaml.replace("use: [b, a]","use: [foreign, a]")}){
+                    TestProfiles.Row row=TestProfiles.parse(policy).rows.get(1);
+                    require(row.selector==null&&row.profile==null,"Inline policy incorrectly translated");blocked++;
+                }
+                String allYaml=yaml.replace("use: [b, a]","include-all-providers: true")
+                    .replaceAll("(?m)^(  a: .+)\\n(  b: .+)\\n","$2\n$1\n");
+                TestProfiles.Result allRows=TestProfiles.parse(allYaml);
+                require(allRows.rows.get(1).selector.names.equals(java.util.Arrays.asList("Inline A","Inline B","Inline Dead Peer")),"All inline provider name sorting");
+                for(String policy:new String[]{"include-all-providers: false","include-all-providers: 'true'","include-all-providers: true, filter: Inline","include-all-providers: true, exclude-filter: Dead"}){
+                    TestProfiles.Row row=TestProfiles.parse(allYaml.replace("include-all-providers: true",policy)).rows.get(1);
+                    require(row.selector==null&&row.profile==null,"All inline provider unproven policy");
+                }
+                String explicitRoot=allYaml.replace("include-all-providers: true","include-all-providers: true, use: [b], proxies: [Inline Root]")
+                    +"proxies:\n  - {name: Inline Root, type: vless, server: 10.0.2.2, port: 19521, uuid: "+UUID+"}\n";
+                TestProfiles.Result overridden=TestProfiles.parse(explicitRoot);
+                require(overridden.rows.get(1).selector.names.equals(java.util.Arrays.asList("Inline Root","Inline A","Inline B","Inline Dead Peer")),"All provider use override or explicit root order");
+                TestProfiles.Result explicitDisabled=TestProfiles.parse(allYaml.replace("include-all-providers: true","include-all-providers: false, use: [b, a]"));
+                require(explicitDisabled.rows.get(1).selector.names.equals(java.util.Arrays.asList("Inline B","Inline A")),"Explicit false changed use semantics");
+                String remoteAll="proxy-groups:\n  - {name: All remote, type: select, include-all-providers: true, use: [z]}\nproxy-providers:\n  z: {type: http, url: /z}\n  a: {type: http, url: /a}\n";
+                java.util.LinkedHashMap<String,TestProfiles.Result> remoteLeaves=new java.util.LinkedHashMap<>();
+                remoteLeaves.put("z",TestProfiles.nestedClashLeaf(vless(19521,"type=tcp&security=none","Remote%20Z")));
+                remoteLeaves.put("a",TestProfiles.nestedClashLeaf(vless(19522,"type=tcp&security=none","Remote%20A")));
+                TestProfiles.Result remoteRows=TestProfiles.nestedClashPlan(remoteAll).resolve(remoteLeaves);
+                require(remoteRows.rows.get(0).selector.names.equals(java.util.Arrays.asList("Remote A","Remote Z")),"All remote provider name sorting");
+                int before=groups();
+                try{
+                    paste(yaml);
+                    waitFor(()->groups()==before+1&&count()==7&&importReady(),"Inline paste inventory");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Inline fixed TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-inline-fixed");stopped();
+                    runOnMainSync(()->{
+                        ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,1,1),"Inline group click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Inline group dialog");
+                        require(!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Unchosen inline selection enabled");
+                        require(dialog.getListView().performItemClick(null,0,0),"Inline member click");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==1,"Inline explicit choice persisted");
+                    TestSubscriptions.Group saved=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(saved.result.rows.get(1).memberIndex==0&&saved.result.rows.get(1).profile.outbound.getJSONObject("settings").getInt("port")==19522,"Inline persisted wrong member");
+                    clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Inline manual TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-inline-b");stopped();
+                    runOnMainSync(()->ui.deleteAt(before));
+                    waitFor(()->groups()==before&&importReady(),"Remove inline group before all-provider");
+                    paste(allYaml.replace("include-all-providers: true","include-all-providers: true, use: [b]"));waitFor(()->groups()==before+1&&count()==7&&importReady(),"All-provider paste inventory");
+                    runOnMainSync(()->{
+                        ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,1,1),"All-provider group click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"All-provider group dialog");
+                        require(dialog.getListView().performItemClick(null,1,1),"All-provider member click");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==1,"All-provider explicit choice persisted");
+                    saved=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(saved.result.rows.get(1).memberIndex==1&&saved.result.rows.get(1).profile.outbound.getJSONObject("settings").getInt("port")==19522,"All-provider persisted wrong member");
+                    clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"All-provider TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-inline-all-b");stopped();
+                    report.append("XRAY_INLINE_SELECT_PASS formats=4 blocked="+blocked+" fixed=1 manual=1 all_providers=1 exact_tun=3\n");
+                }finally{
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove inline fixture");}
+                }
+            });
             check("Authenticated simple proxies import and real TUN traffic",()->{
                 int before=groups();
                 String socks="socks5://fixture:test%3Asecret@10.0.2.2:18461#SOCKS";
