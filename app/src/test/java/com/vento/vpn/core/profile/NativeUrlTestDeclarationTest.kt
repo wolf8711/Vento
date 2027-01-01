@@ -80,6 +80,50 @@ class NativeUrlTestDeclarationTest {
             assertEquals(base.name, imported.name)
             assertEquals(base.memberTags, imported.memberTags)
             assertEquals(base.type, imported.type)
+            assertTrue(options, imported.isUnavailable())
+            assertFalse(options, imported.isAutomatic())
+            assertNull(options, imported.defaultTag)
+        }
+    }
+
+    @Test fun exactNativeModesStayVisibleButCannotBecomeSingleWinnerTargets() {
+        val modes = listOf(
+            ""","mode":"failover"""",
+            ""","mode":"balancer","balancer":{"pool":2}""",
+            ""","mode":"round_robin"""",
+            ""","mode":"least_test"""",
+            ""","interrupt_exist_connections":true"""
+        )
+        modes.forEach { options ->
+            val result = SingBoxConfigImporter.parse(config(options, extra =
+                """,{"type":"selector","tag":"parent","outbounds":["auto"]}"""))
+            val group = result.groups.first { it.tag == "auto" }
+            val parent = result.groups.first { it.tag == "parent" }
+            assertNotNull(options, group.nativeUrlTest)
+            assertTrue(options, group.isUnavailable())
+            assertFalse(options, group.isAutomatic())
+            assertNull(group.defaultTag)
+            assertEquals(2, group.memberTags.size)
+            assertTrue(parent.isUnavailable())
+            assertNull(parent.defaultTag)
+            val ids = result.entries.map { it.second.identity }.toSet()
+            val encoded = SingBoxConfigImporter.encodeGroups(result.groups)
+            assertFalse(ProviderAutoGroupTarget.from(group).matches(encoded, ids))
+            val old = group.copy(unavailableReason = null)
+            assertTrue("Legacy exact metadata must not become product AUTO", old.isUnavailable())
+            val oldEncoded = SingBoxConfigImporter.encodeGroups(listOf(old))
+            assertFalse(ProviderAutoGroupTarget.from(old).matches(oldEncoded, ids))
+            val restored = SingBoxConfigImporter.decodeGroups(encoded)
+            assertEquals(result.groups, restored)
+            val presentation = subscriptionListPresentation(result.entries.map { it.second }, restored, true)
+            assertEquals(2, presentation.groups.size)
+            assertTrue(presentation.groups.all { it.primaryMember() == null })
+            assertTrue(selectableSubscriptionProfiles(presentation).isEmpty())
+        }
+        listOf("", ""","mode":"fastest","interrupt_exist_connections":false""").forEach { options ->
+            val row = group(options)
+            assertFalse(row.isUnavailable())
+            assertTrue(row.isAutomatic())
         }
     }
 

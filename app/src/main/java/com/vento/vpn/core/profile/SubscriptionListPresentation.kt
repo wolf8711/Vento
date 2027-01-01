@@ -156,7 +156,10 @@ internal fun providerSortMode(value: String?): Int? = when (value?.trim()?.lower
 internal fun SingBoxConfigImporter.Group.isHeader(): Boolean =
     type == "xray-config:header" || isSectionHeaderTitle(name)
 internal fun SingBoxConfigImporter.Group.isUnavailable(): Boolean =
-    type in setOf("xray-config:unsupported", "clash-load-balance", "provider-unavailable", "fallback") // legacy flattened fallback requires refresh
+    type in setOf("xray-config:unsupported", "clash-load-balance", "provider-unavailable", "fallback") ||
+        // Retain valid native metadata for staging, but fail closed even if an
+        // older stored catalog predates the explicit unavailable reason.
+        (type == "urltest" && (unavailableReason != null || nativeUrlTest?.requiresExactNativeRuntime() == true))
 internal fun SingBoxConfigImporter.Group.isOrderedFallback(): Boolean = type == "fallback:ordered"
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
     !isHeader() && !isUnavailable() && !manualSelector && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single") &&

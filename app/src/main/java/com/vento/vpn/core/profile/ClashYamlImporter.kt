@@ -554,7 +554,7 @@ object ClashYamlImporter {
                 // The leaf selector bridge cannot enforce these explicit group
                 // policies. Keep their row and member inventory, without
                 // offering a different behaviour as an automatic connection.
-                if (rawType == "select" && (
+                if (rawType in setOf("select", "url-test", "fallback") && (
                         (g.containsKey("disable-udp") && g["disable-udp"] != false) ||
                         g.containsKey("interface-name") || g.containsKey("routing-mark"))) {
                     unavailablePolicyNames += groupName

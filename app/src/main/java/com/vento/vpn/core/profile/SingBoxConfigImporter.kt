@@ -144,6 +144,7 @@ object SingBoxConfigImporter {
         val serviceTags = hashSetOf<String>()
         val unsupportedTags = hashSetOf<String>()
         val unsupportedPolicyGroupTags = hashSetOf<String>()
+        val stagedOnlyUrlTestTags = hashSetOf<String>()
         val usedRowTags = (0 until outbounds.length()).mapNotNullTo(hashSetOf()) {
             outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank)
         }
@@ -210,8 +211,17 @@ object SingBoxConfigImporter {
                     unsupportedPolicyGroupTags += tag
                     unsupportedTags += tag
                 }
-                if (type == "urltest" && sourceTagCounts[tag] == 1 && outbound.opt("tag") == tag)
-                    nativeUrlTestSources[tag] = outbound
+                if (type == "urltest") {
+                    // Preserve exact metadata for isolated native staging, but
+                    // never run a non-equivalent single-member AUTO in product.
+                    // Enclosing/flattened groups cannot bypass this rejection.
+                    if (!NativeUrlTestDeclaration.permitsSingleWinnerPolicy(outbound)) {
+                        stagedOnlyUrlTestTags += tag
+                        unsupportedTags += tag
+                    }
+                    if (sourceTagCounts[tag] == 1 && outbound.opt("tag") == tag)
+                        nativeUrlTestSources[tag] = outbound
+                }
                 groups += Group(tag, meaningfulProviderLabel(explicitProviderConfigTitle(outbound), tag,
                     providerNameHintFromDescription(providerConfigDescription(outbound))) ?: tag,
                     type, members, outbound.optString("default").takeIf(String::isNotBlank),
@@ -310,8 +320,9 @@ object SingBoxConfigImporter {
         val resolvedGroups = groups.map { group ->
             val expanded = expansions.getValue(group.tag)
             val unsupportedSelector = group.tag in unsupportedPolicyGroupTags
+            val stagedOnly = group.tag in stagedOnlyUrlTestTags
             val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance" || unsupportedSelector
-            if (missing) skipped += "proxy-group-unsupported"
+            if (missing || stagedOnly) skipped += "proxy-group-unsupported"
             // Only a flat, exact, unique source-member mapping can carry native
             // metadata. Flattened nested/aliased rows still retain legacy presentation.
             val nativeUrlTest = nativeUrlTestSources[group.tag]?.let { source ->
@@ -369,7 +380,7 @@ object SingBoxConfigImporter {
                 },
                 memberTags = expanded.ids, memberOnlyTags = expanded.ids.filterNot { it in independentIds },
                 defaultTag = when {
-                    missing -> null
+                    missing || stagedOnly -> null
                     group.type == "fallback" -> expanded.ids.firstOrNull()
                     else -> group.defaultTag?.takeIf { it in group.memberTags }
                         ?.let { expand(listOf(it), true).ids.firstOrNull() }
@@ -377,6 +388,7 @@ object SingBoxConfigImporter {
                 unavailableReason = when {
                     unsupportedSelector -> "Параметры выбора группы не поддерживаются"
                     missing -> "Неполный или неподдерживаемый состав группы"
+                    stagedOnly -> "Режим группы требует точной работы ядра"
                     else -> null
                 },
                 nativeUrlTest = nativeUrlTest, manualSelector = manualSelector)

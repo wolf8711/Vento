@@ -36,6 +36,15 @@ class NativeUrlTestDeclaration private constructor(
             .put("outbounds", JSONArray(tags))
     }
 
+    /** Vento's production AUTO establishes one verified winner, not a native
+     * per-flow balancer, ordered failover, or forced interruption. This check
+     * is deliberately narrower than metadata/staging admission. */
+    private val exactNativeRuntime = JSONObject(canonicalOptions).let { options ->
+        (options.has("mode") && options.opt("mode") != "fastest") ||
+            options.has("balancer") || options.opt("interrupt_exist_connections") == true
+    }
+    internal fun requiresExactNativeRuntime(): Boolean = exactNativeRuntime
+
     override fun equals(other: Any?) = other is NativeUrlTestDeclaration &&
         canonicalOptions == other.canonicalOptions && memberIdentities == other.memberIdentities && leafProofs == other.leafProofs
     override fun hashCode() = 31 * (31 * canonicalOptions.hashCode() + memberIdentities.hashCode()) + (leafProofs?.hashCode() ?: 0)
@@ -58,6 +67,11 @@ class NativeUrlTestDeclaration private constructor(
                 optionKeys.forEach { key -> if (source.has(key)) options.put(key, source.get(key)) }
                 validated(options, identities)
             }.getOrNull()
+
+        /** Validate policy fields independently of the yet unresolved leaf
+         * inventory; unknown/malformed options cannot authorize an AUTO race. */
+        internal fun permitsSingleWinnerPolicy(source: JSONObject): Boolean =
+            fromSource(source, listOf("policy-validation"))?.requiresExactNativeRuntime() == false
 
         internal fun decode(source: JSONObject?, identities: List<String>): NativeUrlTestDeclaration? =
             runCatching {

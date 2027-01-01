@@ -3,7 +3,7 @@ package com.vento.vpn.platform
 import com.vento.vpn.core.profile.NativeUrlTestLeafFidelity
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.VpnProfile
-import com.vento.vpn.core.profile.isAutomatic
+import com.vento.vpn.core.profile.isHeader
 import com.vento.vpn.core.protocol.ProtocolSingBoxConfig
 import com.vento.vpn.core.protocol.TunnelOptions
 import com.vento.vpn.core.routing.AppRoutingSettings
@@ -63,7 +63,9 @@ internal object NativeProviderCatalogPlan {
     ): Plan? = runCatching {
         require(sourceKey.matches(Regex("[0-9a-f]{32}")))
         val declaration = requireNotNull(group.nativeUrlTest)
-        require(group.type == "urltest" && group.isAutomatic() &&
+        // This plan is inert/fixture-only; product availability must not
+        // confer or deny the isolated native-plan proof on its own.
+        require(group.type == "urltest" && !group.isHeader() &&
             group.tag.isNotBlank() && group.memberTags == declaration.memberIdentities)
         require(group.memberTags.size in 2..32 && members.size == group.memberTags.size)
         require(members.all { it.sourceKey == sourceKey && it.runtimePolicy == null })

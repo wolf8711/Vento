@@ -20,6 +20,7 @@ import com.vento.vpn.core.profile.VpnProfileStore
 import com.vento.vpn.core.profile.SingBoxConfigImporter
 import com.vento.vpn.core.profile.ProviderAutoGroupTarget
 import com.vento.vpn.core.profile.SubscriptionImportPipeline
+import com.vento.vpn.core.profile.isUnavailable
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.concurrent.atomic.AtomicBoolean
@@ -174,13 +175,22 @@ class AutoVerifiedRuntimeFixtureTest {
                   - {name: Blocked, type: select, proxies: [A, B], disable-udp: true}
                   - {name: Parent, type: url-test, proxies: [Blocked]}
             """.trimIndent()
+            val unsupportedModeJson = unsupportedJson.replace(
+                """"type":"selector","tag":"Blocked","outbounds":["a","b"],"interrupt_exist_connections":true""",
+                """"type":"urltest","tag":"Blocked","outbounds":["a","b"],"mode":"balancer","balancer":{"pool":2}""")
+            val unsupportedModeYaml = unsupportedYaml.replace("type: select, proxies: [A, B], disable-udp: true",
+                "type: url-test, proxies: [A, B], disable-udp: true")
             var blockedCommands = 0
             try {
-                for (raw in listOf(unsupportedJson,unsupportedYaml)) {
+                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml)) {
                     val parsed = SubscriptionImportPipeline.parseDetailed(raw,null,emptyMap(),null)
                     assertEquals(2,parsed.entries.size)
                     assertEquals(listOf("Blocked","Parent"),parsed.groups.map{it.name})
-                    assertTrue(parsed.groups.all{it.type=="provider-unavailable" && it.memberTags.size==2})
+                    assertTrue(parsed.groups.all{it.isUnavailable() && it.memberTags.size==2})
+                    if (raw == unsupportedModeJson) {
+                        assertNotNull(parsed.groups.first().nativeUrlTest)
+                        assertEquals("urltest", parsed.groups.first().type)
+                    }
                     val ids=parsed.entries.map{it.second.identity}.toSet()
                     synchronized(SubscriptionMutationLock.lock) {
                         check(prefs.edit().putStringSet("profiles_$keyA",ids)
@@ -226,8 +236,9 @@ class AutoVerifiedRuntimeFixtureTest {
                         .remove("groups_$keyA").commit())
                 }
             }
-            assertEquals(8,blockedCommands)
+            assertEquals(16,blockedCommands)
             Log.i("AutoVerifiedFixture","UNSUPPORTED_SELECTOR_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
+            Log.i("AutoVerifiedFixture","UNSUPPORTED_URLTEST_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)

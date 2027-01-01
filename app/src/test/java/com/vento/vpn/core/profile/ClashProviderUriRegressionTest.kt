@@ -312,7 +312,11 @@ class ClashProviderUriRegressionTest {
               - {name: Blocked, type: select, proxies: [A, B], disable-udp: true}
               - {name: Parent, type: url-test, proxies: [Blocked]}
         """.trimIndent()
-        for (raw in listOf(json, yaml)) {
+        val restrictedUrlTest = yaml.replace("type: select, proxies: [A, B], disable-udp: true",
+            "type: url-test, proxies: [A, B], disable-udp: true")
+        val restrictedFallback = yaml.replace("type: select, proxies: [A, B], disable-udp: true",
+            "type: fallback, proxies: [A, B], routing-mark: 10")
+        for (raw in listOf(json, yaml, restrictedUrlTest, restrictedFallback)) {
             val parsed = VpnSubscriptionParser.parseDetailed(raw)
             assertEquals(2, parsed.entries.size)
             val shown = rows(parsed)
