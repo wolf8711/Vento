@@ -20,11 +20,11 @@ assert all(x["listener"] == 38081 for x in socks if x["target"] is not None), ro
 assert not any(x["event"] == "unexpected_http" for x in rows), rows
 print("PASS: two verified AUTO winners, stale cases rejected, exact logical verified-to-verified rollback retained, six original source-B plus one nested source HTTPS proofs, source-A rejected and browse C preserved")
 
-nested=[re.search(r"NESTED_AUTO_ACTUAL_PASS nonce=([0-9a-f-]{36}) imported=2 ordered=1 rejected_first=1 verified_second=1 exact_source=1 fixture_dns=1$",line) for line in lines]
+nested=[re.search(r"NESTED_AUTO_ACTUAL_PASS nonce=([0-9a-f-]{36}) imported=2 ordered=1 rejected_first=1 verified_second=1 exact_source=1 fixture_dns=1 include_all_sorted=1$",line) for line in lines]
 nested=[m.group(1) for m in nested if m]
 assert len(nested)==1,nested
 matches=[x for x in rows if x.get("event")=="nested_auto_catalog"]
-assert [(x["nonce"],x["kind"]) for x in matches]==[(nested[0],"root"),(nested[0],"plain"),(nested[0],"encoded")],matches
+assert [(x["nonce"],x["kind"]) for x in matches]==[(nested[0],"root"),(nested[0],"encoded"),(nested[0],"plain")],matches
 assert not any(x["identifying"] for x in matches if x["kind"]!="root"),matches
 last=rows.index(matches[-1])
 after=rows[last+1:]
@@ -32,4 +32,4 @@ bad=[i for i,x in enumerate(after) if x.get("event")=="socks" and x["listener"]=
 good=[i for i,x in enumerate(after) if x.get("event")=="socks" and x["listener"]==38081 and x["target"]==38092]
 assert bad and len(good)==1 and min(bad)<good[0],after
 assert len([x for x in after if x.get("event")=="proof"])==1,after
-print("NESTED_AUTO_HOST_PASS exact_catalog=3 leaf_identity_headers=0 ordered_rejected_then_verified=1 exact_proof=1")
+print("NESTED_AUTO_HOST_PASS exact_catalog=3 leaf_identity_headers=0 ordered_rejected_then_verified=1 exact_proof=1 include_all_sorted=1")

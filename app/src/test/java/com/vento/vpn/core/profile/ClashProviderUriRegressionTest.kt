@@ -80,6 +80,35 @@ class ClashProviderUriRegressionTest {
         assertEquals(listOf("AUTO"), rows(parsed).map { it.title })
     }
 
+    @Test fun includeAllProvidersOverridesUseAndSortsNamesWithoutChangingStandaloneOrder() {
+        val source = """
+            proxy-providers:
+              z_good: {type: http, url: 'https://provider.example/good'}
+              a_bad: {type: http, url: 'https://provider.example/bad'}
+            proxies:
+              - {name: Zulu, type: socks5, server: zulu.example, port: 1080}
+              - {name: Alpha, type: socks5, server: alpha.example, port: 1080}
+            proxy-groups:
+              - {name: AUTO sorted, type: fallback, include-all-providers: true, use: [z_good]}
+              - {name: AUTO explicit, type: fallback, use: [z_good, a_bad]}
+              - {name: AUTO inline, type: fallback, include-all-proxies: true}
+              - {name: AUTO both, type: fallback, include-all: true, use: [z_good]}
+        """.trimIndent()
+        val good = vless("good.example", "Good")
+        val bad = vless("bad.example", "Bad")
+        val parsed = VpnSubscriptionParser.parseDetailed(source, linkedMapOf("a_bad" to bad, "z_good" to good))
+        val byId = parsed.entries.associate { it.second.identity to it.second.server }
+        val groups = parsed.groups.associateBy { it.name }
+        fun endpoints(name: String) = groups.getValue(name).memberTags.map(byId::getValue)
+        assertEquals(listOf("bad.example", "good.example"), endpoints("AUTO sorted"))
+        assertEquals(listOf("good.example", "bad.example"), endpoints("AUTO explicit"))
+        assertEquals(listOf("alpha.example", "zulu.example"), endpoints("AUTO inline"))
+        assertEquals(listOf("alpha.example", "zulu.example", "bad.example", "good.example"), endpoints("AUTO both"))
+        assertEquals(groups.getValue("AUTO sorted").memberTags.first(), groups.getValue("AUTO sorted").defaultTag)
+        val ungrouped = VpnSubscriptionParser.parseDetailed(source.substringBefore("proxy-groups:"), mapOf("a_bad" to bad, "z_good" to good))
+        assertEquals(listOf("Zulu", "Alpha", "Good", "Bad"), rows(ungrouped).map { it.title })
+    }
+
     @Test fun missingExtraAmbiguousOrMixedProviderPayloadFailsRatherThanPartialImport() {
         val source = """
             proxies:

@@ -112,7 +112,7 @@ object ClashYamlImporter {
         if (providerPayloads.keys != expectedRemote)
             throw VpnShareLinkParseException("Не получены все Clash/Mihomo proxy-providers")
         // Declaration order, not transport completion/map order, controls
-        // standalone rows and include-all-providers fallback priority.
+        // standalone rows. Automatic group inclusion uses sorted names instead.
         providerDefinitions.forEach { (name, definition) ->
             val nodes = if (definition.str("type").equals("inline", true)) {
                 definition.value("payload") as? List<*>
@@ -381,10 +381,22 @@ object ClashYamlImporter {
             outbounds.put(out)
         }
 
-        // Resolve nested proxy-groups to supported leaf proxies. Provider-backed `use` entries
-        // are not expanded here and are reported below instead of silently disappearing.
-        // Vento stores
-        // group membership as profile identities, so nested groups must be flattened.
+        // Resolve nested proxy-groups and fetched provider-backed entries into
+        // source-local leaf identities. Explicit use order is preserved; Mihomo
+        // include-all flags sort the included proxy/provider names.
+        // Compare code points (UTF-8 lexical order), including non-BMP names.
+        val publicationNameOrder = Comparator<String> { left, right ->
+            var a = 0
+            var b = 0
+            while (a < left.length && b < right.length) {
+                val x = left.codePointAt(a)
+                val y = right.codePointAt(b)
+                if (x != y) return@Comparator x.compareTo(y)
+                a += Character.charCount(x)
+                b += Character.charCount(y)
+            }
+            (left.length - a).compareTo(right.length - b)
+        }
         val groupDefinitions = (root["proxy-groups"] as? List<*>).orEmpty()
             .mapNotNull { it as? Map<*, *> }
         val groupsByName = groupDefinitions.mapNotNull { group ->
@@ -450,14 +462,19 @@ object ClashYamlImporter {
                         type !in providerExcludeTypes && includedByGroupFilters(tag)
                 }.forEach { includedTags += it }
             }
-            strings(group.value("use")).forEach(::addProviderNodes)
-
             val includeAll = group.bool("include-all")
+            val includeAllProviders = includeAll || group.bool("include-all-providers")
+            // include-all-providers replaces explicit use; it does not append
+            // to a manually prioritised list. Provider leaf order remains intact.
+            if (!includeAllProviders) strings(group.value("use")).forEach(::addProviderNodes)
             if (includeAll || group.bool("include-all-proxies")) {
-                inlineProxyTags.filter(::includedByGroupFilters).forEach { includedTags += it }
+                inlineProxyTags.filter(::includedByGroupFilters)
+                    .sortedWith { left, right ->
+                        publicationNameOrder.compare(proxyNamesByTag[left].orEmpty(), proxyNamesByTag[right].orEmpty())
+                    }.forEach { includedTags += it }
             }
-            if (includeAll || group.bool("include-all-providers")) {
-                providerNodeTags.keys.forEach(::addProviderNodes)
+            if (includeAllProviders) {
+                providerDefinitions.keys.sortedWith(publicationNameOrder).forEach(::addProviderNodes)
             }
             // exclude-type applies only to automatic inclusion. If a node was
             // also named explicitly in the group, keep that explicit membership.

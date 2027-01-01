@@ -156,9 +156,9 @@ class Catalog(socketserver.BaseRequestHandler):
                 names={line.split(b":",1)[0].strip().lower() for line in lines[1:] if b":" in line}
                 identifying=bool(names.intersection({b"x-hwid",b"x-device-os",b"x-device-model",b"x-ver-os",b"x-client",b"authorization",b"cookie"}))
                 if kind=="root":
-                    body=(f"proxy-providers:\n  z_bad:\n    type: http\n    url: /nested-auto/{nonce}/plain\n"
-                          f"  a_good:\n    type: http\n    url: /nested-auto/{nonce}/encoded\n"
-                          "proxy-groups:\n- {name: AUTO Nested Games, type: fallback, use: [z_bad, a_good]}\n").encode()
+                    body=(f"proxy-providers:\n  z_good:\n    type: http\n    url: /nested-auto/{nonce}/encoded\n"
+                          f"  a_bad:\n    type: http\n    url: /nested-auto/{nonce}/plain\n"
+                          "proxy-groups:\n- {name: AUTO Nested Games, type: fallback, include-all-providers: true, use: [z_good]}\n").encode()
                     ct="application/x-yaml"
                 elif kind=="plain":
                     body=b"socks5://10.0.2.2:38082#Nested%20Rejected\n"

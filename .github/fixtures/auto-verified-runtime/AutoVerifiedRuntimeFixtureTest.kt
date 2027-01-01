@@ -339,7 +339,7 @@ class AutoVerifiedRuntimeFixtureTest {
                 assertEquals(VentoVpnService.STATUS_CONNECTED,status.getString(VentoVpnService.KEY_STATE,null))
                 assertTrue(hasTun())
                 await("Nested AUTO released"){!autoRuns.busy()}
-                Log.i("AutoVerifiedFixture","NESTED_AUTO_ACTUAL_PASS nonce=$nestedNonce imported=2 ordered=1 rejected_first=1 verified_second=1 exact_source=1 fixture_dns=1")
+                Log.i("AutoVerifiedFixture","NESTED_AUTO_ACTUAL_PASS nonce=$nestedNonce imported=2 ordered=1 rejected_first=1 verified_second=1 exact_source=1 fixture_dns=1 include_all_sorted=1")
             } finally {nestedStart.set(true);stop()}
         } finally {
             if (hasTun() || VentoVpnService.serviceLive) stop()
