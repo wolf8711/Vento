@@ -223,13 +223,28 @@ class ClashProviderUriRegressionTest {
               - {name: Service, type: select, proxies: [First, DIRECT]}
               - {name: Duplicate, type: select, proxies: [First, First]}
               - {name: UnsupportedPolicy, type: select, proxies: [First, Second], disable-udp: true}
+              - {name: BadPolicyType, type: select, proxies: [First, Second], disable-udp: "false"}
+              - {name: SafeUDP, type: select, proxies: [First, Second], disable-udp: false}
+              - {name: InterfacePolicy, type: select, proxies: [First, Second], interface-name: fixture}
+              - {name: MarkPolicy, type: select, proxies: [First, Second], routing-mark: 123}
+              - {name: ParentBlocked, type: select, proxies: [UnsupportedPolicy]}
               - {name: BadDefault, type: select, proxies: [First, Second], default-selected: Missing}
               - {name: Automatic, type: fallback, proxies: [First, Second]}
         """.trimIndent()
         val parsed = VpnSubscriptionParser.parseDetailed(document)
         val groups = parsed.groups.associateBy { it.name }
         val host = parsed.entries.associate { it.second.identity to it.second.server }
-        assertEquals(setOf("Manual", "Scoped", "Included"), parsed.groups.filter { it.manualSelector }.map { it.name }.toSet())
+        assertEquals(setOf("Manual", "Scoped", "Included", "SafeUDP"), parsed.groups.filter { it.manualSelector }.map { it.name }.toSet())
+        val visible = rows(parsed).associateBy { it.title }
+        for (blocked in listOf("UnsupportedPolicy", "BadPolicyType", "InterfacePolicy", "MarkPolicy", "ParentBlocked", "BadDefault")) {
+            val row = visible.getValue(blocked)
+            assertTrue(blocked, row.unavailable)
+            assertFalse(blocked, row.automatic)
+            assertNull(row.profile)
+            assertTrue(row.probeIds.isEmpty())
+        }
+        assertTrue(visible.getValue("Automatic").automatic)
+        assertTrue(visible.getValue("SafeUDP").manualSelector)
         assertEquals(listOf("second.example", "first.example"), groups.getValue("Manual").memberTags.map(host::getValue))
         assertEquals(listOf("z.example", "a.example"), groups.getValue("Scoped").memberTags.map(host::getValue))
         assertEquals("a.example", groups.getValue("Scoped").defaultTag?.let(host::getValue))
@@ -251,13 +266,26 @@ class ClashProviderUriRegressionTest {
             {"type":"selector","tag":"service","outbounds":["a","direct"]},
             {"type":"selector","tag":"unknown","outbounds":["a","b"],"default":"missing"},
             {"type":"selector","tag":"interrupt","outbounds":["a","b"],"interrupt_exist_connections":true},
+            {"type":"selector","tag":"interrupt-type","outbounds":["a","b"],"interrupt_exist_connections":"false"},
+            {"type":"selector","tag":"safe-interrupt","outbounds":["a","b"],"interrupt_exist_connections":false},
+            {"type":"selector","tag":"blocked-parent","outbounds":["interrupt"]},
+            {"type":"urltest","tag":"blocked-auto","outbounds":["unknown","b"]},
             {"type":"selector","tag":"wrong-type","outbounds":["a","b"],"default":1},
             {"type":"urltest","tag":"automatic","outbounds":["a","b"]}
         ]}"""
         val parsed = VpnSubscriptionParser.parseDetailed(document)
         val groups = parsed.groups.associateBy { it.tag }
         val host = parsed.entries.associate { it.second.identity to it.second.server }
-        assertEquals(setOf("manual", "explicit"), parsed.groups.filter { it.manualSelector }.map { it.tag }.toSet())
+        assertEquals(setOf("manual", "explicit", "safe-interrupt"), parsed.groups.filter { it.manualSelector }.map { it.tag }.toSet())
+        val visible = rows(parsed).associateBy { it.title }
+        for (blocked in listOf("unknown", "interrupt", "interrupt-type", "blocked-parent", "blocked-auto", "wrong-type")) {
+            val row = visible.getValue(blocked)
+            assertTrue(blocked, row.unavailable)
+            assertFalse(blocked, row.automatic)
+            assertNull(row.profile)
+            assertTrue(row.probeIds.isEmpty())
+        }
+        assertTrue(visible.getValue("automatic").automatic)
         assertEquals(listOf("b.example", "a.example"), groups.getValue("manual").memberTags.map(host::getValue))
         assertEquals("b.example", groups.getValue("explicit").defaultTag?.let(host::getValue))
         assertEquals(parsed.groups, SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
@@ -267,6 +295,37 @@ class ClashProviderUriRegressionTest {
         assertFalse(SingBoxConfigImporter.decodeGroups(stored.toString()).single { it.tag == "manual" }.manualSelector)
         row.put("members", org.json.JSONArray(listOf(1, 2)))
         assertFalse(SingBoxConfigImporter.decodeGroups(stored.toString()).single { it.tag == "manual" }.manualSelector)
+    }
+
+    @Test fun unsupportedSelectorPolicyCannotEnterGlobalAutoFromEitherFormat() {
+        val json = """{"outbounds":[
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"b","server":"b.example","server_port":1080},
+            {"type":"selector","tag":"Blocked","outbounds":["a","b"],"interrupt_exist_connections":true},
+            {"type":"urltest","tag":"Parent","outbounds":["Blocked"]}
+        ]}"""
+        val yaml = """
+            proxies:
+              - {name: A, type: socks5, server: a.example, port: 1080}
+              - {name: B, type: socks5, server: b.example, port: 1080}
+            proxy-groups:
+              - {name: Blocked, type: select, proxies: [A, B], disable-udp: true}
+              - {name: Parent, type: url-test, proxies: [Blocked]}
+        """.trimIndent()
+        for (raw in listOf(json, yaml)) {
+            val parsed = VpnSubscriptionParser.parseDetailed(raw)
+            assertEquals(2, parsed.entries.size)
+            val shown = rows(parsed)
+            assertEquals(listOf("Blocked", "Parent"), shown.map { it.title })
+            assertTrue(shown.all { it.unavailable && it.probeIds.isEmpty() && it.profile == null })
+            val presentation = subscriptionListPresentation(parsed.entries.map { it.second }, parsed.groups, true)
+            assertTrue(selectableSubscriptionProfiles(presentation).isEmpty())
+            for (group in parsed.groups) {
+                val target = ProviderAutoGroupTarget.from(group)
+                assertFalse(target.matches(SingBoxConfigImporter.encodeGroups(parsed.groups),
+                    parsed.entries.map { it.second.identity }.toSet()))
+            }
+        }
     }
 
     @Test fun internalUriMarkerCannotCreateUsableUntrustedJsonLeaf() {

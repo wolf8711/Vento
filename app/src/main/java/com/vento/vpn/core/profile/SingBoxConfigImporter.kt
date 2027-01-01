@@ -104,11 +104,12 @@ object SingBoxConfigImporter {
     internal fun parseClashWithUriLeaves(
         jsonText: String,
         leaves: Map<String, Pair<String, VpnProfile>>,
-        manualSelectorTags: Set<String> = emptySet()
-    ): Result = parseInternal(jsonText, leaves, manualSelectorTags)
+        manualSelectorTags: Set<String> = emptySet(),
+        unavailablePolicyGroupTags: Set<String> = emptySet()
+    ): Result = parseInternal(jsonText, leaves, manualSelectorTags, unavailablePolicyGroupTags)
 
     private fun parseInternal(jsonText: String, uriLeaves: Map<String, Pair<String, VpnProfile>>,
-        clashManualSelectorTags: Set<String>?): Result {
+        clashManualSelectorTags: Set<String>?, clashUnavailablePolicyGroupTags: Set<String> = emptySet()): Result {
         val root = try { JSONObject(jsonText) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный sing-box JSON")
         }
@@ -142,6 +143,7 @@ object SingBoxConfigImporter {
         val order = mutableListOf<String>()
         val serviceTags = hashSetOf<String>()
         val unsupportedTags = hashSetOf<String>()
+        val unsupportedPolicyGroupTags = hashSetOf<String>()
         val usedRowTags = (0 until outbounds.length()).mapNotNullTo(hashSetOf()) {
             outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank)
         }
@@ -190,6 +192,24 @@ object SingBoxConfigImporter {
                 val members = outbound.optJSONArray("outbounds")?.strings().orEmpty()
                 val tag = sourceTag(outbound) ?: newRowTag("$type-${i + 1}")
                 order += providerGroupOrderToken(tag)
+                // Never reinterpret an explicit, unsupported selector policy
+                // as a Vento AUTO race. Also fence enclosing groups that
+                // reference this row, whilst keeping the original inventory.
+                if (type == "selector") {
+                    val rawDefault = outbound.opt("default")
+                    val badDefault = outbound.has("default") &&
+                        (rawDefault !is String || rawDefault !in members)
+                    val badInterrupt = outbound.has("interrupt_exist_connections") &&
+                        outbound.opt("interrupt_exist_connections") != false
+                    if (badDefault || badInterrupt) {
+                        unsupportedPolicyGroupTags += tag
+                        unsupportedTags += tag
+                    }
+                }
+                if (tag in clashUnavailablePolicyGroupTags) {
+                    unsupportedPolicyGroupTags += tag
+                    unsupportedTags += tag
+                }
                 if (type == "urltest" && sourceTagCounts[tag] == 1 && outbound.opt("tag") == tag)
                     nativeUrlTestSources[tag] = outbound
                 groups += Group(tag, meaningfulProviderLabel(explicitProviderConfigTitle(outbound), tag,
@@ -289,7 +309,8 @@ object SingBoxConfigImporter {
         val leafProofCache = hashMapOf<String, String?>()
         val resolvedGroups = groups.map { group ->
             val expanded = expansions.getValue(group.tag)
-            val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance"
+            val unsupportedSelector = group.tag in unsupportedPolicyGroupTags
+            val missing = expanded.incomplete || expanded.ids.isEmpty() || group.type == "clash-load-balance" || unsupportedSelector
             if (missing) skipped += "proxy-group-unsupported"
             // Only a flat, exact, unique source-member mapping can carry native
             // metadata. Flattened nested/aliased rows still retain legacy presentation.
@@ -353,7 +374,11 @@ object SingBoxConfigImporter {
                     else -> group.defaultTag?.takeIf { it in group.memberTags }
                         ?.let { expand(listOf(it), true).ids.firstOrNull() }
                 },
-                unavailableReason = if (missing) "Неполный или неподдерживаемый состав группы" else null,
+                unavailableReason = when {
+                    unsupportedSelector -> "Параметры выбора группы не поддерживаются"
+                    missing -> "Неполный или неподдерживаемый состав группы"
+                    else -> null
+                },
                 nativeUrlTest = nativeUrlTest, manualSelector = manualSelector)
         }.toMutableList()
         // A provider can publish two standalone labels for exactly the same

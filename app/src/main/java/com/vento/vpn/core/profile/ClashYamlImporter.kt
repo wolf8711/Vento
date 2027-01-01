@@ -494,10 +494,13 @@ object ClashYamlImporter {
         // witness for only those YAML selections whose actual membership/order
         // is exact before flattening, including plain inline/HTTP providers.
         val manualSelectorTags = linkedSetOf<String>()
+        val unavailablePolicyNames = linkedSetOf<String>()
+        val generatedGroupTags = linkedMapOf<String, MutableList<String>>()
         val groupNameCounts = groupDefinitions.groupingBy { it.str("name") }.eachCount()
         fun exactFlatSelector(g: Map<*, *>, name: String, members: List<String>): Boolean {
             val groupFields = setOf("name", "type", "proxies", "use", "include-all-providers",
-                "default-selected", "serverDescription", "server-description", "description")
+                "default-selected", "disable-udp", "serverDescription", "server-description", "description")
+            if (g.containsKey("disable-udp") && g["disable-udp"] != false) return false
             if (g["name"] !is String || g["name"] != name || groupNameCounts[name] != 1 ||
                 name in tagsByName || g.keys.any { it !is String || it !in groupFields }) return false
             fun refs(key: String): List<String>? {
@@ -546,7 +549,17 @@ object ClashYamlImporter {
             val members = resolveGroupMembers(groupName)
             if (members.isNotEmpty() || groupName.isNotBlank()) {
                 val groupTag = unique(groupName, used)
+                generatedGroupTags.getOrPut(groupName) { mutableListOf() } += groupTag
                 val out = JSONObject().put("type", type).put("tag", groupTag).put("display_name", groupName).put("outbounds", JSONArray(members))
+                // The leaf selector bridge cannot enforce these explicit group
+                // policies. Keep their row and member inventory, without
+                // offering a different behaviour as an automatic connection.
+                if (rawType == "select" && (
+                        (g.containsKey("disable-udp") && g["disable-udp"] != false) ||
+                        g.containsKey("interface-name") || g.containsKey("routing-mark"))) {
+                    unavailablePolicyNames += groupName
+                    skipped += "proxy-group-selector-policy"
+                }
                 // Mihomo default-selected names an actual proxy, not a nested
                 // group. Preserve only a unique, source-local leaf that survived
                 // group membership/filtering. Do not infer a default from a
@@ -565,6 +578,7 @@ object ClashYamlImporter {
                         // invalid/ambiguous explicit selection.
                         out.getJSONArray("outbounds").put("@unresolved-default:$groupTag")
                         skipped += "proxy-group-default-unresolved"
+                        unavailablePolicyNames += groupName
                     }
                 }
                 cleanProviderDescription(g.str("serverDescription", "server-description", "description"))?.let { out.put("description", it) }
@@ -575,10 +589,31 @@ object ClashYamlImporter {
             }
             // Provider-backed members are resolved from fetched provider payloads above.
         }
+        // The intermediate JSON is flattened. Propagate unsupported policies
+        // through the original named group references before handing it off.
+        // Match the resolver's proxy-name precedence; include-all adds leaves
+        // only, not group edges. The bounded visited set also handles cycles.
+        val parentsByChild = mutableMapOf<String, MutableSet<String>>()
+        groupDefinitions.forEach { g ->
+            val parent = g.str("name")
+            if (parent.isNotBlank()) (g["proxies"] as? List<*>).orEmpty().forEach { raw ->
+                val child = raw?.toString()?.trim().orEmpty()
+                if (child in groupsByName && child !in tagsByName)
+                    parentsByChild.getOrPut(child) { linkedSetOf() } += parent
+            }
+        }
+        val pendingBlocked = java.util.ArrayDeque(unavailablePolicyNames)
+        while (pendingBlocked.isNotEmpty()) {
+            parentsByChild[pendingBlocked.removeFirst()].orEmpty().forEach { parent ->
+                if (unavailablePolicyNames.add(parent)) pendingBlocked.addLast(parent)
+            }
+        }
+        val unavailablePolicyGroupTags = unavailablePolicyNames.flatMapTo(linkedSetOf()) { generatedGroupTags[it].orEmpty() }
         if(outbounds.length()==0 && endpoints.length()==0)return SingBoxConfigImporter.Result(emptyList(),skipped.toList())
         val document = JSONObject().put("outbounds",outbounds)
         if (endpoints.length() > 0) document.put("endpoints", endpoints)
-        val result=SingBoxConfigImporter.parseClashWithUriLeaves(document.toString(), uriLeaves, manualSelectorTags)
+        val result=SingBoxConfigImporter.parseClashWithUriLeaves(document.toString(), uriLeaves,
+            manualSelectorTags, unavailablePolicyGroupTags)
         val policy = buildRuntimePolicy(root, skipped)
         return result.copy(skippedTypes=(skipped+result.skippedTypes).distinct(), runtimePolicy=policy,
             groups = result.groups.map { it.copy(sourceFormat = "YAML") })
