@@ -142,7 +142,8 @@ internal fun SingBoxConfigImporter.Group.isUnavailable(): Boolean =
     type in setOf("xray-config:unsupported", "clash-load-balance", "provider-unavailable", "fallback") // legacy flattened fallback requires refresh
 internal fun SingBoxConfigImporter.Group.isOrderedFallback(): Boolean = type == "fallback:ordered"
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
-    !isHeader() && !isUnavailable() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single")
+    !isHeader() && !isUnavailable() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single") &&
+        !(type == "selector" && sourceFormat == "YAML" && defaultTag != null && defaultTag in memberTags)
 
 internal fun PresentedSubscriptionGroup.primaryMember(): VpnProfile? =
     if (group.isUnavailable()) null else members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()

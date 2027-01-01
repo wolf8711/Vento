@@ -507,6 +507,26 @@ object ClashYamlImporter {
             if (members.isNotEmpty() || groupName.isNotBlank()) {
                 val groupTag = unique(groupName, used)
                 val out = JSONObject().put("type", type).put("tag", groupTag).put("display_name", groupName).put("outbounds", JSONArray(members))
+                // Mihomo default-selected names an actual proxy, not a nested
+                // group. Preserve only a unique, source-local leaf that survived
+                // group membership/filtering. Do not infer a default from a
+                // flattened group or manufacture one for a dynamic policy.
+                if (rawType == "select" && g.containsKey("default-selected")) {
+                    val rawDefault = g["default-selected"] as? String
+                    val explicit = strings(g.value("proxies"))
+                    val explicitNested = explicit.any { it in groupsByName }
+                    val default = rawDefault?.takeIf { it.isNotBlank() && it == it.trim() && it !in groupsByName &&
+                        (!explicitNested || it in explicit) }
+                        ?.let { name -> tagsByName[name].orEmpty().filter { it in members }.singleOrNull() }
+                    if (default != null) out.put("default", default)
+                    else {
+                        // Keep the logical row visible, but do not fall back
+                        // to an arbitrary member when the provider supplied an
+                        // invalid/ambiguous explicit selection.
+                        out.getJSONArray("outbounds").put("@unresolved-default:$groupTag")
+                        skipped += "proxy-group-default-unresolved"
+                    }
+                }
                 cleanProviderDescription(g.str("serverDescription", "server-description", "description"))?.let { out.put("description", it) }
                 outbounds.put(out)
             } else {

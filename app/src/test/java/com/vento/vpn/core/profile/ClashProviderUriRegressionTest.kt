@@ -109,6 +109,50 @@ class ClashProviderUriRegressionTest {
         assertEquals(listOf("Zulu", "Alpha", "Good", "Bad"), rows(ungrouped).map { it.title })
     }
 
+    @Test fun exactDefaultSelectedPreservesOnlyUniqueSourceLocalMember() {
+        val source = """
+            proxies:
+              - {name: First, type: socks5, server: first.example, port: 1080}
+              - {name: Second, type: socks5, server: second.example, port: 1080}
+            proxy-providers:
+              a: {type: http, url: 'https://provider.example/a'}
+              b: {type: http, url: 'https://provider.example/b'}
+            proxy-groups:
+              - {name: Explicit, type: select, proxies: [First, Second], default-selected: Second}
+              - {name: Scoped, type: select, use: [a], default-selected: Duplicate}
+              - {name: Ambiguous, type: select, use: [a, b], default-selected: Duplicate}
+              - {name: Filtered, type: select, use: [a], exclude-filter: Duplicate, default-selected: Duplicate}
+              - {name: Nested, type: select, proxies: [Explicit], default-selected: Second}
+              - {name: Dynamic, type: fallback, proxies: [First, Second], default-selected: Second}
+        """.trimIndent()
+        val a = vless("a.example", "Duplicate")
+        val b = vless("b.example", "Duplicate")
+        val parsed = VpnSubscriptionParser.parseDetailed(source, mapOf("a" to a, "b" to b))
+        val byId = parsed.entries.associate { it.second.identity to it.second.server }
+        val groups = parsed.groups.associateBy { it.name }
+        assertEquals("second.example", groups.getValue("Explicit").defaultTag?.let(byId::get))
+        assertEquals("a.example", groups.getValue("Scoped").defaultTag?.let(byId::get))
+        assertNull(groups.getValue("Ambiguous").defaultTag)
+        assertNull(groups.getValue("Filtered").defaultTag)
+        assertNull(groups.getValue("Nested").defaultTag)
+        assertTrue(groups.getValue("Ambiguous").isUnavailable())
+        assertTrue(groups.getValue("Filtered").isUnavailable())
+        assertTrue(groups.getValue("Nested").isUnavailable())
+        assertFalse(groups.getValue("Explicit").isAutomatic())
+        assertFalse(groups.getValue("Scoped").isAutomatic())
+        assertTrue(groups.getValue("Dynamic").isAutomatic())
+        assertEquals("first.example", groups.getValue("Dynamic").defaultTag?.let(byId::get))
+        assertTrue(parsed.skippedTypes.contains("proxy-group-default-unresolved"))
+        val restored=SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups))
+        assertEquals(parsed.groups,restored)
+        // The same primaryMember() helper drives ordinary group clicks in Home
+        // and the Servers library. Confirm actual selected leaf, not just metadata.
+        val presented=subscriptionListPresentation(parsed.entries.map { it.second },restored,true).groups.associateBy { it.group.name }
+        assertEquals("second.example",presented.getValue("Explicit").primaryMember()?.server)
+        assertEquals("a.example",presented.getValue("Scoped").primaryMember()?.server)
+        assertNull(presented.getValue("Filtered").primaryMember())
+    }
+
     @Test fun missingExtraAmbiguousOrMixedProviderPayloadFailsRatherThanPartialImport() {
         val source = """
             proxies:
