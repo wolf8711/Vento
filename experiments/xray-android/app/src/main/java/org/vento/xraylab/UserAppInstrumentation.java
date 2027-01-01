@@ -3339,8 +3339,8 @@ public final class UserAppInstrumentation extends Instrumentation {
                     groups.put(new JSONObject().put("name",groupNames[i]).put("type",i==2?"fallback":"select").put("use",refs));
                 }
                 for(int i=0;i<3;i++){
-                    String[] keys={"a","b","dead"},names={"Inline A","Inline B","Inline Dead Peer"};
-                    JSONObject member=new JSONObject().put("name",names[i]).put("type","vless").put("server","10.0.2.2").put("port",19521+i).put("uuid",UUID);
+                    String[] keys={"a","b","dead"},inlinePeerNames={"Inline A","Inline B","Inline Dead Peer"};
+                    JSONObject member=new JSONObject().put("name",inlinePeerNames[i]).put("type","vless").put("server","10.0.2.2").put("port",19521+i).put("uuid",UUID);
                     providers.put(keys[i],new JSONObject().put("type","inline").put("payload",new JSONArray().put(member)));
                 }
                 json.put("proxy-groups",groups).put("proxy-providers",providers);
