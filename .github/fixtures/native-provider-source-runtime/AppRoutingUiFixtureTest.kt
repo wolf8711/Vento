@@ -7,7 +7,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -137,26 +136,62 @@ class AppRoutingUiFixtureTest {
     private fun routingControl(label: String, click: Boolean = true): Boolean {
         val w = device.displayWidth
         val h = device.displayHeight
-        fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (node == null) return null
-            if (node.text?.toString() == label && node.isVisibleToUser) {
-                var action: AccessibilityNodeInfo? = node
-                while (action != null && action.isEnabled && !action.isClickable && action.parent != null) action = action.parent
-                return action
-            }
-            for (index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
-            return null
-        }
-        repeat(24) { step ->
+        val selector = By.pkg(app.packageName).text(label)
+        fun routingVisible() = device.currentPackageName == app.packageName &&
+            (device.hasObject(By.pkg(app.packageName).textContains(normal)) ||
+                device.hasObject(By.pkg(app.packageName).textContains("Маршрутизация по IP / CIDR")) ||
+                device.hasObject(By.pkg(app.packageName).text("Сохранить правила")))
+        data class Target(val rect: android.graphics.Rect, val enabled: Boolean, val clickable: Boolean)
+        var previous: Target? = null
+        // API36 sometimes exposes a visible, enabled Compose button in the
+        // multi-window UiDevice hierarchy while rootInActiveWindow's virtual
+        // ACTION_CLICK is unavailable. Use the actual fresh UiObject2 for the
+        // exact app control, with two stable visible observations. Do not
+        // scroll a visible control away on an accessibility action failure.
+        repeat(40) { step ->
             device.waitForIdle(1000L)
-            val actual = find(instrumentation.uiAutomation.rootInActiveWindow)
-            if (actual != null) {
-                if (!click) return actual.isEnabled
-                if (actual.isEnabled && actual.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            if (!routingVisible()) {
+                previous = null
+                SystemClock.sleep(250L)
+                return@repeat
             }
-            val forward = step < 12
-            device.swipe(w / 2, if (forward) h * 70 / 100 else h * 30 / 100,
-                w / 2, if (forward) h * 30 / 100 else h * 70 / 100, 100)
+            try {
+                var node = device.findObject(selector)
+                var climbed = 0
+                while (node != null && node.isEnabled && !node.isClickable && climbed++ < 4) {
+                    node = node.parent
+                }
+                if (node != null && (node.isClickable || !node.isEnabled)) {
+                    val bounds = node.visibleBounds
+                    if (!bounds.isEmpty && bounds.centerX() in 1 until w && bounds.centerY() in 1 until h) {
+                        val target = Target(android.graphics.Rect(bounds), node.isEnabled, node.isClickable)
+                        if (target == previous && routingVisible()) {
+                            Log.i("AppRoutingUiFixture","ROUTING_STABLE_CONTROL label=$label enabled=${target.enabled} bounds=${target.rect}")
+                            if (!click) return target.enabled
+                            if (target.enabled && target.clickable) {
+                                node.click()
+                                return true
+                            }
+                        }
+                        previous = target
+                        SystemClock.sleep(250L)
+                        return@repeat
+                    }
+                }
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                previous = null
+                SystemClock.sleep(250L)
+                return@repeat
+            }
+            previous = null
+            // Only a missing control on the confirmed routing screen is a
+            // reason to scroll. Subsequent persisted-policy assertions remain
+            // mandatory, so a misplaced click cannot produce a pass.
+            if (routingVisible()) {
+                val forward = step < 20
+                device.swipe(w / 2, if (forward) h * 70 / 100 else h * 30 / 100,
+                    w / 2, if (forward) h * 30 / 100 else h * 70 / 100, 100)
+            }
             SystemClock.sleep(300L)
         }
         dumpUi("missing-routing-control")
