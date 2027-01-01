@@ -66,8 +66,7 @@ assert a<switch[0]<b,events
 assert any(e["kind"]=="health" and e["leaf"]=="A" for e in events[:a]),events
 assert any(e["kind"]=="health" and e["leaf"]=="B" for e in events[switch[0]:b]),events
 assert any(e["kind"]=="unavailable" and e["leaf"]=="A" for e in events[switch[0]:b]),events
-for nonce,leaf in w:
-    assert sum(e["kind"]=="socks" and e["port"]==38091 and e["leaf"]==leaf for e in events)==1,events
+assert [e["leaf"] for e in events if e["kind"]=="socks" and e["port"]==38091]==["A","B","B"],events
 assert not any(e.get("leaf")=="DIRECT" for e in events),events
 print("PROVIDER_EXACT_SOURCE_FAILOVER_PASS",*w)
 
@@ -79,6 +78,19 @@ assert not ({n for n,_ in udp}&{n for n,_ in w})
 assert "PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true" in log
 held=re.findall(r"PROVIDER_RUNTIME_UDP_HELD_RETIRED nonce=([a-f0-9]{32}) peer=B local_closed=true elapsed_ms=(\d+)",log)
 assert len(held)==1 and 0<=int(held[0][1])<=5000,held
+held_tcp=re.findall(r"PROVIDER_RUNTIME_TCP_HELD_RETIRED nonce=([a-f0-9]{32}) peer=B local_closed=true stale_rejected=true elapsed_ms=(\d+)",log)
+assert len(held_tcp)==1 and 0<=int(held_tcp[0][1])<=5000,held_tcp
+tcp_nonce=held_tcp[0][0]
+assert tcp_nonce not in {n for n,_ in w+udp+held}
+assert re.findall(r"TCP_HELD_READ_RELEASE mode=(eof|io_closed)",log) in (["eof"],["io_closed"])
+assert [e for e in events if e["kind"]=="held_tcp_prefix"]==[{"kind":"held_tcp_prefix","leaf":"B","nonce":tcp_nonce}]
+tcp_close=[e for e in events if e["kind"]=="held_tcp_closed"]
+assert len(tcp_close)==1 and tcp_close[0]["leaf"]=="B" and tcp_close[0]["nonce"]==tcp_nonce and 0<=tcp_close[0]["ms"]<7000,tcp_close
+assert not any(e["kind"] in {"held_tcp_unexpected_data","held_tcp_close_failed"} for e in events)
+prefix_idx=next(i for i,e in enumerate(events) if e["kind"]=="held_tcp_prefix")
+close_idx=next(i for i,e in enumerate(events) if e["kind"]=="held_tcp_closed")
+assert b<prefix_idx<close_idx,events
+print("PROVIDER_HELD_TCP_RETIRE_PASS",tcp_nonce,held_tcp[0][1],"native_peer_closed=1 local_closed=1 stale_rejected=1 direct=0")
 release=re.findall(r"UDP_HELD_READ_RELEASE mode=(socket_closed|timeout_closed)",log)
 assert len(release)==1,release
 print("PROVIDER_HELD_UDP_READ_RELEASE",release[0])

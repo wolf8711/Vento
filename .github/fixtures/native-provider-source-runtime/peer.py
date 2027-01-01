@@ -197,6 +197,21 @@ class Origin(socketserver.BaseRequestHandler):
                 elif p=="/health":
                     log(kind="health",leaf=self.server.leaf)
                     s.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                elif re.fullmatch(r"/held-tcp/[a-f0-9]{32}",p):
+                    nonce=p.rsplit("/",1)[1]
+                    leaf=self.server.leaf
+                    log(kind="held_tcp_prefix",leaf=leaf,nonce=nonce)
+                    s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 32768\r\nConnection: close\r\n\r\n"+f"{leaf}:{nonce}".encode())
+                    start=time.monotonic()
+                    s.settimeout(7)
+                    try:
+                        data=s.recv(1)
+                        if data:log(kind="held_tcp_unexpected_data",leaf=leaf,nonce=nonce)
+                        else:log(kind="held_tcp_closed",leaf=leaf,nonce=nonce,ms=round(1000*(time.monotonic()-start)))
+                    except (ssl.SSLEOFError,ConnectionResetError):
+                        log(kind="held_tcp_closed",leaf=leaf,nonce=nonce,ms=round(1000*(time.monotonic()-start)))
+                    except OSError:
+                        log(kind="held_tcp_close_failed",leaf=leaf,nonce=nonce)
                 elif p.startswith("/traffic/") and len(p)==41 and p[9:].isalnum():
                     nonce=p[9:];body=f"{self.server.leaf}:{nonce}".encode()
                     log(kind="payload",leaf=self.server.leaf,nonce=nonce)

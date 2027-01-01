@@ -388,9 +388,61 @@ class NativeProviderRuntimeFixtureTest {
                 }) } catch(error:Throwable) { heldError.set(error) }
                 finally { udpDone.countDown() }
             },"NativeProvider-held-UDP")
+            // Hold an authenticated TCP/TLS response concurrently with UDP.
+            // The peer sends only a nonce-bearing prefix and never closes
+            // normally. Observe local owner closure before use{} cleanup.
+            val tcpNonce=UUID.randomUUID().toString().replace("-","")
+            val tcpReady=java.util.concurrent.CountDownLatch(1)
+            val tcpDone=java.util.concurrent.CountDownLatch(1)
+            val tcpTuple=java.util.concurrent.atomic.AtomicReference<NativeGroupTerminalWitness.Tuple>()
+            val tcpError=java.util.concurrent.atomic.AtomicReference<Throwable>()
+            val tcpWorker=Thread({
+                try {
+                    service.probe(network,target,38091).use { probe ->
+                        val raw=probe.socket
+                        tcpTuple.set(probe.tuple)
+                        raw.soTimeout=5000
+                        probe.requireCurrent()
+                        (tls.socketFactory.createSocket(raw,"10.0.2.2",38091,true) as SSLSocket).use { s ->
+                            s.sslParameters=s.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+                            probe.requireCurrent();s.startHandshake();probe.requireCurrent()
+                            s.outputStream.write("GET /held-tcp/$tcpNonce HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray())
+                            s.outputStream.flush()
+                            val input=s.inputStream
+                            val expected=("HTTP/1.1 200 OK\r\nContent-Length: 32768\r\nConnection: close\r\n\r\nB:"+tcpNonce).toByteArray()
+                            val actual=ByteArray(expected.size)
+                            var read=0
+                            while(read<actual.size){
+                                val count=input.read(actual,read,actual.size-read)
+                                check(count>0) { "Held TCP prefix truncated" }
+                                read+=count
+                            }
+                            check(actual.contentEquals(expected)) { "Wrong held TCP peer or prefix" }
+                            probe.requireCurrent()
+                            check(!raw.isClosed)
+                            tcpReady.countDown()
+                            s.soTimeout=5000
+                            val release=try {
+                                check(input.read()==-1) { "Unexpected post-prefix TCP payload" }
+                                "eof"
+                            } catch(error:java.io.IOException) { "io_closed" }
+                            // Neither a peer EOF nor a timeout alone proves
+                            // local retirement. Check the original raw socket
+                            // before this TLS wrapper or probe closes it.
+                            check(raw.isClosed && !guard.isCurrent()) { "TCP owner was not retired" }
+                            check(runCatching { probe.requireCurrent() }.isFailure)
+                            Log.i("ProviderRuntimeFixture","TCP_HELD_READ_RELEASE mode=$release")
+                        }
+                    }
+                } catch(error:Throwable) { tcpError.set(error) }
+                finally { tcpDone.countDown() }
+            },"NativeProvider-held-TCP")
             heldWorker.start()
+            tcpWorker.start()
             assertTrue("live UDP association not established",udpReady.await(8,TimeUnit.SECONDS))
+            assertTrue("live TCP response prefix not established",tcpReady.await(8,TimeUnit.SECONDS))
             assertFalse("held UDP finished before source retirement",udpDone.await(250,TimeUnit.MILLISECONDS))
+            assertFalse("held TCP finished before source retirement",tcpDone.count==0L)
             assertTrue(guard.isCurrent() && service.network()==network)
             val heldStart=SystemClock.elapsedRealtime()
             synchronized(SubscriptionMutationLock.lock) {
@@ -398,12 +450,19 @@ class NativeProviderRuntimeFixtureTest {
             }
             assertFalse(guard.isCurrent())
             assertTrue("held UDP not cancelled by source retirement",udpDone.await(5,TimeUnit.SECONDS))
+            assertTrue("held TCP not cancelled by source retirement",tcpDone.await(5,TimeUnit.SECONDS))
+            val heldElapsed=SystemClock.elapsedRealtime()-heldStart
             heldWorker.join(1000)
+            tcpWorker.join(1000)
             heldError.get()?.let{throw AssertionError("held UDP retirement failed",it)}
+            tcpError.get()?.let{throw AssertionError("held TCP retirement failed",it)}
+            assertNotNull(tcpTuple.get())
+            assertTrue("held TCP and UDP retirement exceeded bound",heldElapsed<=5000L)
             assertEquals("B",heldResult.get()?.first)
             assertEquals(heldTuple.get(),heldResult.get()?.second)
             assertNotEquals(udpSecond,heldTuple.get())
-            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_UDP_HELD_RETIRED nonce=$heldNonce peer=B local_closed=true elapsed_ms=${SystemClock.elapsedRealtime()-heldStart}")
+            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_UDP_HELD_RETIRED nonce=$heldNonce peer=B local_closed=true elapsed_ms=$heldElapsed")
+            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_TCP_HELD_RETIRED nonce=$tcpNonce peer=B local_closed=true stale_rejected=true elapsed_ms=$heldElapsed")
             assertTrue("source refresh did not retire TUN",NativeProviderFixtureService.parked.await(20,TimeUnit.SECONDS))
             NativeProviderFixtureService.stopError?.let{throw AssertionError("retire failed",it)}
             assertTrue(NativeProviderFixtureService.sourceRetired)
@@ -413,6 +472,10 @@ class NativeProviderRuntimeFixtureTest {
             assertTrue(runCatching { service.udpFixture(network,UUID.randomUUID().toString().replace("-","")) }.isFailure)
             assertTrue(runCatching { service.terminal(udpSecond) }.getOrNull()==null)
             assertTrue(runCatching { service.terminal(checkNotNull(heldTuple.get())) }.getOrNull()==null)
+            assertTrue(runCatching { service.terminal(checkNotNull(tcpTuple.get())) }.getOrNull()==null)
+            val staleTcp=runCatching { service.probe(network,target,38091) }.getOrNull()
+            staleTcp?.close()
+            assertNull("stale TCP probe opened",staleTcp)
             Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true")
             // The same attached service remains alive after the exact TUN
             // has been removed. The independent policy is still ON.
