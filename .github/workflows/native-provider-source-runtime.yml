@@ -283,7 +283,8 @@ jobs:
           grep -Fx 'OK (5 tests)' "$fix/instrument.txt"
           python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
           adb logcat -c
-          timeout 210 adb shell am instrument -w -r -e class com.vento.vpn.platform.AppRoutingUiFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/routing-ui-instrument.txt"
+          # Expanded UI fixture performs four actual navigation cycles plus draft editing.
+          timeout 420 adb shell am instrument -w -r -e class com.vento.vpn.platform.AppRoutingUiFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/routing-ui-instrument.txt"
           adb logcat -d -s AppRoutingUiFixture:I > "$fix/routing-ui-log.txt"
           grep -Fx 'OK (1 test)' "$fix/routing-ui-instrument.txt"
           grep -F 'ROUTING_CORRUPT_UI_PASS cancel=1 persisted=1 reset=1 restored=1 unrelated=1 vpn_started=0' "$fix/routing-ui-log.txt"
