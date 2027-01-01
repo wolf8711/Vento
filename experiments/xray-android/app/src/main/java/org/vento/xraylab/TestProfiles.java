@@ -623,13 +623,15 @@ final class TestProfiles {
     }
     /** A simple sing-box final selector is a single publication. Only
      * independent, exactly represented VLESS TCP leaves are admitted here.
-     * Full application routing/DNS, default selectors, nested groups and
-     * unsupported dial/transport options are not translated or discarded. */
+     * An explicit, exact default tag is preserved as a provider choice, not
+     * a user choice. Missing defaults stay manual in this translation.
+     * Full routing/DNS, nested groups and unsupported runtime semantics
+     * are not translated or discarded. */
     private static Selector singBoxSelect(JSONObject document,JSONObject group,JSONArray all,String name,String description)throws Exception{
         require(onlyKeys(document,"outbounds","route","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description"),"JSON_SCHEMA");
         JSONObject route=document.getJSONObject("route");
         require(onlyKeys(route,"final")&&route.opt("final") instanceof String&&"selector".equals(group.opt("type")),"JSON_SCHEMA");
-        require(onlyKeys(group,"type","tag","outbounds","description","subtitle","serverDescription","server_description")&&group.opt("tag") instanceof String,"JSON_SCHEMA");
+        require(onlyKeys(group,"type","tag","outbounds","default","description","subtitle","serverDescription","server_description")&&group.opt("tag") instanceof String,"JSON_SCHEMA");
         String tag=group.getString("tag");
         require(safeSelectName(name)&&safeSelectName(tag)&&tag.equals(route.getString("final")),"JSON_SCHEMA");
         JSONArray refs=group.getJSONArray("outbounds");
@@ -653,7 +655,7 @@ final class TestProfiles {
             require(member.group==null&&member.dependencies.length()==0,"JSON_SCHEMA");
             names.add(ref);choices.add(selectedClashMember(name,description,member.outbound));
         }
-        return new Selector(name,description,names,choices);
+        return new Selector(name,description,names,choices,exactSelectorDefault(group,"default",names));
     }
     static Selector restoreSelector(JSONObject data)throws Exception{
         require(onlyKeys(data,"name","description","members","default")&&data.opt("name") instanceof String&&data.opt("description") instanceof String,"CLASH_GROUP");
@@ -1078,7 +1080,7 @@ final class TestProfiles {
                         Selector selector=singBoxSelect(obj,node,outbounds,name,subtitle);
                         require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"JSON_SCHEMA");
                         if(selector.names.size()==1)result.acceptFixedSelector(selector);
-                        else result.acceptSelector(selector,-1);
+                        else result.acceptPublishedSelector(selector);
                     }catch(Exception unsupported){result.skip("group","JSON_SCHEMA",name,subtitle);}
                     return;
                 }

@@ -3007,12 +3007,44 @@ public final class UserAppInstrumentation extends Instrumentation {
                 fixedDoc.put("outbounds",new JSONArray().put(new JSONObject(selector.toString()).put("outbounds",new JSONArray().put("Sing A"))).put(a));
                 TestProfiles.Result fixed=TestProfiles.parse(fixedDoc.toString());
                 require(fixed.rows.size()==1&&fixed.profiles.size()==1&&fixed.rows.get(0).profile.group!=null,"Sing single-member group");
+                JSONObject defaultDoc=new JSONObject(json);
+                defaultDoc.getJSONArray("outbounds").getJSONObject(0).put("default","Sing B");
+                TestProfiles.Result defaultResult=TestProfiles.parse(defaultDoc.toString());
+                TestProfiles.Row defaultRow=defaultResult.rows.get(0);
+                require(defaultResult.rows.size()==1&&defaultResult.profiles.size()==1&&"default".equals(defaultRow.choiceOrigin)&&defaultRow.memberIndex==1
+                    &&19514==defaultRow.profile.outbound.getJSONObject("settings").getInt("port"),"Sing exact published default");
+                require(TestProfiles.parse(b64(defaultDoc.toString())).rows.get(0).memberIndex==1&&
+                    TestSelection.same(defaultRow.selector.serialized(),TestProfiles.restoreSelector(defaultRow.selector.serialized()).serialized()),"Sing default encoded/canonical codec");
+                JSONObject defaultA=new JSONObject(defaultDoc.toString());
+                defaultA.getJSONArray("outbounds").getJSONObject(0).put("default","Sing A").put("outbounds",new JSONArray().put("Sing B").put("Sing A"));
+                TestProfiles.Result defaultAResult=TestProfiles.parse(defaultA.toString());
+                TestProfiles.Row updatedDefault=defaultAResult.preserveChoices(defaultResult).rows.get(0);
+                require("default".equals(updatedDefault.choiceOrigin)&&updatedDefault.memberIndex==1
+                    &&19513==updatedDefault.profile.outbound.getJSONObject("settings").getInt("port"),"Sing updated provider default not honored");
+                TestProfiles.Result explicitDefault=defaultResult.withChoice(0,1);
+                TestProfiles.Row kept=defaultAResult.preserveChoices(explicitDefault).rows.get(0);
+                require("user".equals(kept.choiceOrigin)&&kept.memberIndex==0&&19514==kept.profile.outbound.getJSONObject("settings").getInt("port"),"Sing exact explicit override lost when default changed");
+                JSONObject changedDefaultPeer=new JSONObject(defaultA.toString());
+                changedDefaultPeer.getJSONArray("outbounds").getJSONObject(2).put("server_port",19515);
+                TestProfiles.Result pendingDefault=TestProfiles.parse(changedDefaultPeer.toString()).preserveChoices(explicitDefault);
+                require(pendingDefault.rows.get(0).profile==null&&"pending".equals(pendingDefault.rows.get(0).choiceOrigin)&&
+                    defaultAResult.preserveChoices(pendingDefault).rows.get(0).profile==null,"Sing changed explicit member silently fell back or reactivated");
+                JSONObject fixedDefaultA=new JSONObject(fixedDoc.toString());
+                fixedDefaultA.getJSONArray("outbounds").getJSONObject(0).put("default","Sing A");
+                TestProfiles.Row shrink=TestProfiles.parse(fixedDefaultA.toString()).preserveChoices(explicitDefault).rows.get(0);
+                require(shrink.selector!=null&&shrink.profile==null&&"pending".equals(shrink.choiceOrigin),"Sing shrinking group silently replaced user member");
                 // All incompatible publications remain one unavailable row.
                 ArrayList<JSONObject> bad=new ArrayList<>();
                 bad.add(new JSONObject(json).put("dns",new JSONObject()));
                 bad.add(new JSONObject(json).put("route",new JSONObject().put("final","Final choice").put("rules",new JSONArray())));
                 JSONObject badType=new JSONObject(json);badType.getJSONArray("outbounds").getJSONObject(0).put("type","urltest");bad.add(badType);
-                JSONObject badDefault=new JSONObject(json);badDefault.getJSONArray("outbounds").getJSONObject(0).put("default","Sing B");bad.add(badDefault);
+                for(Object invalidDefault:new Object[]{"Missing","DIRECT","","Final choice",Boolean.TRUE,new JSONArray().put("Sing B"),JSONObject.NULL}){
+                    JSONObject badDefault=new JSONObject(json);badDefault.getJSONArray("outbounds").getJSONObject(0).put("default",invalidDefault);bad.add(badDefault);
+                }
+                for(boolean interrupt:new boolean[]{false,true}){
+                    JSONObject unsupportedSwitch=new JSONObject(defaultDoc.toString());
+                    unsupportedSwitch.getJSONArray("outbounds").getJSONObject(0).put("interrupt_exist_connections",interrupt);bad.add(unsupportedSwitch);
+                }
                 JSONObject badDirect=new JSONObject(json);badDirect.getJSONArray("outbounds").getJSONObject(2).put("type","direct");bad.add(badDirect);
                 JSONObject badNested=new JSONObject(json);badNested.getJSONArray("outbounds").getJSONObject(2).put("type","selector");bad.add(badNested);
                 JSONObject badDuplicate=new JSONObject(json);badDuplicate.getJSONArray("outbounds").getJSONObject(2).put("tag","Sing A");bad.add(badDuplicate);
@@ -3078,7 +3110,28 @@ public final class UserAppInstrumentation extends Instrumentation {
                         clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Sing explicit selector TUN");
                         http("198.18.0.1","10.78.0.2",i==0?"/sing-select-a":"/sing-select-b");singSelectorUdp(i==0?"a":"b");stopped();
                     }
-                    report.append("SINGBOX_SELECTOR_TUN_PASS fixed=1 exact=2 udp=3 pending=1 cancel=1 persisted=2 reopened=2 reorder=2 changed_pending=2 unavailable=10 wrong_credential_blocked=1\n");
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove manual sing selector");
+                    paste(defaultDoc.toString());waitFor(()->groups()==before+1&&count()==1&&importReady(),"Sing published default import");
+                    TestSubscriptions.Group persistedDefault=TestSubscriptions.load(getTargetContext()).get(before);
+                    TestProfiles.Row actualDefault=persistedDefault.result.rows.get(0);
+                    require("default".equals(actualDefault.choiceOrigin)&&actualDefault.memberIndex==1&&
+                        19514==actualDefault.profile.outbound.getJSONObject("settings").getInt("port"),"Sing exact default persistence");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Sing default actual TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-default-b");singSelectorUdp("default-b");stopped();
+                    runOnMainSync(()->{
+                        android.widget.ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,0,0),"Sing default selector row action");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Sing default selector dialog missing");
+                        require(dialog.getListView().performItemClick(null,0,0),"Sing explicit default override");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==0,"Sing default override saved");
+                    TestProfiles.Row actualOverride=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0);
+                    require("user".equals(actualOverride.choiceOrigin)&&actualOverride.memberIndex==0&&
+                        19513==actualOverride.profile.outbound.getJSONObject("settings").getInt("port"),"Sing explicit override persistence");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Sing explicit default override actual TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-default-user-a");singSelectorUdp("default-user-a");stopped();
+                    report.append("SINGBOX_SELECTOR_TUN_PASS fixed=1 exact=2 udp=5 pending=1 cancel=1 persisted=2 reopened=2 reorder=2 changed_pending=2 unavailable="+bad.size()+" wrong_credential_blocked=1 default=1 override=1 provider_update=1 explicit_retained=1 retired=1 shrink_pending=1\n");
                 }finally{
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove sing selector fixture");}
                 }

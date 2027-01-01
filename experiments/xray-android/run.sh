@@ -128,14 +128,14 @@ for peer in a b; do
   test "$(grep -Fc "GET /clash-multi-$peer HTTP/1.0" "$LAB/http.log")" = 1
   test "$(grep -Fc "GET /clash-select-$peer HTTP/1.0" "$LAB/http.log")" = 2
 done
-grep -Fx 'SINGBOX_SELECTOR_TUN_PASS fixed=1 exact=2 udp=3 pending=1 cancel=1 persisted=2 reopened=2 reorder=2 changed_pending=2 unavailable=10 wrong_credential_blocked=1' "$LAB/user-app.log"
+grep -Fx 'SINGBOX_SELECTOR_TUN_PASS fixed=1 exact=2 udp=5 pending=1 cancel=1 persisted=2 reopened=2 reorder=2 changed_pending=2 unavailable=18 wrong_credential_blocked=1 default=1 override=1 provider_update=1 explicit_retained=1 retired=1 shrink_pending=1' "$LAB/user-app.log"
 if grep -F "GET /sing-select-denied HTTP/" "$LAB/http.log"; then exit 1; fi
-test "$(grep -Fc '[sing-select-a -> http-fixture]' "$LAB/server.log")" = 2
-test "$(grep -Fc '[sing-select-b -> http-fixture]' "$LAB/server.log")" = 1
-for path in fixed a b; do test "$(grep -Fc "GET /sing-select-$path HTTP/1.0" "$LAB/http.log")" = 1; done
-test "$(grep -Fc '[sing-select-a -> dns-fixture]' "$LAB/server.log")" -ge 2
-test "$(grep -Fc '[sing-select-b -> dns-fixture]' "$LAB/server.log")" -ge 1
-for path in fixed a b; do test "$(grep -Fc "DNS b'sing-selector-$path.test' 1 answered True transport UDP" "$LAB/http.log")" = 1; done
+test "$(grep -Fc '[sing-select-a -> http-fixture]' "$LAB/server.log")" = 3
+test "$(grep -Fc '[sing-select-b -> http-fixture]' "$LAB/server.log")" = 2
+for path in fixed a b default-b default-user-a; do test "$(grep -Fc "GET /sing-select-$path HTTP/1.0" "$LAB/http.log")" = 1; done
+test "$(grep -Fc '[sing-select-a -> dns-fixture]' "$LAB/server.log")" -ge 3
+test "$(grep -Fc '[sing-select-b -> dns-fixture]' "$LAB/server.log")" -ge 2
+for path in fixed a b default-b default-user-a; do test "$(grep -Fc "DNS b'sing-selector-$path.test' 1 answered True transport UDP" "$LAB/http.log")" = 1; done
 grep -Fx 'CLASH_SELECTOR_LIVE_REFRESH_PASS exact_reorder=1 changed_pending=1 session_stable=1 no_fallback=1' "$LAB/user-app.log"
 grep -Fx 'XRAY_NESTED_PROVIDER_PASS rows=7 profiles=5 synthetic=500 ordered=1 retained=1 real_tun=1 foreign_blocked=1' "$LAB/user-app.log"
 for kind in start root plain encoded; do
