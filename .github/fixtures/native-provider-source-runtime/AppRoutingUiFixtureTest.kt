@@ -60,94 +60,78 @@ class AppRoutingUiFixtureTest {
 
     private fun enterRouting(expectedText: String = "Правила требуют проверки") {
         val target = "Маршрутизация приложений"
+        val title = By.pkg(app.packageName).text("Настройки")
+        val row = By.pkg(app.packageName).textContains(target)
+        val rowDescription = By.pkg(app.packageName).descContains(target)
         val w = device.displayWidth
         val h = device.displayHeight
-        // API 33 exposed the real scrollable Settings container but a
-        // coordinate sweep ended back at the top without finding the row.
-        // Scroll the actual Compose accessibility container instead of
-        // sending gestures across nested settings controls. No navigation
-        // state is injected and the real clickable row is still required.
-        fun collect(node: AccessibilityNodeInfo?, result: MutableList<AccessibilityNodeInfo>, scrolls: MutableList<AccessibilityNodeInfo>) {
-            if (node == null) return
-            if (node.text?.toString()?.contains(target) == true || node.contentDescription?.toString()?.contains(target) == true) result.add(node)
-            if (node.packageName?.toString() == app.packageName && node.isVisibleToUser && node.isScrollable) scrolls.add(node)
-            for (index in 0 until node.childCount) collect(node.getChild(index), result, scrolls)
-        }
-        repeat(60) { step ->
+        // Settings places Routing immediately below its title. After the system
+        // Back navigation, Android can briefly expose the old Compose virtual
+        // node or no current scroll container. Swiping then scrolled the new
+        // Settings page into Appearance; an old node's touch opened a different
+        // dropdown (observed on API33/36). Wait for the actual destination and
+        // a fresh stable visible row, without any gesture during transition.
+        fun settingsVisible(): Boolean = device.currentPackageName == app.packageName &&
+            device.hasObject(title) &&
+            (device.hasObject(row) || device.hasObject(rowDescription)) &&
+            !device.hasObject(By.textContains(warning)) &&
+            !device.hasObject(By.textContains(normal))
+        var previous: android.graphics.Rect? = null
+        var clicked = false
+        for (step in 0 until 40) {
             device.waitForIdle(1000L)
-            val nodes = mutableListOf<AccessibilityNodeInfo>()
-            val scrolls = mutableListOf<AccessibilityNodeInfo>()
-            collect(instrumentation.uiAutomation.rootInActiveWindow, nodes, scrolls)
-            if (nodes.isNotEmpty()) {
-                // A UiObject2 obtained separately is a stale snapshot during Compose
-                // recomposition (API 33 failure was diagnostic getVisibleBounds).
-                // Only report the same virtual accessibility nodes used for the action.
-                Log.i("AppRoutingUiFixture", "ROUTING_ROW_SEEN step=$step accessibility=${nodes.size}")
+            if (!settingsVisible()) {
+                previous = null
+                SystemClock.sleep(250L)
+                continue
             }
-            for (node in nodes) {
-                var action: AccessibilityNodeInfo? = node
-                while (action != null && !action.isClickable) action = action.parent
-                if (action == null || !action.isVisibleToUser) continue
-                var clicked = action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                // API36 can expose the row after Back while its virtual click action
-                // returns false. Use a fresh, visible node from the same package and
-                // perform a real touch on that exact label, not a guessed coordinate.
-                if (!clicked && device.currentPackageName == app.packageName) {
-                    try {
-                        // The merged Compose node may contain extra caption text or
-                        // expose a content description instead of an exact-text node.
-                        // Reacquire the actual visible label and use its screen bounds;
-                        // never guess coordinates or bypass the actual Settings row.
-                        val fresh = device.findObject(By.pkg(app.packageName).textContains(target))
-                            ?: device.findObject(By.pkg(app.packageName).descContains(target))
-                        val bounds = fresh?.visibleBounds ?: android.graphics.Rect().also {
-                            if (node.isVisibleToUser && node.packageName?.toString() == app.packageName) {
-                                node.getBoundsInScreen(it)
-                            }
-                        }
-                        if (!bounds.isEmpty && bounds.centerX() in 1 until w && bounds.centerY() in 1 until h) {
-                            clicked = device.click(bounds.centerX(), bounds.centerY())
-                        }
-                        Log.i("AppRoutingUiFixture", "ROUTING_REAL_TOUCH result=$clicked step=$step bounds=$bounds")
-                    } catch (_: androidx.test.uiautomator.StaleObjectException) {
-                        // Compose replaced the node: the next iteration reacquires it.
-                    }
+            try {
+                val fresh = device.findObject(row) ?: device.findObject(rowDescription)
+                val bounds = fresh?.visibleBounds
+                if (fresh == null || bounds == null || bounds.isEmpty ||
+                    bounds.centerX() !in 1 until w || bounds.centerY() !in 1 until h) {
+                    previous = null
+                    SystemClock.sleep(250L)
+                    continue
                 }
-                Log.i("AppRoutingUiFixture", "ROUTING_ACCESSIBILITY_ACTION result=$clicked step=$step")
-                if (!clicked) continue
-                if (device.wait(Until.hasObject(By.textContains(expectedText)), 7500L)) return
-                // A re-opened valid routing page restores its previous scroll
-                // position. API29 reached the actual CIDR section, not the top
-                // mode heading. Confirm a unique routing-page marker, then
-                // scroll back to the required heading without bypassing it.
-                if (expectedText == normal && device.hasObject(By.textContains("Маршрутизация по IP / CIDR"))) {
-                    Log.i("AppRoutingUiFixture", "ROUTING_VALID_PAGE_RESTORED_SCROLL")
-                    repeat(16) {
-                        device.swipe(w / 2, h * 30 / 100, w / 2, h * 76 / 100, 100)
-                        device.waitForIdle(1000L)
-                        if (device.hasObject(By.textContains(expectedText))) return
-                    }
+                if (previous != bounds) {
+                    previous = android.graphics.Rect(bounds)
+                    SystemClock.sleep(250L)
+                    continue
                 }
-                dumpUi("routing-action-no-warning")
-                fail("Routing accessibility action succeeded but expected screen did not appear")
+                if (!settingsVisible()) {
+                    previous = null
+                    continue
+                }
+                // UiObject2.click targets this live visible row. No stale
+                // AccessibilityNodeInfo bounds, guessed coordinate or swipe.
+                fresh.click()
+                clicked = true
+                Log.i("AppRoutingUiFixture", "ROUTING_STABLE_SETTINGS_TOUCH step=$step bounds=$bounds")
+                break
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                previous = null
+                SystemClock.sleep(250L)
             }
-            val forward = step < 30
-            val scrollAction = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            // The outermost visible scrollable node is the settings list.
-            val scroll = scrolls.firstOrNull { it.actionList.any { action -> action.id == scrollAction } }
-            val moved = scroll?.performAction(scrollAction) == true
-            Log.i("AppRoutingUiFixture", "ROUTING_SETTINGS_SCROLL step=$step forward=$forward accessibility=$moved containers=${scrolls.size}")
-            if (!moved && scrolls.isEmpty()) {
-                // Older platform fallback only when no scrollable semantics
-                // were exposed, still using the actual visible screen.
-                val upper = h * 32 / 100
-                val lower = h * 76 / 100
-                device.swipe(w / 2, if (forward) lower else upper, w / 2, if (forward) upper else lower, 100)
-            }
-            SystemClock.sleep(450L)
         }
-        dumpUi("routing-unreachable")
-        fail("Routing row not reachable in actual Settings")
+        if (!clicked) {
+            dumpUi("routing-stable-settings-unreachable")
+            fail("Routing row not reachable in actual stable Settings")
+        }
+        if (device.wait(Until.hasObject(By.textContains(expectedText)), 7500L)) return
+        // A re-opened valid routing page restores its previous scroll position.
+        // Only scroll after confirming a marker unique to the actual routing
+        // screen; never send a gesture while the Settings page is still active.
+        if (expectedText == normal && device.hasObject(By.textContains("Маршрутизация по IP / CIDR"))) {
+            Log.i("AppRoutingUiFixture", "ROUTING_VALID_PAGE_RESTORED_SCROLL")
+            repeat(16) {
+                device.swipe(w / 2, h * 30 / 100, w / 2, h * 76 / 100, 100)
+                device.waitForIdle(1000L)
+                if (device.hasObject(By.textContains(expectedText))) return
+            }
+        }
+        dumpUi("routing-action-no-warning")
+        fail("Routing row touch did not open expected screen")
     }
 
     private fun routingControl(label: String, click: Boolean = true): Boolean {
