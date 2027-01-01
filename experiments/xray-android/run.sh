@@ -100,7 +100,7 @@ if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
 else
   grep -Fx 'PING_EXPLICIT_STOP_PASS tcp=1 invalidation=1 https=0 no_fabricated=1' "$LAB/user-app.log"
 fi
-grep -E '^PING_TIMING_UI_PASS deferred=1 cancel=1 persisted=1 stale=1 tcp_ms=[0-9]+ https=1 budget=60000
+grep -E '^PING_TIMING_UI_PASS deferred=1 cancel=1 persisted=1 stale=1 tcp_ms=[0-9]+ https=1 budget=60000$' "$LAB/user-app.log"
 grep -Fx 'AUTO_TLS_RETRY_PASS exact_route=1 recovered=1 non204=1 untrusted_blocked=1 connection_closed=1' "$LAB/user-app.log"
 test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19517' "$LAB/http.log")" = 2
 test "$(grep -Fc 'HEALTH_TLS_FIRST_CLIENT_HELLO' "$LAB/http.log")" = 1

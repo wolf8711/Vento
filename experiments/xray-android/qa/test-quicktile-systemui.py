@@ -44,10 +44,13 @@ def wait(label, pred, seconds=25):
         time.sleep(.5)
     raise AssertionError(f"{label}; last={last}; state={state()}")
 def add_tile():
-    shell("cmd","statusbar","add-tile",tile)
-    # Position the actual registered tile first, on this disposable AOSP device
-    # only. Commands do not click or invoke the TileService.
-    shell(f"settings put secure sysui_qs_tiles 'custom({tile}),wifi,bt'")
+    # One atomic order update on this disposable emulator. The former
+    # add-tile followed immediately by reorder created two QSTileHost rebuilds
+    # before the first binding settled. Require the registered component to be
+    # first; actual TileService render and physical clicks are still asserted.
+    desired=f"custom({tile}),wifi,bt"
+    shell(f"settings put secure sysui_qs_tiles '{desired}'")
+    wait("Registered tile positioned once",lambda: shell("settings","get","secure","sysui_qs_tiles").split(",")[0]==f"custom({tile})",15)
     time.sleep(2)
 def tile_click(name, expected):
     shell("input","keyevent","KEYCODE_HOME")
