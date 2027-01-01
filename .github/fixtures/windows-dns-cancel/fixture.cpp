@@ -117,25 +117,35 @@ int main() {
             int end=0; auto name=readQuestion(data,n,end);
             if(name==exact) {
                 ++exactCount;
+                std::printf("DNS_WITNESS exact id=%u source_port=%u\n",unsigned(data[0])*256+unsigned(data[1]),unsigned(ntohs(peer.sin_port))); std::fflush(stdout);
                 auto r=reply(data,end);
                 if(sendto(s,reinterpret_cast<const char*>(r.data()),static_cast<int>(r.size()),0,
                           reinterpret_cast<sockaddr*>(&peer),peerlen)!=static_cast<int>(r.size())) fail("answer send");
             } else if(name==held) {
+                std::printf("DNS_WITNESS held id=%u source_port=%u\n",unsigned(data[0])*256+unsigned(data[1]),unsigned(ntohs(peer.sin_port))); std::fflush(stdout);
                 if(++heldCount==1) {
                     late=reply(data,end);latePeer=peer;
                     SetEvent(heldSeen);
                 }
-            } else ++unexpected;
+            } else {++unexpected; std::printf("DNS_WITNESS unexpected type_or_name=%s\n",name.c_str()); std::fflush(stdout);}
         }
     });
     Query a;
-    auto ar=begin(a,exact,server,idx); await(a,ar);
+    auto ar=begin(a,exact,server,idx);
+    std::printf("DNS_BEGIN rc=%ld server_port=%u interface=%lu\n",ar,unsigned(ntohs(server.sin_port)),idx); std::fflush(stdout);
+    if(ar!=ERROR_SUCCESS && ar!=DNS_REQUEST_PENDING) fail("begin exact",ar);
+    await(a,ar);
     int matched=0, otherA=0;
     for(PDNS_RECORD item=a.result.pQueryRecords;item;item=item->pNext) {
         if(item->wType==DNS_TYPE_A) {
-            if(item->Data.A.IpAddress==inet_addr("192.0.2.77")) ++matched; else ++otherA;
+            IN_ADDR wanted{}; InetPtonA(AF_INET,"192.0.2.77",&wanted);
+            char ip[INET_ADDRSTRLEN]{}; IN_ADDR actual{}; actual.S_un.S_addr=item->Data.A.IpAddress; InetNtopA(AF_INET,&actual,ip,sizeof(ip));
+            std::printf("DNS_RESULT_A %s\n",ip);
+            if(item->Data.A.IpAddress==wanted.S_un.S_addr) ++matched; else ++otherA;
         }
     }
+    std::printf("DNS_RESULT status=%ld exact=%d matched=%d other=%d callback=%d unexpected=%d\n",a.result.QueryStatus,exactCount.load(),matched,otherA,a.callbacks.load(),unexpected.load());
+    std::fflush(stdout);
     if(a.result.QueryStatus!=ERROR_SUCCESS || exactCount!=1 || matched!=1 || otherA) fail("exact answer",a.result.QueryStatus);
     std::printf("WINDOWS_DNS_QUERY_EXACT_PASS queries=%d exact_a=%d callback=%d interface=%lu\n",
                 exactCount.load(),matched,a.callbacks.load(),idx);
