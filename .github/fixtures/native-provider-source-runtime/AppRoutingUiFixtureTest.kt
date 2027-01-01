@@ -88,7 +88,22 @@ class AppRoutingUiFixtureTest {
                 var action: AccessibilityNodeInfo? = node
                 while (action != null && !action.isClickable) action = action.parent
                 if (action == null || !action.isVisibleToUser) continue
-                val clicked = action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                var clicked = action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                // API36 can expose the row after Back while its virtual click action
+                // returns false. Use a fresh, visible node from the same package and
+                // perform a real touch on that exact label, not a guessed coordinate.
+                if (!clicked && device.currentPackageName == app.packageName) {
+                    try {
+                        val fresh = device.findObject(By.pkg(app.packageName).text(target))
+                        val bounds = fresh?.visibleBounds
+                        if (bounds != null && !bounds.isEmpty && bounds.centerX() in 1 until w && bounds.centerY() in 1 until h) {
+                            clicked = device.click(bounds.centerX(), bounds.centerY())
+                            Log.i("AppRoutingUiFixture", "ROUTING_REAL_TOUCH result=$clicked step=$step")
+                        }
+                    } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                        // Compose replaced the node: the next iteration reacquires it.
+                    }
+                }
                 Log.i("AppRoutingUiFixture", "ROUTING_ACCESSIBILITY_ACTION result=$clicked step=$step")
                 if (!clicked) continue
                 if (device.wait(Until.hasObject(By.textContains(expectedText)), 7500L)) return
