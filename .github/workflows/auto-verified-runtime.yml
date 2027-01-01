@@ -225,13 +225,14 @@ jobs:
           adb shell appops set com.vento.vpn ACTIVATE_VPN allow
           if (( FIXTURE_API >= 33 )); then adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS; fi
           adb logcat -c
-          timeout 480 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoVerifiedRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
+          timeout 650 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoVerifiedRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           adb logcat -d -s AutoVerifiedFixture:I > "$fix/fixture-log.txt"
           grep -Fx 'OK (1 test)' "$fix/instrument.txt"
           python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
           sudo iptables -t nat -L OUTPUT -v -x -n | grep -F 'vento-nested-auto-fixture' | tee "$fix/nested-auto-nat.txt"
           { sudo iptables -L OUTPUT -v -x -n; sudo iptables -L FORWARD -v -x -n; } | grep -F 'vento-nested-auto-deny' | tee "$fix/nested-auto-deny.txt"
-          # Two exact catalog imports (AUTO and default-selected), each root + two leaves.
+          # Initial AUTO and selector imports go through direct fixture NAT (3 each);
+          # the later 2-request shrink is required to traverse the selected VPN peer.
           test "$(awk '{print $1}' "$fix/nested-auto-nat.txt")" = 6
           test "$(awk '{if($1!=0)bad++; n++} END {print n, bad+0}' "$fix/nested-auto-deny.txt")" = '2 0'
       - uses: actions/upload-artifact@v7

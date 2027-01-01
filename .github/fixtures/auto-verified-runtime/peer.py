@@ -121,9 +121,10 @@ class SOCKS(socketserver.BaseRequestHandler):
             else: return
             port = struct.unpack("!H", exactly(self.request, 2))[0]
             target = None
-            if listener == 38081 and command == 1:
+            if listener in (38081,38084) and command == 1:
                 if (host, port) == ("10.0.2.2", 38053): target = 38053
                 elif host in (HOST, ADDR) and port == 443: target = 38092
+                elif listener == 38084 and (host, port) == ("1.1.1.1",38094): target = 38094
             record(event="socks", listener=listener, target=target, host=host, port=port, command=command)
             if target is None:
                 self.request.sendall(b"\x05\x02\x00\x01" + bytes(6))
@@ -138,6 +139,7 @@ class SOCKS(socketserver.BaseRequestHandler):
 # public-shaped literal and high port; never forwards traffic.
 catalog_tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 catalog_tls.load_cert_chain(cert,key)
+manual_roots = set()
 class Catalog(socketserver.BaseRequestHandler):
     def handle(self):
         try:
@@ -155,24 +157,36 @@ class Catalog(socketserver.BaseRequestHandler):
                 if path!=f"/{prefix}/{nonce}/{kind}":return
                 names={line.split(b":",1)[0].strip().lower() for line in lines[1:] if b":" in line}
                 identifying=bool(names.intersection({b"x-hwid",b"x-device-os",b"x-device-model",b"x-ver-os",b"x-client",b"authorization",b"cookie"}))
+                phase=0
+                if prefix=="manual-default":
+                    with lock:
+                        if kind=="root":
+                            phase=1 if nonce in manual_roots else 0
+                            manual_roots.add(nonce)
+                        else:
+                            # Root phase is recorded separately below. Leaf paths
+                            # are identical; only the second root omits the alternative.
+                            phase=0
                 if kind=="root":
+                    extra=phase==0
                     body=(f"proxy-providers:\n  z_good:\n    type: http\n    url: /{prefix}/{nonce}/encoded\n"
-                          f"  a_bad:\n    type: http\n    url: /{prefix}/{nonce}/plain\n" +
-                          ("proxy-groups:\n- {name: AUTO Nested Games, type: fallback, include-all-providers: true, use: [z_good]}\n" if prefix=="nested-auto" else
-                           "proxy-groups:\n- {name: Manual Nested Default, type: select, use: [a_bad, z_good], default-selected: Nested Working}\n")).encode()
+                          +(f"  a_bad:\n    type: http\n    url: /{prefix}/{nonce}/plain\n" if extra else "")
+                          +("proxy-groups:\n- {name: AUTO Nested Games, type: fallback, include-all-providers: true, use: [z_good]}\n" if prefix=="nested-auto" else
+                           "proxy-groups:\n- {name: Manual Nested Default, type: select, use: "+("[a_bad, z_good]" if extra else "[z_good]")+", default-selected: Nested Working}\n")).encode()
                     ct="application/x-yaml"
                 elif kind=="plain":
-                    body=b"socks5://10.0.2.2:38082#Nested%20Rejected\n"
+                    body=(b"socks5://10.0.2.2:38082#Nested%20Rejected\n" if prefix=="nested-auto" else
+                          b"socks5://10.0.2.2:38084#Nested%20Alternative\n")
                     ct="text/plain"
                 else:
                     body=base64.urlsafe_b64encode(b"socks5://10.0.2.2:38081#Nested%20Working\n").rstrip(b"=")
                     ct="text/plain"
-                record(event="nested_auto_catalog" if prefix=="nested-auto" else "manual_default_catalog",nonce=nonce,kind=kind,identifying=identifying)
+                record(event="nested_auto_catalog" if prefix=="nested-auto" else "manual_default_catalog",nonce=nonce,kind=kind,identifying=identifying,phase=phase)
                 conn.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()+body)
         except (OSError, EOFError, ValueError, UnicodeError):
             pass
 
-for port, handler in [(38094, Catalog), (38053, DNS), (38092, TLS), (38081, SOCKS), (38082, SOCKS), (38083, SOCKS)]:
+for port, handler in [(38094, Catalog), (38053, DNS), (38092, TLS), (38081, SOCKS), (38082, SOCKS), (38083, SOCKS), (38084, SOCKS)]:
     server = Server(("127.0.0.1", port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 print("READY", flush=True)

@@ -21,7 +21,7 @@ probe.write_text(source.replace(old, new))
 # runtime acceptance, before publication. No status, TLS, or authority logic
 # is replaced. The hook exists only in this disposable CI test build.
 coordinator = Path("app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt")
-assert subprocess.check_output(["git", "hash-object", str(coordinator)], text=True).strip() == "74077fbbe63ec3ddd09fe51d4d128358e5986f48"
+assert subprocess.check_output(["git", "hash-object", str(coordinator)], text=True).strip() == "608f70f61f303a04275ee9caa49efea7a6862137"
 boundary = "                        winner = profile\n"
 source = coordinator.read_text()
 assert source.count(boundary) == 1
@@ -79,7 +79,8 @@ object NestedAutoRuntimeBridge {
         val groups=SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key",null))
         val present=subscriptionListPresentation(profiles,groups,true).groups.single()
         check(present.group.name=="Manual Nested Default" && present.group.type=="selector")
-        check(present.members.map{it.name}==listOf("Nested Rejected","Nested Working"))
+        check(present.members.map{it.name}==listOf("Nested Alternative","Nested Working"))
+        check(present.isManualSelector)
         check(!present.group.isAutomatic() && !present.group.isUnavailable())
         val primary=checkNotNull(present.primaryMember())
         check(primary.name=="Nested Working" && present.group.defaultTag==primary.identity)
@@ -90,6 +91,24 @@ object NestedAutoRuntimeBridge {
             .putBoolean("home_all_subscriptions_collapsed",false)
             .putString("runtime_policy_$key", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
         return primary.identity
+    }
+
+    fun shrinkDefault(context: Context, url: String): String {
+        val prefs=context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE)
+        val store=VpnProfileStore(context)
+        val key=SubscriptionKey.stable(url)
+        check(com.vento.vpn.ui.refreshHomeSubscriptionResult(context,prefs,store,url).getOrThrow()==1)
+        val ids=prefs.getStringSet("profiles_$key",emptySet()).orEmpty()
+        check(ids.size==1)
+        val profiles=profilesForSubscription(store.profiles(),ids,prefs.getString("profile_names_$key",null),null)
+        val groups=SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key",null))
+        val present=subscriptionListPresentation(profiles,groups,true,
+            manualChoices=ManualSelectorChoices.decode(prefs.all["manual_selector_choices_$key"]),manualSourceIds=ids).groups.single()
+        check(present.isManualSelector && present.manualChoice==ManualSelectorChoices.Decision.Pending)
+        check(present.members.single().name=="Nested Working" && present.primaryMember()==null)
+        check(store.selected()==null && store.currentManualBinding()!=null)
+        check(prefs.edit().putString("runtime_policy_$key", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
+        return ids.single()
     }
 }
 ''')

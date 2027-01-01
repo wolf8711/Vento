@@ -422,6 +422,90 @@ class AutoVerifiedRuntimeFixtureTest {
                 assertEquals(label,prefs.getString("selected_row_title",null))
                 assertFalse(autoRuns.busy())
                 Log.i("AutoVerifiedFixture","DEFAULT_SELECTED_ACTUAL_PASS nonce=$manualNonce clicked=1 selected=1 exact_source=1 real_tun=1 no_auto=1")
+                val defaultBinding=checkNotNull(status.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR,null))
+                assertEquals(defaultBinding,status.getString(VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR,null))
+                // Same source, explicit member override: use the actual small
+                // selector button, not a stored-profile shortcut.
+                val alternative=store.profiles().single{it.port==38084}
+                fun clickVisible(label: String, description: Boolean=false) {
+                    var tapped=false
+                    repeat(24) {
+                        if (!tapped) {
+                            instrumentation.waitForIdleSync()
+                            val matches=mutableListOf<android.graphics.Rect>()
+                            fun walk(node: android.view.accessibility.AccessibilityNodeInfo?,depth:Int=0) {
+                                if (node==null || depth>25) return
+                                val value=(if(description) node.contentDescription else node.text)?.toString()?.trim().orEmpty()
+                                if (node.packageName?.toString()==app.packageName && node.isVisibleToUser && node.isEnabled &&
+                                    (value==label || value.startsWith("$label\n") || value.startsWith("$label, "))) {
+                                    android.graphics.Rect().also(node::getBoundsInScreen).takeUnless{it.isEmpty}?.let(matches::add)
+                                }
+                                for(i in 0 until node.childCount)walk(node.getChild(i),depth+1)
+                            }
+                            walk(ui.rootInActiveWindow)
+                            val exact=matches.distinctBy{it.toShortString()}
+                            if (exact.size==1) {
+                                val rect=exact.single()
+                                shell("input tap ${rect.centerX()} ${rect.centerY()}")
+                                tapped=true
+                            } else SystemClock.sleep(350)
+                        }
+                    }
+                    assertTrue("Actual selector UI target: $label",tapped)
+                }
+                stop()
+                clickVisible("Выбрать сервер группы",true)
+                clickVisible("Nested Alternative")
+                clickVisible("Выбрать и подключить")
+                await("Explicit alternative verified through actual TUN",110000) {
+                    status.getString(VentoVpnService.KEY_STATE,null)==VentoVpnService.STATUS_CONNECTED &&
+                        status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID,null)==alternative.identity &&
+                        status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY,null)==manualKey
+                }
+                val alternativeBinding=checkNotNull(status.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR,null))
+                assertNotEquals(defaultBinding,alternativeBinding)
+                assertEquals(alternativeBinding,status.getString(VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR,null))
+                val connectedAt=status.getLong(VentoVpnService.KEY_CONNECTED_AT,0)
+                assertTrue(connectedAt>0 && hasTun())
+                assertEquals(alternative.identity,store.selected()?.identity)
+                // Only the origin's next publication shrinks. No simulated product
+                // status or store write is used to retire the explicit member.
+                assertEquals(manualIdentity,NestedAutoRuntimeBridge.shrinkDefault(app,manualUrl))
+                assertNull(store.selected())
+                assertEquals(alternative.identity,status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID,null))
+                assertEquals(alternativeBinding,status.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR,null))
+                assertEquals(connectedAt,status.getLong(VentoVpnService.KEY_CONNECTED_AT,0))
+                assertEquals(VentoVpnService.STATUS_CONNECTED,status.getString(VentoVpnService.KEY_STATE,null))
+                assertTrue(hasTun())
+                stop()
+                // Reload actual product UI after refresh. A sole remaining
+                // default must still require user choice, not silently connect.
+                instrumentation.runOnMainSync { manualActivity.finish() }
+                instrumentation.waitForIdleSync()
+                val shrunkActivity=instrumentation.startActivitySync(Intent(app,MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                try {
+                    clickVisible(label)
+                    assertFalse(hasTun())
+                    assertNull(store.selected())
+                    clickVisible("Nested Working")
+                    clickVisible("Выбрать и подключить")
+                    await("Explicit sole replacement verified",110000) {
+                        status.getString(VentoVpnService.KEY_STATE,null)==VentoVpnService.STATUS_CONNECTED &&
+                            status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID,null)==manualIdentity &&
+                            status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY,null)==manualKey
+                    }
+                    val replacementBinding=checkNotNull(status.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR,null))
+                    assertNotEquals(defaultBinding,replacementBinding)
+                    assertNotEquals(alternativeBinding,replacementBinding)
+                    assertEquals(manualIdentity,store.selected()?.identity)
+                    assertFalse(autoRuns.busy())
+                    assertTrue(hasTun())
+                    Log.i("AutoVerifiedFixture","MANUAL_SELECTOR_SHRINK_PASS nonce=$manualNonce override=1 exact_tun=3 active_preserved=1 pending=1 explicit_single=1 no_auto=1")
+                } finally {
+                    stop()
+                    instrumentation.runOnMainSync { shrunkActivity.finish() }
+                }
             } finally {
                 stop()
                 instrumentation.runOnMainSync { manualActivity.finish() }
