@@ -5,6 +5,10 @@ on:
     branches: [experiment/native-provider-catalog-plan-2122]
     paths:
       - 'app/src/main/java/com/vento/vpn/platform/SingBoxEngine.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/AndroidDefaultNetworkMonitor.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/NetworkMonitorOwnership.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/VentoProbeSession.kt'
+      - 'app/src/main/java/com/vento/vpn/platform/NativeAppRoutingGuard.kt'
       - 'app/src/main/java/com/vento/vpn/platform/NativeGroupDiagnostics.kt'
       - 'app/src/main/java/com/vento/vpn/platform/NativeProvider*.kt'
       - 'app/src/main/java/com/vento/vpn/platform/AutoConnectCoordinator.kt'
