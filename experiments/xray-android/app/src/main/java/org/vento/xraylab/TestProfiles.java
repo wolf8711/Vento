@@ -157,7 +157,7 @@ final class TestProfiles {
                 Row old=rows.get(i),entry=i==row?new Row(old.selector,choice):old;
                 next.rows.add(entry);if(entry.profile!=null)next.profiles.add(entry.profile);
             }
-            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);
+            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);next.resolvedProviderNames.addAll(resolvedProviderNames);
             return next;
         }
         Result preserveChoices(Result previous){
@@ -173,19 +173,25 @@ final class TestProfiles {
                 }
                 next.rows.add(row);if(row.profile!=null)next.profiles.add(row.profile);
             }
-            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);
+            next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);next.resolvedProviderNames.addAll(resolvedProviderNames);
             return changed?next:this;
         }
         int namedRows(){int count=0;for(Row row:rows)if(!row.name.isEmpty())count++;return count;}
         boolean containsNamedRows(){return namedRows()>0;}
-        Map<String,Integer> logicalLabels(){
+        // Only a completely resolved source in this incoming response may
+        // retire its old external-provider placeholder. Ordinary group
+        // identities with the same label remain protected.
+        final Set<String> resolvedProviderNames=new HashSet<>();
+        Map<String,Integer> logicalLabels(){return logicalLabels(Collections.emptySet());}
+        Map<String,Integer> logicalLabels(Set<String> resolved){
             Map<String,Integer> names=new LinkedHashMap<>();
-            for(Row r:rows)if("GROUP".equals(r.protocol)&&!r.name.isEmpty())names.merge(r.name,1,Integer::sum);
+            for(Row r:rows)if("GROUP".equals(r.protocol)&&!r.name.isEmpty()
+                &&!("CLASH_EXTERNAL_PROVIDER".equals(r.reason)&&resolved.contains(r.name)))names.merge(r.name,1,Integer::sum);
             return names;
         }
         boolean losesLogicalRows(Result previous){
-            Map<String,Integer> now=logicalLabels();
-            for(Map.Entry<String,Integer> entry:previous.logicalLabels().entrySet())
+            Map<String,Integer> now=logicalLabels(Collections.emptySet());
+            for(Map.Entry<String,Integer> entry:previous.logicalLabels(resolvedProviderNames).entrySet())
                 if(now.getOrDefault(entry.getKey(),0)<entry.getValue())return true;
             return false;
         }
@@ -347,22 +353,25 @@ final class TestProfiles {
         return java.util.regex.Pattern.compile("(?m)^(?:proxies|proxy-groups|proxy-providers)\\s*:").matcher(text).find();
     }
     private static void parseClashYaml(String text,Result result,int depth)throws Exception{
+        result.format=depth>0?"BASE64_YAML":"YAML";
+        parseClashSections(clashRoot(text),result);
+    }
+    private static JSONObject clashRoot(String text)throws Exception{
         require(text.length()<=MAX_INPUT,"YAML_SIZE");
         org.yaml.snakeyaml.LoaderOptions options=new org.yaml.snakeyaml.LoaderOptions();
         options.setAllowDuplicateKeys(false);options.setAllowRecursiveKeys(false);
         options.setMaxAliasesForCollections(0);options.setNestingDepthLimit(24);options.setCodePointLimit(MAX_INPUT);
         Object root=new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(options)).load(text);
         require(root instanceof Map,"YAML_SCHEMA");
-        result.format=depth>0?"BASE64_YAML":"YAML";
-        // Only local proxy sections are materialized. Routing, provider URLs,
-        // headers, scripts and arbitrary root configuration are never executed.
+        // Only local proxy sections are materialized. Routing, scripts and
+        // arbitrary root configuration are never executed.
         JSONObject sections=new JSONObject();
         for(Map.Entry<?,?> entry:((Map<?,?>)root).entrySet()){
             Object key=entry.getKey();
             if("proxies".equals(key)||"proxy-groups".equals(key)||"proxy-providers".equals(key))
                 sections.put((String)key,clashJson(entry.getValue(),0));
         }
-        parseClashSections(sections,result);
+        return sections;
     }
     private static Object clashJson(Object value,int depth)throws Exception{
         require(depth<=24,"YAML_NESTING");
@@ -397,22 +406,26 @@ final class TestProfiles {
         final Map<String,JSONObject> leaves=new HashMap<>();
         final Map<String,Integer> names=new HashMap<>();
         final boolean complete;
-        ClashSelectIndex(JSONObject document){
+        ClashSelectIndex(JSONObject document,Map<String,Result> resolved){
             JSONArray proxies=document.optJSONArray("proxies"),groups=document.optJSONArray("proxy-groups");
             JSONObject providers=document.optJSONObject("proxy-providers");
             long total=(proxies==null?0:proxies.length())+(long)(groups==null?0:groups.length());
             if(providers!=null){
                 Iterator<String> keys=providers.keys();while(keys.hasNext()){
-                    JSONObject provider=providers.optJSONObject(keys.next());JSONArray payload=provider==null?null:provider.optJSONArray("payload");
-                    if(payload!=null)total+=payload.length();if(total>MAX_ROWS)break;
+                    String key=keys.next();JSONObject provider=providers.optJSONObject(key);JSONArray payload=provider==null?null:provider.optJSONArray("payload");
+                    if(resolved!=null&&resolved.containsKey(key))total+=resolved.get(key).rows.size();
+                    else if(payload!=null)total+=payload.length();
+                    if(total>MAX_ROWS)break;
                 }
             }
             complete=total<=MAX_ROWS;if(!complete)return;
             if(proxies!=null)for(int i=0;i<proxies.length();i++)add(proxies.optJSONObject(i),true);
             if(groups!=null)for(int i=0;i<groups.length();i++)add(groups.optJSONObject(i),false);
             if(providers!=null){Iterator<String> keys=providers.keys();while(keys.hasNext()){
-                JSONObject provider=providers.optJSONObject(keys.next());JSONArray payload=provider==null?null:provider.optJSONArray("payload");
-                if(payload!=null)for(int i=0;i<payload.length();i++)add(payload.optJSONObject(i),false);
+                String key=keys.next();JSONObject provider=providers.optJSONObject(key);JSONArray payload=provider==null?null:provider.optJSONArray("payload");
+                if(resolved!=null&&resolved.containsKey(key)){
+                    for(Row row:resolved.get(key).rows)if(!row.name.isEmpty())names.merge(row.name,1,Integer::sum);
+                }else if(payload!=null)for(int i=0;i<payload.length();i++)add(payload.optJSONObject(i),false);
             }}
         }
         private void add(JSONObject row,boolean leaf){
@@ -498,7 +511,11 @@ final class TestProfiles {
         return new Selector(name,description,names,choices);
     }
     private static void parseClashSections(JSONObject obj,Result result)throws Exception{
-        ClashSelectIndex index=new ClashSelectIndex(obj);
+        parseClashSections(obj,result,null);
+    }
+    private static void parseClashSections(JSONObject obj,Result result,Map<String,Result> resolved)throws Exception{
+        ClashSelectIndex index=new ClashSelectIndex(obj,resolved);
+        if(resolved!=null)require(index.complete,"NESTED_PROVIDER_LIMIT");
         Iterator<String> keys=obj.keys();
         while(keys.hasNext()&&!result.full()){
             String key=keys.next();
@@ -523,12 +540,200 @@ final class TestProfiles {
                 Iterator<String> names=providers.keys();
                 while(names.hasNext()&&!result.full()){
                     String name=names.next();JSONObject provider=providers.optJSONObject(name);
-                    if(provider!=null&&"inline".equals(provider.optString("type"))&&provider.optJSONArray("payload")!=null){
+                    if(resolved!=null&&resolved.containsKey(name)){
+                        Result leaf=resolved.get(name);
+                        for(Row row:leaf.rows){
+                            require(result.rows.size()<MAX_ROWS,"NESTED_PROVIDER_LIMIT");
+                            if(row.profile!=null)result.accept(row.profile);
+                            else result.rows.add(row);
+                        }
+                        result.skipped+=leaf.skipped;result.ignored+=leaf.ignored;
+                        leaf.rejected.forEach((keyCount,count)->result.rejected.merge(keyCount,count,Integer::sum));
+                    }else if(provider!=null&&"inline".equals(provider.optString("type"))&&provider.optJSONArray("payload")!=null){
                         parseClashRows(provider.getJSONArray("payload"),result);
                     }else result.skip("group","CLASH_EXTERNAL_PROVIDER",name);
                 }
             }
         }
+    }
+    /** Immutable-by-construction plan from a complete, strictly parsed root.
+     * Remote publications are kept out of the public JSON schema: a pasted
+     * marker cannot impersonate a previously validated nested response. */
+    static final class NestedClashPlan {
+        private final JSONObject document;
+        final Map<String,String> sources;
+        final long minimumHours;
+        private final String format;
+        private NestedClashPlan(JSONObject document,Map<String,String> sources,long minimumHours,String format){
+            this.document=document;this.sources=Collections.unmodifiableMap(new LinkedHashMap<>(sources));
+            this.minimumHours=minimumHours;this.format=format;
+        }
+        Result resolve(Map<String,Result> leaves)throws Exception{
+            require(leaves.keySet().equals(sources.keySet()),"NESTED_PROVIDER_INCOMPLETE");
+            long count=0;
+            for(Result leaf:leaves.values()){
+                require(leaf!=null&&!leaf.rows.isEmpty()&&!leaf.capped&&leaf.ignored==0&&leaf.selectorMembers==0,"NESTED_PROVIDER_INCOMPLETE");
+                count+=leaf.rows.size();
+                require(count<=MAX_ROWS,"NESTED_PROVIDER_LIMIT");
+            }
+            Result result=new Result();result.format=format;
+            parseClashSections(document,result,leaves);
+            result.resolvedProviderNames.addAll(sources.keySet());
+            require(!result.capped&&!result.rows.isEmpty(),"NESTED_PROVIDER_LIMIT");
+            return result;
+        }
+    }
+    private static final java.util.regex.Pattern NESTED_KEY=java.util.regex.Pattern.compile("(?:^|[\\s{,])[\"']?(?:proxy-providers|proxy-groups)[\"']?\\s*:");
+    private static final java.util.regex.Pattern URI_START=java.util.regex.Pattern.compile("(?i)^[a-z][a-z0-9+.-]*://");
+    private static final java.util.regex.Pattern URI_ADDITIONAL=java.util.regex.Pattern.compile("(?i)\\s+[a-z][a-z0-9+.-]*://");
+    private static String stripped(String value){
+        String s=value.trim();return s.startsWith("\uFEFF")?s.substring(1).trim():s;
+    }
+    private static JSONObject strictNestedRoot(String raw)throws Exception{
+        // Use the same safe constructor for YAML and JSON, including duplicate
+        // key rejection and bounded nesting. Quoted/escaped keys are not lost.
+        org.yaml.snakeyaml.LoaderOptions options=new org.yaml.snakeyaml.LoaderOptions();
+        options.setAllowDuplicateKeys(false);options.setAllowRecursiveKeys(false);
+        options.setMaxAliasesForCollections(0);options.setNestingDepthLimit(24);options.setCodePointLimit(MAX_INPUT);
+        Object root=new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(options)).load(raw);
+        require(root instanceof Map,"NESTED_PROVIDER_SCHEMA");
+        return (JSONObject)clashJson(root,0);
+    }
+    private static boolean containsProviderDeclaration(Object root,int depth){
+        // No unbounded recursive scan of an unrelated legacy JSON document.
+        if(depth>24)return false;
+        if(root instanceof JSONObject){
+            JSONObject object=(JSONObject)root;
+            if(object.has("proxy-providers"))return true;
+            Iterator<String> keys=object.keys();
+            while(keys.hasNext())if(containsProviderDeclaration(object.opt(keys.next()),depth+1))return true;
+        }else if(root instanceof JSONArray){
+            JSONArray array=(JSONArray)root;
+            for(int i=0;i<array.length();i++)if(containsProviderDeclaration(array.opt(i),depth+1))return true;
+        }
+        return false;
+    }
+    static NestedClashPlan nestedClashPlan(String input)throws Exception{
+        require(input!=null&&input.length()<=MAX_INPUT,"NESTED_PROVIDER_LIMIT");
+        String raw=stripped(input);boolean decoded=false;
+        if(!raw.contains("://")&&!raw.startsWith("{")&&!raw.startsWith("[")&&!NESTED_KEY.matcher(raw).find()){
+            try{raw=stripped(decode64(raw));decoded=true;}catch(IllegalArgumentException notBase64){return null;}
+        }
+        boolean json=raw.startsWith("{");
+        // JSON can spell the key with escapes; inspect parsed names before
+        // deciding it is unrelated. A wrapper with external provider
+        // declarations is not a single resolvable publication.
+        if(!json&&!raw.startsWith("[")&&!NESTED_KEY.matcher(raw).find()&&!looksLikeClash(raw))return null;
+        JSONObject doc;
+        if(json||raw.startsWith("[")){
+            Object probe;
+            try{probe=new JSONTokener(raw).nextValue();}
+            catch(JSONException invalid){if(!NESTED_KEY.matcher(raw).find())return null;throw invalid;}
+            if(!(probe instanceof JSONObject)){
+                require(!containsProviderDeclaration(probe,0),"NESTED_PROVIDER_SCHEMA");return null;
+            }
+            JSONObject object=(JSONObject)probe;
+            if(!object.has("proxy-providers")&&!object.has("proxy-groups")){
+                require(!containsProviderDeclaration(object,0),"NESTED_PROVIDER_SCHEMA");return null;
+            }
+        }
+        doc=clashRoot(raw);
+        if(!doc.has("proxy-providers")){
+            JSONArray groups=doc.optJSONArray("proxy-groups");
+            if(groups!=null)for(int i=0;i<groups.length();i++){
+                JSONObject group=groups.optJSONObject(i);
+                require(group==null||!group.has("use"),"NESTED_PROVIDER_INCOMPLETE");
+            }
+            return null;
+        }
+        JSONObject providers=doc.optJSONObject("proxy-providers");
+        require(providers!=null&&providers.length()<=16,"NESTED_PROVIDER_SCHEMA");
+        Map<String,String> sources=new LinkedHashMap<>();long hours=-1;
+        long localRows=0;
+        Iterator<String> keys=providers.keys();
+        while(keys.hasNext()){
+            String name=keys.next();JSONObject provider=providers.optJSONObject(name);
+            require(safeSelectName(name)&&provider!=null&&provider.opt("type") instanceof String,"NESTED_PROVIDER_SCHEMA");
+            String type=provider.getString("type");
+            if("inline".equals(type)){
+                JSONArray payload=provider.optJSONArray("payload");
+                require(onlyKeys(provider,"type","payload","health-check","interval")&&payload!=null&&payload.length()>0,"NESTED_PROVIDER_SCHEMA");
+                localRows+=payload.length();require(localRows<=MAX_ROWS,"NESTED_PROVIDER_LIMIT");
+                for(int i=0;i<payload.length();i++)require(payload.optJSONObject(i)!=null,"NESTED_PROVIDER_SCHEMA");
+            }else{
+                require("http".equals(type)&&onlyKeys(provider,"type","url","path","interval","health-check")
+                    &&provider.opt("url") instanceof String&&!provider.getString("url").trim().isEmpty(),"NESTED_PROVIDER_SCHEMA");
+                sources.put(name,provider.getString("url"));
+            }
+            if(provider.has("interval")){
+                Object val=provider.opt("interval");
+                require(val instanceof Integer||val instanceof Long,"NESTED_PROVIDER_INTERVAL");
+                long seconds=((Number)val).longValue();
+                require(seconds>0&&seconds<=365L*24*3600,"NESTED_PROVIDER_INTERVAL");
+                hours=Math.max(hours,(seconds+3599)/3600);
+            }
+        }
+        if(doc.has("proxies")){
+            JSONArray proxies=doc.optJSONArray("proxies");require(proxies!=null,"NESTED_PROVIDER_SCHEMA");
+            localRows+=proxies.length();require(localRows<=MAX_ROWS,"NESTED_PROVIDER_LIMIT");
+            for(int i=0;i<proxies.length();i++)require(proxies.optJSONObject(i)!=null,"NESTED_PROVIDER_SCHEMA");
+        }
+        if(doc.has("proxy-groups")){
+            JSONArray groups=doc.optJSONArray("proxy-groups");require(groups!=null,"NESTED_PROVIDER_SCHEMA");
+            localRows+=groups.length();require(localRows<=MAX_ROWS,"NESTED_PROVIDER_LIMIT");
+            for(int i=0;i<groups.length();i++){
+                JSONObject group=groups.optJSONObject(i);require(group!=null,"NESTED_PROVIDER_SCHEMA");
+                if(group.has("use")){
+                    JSONArray refs=group.optJSONArray("use");require(refs!=null&&refs.length()>0,"NESTED_PROVIDER_SCHEMA");
+                    for(int j=0;j<refs.length();j++)require(refs.opt(j) instanceof String&&providers.has(refs.getString(j)),"NESTED_PROVIDER_INCOMPLETE");
+                }
+            }
+        }
+        JSONObject sections=new JSONObject();Iterator<String> sectionKeys=doc.keys();
+        while(sectionKeys.hasNext()){
+            String key=sectionKeys.next();
+            if("proxies".equals(key)||"proxy-groups".equals(key)||"proxy-providers".equals(key))sections.put(key,doc.get(key));
+        }
+        return new NestedClashPlan(sections,sources,hours,decoded?(json?"BASE64_JSON":"BASE64_YAML"):(json?"JSON":"YAML"));
+    }
+    /** A leaf is a complete publication, never an instruction, URL fetch,
+     * mixed file, error page, nested provider or serialized private marker. */
+    static Result nestedClashLeaf(String input)throws Exception{
+        require(input!=null&&input.length()<=MAX_INPUT,"NESTED_PROVIDER_LIMIT");
+        String raw=stripped(input);
+        if(!raw.startsWith("{")&&!raw.contains("://")&&!looksLikeClash(raw)){
+            try{raw=stripped(decode64(raw));}catch(IllegalArgumentException notBase64){/* strict YAML below */}
+        }
+        String[] lines=raw.split("\\r?\\n");
+        ArrayList<String> uris=new ArrayList<>();boolean whole=true;
+        for(String line:lines){
+            String value=line.trim();if(value.isEmpty())continue;
+            if(!URI_START.matcher(value).find()||URI_ADDITIONAL.matcher(value).find()){whole=false;break;}
+            uris.add(value);
+        }
+        Result result=new Result();
+        if(whole&&!uris.isEmpty()){
+            require(uris.size()<=MAX_ROWS,"NESTED_PROVIDER_LIMIT");
+            for(String uri:uris){
+                require(!externalRouting(uri),"NESTED_PROVIDER_SCHEMA");
+                String kind=scheme(uri);
+                try{
+                    // Ordinary HTTP(S) addresses are not proxy configurations.
+                    require(!("http".equalsIgnoreCase(kind)&&!explicitPlainHttpProxy(uri))
+                        &&!("https".equalsIgnoreCase(kind)&&!explicitHttpsProxy(uri)),"PROTOCOL");
+                    result.accept(parseUri(uri).publication("",uriDescription(uri)));
+                }catch(Exception e){result.skip(kind,reason(e),uriName(uri),uriDescription(uri));}
+            }
+        }else{
+            JSONObject leaf=strictNestedRoot(raw);
+            require(onlyKeys(leaf,"proxies"),"NESTED_PROVIDER_SCHEMA");
+            JSONArray list=leaf.optJSONArray("proxies");
+            require(list!=null&&list.length()>0&&list.length()<=MAX_ROWS,"NESTED_PROVIDER_SCHEMA");
+            for(int i=0;i<list.length();i++)require(list.optJSONObject(i)!=null,"NESTED_PROVIDER_SCHEMA");
+            parseClashRows(list,result);
+        }
+        require(!result.rows.isEmpty()&&!result.capped,"NESTED_PROVIDER_INCOMPLETE");
+        return result;
     }
     private static void parseClashRows(JSONArray list,Result result){
         for(int i=0;i<list.length()&&!result.full();i++){

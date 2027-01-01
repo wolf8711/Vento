@@ -5,6 +5,7 @@ import android.os.Build;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.util.*;
 import javax.net.ssl.HttpsURLConnection;
 
 /** Shared subscription fetch path. Callers must acquire the exact network lease first. */
@@ -24,8 +25,11 @@ final class TestSubscriptionFetch {
     }
     private static final class Fetched {
         final String body,title;
+        final URL effectiveUrl; // transient, never stored or logged
         final TestSubscriptions.ProviderInfo provider;
-        Fetched(String body,String title,TestSubscriptions.ProviderInfo provider){this.body=body;this.title=title;this.provider=provider;}
+        Fetched(String body,String title,TestSubscriptions.ProviderInfo provider,URL effectiveUrl){
+            this.body=body;this.title=title;this.provider=provider;this.effectiveUrl=effectiveUrl;
+        }
     }
     private static String noticeText(String header){
         if(header==null||header.length()>8192)return "";
@@ -71,14 +75,22 @@ final class TestSubscriptionFetch {
         }
         TestDiagnostics.event("FORMAT_SINGLE source="+format);
         Fetched response=fetch(context,request,!"BASE".equals(format),lease);
-        TestProfiles.Result parsed=TestProfiles.parse(response.body);
-        TestDiagnostics.event("FORMAT_SELECTED source="+format+" accepted="+parsed.profiles.size());
-        return new Selected(parsed,response.title,format,response.provider);
+        Selected selected=parseFetched(response,format,lease,TestProfiles.nestedClashPlan(response.body));
+        TestDiagnostics.event("FORMAT_SELECTED source="+format+" accepted="+selected.parsed.profiles.size());
+        return selected;
     }
     static Selected fetchBest(Context context,String address,SubscriptionLease lease)throws Exception {
         // Public format URL only: same provider, same subscription token, same Vento identity.
         // Never imitate Happ/INCY, manufacture hardware IDs, combine two responses, or retry denial.
         Fetched normal=fetch(context,address,false,lease);
+        TestProfiles.NestedClashPlan plan=TestProfiles.nestedClashPlan(normal.body);
+        // A nested root and its ordered leaves are one publication. Do not
+        // compare or retry alternate formats following a nested failure.
+        if(plan!=null){
+            Selected nested=parseFetched(normal,"BASE",lease,plan);
+            TestDiagnostics.event("FORMAT_SELECTED source=BASE accepted="+nested.parsed.profiles.size());
+            return nested;
+        }
         TestProfiles.Result base;
         try{base=TestProfiles.parse(normal.body);}
         catch(Exception e){base=new TestProfiles.Result();base.skip("","MALFORMED");}
@@ -90,12 +102,13 @@ final class TestSubscriptionFetch {
             String format="json".equals(suffix)?"XRAY_JSON":"SINGBOX_JSON";
             try{
                 Fetched json=fetch(context,alternate,true,lease);
-                TestProfiles.Result other=TestProfiles.parse(json.body);
+                Selected candidate=parseFetched(json,format,lease,TestProfiles.nestedClashPlan(json.body));
+                TestProfiles.Result other=candidate.parsed;
                 TestDiagnostics.event("FORMAT_"+format+" "+other.report());
                 // Keep one coherent response; a format with fewer accepted entries is never preferred.
                 // At a tie, keep the original format unless another coherent response has more named logical entries.
                 if(other.preferredOver(winner.parsed)){
-                    winner=new Selected(other,json.title.isEmpty()?normal.title:json.title,format,json.provider);selected=format;
+                    winner=new Selected(other,json.title.isEmpty()?normal.title:json.title,format,candidate.provider);selected=format;
                 }
             }catch(FetchStatus e){
                 TestDiagnostics.event("FORMAT_"+format+"_UNAVAILABLE code="+e.code+" restricted="+(e.restricted?1:0)+" reason="+e.reason);
@@ -115,6 +128,112 @@ final class TestSubscriptionFetch {
         }
         TestDiagnostics.event("FORMAT_SELECTED source="+selected+" accepted="+winner.parsed.profiles.size());
         return winner;
+    }
+    private static Selected parseFetched(Fetched root,String format,SubscriptionLease lease,TestProfiles.NestedClashPlan plan)throws Exception{
+        if(plan==null)return new Selected(TestProfiles.parse(root.body),root.title,format,root.provider);
+        Map<String,URL> requests=new LinkedHashMap<>();
+        for(Map.Entry<String,String> source:plan.sources.entrySet()){
+            URL url=nestedUrl(root.effectiveUrl,source.getValue());
+            // Duplicate source definitions can produce distinct rows but must
+            // not cause repeated network loads within one publication.
+            requests.put(source.getKey(),url);
+        }
+        // Every source is validated before any child request. Inline payloads
+        // never cause network I/O; no files, arbitrary headers or health calls.
+        Map<String,TestProfiles.Result> leaves=new LinkedHashMap<>();
+        Map<String,TestProfiles.Result> cached=new HashMap<>();
+        int remaining=12_000_000;
+        long deadline=android.os.SystemClock.elapsedRealtime()+30_000L;
+        for(Map.Entry<String,URL> entry:requests.entrySet()){
+            lease.requireCurrent();
+            String key=entry.getValue().toExternalForm();
+            TestProfiles.Result leaf=cached.get(key);
+            if(leaf==null){
+                byte[] raw=fetchNested(root.effectiveUrl,entry.getValue(),lease,remaining,deadline);
+                remaining-=raw.length;
+                // Reject invalid UTF-8 rather than turning a broken publication
+                // into a valid-looking replacement with substituted names.
+                String text=StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString();
+                if(text.length()<=8192){
+                    String decoded=text;
+                    if(!text.contains("://"))try{decoded=new String(android.util.Base64.decode(text.trim(),android.util.Base64.DEFAULT),StandardCharsets.UTF_8);}catch(IllegalArgumentException ignored){}
+                    if(deviceLimitNotice(text)||deviceLimitNotice(decoded))throw new FetchStatus(200,true,"NOTICE_BODY");
+                }
+                leaf=TestProfiles.nestedClashLeaf(text);
+                cached.put(key,leaf);
+            }
+            leaves.put(entry.getKey(),leaf);
+        }
+        lease.requireCurrent();
+        TestProfiles.Result parsed=plan.resolve(leaves);
+        lease.requireCurrent();
+        TestSubscriptions.ProviderInfo p=root.provider;
+        long interval=Math.max(p.interval,plan.minimumHours);
+        TestSubscriptions.ProviderInfo metadata=new TestSubscriptions.ProviderInfo(p.notice,p.upload,p.download,p.total,p.expire,interval,p.received,
+            p.description,p.supportUrl,p.websiteUrl,p.announceUrl,p.supportEmail,p.sortOrder);
+        TestDiagnostics.event("NESTED_PROVIDER_COMPLETE sources="+requests.size()+" rows="+parsed.rows.size());
+        return new Selected(parsed,root.title,format,metadata);
+    }
+    private static URL nestedUrl(URL root,String reference)throws Exception{
+        if(reference==null||reference.length()>8192||reference.isEmpty()||!reference.equals(reference.trim())||reference.startsWith("?")||reference.startsWith("#")
+            ||reference.contains("\\")||reference.matches(".*[\\p{Cntrl}].*"))throw new IOException("Nested provider URL invalid");
+        URI relative=new URI(reference);if(relative.getRawFragment()!=null||relative.getRawUserInfo()!=null)throw new IOException("Nested provider URL invalid");
+        URL url=new URL(root,reference);
+        if(!"https".equals(url.getProtocol())||url.getUserInfo()!=null||url.getRef()!=null
+            ||!root.getHost().equalsIgnoreCase(url.getHost())||effectivePort(root)!=effectivePort(url)
+            ||url.getPath()==null||url.getPath().isEmpty())throw new IOException("Nested provider origin differs");
+        return url;
+    }
+    private static int nestedTimeout(long deadline)throws IOException{
+        long remaining=deadline-android.os.SystemClock.elapsedRealtime();
+        if(remaining<=0)throw new SocketTimeoutException("Nested provider deadline");
+        return (int)Math.min(12_000L,remaining);
+    }
+    private static byte[] fetchNested(URL root,URL initial,SubscriptionLease lease,int remaining,long deadline)throws Exception{
+        if(remaining<=0)throw new IOException("Nested provider size limit");
+        // Never allow a process cookie jar to send a root-session cookie to
+        // a child publication. Vento has no cookie dependency for this path.
+        if(CookieHandler.getDefault()!=null)throw new IOException("Nested provider cookie handler unavailable");
+        URL current=initial;
+        for(int hops=0;hops<=3;hops++){
+            int timeout=nestedTimeout(deadline);
+            HttpsURLConnection conn=lease.open(current);
+            try{
+                conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(timeout);conn.setReadTimeout(timeout);
+                conn.setRequestProperty("User-Agent","Vento-Xray-Test/"+TestDiagnostics.VERSION);
+                conn.setRequestProperty("Accept","application/x-yaml, application/json, text/plain, */*;q=0.1");
+                // No HWID, OS, authorization, cookie, referrer or root query forwarding.
+                lease.requireCurrent();int code=conn.getResponseCode();lease.requireCurrent();
+                TestDiagnostics.event("NESTED_PROVIDER_HTTP code="+code+" hop="+hops);
+                if(flagged(conn.getHeaderField("x-hwid-max-devices-reached"))||flagged(conn.getHeaderField("x-hwid-limit")))
+                    throw new FetchStatus(code,true,"DEVICE_LIMIT");
+                if(flagged(conn.getHeaderField("x-hwid-not-supported")))throw new FetchStatus(code,true,"HWID_REQUIRED");
+                for(String header:new String[]{"announce","sub-info-text","device-limit-message","x-device-limit-message"}){
+                    String value=conn.getHeaderField(header);
+                    if(value!=null&&(deviceLimitNotice(value)||deviceLimitNotice(noticeText(value))))throw new FetchStatus(code,true,"NOTICE_HEADER");
+                }
+                if(code>=300&&code<400){
+                    String location=conn.getHeaderField("Location");if(location==null)throw new IOException("Nested redirect missing");
+                    URL next=nestedUrl(current,location);
+                    if(!root.getHost().equalsIgnoreCase(next.getHost())||effectivePort(root)!=effectivePort(next))throw new IOException("Nested redirect origin differs");
+                    current=next;continue;
+                }
+                if(code!=200)throw new FetchStatus(code,code==401||code==403||code==429,"HTTP_"+code);
+                int max=Math.min(remaining,TestProfiles.MAX_INPUT);
+                try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    byte[] buffer=new byte[8192];int n;
+                    while((n=in.read(buffer))!=-1){
+                        lease.requireCurrent();nestedTimeout(deadline);
+                        if(out.size()+n>max)throw new IOException("Nested provider size limit");
+                        out.write(buffer,0,n);
+                    }
+                    lease.requireCurrent();nestedTimeout(deadline);
+                    if(out.size()==0)throw new IOException("Nested provider empty");
+                    return out.toByteArray();
+                }
+            }finally{lease.release(conn);}
+        }
+        throw new IOException("Nested redirect limit");
     }
     private static boolean deviceLimitNotice(String value){
         String n=value.toLowerCase(java.util.Locale.ROOT).replace('ё','е');
@@ -174,7 +293,7 @@ final class TestSubscriptionFetch {
                         if(deviceLimitNotice(body)||deviceLimitNotice(decoded))throw new FetchStatus(code,true,"NOTICE_BODY");
                     }
                     TestProviderMetadata metadata=TestProviderMetadata.read(body,conn::getHeaderField,System.currentTimeMillis());
-                    return new Fetched(body,metadata.title,metadata.info);
+                    return new Fetched(body,metadata.title,metadata.info,current);
                 }
             } finally {lease.release(conn);}
         }

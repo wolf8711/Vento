@@ -95,7 +95,7 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 65
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 66
 grep -Fx 'SOURCE_PING_OVERRIDE_PASS inherited=1 head=1 get=1 cancel=1 persisted=1 stale=1 policy=1 exact=2' "$LAB/user-app.log"
 grep -Fx 'XRAY_SOURCE_ICMP_UI_PASS source=1 global=1 persisted=1 method_isolation=1 exact=2' "$LAB/user-app.log"
 if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
@@ -137,6 +137,14 @@ test "$(grep -Fc '[sing-select-a -> dns-fixture]' "$LAB/server.log")" -ge 2
 test "$(grep -Fc '[sing-select-b -> dns-fixture]' "$LAB/server.log")" -ge 1
 for path in fixed a b; do test "$(grep -Fc "DNS b'sing-selector-$path.test' 1 answered True transport UDP" "$LAB/http.log")" = 1; done
 grep -Fx 'CLASH_SELECTOR_LIVE_REFRESH_PASS exact_reorder=1 changed_pending=1 session_stable=1 no_fallback=1' "$LAB/user-app.log"
+grep -Fx 'XRAY_NESTED_PROVIDER_PASS rows=7 profiles=5 synthetic=500 ordered=1 retained=1 real_tun=1 foreign_blocked=1' "$LAB/user-app.log"
+for kind in start root plain encoded; do
+  test "$(grep -Fc "NESTED_FIXTURE route=DIRECT kind=$kind" "$LAB/http.log")" = 1
+  test "$(grep -Fc "NESTED_FIXTURE route=VPN kind=$kind" "$LAB/http.log")" = 2
+done
+test "$(grep -Fc 'NESTED_FIXTURE route=DIRECT kind=unsafe' "$LAB/http.log")" = 1
+test "$(grep -Fc 'NESTED_FIXTURE route=' "$LAB/http.log")" = 13
+if grep -E 'NESTED_FIXTURE_IDENTIFYING_LEAF|NESTED_FIXTURE .*kind=foreign' "$LAB/http.log"; then exit 1; fi
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=DIRECT request=1' "$LAB/http.log")" = 1
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=VPN request=1' "$LAB/http.log")" = 1
 test "$(grep -Fc 'CLASH_CHOICE_SUBSCRIPTION route=VPN request=2' "$LAB/http.log")" = 1

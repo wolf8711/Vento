@@ -359,6 +359,8 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     optout_requests=0
     clash_direct=0
     clash_vpn=0
+    nested_direct=0
+    nested_vpn=0
     registered_hwid=None
     lock=threading.Lock()
     def do_HEAD(self):
@@ -429,6 +431,55 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
                 except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
             else:self.wfile.write(body)
             return
+        if path.path.startswith("/nested/"):
+            import base64
+            proxied=self.server.server_port==18460
+            route="VPN" if proxied else "DIRECT"
+            kind=path.path.rsplit("/",1)[1]
+            root=kind in ("start","root","unsafe")
+            identifying=("x-hwid","x-device-os","x-ver-os","authorization","cookie","referer")
+            if root:
+                if path.query!="token=fixture" or not all(self.headers.get(k) for k in identifying[:3]):
+                    self.send_error(403);return
+            elif path.query or any(self.headers.get(k) is not None for k in identifying):
+                print("NESTED_FIXTURE_IDENTIFYING_LEAF",flush=True);self.send_error(403);return
+            print(f"NESTED_FIXTURE route={route} kind={kind}",flush=True)
+            if kind=="start":
+                self.send_response(302);self.send_header("Location","/nested/root?token=fixture");self.send_header("Content-Length","0");self.end_headers();return
+            def uri(name):
+                return "vless://"+user["id"]+"@10.0.2.2:18443?encryption=none&type=tcp&security=none#"+name
+            if kind in ("root","unsafe"):
+                if kind=="root":
+                    with self.lock:
+                        if proxied:SubscriptionHandler.nested_vpn+=1
+                        else:SubscriptionHandler.nested_direct+=1
+                second="/nested/encoded" if kind=="root" else "https://127.0.0.1:18456/nested/foreign"
+                body=(
+                    "proxies:\n"
+                    "  - {name: Nested root, type: vless, server: 10.0.2.2, port: 18443, uuid: "+user["id"]+"}\n"
+                    "proxy-groups:\n"
+                    "  - {name: Nested AUTO, type: url-test, use: [plain, inline, encoded]}\n"
+                    "proxy-providers:\n"
+                    "  plain: {type: http, url: plain, interval: 90000}\n"
+                    "  inline:\n"
+                    "    type: inline\n"
+                    "    payload:\n"
+                    "      - {name: Nested inline, type: vless, server: 10.0.2.2, port: 18443, uuid: "+user["id"]+"}\n"
+                    "  encoded: {type: http, url: '"+second+"'}\n"
+                ).encode()
+            elif kind=="plain":
+                body=(uri("Nested%20plain%20A")+"\n"+uri("Nested%20plain%20B")+"\n"+"tuic://fixture@10.0.2.2:18443#Nested%20unsupported").encode()
+            elif kind=="encoded":
+                if proxied and SubscriptionHandler.nested_vpn>=2:
+                    self.send_response(503);self.send_header("Content-Length","0");self.end_headers();return
+                body=base64.b64encode(uri("Nested%20Base64").encode())
+            else:
+                self.send_error(403);return
+            self.send_response(200);self.send_header("Content-Length",str(len(body)))
+            if root:
+                self.send_header("profile-title","Nested fixture")
+                self.send_header("subscription-userinfo","upload=120; download=345; total=1000000; expire=1924992000")
+            self.end_headers();self.wfile.write(body);return
         if path.path in ("/clash-scheduled/same","/clash-scheduled/changed"):
             proxied=self.server.server_port==18460
             mode=path.path.rsplit("/",1)[1]

@@ -3171,6 +3171,79 @@ public final class UserAppInstrumentation extends Instrumentation {
                     if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove remote selector fixture");}
                 }
             });
+            check("Mihomo nested URI/Base64 catalog, provider identity and safe refresh over real TUN",()->{
+                String root="proxy-groups:\n  - {name: AUTO fixture, type: fallback, use: [a, b]}\n"
+                    +"proxy-providers:\n  a: {type: http, url: /a}\n  b: {type: http, url: /b}\n";
+                TestProfiles.NestedClashPlan plan=TestProfiles.nestedClashPlan(root);
+                require(plan!=null&&new ArrayList<>(plan.sources.keySet()).equals(java.util.Arrays.asList("a","b")),"Nested declaration order");
+                StringBuilder large=new StringBuilder();
+                for(int i=1;i<=500;i++){
+                    if(i>1)large.append('\n');
+                    large.append(vless(18443,"type=tcp&security=none","Helsinki%20VPN%20"+i));
+                }
+                TestProfiles.Result first=TestProfiles.nestedClashLeaf(large.toString());
+                String encoded=android.util.Base64.encodeToString(vless(18443,"type=ws&security=none&path=%2Fa","Nested%20WS").getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP);
+                TestProfiles.Result second=TestProfiles.nestedClashLeaf(encoded);
+                java.util.LinkedHashMap<String,TestProfiles.Result> leaves=new java.util.LinkedHashMap<>();leaves.put("a",first);leaves.put("b",second);
+                TestProfiles.Result combined=plan.resolve(leaves);
+                require(combined.rows.size()==502&&combined.profiles.size()==501&&"AUTO fixture".equals(combined.rows.get(0).name)
+                    &&"Helsinki VPN 1".equals(combined.rows.get(1).name)&&"Helsinki VPN 500".equals(combined.rows.get(500).name)
+                    &&"Nested WS".equals(combined.rows.get(501).name)&&"ws".equals(combined.rows.get(501).profile.outbound.getJSONObject("streamSettings").getString("network")),
+                    "Nested URI aliases, exact names or transport lost");
+                require(!combined.losesLogicalRows(TestProfiles.parse(root)),"Complete provider migration incorrectly treated as missing group");
+                int bad=0;
+                for(String malformed:new String[]{large.toString()+"\nerror: 503",vless(18443,"type=tcp&security=none","One")+" "+vless(18443,"type=tcp&security=none","Two"),
+                    "proxies: []\nproxy-providers: {hidden: {type: http, url: /x}}","incy://routing/invalid"}){
+                    try{TestProfiles.nestedClashLeaf(malformed);}catch(Exception expected){bad++;}
+                }
+                require(bad==4,"Partial/mixed/second-level publication admitted");
+                boolean missing=false;try{plan.resolve(java.util.Collections.singletonMap("a",first));}catch(Exception expected){missing=true;}
+                require(missing,"Missing leaf admitted");
+                boolean unknown=false;try{TestProfiles.nestedClashPlan(root.replace("use: [a, b]","use: [a, absent]"));}catch(Exception expected){unknown=true;}
+                require(unknown,"Unresolved named provider admitted");
+                int before=groups();
+                javax.net.ssl.SSLSocketFactory previousTrust=javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+                java.util.List<String> expected=java.util.Arrays.asList("Nested root","Nested AUTO","Nested plain A","Nested plain B","Nested unsupported","Nested inline","Nested Base64");
+                try{
+                    javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(fixtureTls());
+                    // Validate every URL before opening a leaf, including a
+                    // same-origin first provider followed by a foreign origin.
+                    paste("https://10.0.2.2:18456/nested/unsafe?token=fixture");
+                    waitFor(()->importReady(),"Nested unsafe root did not finish");
+                    require(groups()==before,"Cross-origin provider published a partial group");
+                    paste("https://10.0.2.2:18456/nested/start?token=fixture");
+                    waitFor(()->groups()==before+1&&count()==7&&importReady(),"Nested provider import did not produce all rows");
+                    TestSubscriptions.Group initial=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(initial.result.profiles.size()==5&&initial.result.rows.size()==7&&initial.provider.interval==25
+                        &&initial.provider.total==1000000&&"Nested fixture".equals(initial.name),"Nested metadata or availability mismatch");
+                    java.util.ArrayList<String> initialNames=new java.util.ArrayList<>();
+                    for(TestProfiles.Row row:initial.result.rows)initialNames.add(row.name);
+                    require(initialNames.equals(expected)&&"CLASH_GROUP".equals(initial.result.rows.get(1).reason)
+                        &&"PROTOCOL".equals(initial.result.rows.get(4).reason),"Nested provider display order or unsupported row");
+                    clickConnect(0);
+                    waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Nested root actual TUN");
+                    http("198.18.0.1","10.78.0.2");
+                    waitFor(()->{AtomicBoolean enabled=new AtomicBoolean();runOnMainSync(()->enabled.set(ui.findViewById(TestActivity.UPDATE_ID).isEnabled()));return enabled.get();},"Nested protected refresh unavailable");
+                    long session=TestVpnService.connectedAtElapsed, revision=TestSubscriptions.currentRevision();
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->TestSubscriptions.currentRevision()>revision&&importReady(),"Nested protected refresh not committed");
+                    TestSubscriptions.Group updated=TestSubscriptions.load(getTargetContext()).get(before);
+                    java.util.ArrayList<String> updatedNames=new java.util.ArrayList<>();
+                    for(TestProfiles.Row row:updated.result.rows)updatedNames.add(row.name);
+                    require(updatedNames.equals(expected)&&updated.provider.interval==25&&!updated.snapshotId.equals(initial.snapshotId),"Nested refresh changed catalog");
+                    long retainedRevision=TestSubscriptions.currentRevision();
+                    runOnMainSync(()->ui.findViewById(TestActivity.UPDATE_ID).performClick());
+                    waitFor(()->importReady(),"Nested failed refresh did not finish");
+                    TestSubscriptions.Group retained=TestSubscriptions.load(getTargetContext()).get(before);
+                    require(TestSubscriptions.currentRevision()==retainedRevision&&retained.snapshotId.equals(updated.snapshotId)&&retained.provider.received==updated.provider.received
+                        &&retained.result.rows.size()==7&&TestVpnService.active&&session==TestVpnService.connectedAtElapsed,"Failed nested response replaced old catalog or restarted VPN");
+                    http("198.18.0.1","10.78.0.2");
+                    report.append("XRAY_NESTED_PROVIDER_PASS rows=7 profiles=5 synthetic=500 ordered=1 retained=1 real_tun=1 foreign_blocked=1\n");
+                }finally{
+                    stopped();javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(previousTrust);
+                    if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove nested provider fixture");}
+                }
+            });
             check("Authenticated simple proxies import and real TUN traffic",()->{
                 int before=groups();
                 String socks="socks5://fixture:test%3Asecret@10.0.2.2:18461#SOCKS";
