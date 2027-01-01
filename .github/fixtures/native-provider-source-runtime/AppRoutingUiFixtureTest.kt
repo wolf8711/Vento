@@ -94,12 +94,21 @@ class AppRoutingUiFixtureTest {
                 // perform a real touch on that exact label, not a guessed coordinate.
                 if (!clicked && device.currentPackageName == app.packageName) {
                     try {
-                        val fresh = device.findObject(By.pkg(app.packageName).text(target))
-                        val bounds = fresh?.visibleBounds
-                        if (bounds != null && !bounds.isEmpty && bounds.centerX() in 1 until w && bounds.centerY() in 1 until h) {
-                            clicked = device.click(bounds.centerX(), bounds.centerY())
-                            Log.i("AppRoutingUiFixture", "ROUTING_REAL_TOUCH result=$clicked step=$step")
+                        // The merged Compose node may contain extra caption text or
+                        // expose a content description instead of an exact-text node.
+                        // Reacquire the actual visible label and use its screen bounds;
+                        // never guess coordinates or bypass the actual Settings row.
+                        val fresh = device.findObject(By.pkg(app.packageName).textContains(target))
+                            ?: device.findObject(By.pkg(app.packageName).descContains(target))
+                        val bounds = fresh?.visibleBounds ?: android.graphics.Rect().also {
+                            if (node.isVisibleToUser && node.packageName?.toString() == app.packageName) {
+                                node.getBoundsInScreen(it)
+                            }
                         }
+                        if (!bounds.isEmpty && bounds.centerX() in 1 until w && bounds.centerY() in 1 until h) {
+                            clicked = device.click(bounds.centerX(), bounds.centerY())
+                        }
+                        Log.i("AppRoutingUiFixture", "ROUTING_REAL_TOUCH result=$clicked step=$step bounds=$bounds")
                     } catch (_: androidx.test.uiautomator.StaleObjectException) {
                         // Compose replaced the node: the next iteration reacquires it.
                     }

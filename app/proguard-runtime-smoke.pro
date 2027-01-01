@@ -57,3 +57,8 @@
 -keep class com.vento.vpn.platform.DirectPingBatch { *; }
 -keep class com.vento.vpn.platform.DirectPingBatch$* { *; }
 -keep class com.vento.vpn.platform.DirectPingEndpoint { *; }
+
+# Exact optimized runtime smoke invokes native ICMP admission across the
+# separate instrumentation APK boundary. Preserve only this smoke API/result.
+-keep class com.vento.vpn.platform.PhysicalIcmpEcho { *; }
+-keep class com.vento.vpn.platform.PhysicalIcmpEcho$* { *; }
