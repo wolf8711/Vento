@@ -62,18 +62,22 @@ class AppRoutingUiFixtureTest {
         val target = "Маршрутизация приложений"
         val w = device.displayWidth
         val h = device.displayHeight
-        // The small emulator viewport can clip a card after a fling. Sweep at
-        // a controlled speed in both directions, exercising the real Compose
-        // accessibility click action rather than tapping clipped coordinates.
-        fun collect(node: AccessibilityNodeInfo?, result: MutableList<AccessibilityNodeInfo>) {
+        // API 33 exposed the real scrollable Settings container but a
+        // coordinate sweep ended back at the top without finding the row.
+        // Scroll the actual Compose accessibility container instead of
+        // sending gestures across nested settings controls. No navigation
+        // state is injected and the real clickable row is still required.
+        fun collect(node: AccessibilityNodeInfo?, result: MutableList<AccessibilityNodeInfo>, scrolls: MutableList<AccessibilityNodeInfo>) {
             if (node == null) return
             if (node.text?.toString()?.contains(target) == true || node.contentDescription?.toString()?.contains(target) == true) result.add(node)
-            for (index in 0 until node.childCount) collect(node.getChild(index), result)
+            if (node.packageName?.toString() == app.packageName && node.isVisibleToUser && node.isScrollable) scrolls.add(node)
+            for (index in 0 until node.childCount) collect(node.getChild(index), result, scrolls)
         }
         repeat(60) { step ->
             device.waitForIdle(1000L)
             val nodes = mutableListOf<AccessibilityNodeInfo>()
-            collect(instrumentation.uiAutomation.rootInActiveWindow, nodes)
+            val scrolls = mutableListOf<AccessibilityNodeInfo>()
+            collect(instrumentation.uiAutomation.rootInActiveWindow, nodes, scrolls)
             if (nodes.isNotEmpty()) {
                 // A UiObject2 obtained separately is a stale snapshot during Compose
                 // recomposition (API 33 failure was diagnostic getVisibleBounds).
@@ -104,10 +108,19 @@ class AppRoutingUiFixtureTest {
                 fail("Routing accessibility action succeeded but expected screen did not appear")
             }
             val forward = step < 30
-            val upper = h * 32 / 100
-            val lower = h * 76 / 100
-            device.swipe(w / 2, if (forward) lower else upper, w / 2, if (forward) upper else lower, 100)
-            SystemClock.sleep(350L)
+            val scrollAction = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            // The outermost visible scrollable node is the settings list.
+            val scroll = scrolls.firstOrNull { it.actionList.any { action -> action.id == scrollAction } }
+            val moved = scroll?.performAction(scrollAction) == true
+            Log.i("AppRoutingUiFixture", "ROUTING_SETTINGS_SCROLL step=$step forward=$forward accessibility=$moved containers=${scrolls.size}")
+            if (!moved && scrolls.isEmpty()) {
+                // Older platform fallback only when no scrollable semantics
+                // were exposed, still using the actual visible screen.
+                val upper = h * 32 / 100
+                val lower = h * 76 / 100
+                device.swipe(w / 2, if (forward) lower else upper, w / 2, if (forward) upper else lower, 100)
+            }
+            SystemClock.sleep(450L)
         }
         dumpUi("routing-unreachable")
         fail("Routing row not reachable in actual Settings")
