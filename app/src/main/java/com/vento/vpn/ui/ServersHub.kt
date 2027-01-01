@@ -67,6 +67,7 @@ internal fun ServersHub(
     }
     fun protocolLabel(row: ServerBrowserEntry): String = when {
         row.automatic -> "AUTO"
+        row.manualSelector -> "Выбор сервера"
         row.unavailable -> "Недоступные"
         else -> row.profile?.protocolDisplayName() ?: "Недоступные"
     }
@@ -90,7 +91,12 @@ internal fun ServersHub(
     }
     val activeId = library.active
     val chosenId = activeId ?: library.selected
-    val selected = remember(entries, chosenId, library.pending, activeId) {
+    val selected = remember(entries, chosenId, library.pending, activeId, library.publishedRow, library.hasManualBinding) {
+        if (library.hasManualBinding) {
+            val row = library.publishedRow ?: return@remember null
+            return@remember entries.singleOrNull { it.sourceUrl == row.first &&
+                it.logicalGroup?.let { group -> "group:${group.group.tag}" } == row.second }?.key
+        }
         val title = when (chosenId) {
             subscriptions.getString("home_auto_title_id", null) -> subscriptions.getString("home_auto_title", null)
             subscriptions.getString("selected_row_id", null) -> subscriptions.getString("selected_row_title", null)
@@ -175,18 +181,22 @@ internal fun ServersHub(
                 val isSelected = selected == entry.key
                 val id = entry.profile?.identity
                 val favorite = entry.favoriteId in favorites
+                var manualPicker by remember(entry.key) { mutableStateOf(false) }
                 val caption = if (entry.logicalGroup == null) entry.profile?.description else entry.logicalGroup.group.description
                 ProviderServerRow(
                     title = entry.title, profile = entry.profile, group = entry.logicalGroup?.group,
                     description = caption, selected = isSelected, enabled = library.pending == null && !entry.unavailable,
                     status = if (entry.unavailable) "Не поддерживается" else if (isSelected) {
                         if (activeId != null) if (library.verified) "Подключено" else "Туннель активен" else "Выбран"
-                    } else null,
+                    } else if (entry.manualSelector && entry.profile == null) "Выберите сервер" else null,
                     sourceLabel = if (filter == null) entry.sourceTitle else null,
                     onClick = {
                         if (entry.unavailable) Unit
                         else if (entry.automatic) entry.sourceUrl?.let { entry.logicalGroup?.let { group -> onAutoGroupSelected(it, group) } }
-                        else entry.profile?.let { library.select(entry.sourceUrl, it) }
+                        else if (entry.manualSelector) {
+                            if (entry.profile == null) manualPicker = true
+                            else entry.sourceUrl?.let { library.selectManual(it, requireNotNull(entry.logicalGroup).group.tag, entry.profile) }
+                        } else entry.profile?.let { library.select(entry.sourceUrl, it) }
                     }
                 ) {
                     if (entry.unavailable) Unit
@@ -194,7 +204,12 @@ internal fun ServersHub(
                         entry.probeIds.any { it in library.checking }, !library.manual, groupMemberMeasurement = true) {
                         library.ping(entry.probeIds, entry.sourceUrl)
                     }
-                    else if (id != null) HomePingAction(pings[id], id in library.checking, !library.manual) {
+                    else if (entry.manualSelector) {
+                        ManualSelectorPickerButton(library.pending == null) { manualPicker = true }
+                        if (id != null) HomePingAction(pings[id], id in library.checking, !library.manual) {
+                            library.ping(setOf(id), entry.sourceUrl)
+                        }
+                    } else if (id != null) HomePingAction(pings[id], id in library.checking, !library.manual) {
                         library.ping(setOf(id), entry.sourceUrl)
                     }
                     IconToggleButton(checked = favorite, onCheckedChange = { add ->
@@ -205,6 +220,10 @@ internal fun ServersHub(
                             if (favorite) "Удалить из избранного" else "В избранное",
                             tint = if (favorite) Color(0xFFFFCE68) else Subtle, modifier = Modifier.size(17.dp))
                     }
+                }
+                if (manualPicker && entry.logicalGroup != null) ManualSelectorDialog(entry.logicalGroup, { manualPicker = false }) { member ->
+                    manualPicker = false
+                    entry.sourceUrl?.let { library.selectManual(it, entry.logicalGroup.group.tag, member.withDisplayName(entry.title)) }
                 }
             }
         }

@@ -76,6 +76,7 @@ class AutoConnectCoordinator private constructor(
             val initiallyActive = initialState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY)
             val activeId = initialStatus[VentoVpnService.KEY_ACTIVE_PROFILE_ID] as? String
             val acceptedSource = initialStatus[VentoVpnService.KEY_ACTIVE_SOURCE_KEY] as? String
+            val originalManual = initialStatus[VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR] as? String
             val originalGroupTag = initialStatus[VentoVpnService.KEY_DESIRED_GROUP_TAG] as? String
             val originalGroupFingerprint = initialStatus[VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT] as? String
             val originalGroup = if (originalGroupTag != null && originalGroupFingerprint != null)
@@ -97,13 +98,18 @@ class AutoConnectCoordinator private constructor(
                     initialStatus[VentoVpnService.KEY_DESIRED_PROFILE_ID] == activeId &&
                     initialStatus[VentoVpnService.KEY_DESIRED_SOURCE_KEY] == acceptedSource &&
                     (originalGroupTag == null) == (originalGroupFingerprint == null) &&
+                    initialStatus[VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR] == originalManual &&
+                    (originalManual == null || originalGroup == null) &&
                     listOf(VentoVpnService.KEY_STATE, VentoVpnService.KEY_ACTIVE_PROFILE_ID,
                         VentoVpnService.KEY_ACTIVE_SOURCE_KEY, VentoVpnService.KEY_DESIRED,
                         VentoVpnService.KEY_DESIRED_PROFILE_ID, VentoVpnService.KEY_DESIRED_SOURCE_KEY,
                         VentoVpnService.KEY_DESIRED_GROUP_TAG, VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT,
+                        VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR, VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR,
                         VentoVpnService.KEY_ACTIVE_PROBE_SESSION_ID, VentoVpnService.KEY_MANUAL_COMMAND_GENERATION)
                         .all { current[it] == initialStatus[it] }
             }
+            fun originalManualCurrent(): Boolean = originalManual == null ||
+                (original != null && store.validatesManualBinding(originalManual, original.identity, originalSourceKey, requireSelected = false))
             var switchedFromActive = false
             var ownsAttempt = false
             try {
@@ -160,6 +166,10 @@ class AutoConnectCoordinator private constructor(
                     if (originalGroup != null && !providerAutoGroupCurrent(context,
                             originalSourceKey, originalGroup, original?.identity)) {
                         finish(false, "Исходная группа AUTO изменилась. Выберите сервер заново.")
+                        return@Thread
+                    }
+                    if (!originalManualCurrent()) {
+                        finish(false, "Исходная группа выбора изменилась. Выберите сервер заново.")
                         return@Thread
                     }
                     // Keep the app-owned direct-IO gate closed over every native attempt.
@@ -488,6 +498,10 @@ class AutoConnectCoordinator private constructor(
                             finish(false, "AUTO не нашёл рабочий сервер. Исходная группа изменилась; восстановление отменено.")
                             return@Thread
                         }
+                        if (!originalManualCurrent()) {
+                            finish(false, "AUTO не нашёл рабочий сервер. Исходная группа выбора изменилась; восстановление отменено.")
+                            return@Thread
+                        }
                         onProgress("Auto: рабочий сервер не найден, восстанавливаю прежний…")
                         if (isCancelled()) {
                             finish(false, "Автоподключение отменено.")
@@ -502,6 +516,7 @@ class AutoConnectCoordinator private constructor(
                             .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, originalSourceKey)
                             .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, original?.identity)
                             .apply {
+                                originalManual?.let { putExtra(VentoVpnService.EXTRA_MANUAL_SELECTOR, it) }
                                 originalGroup?.let { target ->
                                     putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_TAG, target.tag)
                                     putExtra(VentoVpnService.EXTRA_PROVIDER_GROUP_FINGERPRINT, target.fingerprint)
@@ -510,14 +525,14 @@ class AutoConnectCoordinator private constructor(
                             .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, SystemClock.elapsedRealtime()))
                         val rollback = awaitAttempt(UNVERIFIED_ATTEMPT_TIMEOUT_MS, stamp, original?.identity, upstream,
                             allowUnverified = !originalWasVerified, expectedSourceKey = originalSourceKey,
-                            expectedPhysical = scanNetwork, expectedGroup = originalGroup)
+                            expectedPhysical = scanNetwork, expectedGroup = originalGroup, expectedManual = originalManual)
                         var restoredState: String? = null
                         val retainedRollback = rollback in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY) &&
                             !isCancelled() && sameUpstream() && autoRuns.withStartAuthority(lease) {
                             synchronized(SubscriptionMutationLock.lock) {
                                 restoredState = autoAcceptedState(statusPrefs.all, original.identity, originalSourceKey, originalGroup,
-                                    allowUnverified = !originalWasVerified)
-                                restoredState != null &&
+                                    allowUnverified = !originalWasVerified, expectedManual = originalManual)
+                                restoredState != null && originalManualCurrent() &&
                                     (originalGroup == null || providerAutoGroupCurrent(context, originalSourceKey,
                                         originalGroup, original.identity))
                             }
@@ -624,7 +639,7 @@ class AutoConnectCoordinator private constructor(
     private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long, expectedIdentity: String?,
                              expectedUpstream: AutoUpstream? = null, allowUnverified: Boolean = false, expectedSourceKey: String,
                              expectedPhysical: android.net.Network? = null,
-                             expectedGroup: ProviderAutoGroupTarget? = null): String {
+                             expectedGroup: ProviderAutoGroupTarget? = null, expectedManual: String? = null): String {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         var nextNetworkCheck = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -643,7 +658,7 @@ class AutoConnectCoordinator private constructor(
             if (statusUpdatedAt > statusUpdatedAtBeforeStart) {
                 if (snapshot[VentoVpnService.KEY_STATE] == VentoVpnService.STATUS_FAILED)
                     return VentoVpnService.STATUS_FAILED
-                autoAcceptedState(snapshot, expectedIdentity, expectedSourceKey, expectedGroup, allowUnverified)
+                autoAcceptedState(snapshot, expectedIdentity, expectedSourceKey, expectedGroup, allowUnverified, expectedManual)
                     ?.let { return it }
             }
             SystemClock.sleep(POLL_MS)
@@ -729,7 +744,7 @@ class AutoConnectCoordinator private constructor(
 /** Evaluate one atomic service status publication, never a mixture of preferences. */
 internal fun autoAcceptedState(
     snapshot: Map<String, *>, expectedIdentity: String?, expectedSource: String,
-    expectedGroup: ProviderAutoGroupTarget?, allowUnverified: Boolean
+    expectedGroup: ProviderAutoGroupTarget?, allowUnverified: Boolean, expectedManual: String? = null
 ): String? {
     val state = snapshot[VentoVpnService.KEY_STATE] as? String ?: return null
     if (state != VentoVpnService.STATUS_CONNECTED &&
@@ -742,7 +757,10 @@ internal fun autoAcceptedState(
         snapshot[VentoVpnService.KEY_DESIRED_PROFILE_ID] != expectedIdentity ||
         snapshot[VentoVpnService.KEY_DESIRED_SOURCE_KEY] != expectedSource ||
         snapshot[VentoVpnService.KEY_DESIRED_GROUP_TAG] != expectedGroup?.tag ||
-        snapshot[VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT] != expectedGroup?.fingerprint) return null
+        snapshot[VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT] != expectedGroup?.fingerprint ||
+        (expectedGroup != null && expectedManual != null) ||
+        snapshot[VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR] != expectedManual ||
+        snapshot[VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR] != expectedManual) return null
     return state
 }
 

@@ -90,7 +90,8 @@ internal fun prepareHomeCatalog(
         val members = profilesForSubscription(request.profiles, storedIds,
             values["profile_names_$key"] as? String, providerOrder, identities)
         val groups = SingBoxConfigImporter.decodeGroups(values["groups_$key"] as? String)
-        val presentation = subscriptionListPresentation(members, groups, true, identities)
+        val presentation = subscriptionListPresentation(members, groups, true, identities,
+            ManualSelectorChoices.decode(values["manual_selector_choices_$key"]), storedIds)
         val rows = logicalSubscriptionRows(members, presentation, providerOrder)
         val metadata = homeMetadataFields.associateWith { values["${it}_$key"] }
         val title = (metadata["custom_title"] as? String)?.takeIf { it.isNotBlank() }
@@ -176,9 +177,21 @@ internal fun remainingSubscriptionTime(seconds: Long): String = when {
 
 /** One identity may be listed on its own and in several AUTO groups or subscriptions. */
 internal fun HomePreparedCatalog.selectedPublishedRow(
-    identity: String?, source: String?, title: String?
+    identity: String?, source: String?, title: String?, manualBinding: String? = null
 ): Pair<String, String>? {
     if (identity == null) return null
+    if (manualBinding != null) {
+        val binding = ManualSelectorBinding.decode(manualBinding) ?: return null
+        if (ManualSelectorChoices.memberDigest(identity) != binding.memberDigest) return null
+        val owner = sources.values.singleOrNull { it.key == binding.sourceKey } ?: return null
+        val row = owner.providerRows.filterIsInstance<SubscriptionServerRow.Auto>().singleOrNull {
+            ManualSelectorChoices.tagDigest(it.presented.group.tag) == binding.tagDigest &&
+                !it.presented.group.isHeader()
+        } ?: return null
+        // The live engine may still be connected to the retired member.
+        // Never highlight a different source or leaf because its ID happens to match.
+        return owner.url to row.key
+    }
     val preferred = sources[source]?.takeIf { it.profiles.any { p -> p.identity == identity } }
         ?: sources.values.firstOrNull { it.profiles.any { p -> p.identity == identity } } ?: return null
     val rows = preferred.providerRows.filter { row ->

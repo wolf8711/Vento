@@ -230,6 +230,7 @@ class VpnProfileStore(context: Context) {
     }
 
     private companion object {
+        const val MANUAL_BINDING = "selected_manual_selector"
         const val REFERENCE_SCHEMA = "profile_reference_migration_v3"
         private val profileSnapshots = ProfileSnapshotCache<ParsedSnapshot>()
     }
@@ -239,6 +240,10 @@ class VpnProfileStore(context: Context) {
             migrateSubscriptionReferences(subscriptionPrefs)
             val saved = prefs.getString("selected", null)
             val selected = saved?.let(::selectedProfile)
+            if (prefs.contains(MANUAL_BINDING)) {
+                val marker = bindingValueLocked()
+                return selected?.takeIf { marker != null && bindingMatchesLocked(marker, it.identity) }
+            }
             if (selected != null) return selected
             val fallback = readSnapshot().entries.firstNotNullOfOrNull { entry ->
                 entry.profile?.let { entry.raw to it }
@@ -255,7 +260,7 @@ class VpnProfileStore(context: Context) {
             val links = readSnapshot().entries.filterNot { it.profile?.identity == parsed.identity }
                 .map { it.raw } + link.trim()
             persist(links)
-            check(prefs.edit().putString("selected", link.trim()).commit()) { "Не удалось выбрать профиль" }
+            check(prefs.edit().putString("selected", link.trim()).remove(MANUAL_BINDING).commit()) { "Не удалось выбрать профиль" }
             return parsed
         }
     }
@@ -296,7 +301,7 @@ class VpnProfileStore(context: Context) {
             byIdentity.values.firstOrNull { it.first == selectedRaw }?.second?.identity
                 ?: runCatching { VpnShareLinkParser.parse(selectedRaw).identity }.getOrNull()
         }
-        if (selectedIdentity == null || selectedIdentity !in byIdentity.keys) {
+        if (!prefs.contains(MANUAL_BINDING) && (selectedIdentity == null || selectedIdentity !in byIdentity.keys)) {
             check(prefs.edit().putString("selected", items.first().first.trim()).commit()) {
                 "Не удалось сохранить выбранный профиль"
             }
@@ -310,9 +315,125 @@ class VpnProfileStore(context: Context) {
             val raw = readSnapshot().entries.firstOrNull {
                 it.profile?.identity == profile.identity
             }?.raw ?: throw IllegalStateException("Сервер уже изменён или удалён. Откройте актуальный список.")
-            check(prefs.edit().putString("selected", raw).commit()) { "Не удалось выбрать профиль" }
+            check(prefs.edit().putString("selected", raw).remove(MANUAL_BINDING).commit()) { "Не удалось выбрать профиль" }
         }
     }
+
+    /** Exact raw record for compare-and-restore; never fall back to another profile. */
+    internal data class SelectionRecord(val raw: String?, val manualBinding: String?) {
+        override fun toString() = "SelectionRecord(redacted)"
+    }
+
+    internal fun selectionRecord(): SelectionRecord = synchronized(SubscriptionMutationLock.lock) {
+        selectionRecordLocked()
+    }
+
+    private fun selectionRecordLocked() = SelectionRecord(
+        prefs.getString("selected", null), if (prefs.contains(MANUAL_BINDING))
+            (runCatching { prefs.getString(MANUAL_BINDING, null) }.getOrNull() ?: "!invalid") else null
+    )
+
+    private fun bindingValueLocked(): ManualSelectorBinding? =
+        ManualSelectorBinding.decode(runCatching { prefs.getString(MANUAL_BINDING, null) }.getOrNull())
+
+    private fun bindingMatchesLocked(binding: ManualSelectorBinding, identity: String): Boolean {
+        val key = binding.sourceKey
+        val source = subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()
+            .filter { SubscriptionKey.stable(it) == key }.singleOrNull() ?: return false
+        if (SubscriptionKey.key(subscriptionPrefs, source) != key) return false
+        return runCatching {
+            val membership = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+            val groups = SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null))
+            val choices = ManualSelectorChoices.decode(subscriptionPrefs.all["manual_selector_choices_$key"])
+            binding.matches(identity, groups, membership, choices)
+        }.getOrDefault(false)
+    }
+
+    internal fun currentManualBinding(): String? = synchronized(SubscriptionMutationLock.lock) {
+        selectionRecordLocked().manualBinding
+    }
+
+    /** Reconnect may validate a previously admitted logical binding independently
+     * of the current browsing selection. New manual starts must match both. */
+    internal fun validatesManualBinding(
+        encoded: String, identity: String, sourceKey: String, requireSelected: Boolean
+    ): Boolean = synchronized(SubscriptionMutationLock.lock) {
+        val binding = ManualSelectorBinding.decode(encoded) ?: return@synchronized false
+        if (binding.sourceKey != sourceKey) return@synchronized false
+        if (requireSelected && (selectionRecordLocked().manualBinding != encoded ||
+                prefs.getString("selected", null)?.let(::selectedProfile)?.identity != identity))
+            return@synchronized false
+        bindingMatchesLocked(binding, identity)
+    }
+
+    internal fun restoreSelectionIfCurrent(expected: SelectionRecord, previous: SelectionRecord): Boolean =
+        synchronized(SubscriptionMutationLock.lock) {
+            if (selectionRecordLocked() != expected) return@synchronized false
+            prefs.edit().putString("selected", previous.raw).putString(MANUAL_BINDING, previous.manualBinding).commit()
+        }
+
+    internal data class ManualSelectionMutation(
+        val before: SelectionRecord, val after: SelectionRecord,
+        val sourceKey: String, val previousChoices: String?, val nextChoices: String, val generation: Long
+    ) {
+        override fun toString() = "ManualSelectionMutation(redacted)"
+    }
+
+    /** Revalidate the exact source and current group at confirmation, not the stale dialog. */
+    internal fun selectManualSelector(url: String, groupTag: String, profile: VpnProfile): ManualSelectionMutation =
+        synchronized(SubscriptionMutationLock.lock) {
+            migrateSubscriptionReferences(subscriptionPrefs)
+            check(url in subscriptionPrefs.getStringSet("urls", emptySet()).orEmpty()) { "Подписка уже удалена" }
+            val key = SubscriptionKey.key(subscriptionPrefs, url)
+            val snapshot = readSnapshot()
+            val raw = snapshot.entries.firstOrNull { it.profile?.identity == profile.identity }?.raw
+                ?: error("Сервер уже удалён. Откройте актуальный список.")
+            val sourceIds = subscriptionPrefs.getStringSet("profiles_$key", emptySet()).orEmpty()
+                .intersect(snapshot.profiles.mapTo(hashSetOf()) { it.identity })
+            val groups = SingBoxConfigImporter.decodeGroups(subscriptionPrefs.getString("groups_$key", null))
+            val choiceKey = "manual_selector_choices_$key"
+            val previous = subscriptionPrefs.all[choiceKey]
+            val chosen = ManualSelectorChoices.decode(previous).choose(groupTag, profile.identity, groups, sourceIds)
+                ?: error("Группа изменилась. Выберите сервер заново.")
+            val encoded = checkNotNull(chosen.encode())
+            val before = selectionRecordLocked()
+            val existing = ManualSelectorBinding.decode(before.manualBinding)
+            val binding = existing?.takeIf {
+                it.sourceKey == key && it.tagDigest == ManualSelectorChoices.tagDigest(groupTag) &&
+                    bindingMatchesLocked(it, profile.identity)
+            }?.encode() ?: ManualSelectorBinding.create(key, groupTag, profile.identity).encode()
+            val generation = subscriptionPrefs.getLong("refresh_generation_$key", 0L)
+            check(subscriptionPrefs.edit().putString(choiceKey, encoded).commit()) { "Не удалось сохранить выбор группы" }
+            if (!prefs.edit().putString("selected", raw).putString(MANUAL_BINDING, binding).commit()) {
+                // Both writes are serialized; a failed second write cannot authorize a different member.
+                subscriptionPrefs.edit().putString(choiceKey, previous as? String).commit()
+                error("Не удалось выбрать профиль")
+            }
+            ManualSelectionMutation(before, selectionRecordLocked(), key, previous as? String, encoded, generation)
+        }
+
+    /** A refused transition keeps the live logical row; if it retired, selection remains
+     * pending rather than manufacturing a new provider choice. */
+    internal fun restoreActiveManualSelection(encoded: String, identity: String) = synchronized(SubscriptionMutationLock.lock) {
+        val raw = readSnapshot().entries.firstOrNull { it.profile?.identity == identity }?.raw
+        check(prefs.edit().putString("selected", raw).putString(MANUAL_BINDING, encoded).commit()) {
+            "Не удалось восстановить выбор"
+        }
+    }
+
+    internal fun restoreManualSelectionIfCurrent(mutation: ManualSelectionMutation): Boolean =
+        synchronized(SubscriptionMutationLock.lock) {
+            if (selectionRecordLocked() != mutation.after) return@synchronized false
+            val key = mutation.sourceKey
+            val choiceKey = "manual_selector_choices_$key"
+            // Never undo a refresh's retirement or a different explicit decision.
+            if (subscriptionPrefs.getLong("refresh_generation_$key", 0L) == mutation.generation &&
+                subscriptionPrefs.all[choiceKey] == mutation.nextChoices) {
+                if (!subscriptionPrefs.edit().putString(choiceKey, mutation.previousChoices).commit())
+                    return@synchronized false
+            }
+            restoreSelectionIfCurrent(mutation.after, mutation.before)
+        }
 
     fun remove(profile: VpnProfile) {
         synchronized(SubscriptionMutationLock.lock) {
@@ -323,7 +444,7 @@ class VpnProfileStore(context: Context) {
             if (selected != null && runCatching {
                     VpnShareLinkParser.parse(selected).identity == profile.identity
                 }.getOrDefault(false)) {
-                prefs.edit().putString("selected", remaining.firstOrNull()).commit()
+                prefs.edit().putString("selected", if (prefs.contains(MANUAL_BINDING)) null else remaining.firstOrNull()).commit()
             }
         }
     }
@@ -339,7 +460,7 @@ class VpnProfileStore(context: Context) {
             if (selected != null && runCatching {
                     VpnShareLinkParser.parse(selected).identity in identities
                 }.getOrDefault(false)) {
-                check(prefs.edit().putString("selected", remaining.firstOrNull()).commit()) {
+                check(prefs.edit().putString("selected", if (prefs.contains(MANUAL_BINDING)) null else remaining.firstOrNull()).commit()) {
                     "Не удалось обновить выбранный профиль"
                 }
             }

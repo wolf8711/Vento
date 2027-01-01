@@ -9,6 +9,7 @@ internal class LibrarySession {
     var catalog by mutableStateOf<HomePreparedCatalog?>(null)
     var selected by mutableStateOf<String?>(null)
     var publishedRow by mutableStateOf<Pair<String, String>?>(null)
+    var hasManualBinding by mutableStateOf(false)
     var active by mutableStateOf<String?>(null)
     var verified by mutableStateOf(false)
     var pending by mutableStateOf<String?>(null)
@@ -30,4 +31,5 @@ internal class LibrarySession {
     lateinit var refresh: (String) -> Unit
     lateinit var refreshAll: (List<String>) -> Unit
     lateinit var select: (String?, VpnProfile) -> Unit
+    lateinit var selectManual: (String, String, VpnProfile) -> Unit
 }

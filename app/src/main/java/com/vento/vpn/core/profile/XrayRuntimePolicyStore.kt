@@ -8,8 +8,10 @@ class XrayRuntimePolicyStore(context: Context) {
     private val prefs = context.getSharedPreferences("vento_subscriptions", Context.MODE_PRIVATE)
 
     /** Only the selected publication source may supply runtime policy. */
-    fun selectedSourceKey(): String? = prefs.getString("home_last_selected_subscription", null)?.let {
-        SubscriptionKey.stable(it)
+    fun selectedSourceKey(): String? {
+        val binding = profileStore.currentManualBinding()
+        if (binding != null) return ManualSelectorBinding.decode(binding)?.sourceKey
+        return prefs.getString("home_last_selected_subscription", null)?.let(SubscriptionKey::stable)
     }
 
     fun forProfile(profile: VpnProfile, sourceKey: String? = selectedSourceKey()): String? {

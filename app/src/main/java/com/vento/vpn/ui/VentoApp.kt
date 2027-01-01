@@ -51,6 +51,7 @@ import androidx.core.content.ContextCompat
 import com.vento.vpn.core.diagnostics.DiagnosticsStore
 import com.vento.vpn.core.diagnostics.UiFrameSampler
 import com.vento.vpn.platform.VentoVpnService
+import com.vento.vpn.platform.SubscriptionMutationLock
 import com.vento.vpn.platform.TransitionProtection
 import com.vento.vpn.platform.PersistedVpnUiStatus
 import com.vento.vpn.platform.VpnUiStatusObserver
@@ -60,6 +61,10 @@ import com.vento.vpn.platform.autoRuns
 import com.vento.vpn.core.profile.AutoCandidateScope
 import com.vento.vpn.core.profile.providerGroupAutoScope
 import com.vento.vpn.core.profile.PresentedSubscriptionGroup
+
+private data class ManualConnectTarget(val profileId: String, val sourceKey: String, val selector: String?) {
+    override fun toString() = "ManualConnectTarget(redacted)"
+}
 
 private enum class VentoTab(val label: String) {
     HOME("Главная"), SERVERS("Серверы"), PING("Пинг"),
@@ -107,6 +112,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
     // Persist only the requested identity/source, not endpoint credentials.
     var pendingManualProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingManualSourceKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingManualSelector by rememberSaveable { mutableStateOf<String?>(null) }
     // Keep ownership of an outstanding system dialog through recreation, even
     // after cancellation. AUTO's in-memory candidate scope is deliberately not
     // serialized; a restored dialog must not start a replacement scope.
@@ -236,25 +242,33 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
     fun clearPendingManualTarget() {
         pendingManualProfileId = null
         pendingManualSourceKey = null
+        pendingManualSelector = null
     }
 
-    fun captureManualTarget(expectedProfileId: String? = null): Pair<String, String> {
-        val selected = checkNotNull(VpnProfileStore(context).selected()) { "Не выбран профиль VPN" }
+    fun captureManualTarget(expectedProfileId: String? = null): ManualConnectTarget = synchronized(SubscriptionMutationLock.lock) {
+        val store = VpnProfileStore(context)
+        val selected = checkNotNull(store.selected()) { "Не выбран профиль VPN" }
         check(expectedProfileId == null || selected.identity == expectedProfileId) {
             "Выбранный сервер изменился. Повторите подключение."
         }
-        return selected.identity to XrayRuntimePolicyStore(context).selectedSourceKey().orEmpty()
+        val binding = store.currentManualBinding()
+        val source = XrayRuntimePolicyStore(context).selectedSourceKey().orEmpty()
+        check(binding == null || store.validatesManualBinding(binding, selected.identity, source, true)) {
+            "Группа изменилась. Выберите сервер заново."
+        }
+        ManualConnectTarget(selected.identity, source, binding)
     }
 
-    fun rememberManualTarget(target: Pair<String, String>) {
-        pendingManualProfileId = target.first
-        pendingManualSourceKey = target.second
+    fun rememberManualTarget(target: ManualConnectTarget) {
+        pendingManualProfileId = target.profileId
+        pendingManualSourceKey = target.sourceKey
+        pendingManualSelector = target.selector
     }
 
-    fun pendingManualTarget(): Pair<String, String>? {
+    fun pendingManualTarget(): ManualConnectTarget? {
         val profile = pendingManualProfileId ?: return null
         val source = pendingManualSourceKey ?: return null
-        return profile to source
+        return ManualConnectTarget(profile, source, pendingManualSelector)
     }
 
     fun reportCommandFailure(error: Throwable) {
@@ -269,7 +283,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         android.widget.Toast.makeText(context, vpnMessage, android.widget.Toast.LENGTH_LONG).show()
     }
 
-    fun requestVpnStart(target: Pair<String, String>, message: String = "Запуск VPN…", protectedTransition: Boolean = false) {
+    fun requestVpnStart(target: ManualConnectTarget, message: String = "Запуск VPN…", protectedTransition: Boolean = false) {
         clearPendingManualTarget()
         // This is a requested connection, not a confirmed tunnel. Publish the busy
         // UI state before dispatching; the service is still authoritative for CONNECTED.
@@ -277,10 +291,12 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         vpnMessage = message
         val requestedAt = android.os.SystemClock.elapsedRealtime()
         runCatching {
+            check(captureManualTarget(target.profileId) == target) { "Выбранная группа или сервер изменились." }
             context.startService(Intent(context, VentoVpnService::class.java)
                 .setAction(VentoVpnService.ACTION_START)
-                .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, target.first)
-                .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, target.second)
+                .putExtra(VentoVpnService.EXTRA_EXPECTED_PROFILE_ID, target.profileId)
+                .putExtra(VentoVpnService.EXTRA_POLICY_SOURCE_KEY, target.sourceKey)
+                .putExtra(VentoVpnService.EXTRA_MANUAL_SELECTOR, target.selector.orEmpty())
                 .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, protectedTransition)
                 .putExtra(VentoVpnService.EXTRA_START_REQUEST_ELAPSED, requestedAt))
         }.onSuccess {
@@ -412,14 +428,16 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         val activeIdentity = currentStatus.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
         val actualState = currentStatus.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
         if (actualState in setOf(VentoVpnService.STATUS_CONNECTED, VentoVpnService.STATUS_TUN_READY, VentoVpnService.STATUS_CONNECTING, VentoVpnService.STATUS_STOPPING)) {
-            val selectedSourceKey = XrayRuntimePolicyStore(context).selectedSourceKey().orEmpty()
-            if (activeIdentity != profile.identity || currentStatus.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty() != selectedSourceKey) {
+            val target = runCatching { captureManualTarget(profile.identity) }.getOrElse { reportCommandFailure(it); return@serverSelected }
+            if (activeIdentity != profile.identity ||
+                currentStatus.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, "").orEmpty() != target.sourceKey ||
+                currentStatus.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR, null) != target.selector) {
                 // The service serializes STOP -> START; do not restart when this exact profile is already active.
                 TransitionProtection.beginHandover(context, TransitionProtection.MANUAL)
                 runCatching {
                     context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
                         .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, true))
-                }.onSuccess { requestVpnStart(profile.identity to selectedSourceKey, "Переключение сервера…", protectedTransition = true) }
+                }.onSuccess { requestVpnStart(target, "Переключение сервера…", protectedTransition = true) }
                     .onFailure(::reportCommandFailure)
             }
         } else {
@@ -475,17 +493,21 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
             val activeSource = status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY, null)
             uiLogScope.launch {
                 try {
-                    val ready = withContext(Dispatchers.IO) {
+                    val readyTarget = withContext(Dispatchers.IO) {
                         runCatching {
                             val profile = checkNotNull(VpnProfileStore(context).selected())
                             check(active != null && activeSource != null && active == profile.identity)
+                            val target = captureManualTarget(active)
+                            check(target.sourceKey == activeSource &&
+                                target.selector == status.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR, null))
                             val routing = AppRoutingStore(context).load()
                             val policy = XrayRuntimePolicyStore(context).forProfile(profile, activeSource.ifBlank { null })
                             val config = ProtocolSingBoxConfig.create(profile, fullRoute = true, appRouting = routing, runtimePolicy = policy)
                             SingBoxConfigValidator.requireValid(context.tunnelOptions().applyTo(config))
-                        }.isSuccess
+                            target
+                        }.getOrNull()
                     }
-                    if (!ready || autoRuns.busy() || autoConnectRunning || permissionStage != VpnPermissionStage.NONE || library.pending != null ||
+                    if (readyTarget == null || autoRuns.busy() || autoConnectRunning || permissionStage != VpnPermissionStage.NONE || library.pending != null ||
                         status.getLong(VentoVpnService.KEY_MANUAL_COMMAND_GENERATION, 0L) != generation ||
                         active == null || activeSource == null ||
                         status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null) != active ||
@@ -501,7 +523,7 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
                             context.startService(Intent(context, VentoVpnService::class.java).setAction(VentoVpnService.ACTION_STOP)
                                 .putExtra(VentoVpnService.EXTRA_PROTECTED_TRANSITION, true))
                         }.onSuccess {
-                            requestVpnStart(active to activeSource, "Применение настроек…", protectedTransition = true)
+                            requestVpnStart(readyTarget, "Применение настроек…", protectedTransition = true)
                             tab = VentoTab.HOME
                         }.onFailure(::reportCommandFailure)
                     }

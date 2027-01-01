@@ -211,6 +211,18 @@ class VentoVpnService : VpnService() {
                 val groupTarget = if (groupTag != null && groupFingerprint != null)
                     ProviderAutoGroupTarget(groupTag, groupFingerprint) else null
                 val groupTokenComplete = (groupTag == null) == (groupFingerprint == null)
+                // Preserve the exact logical selector across permission, queued
+                // restart and reconnection. AUTO/probe commands have separate leases.
+                val isManualStart = !reconnect && autoRunId == null && requestedProbeSessionId == null
+                val manualBinding = when {
+                    reconnect -> routePrefs.getString(if (pinnedId != null) KEY_DESIRED_MANUAL_SELECTOR else KEY_ACTIVE_MANUAL_SELECTOR, null)
+                    isManualStart && intent?.hasExtra(EXTRA_MANUAL_SELECTOR) == true ->
+                        intent.getStringExtra(EXTRA_MANUAL_SELECTOR).orEmpty().ifBlank { null }
+                    isManualStart -> VpnProfileStore(this).currentManualBinding()
+                    autoRunId != null && requestedProbeSessionId == null ->
+                        intent?.getStringExtra(EXTRA_MANUAL_SELECTOR).orEmpty().ifBlank { null }
+                    else -> null
+                }
                 if (requestedAction == ACTION_START && requestedProbeSessionId == null) {
                     val prefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
                     prefs.edit().putLong(KEY_MANUAL_COMMAND_GENERATION,
@@ -218,7 +230,7 @@ class VentoVpnService : VpnService() {
                         .putBoolean(KEY_REQUIRE_VERIFIED, intent?.getBooleanExtra(EXTRA_REQUIRE_VERIFIED, false) == true)
                         .putString(KEY_DESIRED_SOURCE_KEY, sourceKey)
                         .remove(KEY_DESIRED_PROFILE_ID).remove(KEY_DESIRED_GROUP_TAG)
-                        .remove(KEY_DESIRED_GROUP_FINGERPRINT).apply()
+                        .remove(KEY_DESIRED_GROUP_FINGERPRINT).remove(KEY_DESIRED_MANUAL_SELECTOR).apply()
                 }
                 if (requestedAction == ACTION_START && requestedProbeSessionId != null) {
                     val requestedGeneration = intent?.getLongExtra(EXTRA_PROBE_COMMAND_GENERATION, -1L) ?: -1L
@@ -237,7 +249,7 @@ class VentoVpnService : VpnService() {
                         .putString(KEY_PROBE_CANCELLED_SESSION_ID, activeProbeSessionId).apply()
                     startGeneration.incrementAndGet()
                     starting = false
-                    pendingManualRestart = retainManualStart(intent, sourceKey)
+                    pendingManualRestart = retainManualStart(intent, sourceKey, manualBinding)
                     if (!stopping) {
                         stopping = true
                         publishStatus(STATUS_STOPPING, "Переключение с проверки на ручное подключение…")
@@ -269,7 +281,7 @@ class VentoVpnService : VpnService() {
                 if (stopping) {
                     // Preserve a fast OFF→ON tap without starting a second libbox/TUN instance.
                     if (requestedAction == ACTION_START && requestedProbeSessionId == null)
-                        pendingManualRestart = retainManualStart(intent, sourceKey)
+                        pendingManualRestart = retainManualStart(intent, sourceKey, manualBinding)
                     return START_STICKY
                 }
                 if (userRequestedStop || starting || engine != null) return START_STICKY
@@ -287,6 +299,15 @@ class VentoVpnService : VpnService() {
                 Thread({
                     val diagnostics = DiagnosticsStore(this)
                     var groupPublication: ProviderAutoGroupPublication? = null
+                    // Handler-owned publication marker. A successful current TUN
+                    // is not disconnected merely because a later refresh retires browsing selection.
+                    var manualPublished = false
+                    fun manualSelectionCurrent(profileId: String): Boolean {
+                        val store = VpnProfileStore(this)
+                        if (manualBinding != null) return groupTarget == null &&
+                            store.validatesManualBinding(manualBinding, profileId, sourceKey, requireSelected = isManualStart)
+                        return !isManualStart || store.currentManualBinding() == null
+                    }
                     fun currentSourceContains(profileId: String): Boolean {
                         if ((!reconnect && autoRunId == null) || sourceKey.isBlank()) return true
                         val subscriptions = getSharedPreferences("vento_subscriptions", MODE_PRIVATE)
@@ -307,16 +328,18 @@ class VentoVpnService : VpnService() {
                                 handleUnexpectedEngineStop(requestGeneration, candidate, protectionFailed = true)
                                 return@post
                             }
-                            if (groupTarget != null || autoRunId != null || reconnect) {
+                            if (groupTarget != null || autoRunId != null || reconnect || manualBinding != null || isManualStart) {
                                 // A handler callback carries the exact worker-prepared
                                 // source snapshot, not mutable selection or decoded catalog.
                                 // Serialize source validation and status publication with
                                 // provider refresh; do not authorize a changed logical row.
                                 val published = synchronized(SubscriptionMutationLock.lock) {
                                     if ((groupTarget != null && publication?.matchesCurrent(this) != true) ||
-                                        !currentSourceContains(profile.identity)) false
+                                        (!manualPublished && (!currentSourceContains(profile.identity) ||
+                                            !manualSelectionCurrent(profile.identity)))) false
                                     else {
-                                        publishStatus(state, message, profile, sourceKey, groupTarget)
+                                        publishStatus(state, message, profile, sourceKey, groupTarget, manualBinding)
+                                        if (manualBinding != null || isManualStart) manualPublished = true
                                         true
                                     }
                                 }
@@ -377,7 +400,10 @@ class VentoVpnService : VpnService() {
                         timing("probe_released")
                         val profileStore = VpnProfileStore(this)
                         // selected() already performs the required schema migration under the store lock.
-                        val selectedProfile = if (reconnect || autoRunId != null) {
+                        val selectedProfile = if (requestedProbeSessionId != null && expectedProfileId != null) {
+                            profileStore.profiles().firstOrNull { it.identity == expectedProfileId }
+                                ?: error("Сервер для проверки больше недоступен")
+                        } else if (reconnect || autoRunId != null) {
                             check(!expectedProfileId.isNullOrBlank() &&
                                 (if (reconnect) reconnectPairHasSource else intent?.hasExtra(EXTRA_POLICY_SOURCE_KEY) == true)) {
                                 "Сервер для переподключения или AUTO не подтверждён. Выберите сервер."
@@ -394,6 +420,9 @@ class VentoVpnService : VpnService() {
                         }
                         timing("profile_loaded")
                         fun requireCurrentGroup() {
+                            check(synchronized(SubscriptionMutationLock.lock) { manualSelectionCurrent(selectedProfile.identity) }) {
+                                "Группа изменилась. Выберите сервер заново."
+                            }
                             check(groupTokenComplete && (groupTarget == null || requestedProbeSessionId == null)) {
                                 "Группа AUTO изменилась. Выберите её заново."
                             }
@@ -723,10 +752,11 @@ class VentoVpnService : VpnService() {
         DiagnosticsStore(this).add("VPN_ACTION cleanup service-stop startId=$delivered accepted=$stopped")
     }
 
-    private fun retainManualStart(original: Intent?, sourceKey: String) =
+    private fun retainManualStart(original: Intent?, sourceKey: String, manualBinding: String?) =
         (original?.let { Intent(it) } ?: Intent(this, VentoVpnService::class.java))
             .setAction(ACTION_START)
             .putExtra(EXTRA_POLICY_SOURCE_KEY, sourceKey)
+            .putExtra(EXTRA_MANUAL_SELECTOR, manualBinding.orEmpty())
 
     private fun cancelReconnect() {
         reconnectRunnable?.let(serviceHandler::removeCallbacks)
@@ -742,7 +772,10 @@ class VentoVpnService : VpnService() {
         val activeId = prefs.getString(KEY_ACTIVE_PROFILE_ID, null)
         if (activeId != null) runCatching {
             val store = VpnProfileStore(this)
-            if (store.selected()?.identity != activeId) store.profiles().firstOrNull { it.identity == activeId }?.let { store.select(it) }
+            val activeBinding = prefs.getString(KEY_ACTIVE_MANUAL_SELECTOR, null)
+            if (activeBinding != null) store.restoreActiveManualSelection(activeBinding, activeId)
+            else if (store.selected()?.identity != activeId || store.currentManualBinding() != null)
+                store.profiles().firstOrNull { it.identity == activeId }?.let { store.select(it) }
         }
         val activeSource = prefs.getString(KEY_ACTIVE_SOURCE_KEY, "").orEmpty()
         val subscriptions = getSharedPreferences("vento_subscriptions", MODE_PRIVATE)
@@ -762,7 +795,8 @@ class VentoVpnService : VpnService() {
     }
 
     private fun publishStatus(state: String, message: String, activeProfile: VpnProfile? = null,
-                              activeSourceKey: String = "", activeGroup: ProviderAutoGroupTarget? = null) {
+                              activeSourceKey: String = "", activeGroup: ProviderAutoGroupTarget? = null,
+                              activeManualBinding: String? = null) {
         val statusPrefs = getSharedPreferences(STATUS_PREFS, MODE_PRIVATE)
         val editor = statusPrefs.edit()
             .putString(KEY_STATE, state)
@@ -777,12 +811,14 @@ class VentoVpnService : VpnService() {
                     editor.putString(KEY_ACTIVE_PROFILE_ID, profile.identity)
                     editor.putString(KEY_ACTIVE_PROFILE_NAME, profile.name)
                     editor.putString(KEY_ACTIVE_SOURCE_KEY, activeSourceKey)
+                        .putString(KEY_ACTIVE_MANUAL_SELECTOR, activeManualBinding)
                     // Only the explicit current engine report may pin a durable
                     // reconnect target. Never pin a temporary HTTPS probe or a UI fallback.
                     if (activeProbeSessionId == null && activeProfile != null &&
                         statusPrefs.getBoolean(KEY_DESIRED, false)) {
                         editor.putString(KEY_DESIRED_PROFILE_ID, profile.identity)
                         editor.putString(KEY_DESIRED_SOURCE_KEY, activeSourceKey)
+                            .putString(KEY_DESIRED_MANUAL_SELECTOR, activeManualBinding)
                         if (activeGroup != null) editor.putString(KEY_DESIRED_GROUP_TAG, activeGroup.tag)
                             .putString(KEY_DESIRED_GROUP_FINGERPRINT, activeGroup.fingerprint)
                         else editor.remove(KEY_DESIRED_GROUP_TAG).remove(KEY_DESIRED_GROUP_FINGERPRINT)
@@ -797,14 +833,14 @@ class VentoVpnService : VpnService() {
                 // A failed startup has stopped the engine. Leaving desired=true here
                 // prevented subsequent headless URLTest/AUTO probes indefinitely.
                 if (state == STATUS_FAILED) editor.putBoolean(KEY_DESIRED, false)
-                    .remove(KEY_DESIRED_PROFILE_ID).remove(KEY_DESIRED_GROUP_TAG).remove(KEY_DESIRED_GROUP_FINGERPRINT)
+                    .remove(KEY_DESIRED_PROFILE_ID).remove(KEY_DESIRED_GROUP_TAG).remove(KEY_DESIRED_GROUP_FINGERPRINT).remove(KEY_DESIRED_MANUAL_SELECTOR)
                 if (state == STATUS_DISCONNECTED && !statusPrefs.getBoolean(KEY_DESIRED, false))
-                    editor.remove(KEY_DESIRED_PROFILE_ID).remove(KEY_DESIRED_GROUP_TAG).remove(KEY_DESIRED_GROUP_FINGERPRINT)
+                    editor.remove(KEY_DESIRED_PROFILE_ID).remove(KEY_DESIRED_GROUP_TAG).remove(KEY_DESIRED_GROUP_FINGERPRINT).remove(KEY_DESIRED_MANUAL_SELECTOR)
                 editor.remove(KEY_ACTIVE_PROBE_SESSION_ID)
                 editor.remove(KEY_CONNECTED_AT)
                 editor.remove(KEY_ACTIVE_PROFILE_ID)
                 editor.remove(KEY_ACTIVE_PROFILE_NAME)
-                editor.remove(KEY_ACTIVE_SOURCE_KEY)
+                editor.remove(KEY_ACTIVE_SOURCE_KEY).remove(KEY_ACTIVE_MANUAL_SELECTOR)
             }
         }
         editor.apply()
@@ -964,14 +1000,17 @@ class VentoVpnService : VpnService() {
         const val KEY_MESSAGE = "message"
         const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         const val KEY_ACTIVE_SOURCE_KEY = "active_policy_source"
+        internal const val KEY_ACTIVE_MANUAL_SELECTOR = "active_manual_selector"
         internal const val KEY_DESIRED_SOURCE_KEY = "desired_policy_source"
         internal const val KEY_DESIRED_PROFILE_ID = "desired_profile_id"
         internal const val KEY_DESIRED_GROUP_TAG = "desired_provider_group_tag"
         internal const val KEY_DESIRED_GROUP_FINGERPRINT = "desired_provider_group_fingerprint"
+        internal const val KEY_DESIRED_MANUAL_SELECTOR = "desired_manual_selector"
         internal const val EXTRA_PROVIDER_GROUP_TAG = "provider_group_tag"
         internal const val EXTRA_PROVIDER_GROUP_FINGERPRINT = "provider_group_fingerprint"
         const val EXTRA_POLICY_SOURCE_KEY = "policy_source_key"
         const val EXTRA_EXPECTED_PROFILE_ID = "expected_profile_id"
+        internal const val EXTRA_MANUAL_SELECTOR = "expected_manual_selector"
         const val KEY_ACTIVE_PROBE_SESSION_ID = "active_probe_session_id"
         const val KEY_PROBE_CANCELLED_SESSION_ID = "probe_cancelled_session_id"
         const val KEY_MANUAL_COMMAND_GENERATION = "manual_command_generation"
@@ -1081,7 +1120,7 @@ class VentoVpnService : VpnService() {
                     editor.putString(KEY_STATE, recovered.state)
                         .putString(KEY_MESSAGE, "VPN остановлен · состояние восстановлено")
                         .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
-                        .remove(KEY_ACTIVE_PROFILE_ID).remove(KEY_ACTIVE_PROFILE_NAME).remove(KEY_ACTIVE_SOURCE_KEY)
+                        .remove(KEY_ACTIVE_PROFILE_ID).remove(KEY_ACTIVE_PROFILE_NAME).remove(KEY_ACTIVE_SOURCE_KEY).remove(KEY_ACTIVE_MANUAL_SELECTOR)
                         .remove(KEY_ACTIVE_PROBE_SESSION_ID).remove(KEY_CONNECTED_AT)
                 }
                 editor.apply()

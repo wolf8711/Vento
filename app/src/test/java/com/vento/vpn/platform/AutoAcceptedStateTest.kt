@@ -47,6 +47,18 @@ class AutoAcceptedStateTest {
         assertNull(autoAcceptedState(correct, "", "source", group, false))
     }
 
+    @Test fun manualRollbackMustPreserveExactLogicalBinding() {
+        val token = "binding"
+        val manual = accepted() + mapOf(
+            VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR to token,
+            VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR to token)
+        assertEquals(VentoVpnService.STATUS_CONNECTED, autoAcceptedState(manual, "server", "source", null, false, token))
+        assertNull(autoAcceptedState(manual, "server", "source", null, false))
+        assertNull(autoAcceptedState(manual - VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR, "server", "source", null, false, token))
+        assertNull(autoAcceptedState(manual + (VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR to "other"), "server", "source", null, false, token))
+        assertNull(autoAcceptedState(accepted(group) + manual, "server", "source", group, false, token))
+    }
+
     @Test fun tunReadyOnlyForPreviouslyUnverifiedRollback() {
         val ready = accepted(group) + (VentoVpnService.KEY_STATE to VentoVpnService.STATUS_TUN_READY)
         assertNull(autoAcceptedState(ready, "server", "source", group, false))

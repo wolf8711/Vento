@@ -80,4 +80,48 @@ class ManualSelectorChoicesTest {
             assertNull(reconcileStoredManualSelectorChoices(invalid,new,setOf(a)))
         }
     }
+    @Test fun bindingUsesSourceGroupMemberAndFreshSelectionNonceWithoutCredentials() {
+        val key = "a".repeat(32)
+        val binding = ManualSelectorBinding.create(key, tag, b)
+        val token = binding.encode()
+        assertEquals(binding, ManualSelectorBinding.decode(token))
+        assertNotEquals(token, ManualSelectorBinding.create(key,tag,b).encode())
+        assertFalse(token.contains(tag))
+        assertFalse(token.contains(b))
+        assertNull(ManualSelectorBinding.decode(token.dropLast(1)))
+        assertNull(ManualSelectorBinding.decode("!invalid"))
+        val choices = chosen()
+        assertTrue(binding.matches(b,listOf(group()),setOf(a,b),choices))
+        assertFalse(binding.matches(a,listOf(group()),setOf(a,b),choices))
+        assertFalse(binding.matches(b,listOf(group(label="another")),setOf(a,b),choices))
+        assertFalse(binding.matches(b,listOf(group(),group()),setOf(a,b),choices))
+        assertFalse(binding.matches(b,listOf(group(listOf(a),a)),setOf(a),choices))
+        val retired = choices.reconcile(listOf(group(listOf(a),a)),setOf(a))
+        assertFalse(binding.matches(b,listOf(group()),setOf(a,b),retired))
+    }
+    @Test fun presentationRetainsProviderOrderAndRequiresExplicitReplacement() {
+        val first = VpnShareLinkParser.parse("socks5://127.0.0.1:38081#First")
+        val second = VpnShareLinkParser.parse("socks5://127.0.0.1:38082#Second")
+        val ids = setOf(first.identity, second.identity)
+        val g = group(listOf(second.identity, first.identity), first.identity)
+        fun shown(groups: List<SingBoxConfigImporter.Group>, choices: ManualSelectorChoices, available: Set<String> = ids) =
+            subscriptionListPresentation(listOf(first,second), groups, true,
+                manualChoices = choices, manualSourceIds = available).groups.single()
+        val initial = shown(listOf(g), empty())
+        assertTrue(initial.isManualSelector)
+        assertFalse(initial.group.isAutomatic())
+        assertEquals(listOf(second.identity,first.identity), initial.members.map { it.identity })
+        assertEquals(first.identity, initial.primaryMember()?.identity)
+        assertNull(shown(listOf(g.copy(defaultTag = null)), empty()).primaryMember())
+        val explicit = requireNotNull(empty().choose(tag,second.identity,listOf(g),ids))
+        assertEquals(second.identity, shown(listOf(g), explicit).primaryMember()?.identity)
+        val single = g.copy(memberTags = listOf(first.identity))
+        val retired = explicit.reconcile(listOf(single),setOf(first.identity))
+        assertNull(shown(listOf(single), retired, setOf(first.identity)).primaryMember())
+        assertNull(shown(listOf(g), retired).primaryMember())
+        assertTrue(shown(listOf(g), explicit, setOf(first.identity)).group.isUnavailable())
+        val reselected = requireNotNull(retired.choose(tag,first.identity,listOf(single),setOf(first.identity)))
+        assertEquals(first.identity, shown(listOf(single), reselected, setOf(first.identity)).primaryMember()?.identity)
+    }
+
 }

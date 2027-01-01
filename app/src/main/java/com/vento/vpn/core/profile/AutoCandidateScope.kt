@@ -174,6 +174,7 @@ internal fun globalAutoScope(
             val profiles = when (row) {
                 is SubscriptionServerRow.Node -> listOf(row.profile)
                 is SubscriptionServerRow.Auto -> when {
+                    row.presented.isManualSelector -> emptyList()
                     !row.presented.group.isAutomatic() -> listOfNotNull(row.presented.primaryMember())
                     entry.mobile -> row.presented.members // An explicitly mobile selector is a publication too.
                     else -> emptyList()
@@ -194,7 +195,9 @@ internal fun globalAutoScope(
                 is SubscriptionServerRow.Node -> add(row.profile, url, entry.mobile, row.profile.name)
                 is SubscriptionServerRow.Auto -> {
                     val group = row.presented
-                    if (!group.group.isAutomatic()) {
+                    if (group.isManualSelector) {
+                        // Explicit member selection belongs to this provider row, not generic AUTO.
+                    } else if (!group.group.isAutomatic()) {
                         group.primaryMember()?.let { add(it, url, entry.mobile, group.group.name) }
                     } else {
                         group.members.forEach { profile ->

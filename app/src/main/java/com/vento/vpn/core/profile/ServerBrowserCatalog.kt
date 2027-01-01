@@ -10,7 +10,8 @@ internal data class ServerBrowserSource(
     val storedIds: Set<String>,
     val encodedNames: String?,
     val encodedOrder: String?,
-    val encodedGroups: String? = null
+    val encodedGroups: String? = null,
+    val encodedManualChoices: String? = null
 )
 
 internal data class ServerBrowserEntry(
@@ -38,7 +39,7 @@ internal fun serverBrowserEntries(
         val members = profilesForSubscription(profiles, source.storedIds, source.encodedNames, source.encodedOrder, current)
         seen.addAll(members.map { it.identity })
         val groups = SingBoxConfigImporter.decodeGroups(source.encodedGroups)
-        val rows = logicalSubscriptionRows(members, subscriptionListPresentation(members, groups, true, current), source.encodedOrder)
+        val rows = logicalSubscriptionRows(members, subscriptionListPresentation(members, groups, true, current, ManualSelectorChoices.decode(source.encodedManualChoices), source.storedIds), source.encodedOrder)
         browserRows(rows, source.id, source.url, source.title)
     }
     return entries + profiles.filterNot { it.identity in seen || isSectionHeaderTitle(it.name) }
@@ -52,16 +53,17 @@ internal fun browserRows(rows: List<SubscriptionServerRow>, id: String, url: Str
                 is SubscriptionServerRow.Node -> ServerBrowserEntry(row.profile, id, url, title, cellular = marked.mobile)
                 is SubscriptionServerRow.Auto -> {
                     val primary = row.presented.primaryMember()
-                    if (primary == null && !row.presented.group.isUnavailable()) null
+                    if (primary == null && !row.presented.group.isUnavailable() && !row.presented.isManualSelector) null
                     else ServerBrowserEntry(primary?.withDisplayName(row.presented.group.name), id, url, title, row.presented, marked.mobile)
                 }
             }
         }
 
 internal val ServerBrowserEntry.automatic: Boolean get() = logicalGroup?.group?.isAutomatic() == true
+internal val ServerBrowserEntry.manualSelector: Boolean get() = logicalGroup?.isManualSelector == true
 internal val ServerBrowserEntry.unavailable: Boolean get() = logicalGroup?.group?.isUnavailable() == true
 internal val ServerBrowserEntry.probeIds: Set<String> get() =
-    if (unavailable) emptySet() else if (automatic) logicalGroup!!.members.mapTo(linkedSetOf()) { it.identity } else setOfNotNull(profile?.identity)
+    if (unavailable) emptySet() else if (automatic || manualSelector) logicalGroup!!.members.mapTo(linkedSetOf()) { it.identity } else setOfNotNull(profile?.identity)
 
 internal fun browserSelection(
     entries: List<ServerBrowserEntry>, id: String?, url: String?, title: String?
@@ -90,7 +92,7 @@ internal fun filterServerBrowserEntries(
                 row.profile?.server?.contains(needle, ignoreCase = true) == true ||
                 row.protocolHint?.contains(needle, ignoreCase = true) == true ||
                 row.logicalGroup?.group?.description?.contains(needle, ignoreCase = true) == true ||
-                (row.automatic && row.logicalGroup!!.members.any { member ->
+                ((row.automatic || row.manualSelector) && row.logicalGroup!!.members.any { member ->
                     member.name.contains(needle, true) || member.server.contains(needle, true) || member.protocol.contains(needle, true)
                 }) ||
                 (row.logicalGroup == null && row.profile?.description?.contains(needle, ignoreCase = true) == true) ||

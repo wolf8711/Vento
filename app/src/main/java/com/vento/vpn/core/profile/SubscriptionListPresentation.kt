@@ -41,7 +41,8 @@ internal fun profilesForSubscription(
 
 internal data class PresentedSubscriptionGroup(
     val group: SingBoxConfigImporter.Group,
-    val members: List<VpnProfile>
+    val members: List<VpnProfile>,
+    val manualChoice: ManualSelectorChoices.Decision? = null
 )
 
 internal data class SubscriptionListPresentation(
@@ -54,12 +55,15 @@ internal fun subscriptionListPresentation(
     profiles: List<VpnProfile>,
     groups: List<SingBoxConfigImporter.Group>,
     grouped: Boolean,
-    currentIdentities: Set<String> = profiles.mapTo(hashSetOf()) { it.identity }
+    currentIdentities: Set<String> = profiles.mapTo(hashSetOf()) { it.identity },
+    manualChoices: ManualSelectorChoices = ManualSelectorChoices.decode(null),
+    manualSourceIds: Set<String> = profiles.mapTo(hashSetOf()) { it.identity }
 ): SubscriptionListPresentation {
     if (!grouped) return SubscriptionListPresentation(profiles, emptyList())
     if (groups.isEmpty()) return SubscriptionListPresentation(profiles, emptyList())
     // Resolve only the IDs in a group. Keep source order even for unordered/legacy member lists.
     val positions = profiles.withIndex().associate { it.value.identity to it.index }
+    val sourceIds = positions.keys.intersect(manualSourceIds)
     val replacements by lazy(LazyThreadSafetyMode.NONE) { priorIdentityReplacements(profiles) }
     fun resolve(ids: Collection<String>): Set<String> = ids.flatMapTo(linkedSetOf()) { id ->
         if (id in currentIdentities) listOf(id)
@@ -72,12 +76,25 @@ internal fun subscriptionListPresentation(
         // The provider declared fallback priority, unrelated to the order in
         // which leaf outbounds were published. Keep it through every UI entry.
         val memberPositions = ids.mapNotNull { positions[it] }.let {
-            if (group.isOrderedFallback()) it else it.sorted()
+            if (group.isOrderedFallback() || group.manualSelector) it else it.sorted()
         }
         val complete = memberPositions.size == group.memberTags.distinct().size
-        val displayed = if (!complete && !group.isHeader() && !group.isUnavailable()) group.copy(
-            type = "provider-unavailable", unavailableReason = "Часть серверов группы отсутствует") else group
-        PresentedSubscriptionGroup(displayed, memberPositions.map { profiles[it] })
+        val exact = if (group.manualSelector) exactManualSelector(group.tag, groups, sourceIds) else null
+        val recorded = manualChoices.hasRecorded(group.tag)
+        val invalidManual = (group.manualSelector || recorded) && exact == null
+        val displayed = when {
+            invalidManual -> group.copy(type = "provider-unavailable", manualSelector = false,
+                unavailableReason = "Выбор группы недоступен. Обновите подписку.")
+            !complete && !group.isHeader() && !group.isUnavailable() -> group.copy(
+                type = "provider-unavailable", unavailableReason = "Часть серверов группы отсутствует")
+            else -> group
+        }
+        val decision = when {
+            exact != null -> manualChoices.decision(group.tag, groups, sourceIds)
+            recorded -> ManualSelectorChoices.Decision.Pending
+            else -> null
+        }
+        PresentedSubscriptionGroup(displayed, memberPositions.map { profiles[it] }, decision)
     }
     return SubscriptionListPresentation(profiles.filterNot { it.identity in memberIds }, presentedGroups)
 }
@@ -142,11 +159,22 @@ internal fun SingBoxConfigImporter.Group.isUnavailable(): Boolean =
     type in setOf("xray-config:unsupported", "clash-load-balance", "provider-unavailable", "fallback") // legacy flattened fallback requires refresh
 internal fun SingBoxConfigImporter.Group.isOrderedFallback(): Boolean = type == "fallback:ordered"
 internal fun SingBoxConfigImporter.Group.isAutomatic(): Boolean =
-    !isHeader() && !isUnavailable() && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single") &&
+    !isHeader() && !isUnavailable() && !manualSelector && type !in setOf("xray-config:single", "xray-config:multi", "uri-alias:single") &&
         !(type == "selector" && sourceFormat == "YAML" && defaultTag != null && defaultTag in memberTags)
 
-internal fun PresentedSubscriptionGroup.primaryMember(): VpnProfile? =
-    if (group.isUnavailable()) null else members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()
+internal val PresentedSubscriptionGroup.isManualSelector: Boolean
+    get() = group.manualSelector && !group.isUnavailable() && manualChoice != null
+
+internal fun PresentedSubscriptionGroup.primaryMember(): VpnProfile? {
+    if (group.isUnavailable()) return null
+    return when (val choice = manualChoice) {
+        is ManualSelectorChoices.Decision.Chosen -> members.singleOrNull { it.identity == choice.identity }
+        ManualSelectorChoices.Decision.Pending -> null
+        ManualSelectorChoices.Decision.Unchosen ->
+            members.singleOrNull { it.identity == group.defaultTag } ?: members.singleOrNull()
+        null -> members.firstOrNull { it.identity == group.defaultTag } ?: members.firstOrNull()
+    }
+}
 
 /** Search logical entries by title; never expose internal candidates as independent rows. */
 internal fun filterSubscriptionPresentation(

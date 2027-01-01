@@ -118,6 +118,9 @@ import com.vento.vpn.core.profile.isHeader
 import com.vento.vpn.core.profile.isAutomatic
 import com.vento.vpn.core.profile.isUnavailable
 import com.vento.vpn.core.profile.primaryMember
+import com.vento.vpn.core.profile.isManualSelector
+import com.vento.vpn.core.profile.ManualSelectorBinding
+import com.vento.vpn.core.profile.ManualSelectorChoices
 import com.vento.vpn.core.profile.selectableSubscriptionProfiles
 import com.vento.vpn.core.profile.AutoCandidateScope
 import com.vento.vpn.core.profile.openedHomeAutoScope
@@ -651,7 +654,7 @@ internal fun HomeDashboard(
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "urls" || key == null ||
                 key.startsWith("profiles_") || key.startsWith("profile_names_") ||
-                key.startsWith("provider_order_") || key.startsWith("provider_sort_") || key.startsWith("groups_") || key.startsWith("client_counts_") ||
+                key.startsWith("provider_order_") || key.startsWith("provider_sort_") || key.startsWith("groups_") || key.startsWith("manual_selector_choices_") || key.startsWith("client_counts_") ||
                 key.startsWith("updated_") || key.startsWith("upload_") || key.startsWith("download_") ||
                 key.startsWith("total_") || key.startsWith("expire_") || key.startsWith("title_") ||
                 key.startsWith("description_") || key.startsWith("device_limit_message_") || key.startsWith("custom_title_") ||
@@ -664,7 +667,7 @@ internal fun HomeDashboard(
         }
         val profilePrefs = context.getSharedPreferences("vento_profiles", Context.MODE_PRIVATE)
         val profileListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "profiles" || key == null) {
+            if (key == "profiles" || key == "selected_manual_selector" || key == null) {
                 handler.removeCallbacks(pendingReload)
                 handler.postDelayed(pendingReload, 120L)
             }
@@ -878,7 +881,7 @@ internal fun HomeDashboard(
         manualPingRequest++
     }
     var pendingSelectionId by remember { mutableStateOf<String?>(null) }
-    fun selectSubscriptionProfile(url: String?, profile: VpnProfile) {
+    fun selectSubscriptionProfile(url: String?, profile: VpnProfile, manualGroup: String? = null) {
         if (autoConnectRunning) {
             Toast.makeText(context, "Сначала остановите автовыбор", Toast.LENGTH_SHORT).show()
             return
@@ -897,22 +900,28 @@ internal fun HomeDashboard(
         Toast.makeText(context, pingStatus, Toast.LENGTH_SHORT).show()
         logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} server_click protocol=${profile.protocol}")
         subscriptionSelectionExecutor.execute {
-            val previousSelection = store.selected()
+            val previousSelection = store.selectionRecord()
             val saved = runCatching {
                 check(!TransitionProtection.blocksProfileSelection(context, profile.identity, url?.let(com.vento.vpn.platform.SubscriptionKey::stable).orEmpty())) { TransitionProtection.BLOCKED_MESSAGE }
-                store.select(profile)
+                val manual = if (manualGroup != null) store.selectManualSelector(checkNotNull(url), manualGroup, profile)
+                    else { store.select(profile); null }
+                store.selectionRecord() to manual
             }
             Handler(Looper.getMainLooper()).post {
                 if (pendingSelectionId != profile.identity) return@post
-                saved.onSuccess {
-                    if (TransitionProtection.blocksProfileSelection(context, profile.identity, url?.let(com.vento.vpn.platform.SubscriptionKey::stable).orEmpty())) {
-                        // Policy may have changed after the worker performed its check.
-                        // Keep the live route and restore the old selected identity before UI/source changes.
-                        previousSelection?.let { previous ->
-                            if (store.selected()?.identity == profile.identity) runCatching { store.select(previous) }
+                saved.onSuccess { (after, manual) ->
+                    val sourceKey = url?.let(com.vento.vpn.platform.SubscriptionKey::stable).orEmpty()
+                    val groupRetired = manual != null && !store.validatesManualBinding(
+                        checkNotNull(after.manualBinding), profile.identity, sourceKey, requireSelected = true)
+                    if (groupRetired || TransitionProtection.blocksProfileSelection(context, profile.identity, sourceKey)) {
+                        // Policy or publication may have changed after the worker performed its check.
+                        // Compare the entire record nobody may silently erase a saved logical binding.
+                        runCatching {
+                            if (manual != null) store.restoreManualSelectionIfCurrent(manual)
+                            else store.restoreSelectionIfCurrent(after, previousSelection)
                         }
                         pendingSelectionId = null
-                        pingStatus = TransitionProtection.BLOCKED_MESSAGE
+                        pingStatus = if (groupRetired) "Группа изменилась. Выберите сервер заново." else TransitionProtection.BLOCKED_MESSAGE
                         Toast.makeText(context, pingStatus, Toast.LENGTH_LONG).show()
                         return@post
                     }
@@ -930,6 +939,7 @@ internal fun HomeDashboard(
                     }
                     editor.putString("selected_row_title", profile.name).putString("selected_row_id", profile.identity).apply()
                     if (pendingSelectionId == profile.identity) pendingSelectionId = null
+                    if (manual != null) refreshProfilesRequest++
                     pingStatus = ""
                     onSelectServer(profile)
                 }.onFailure {
@@ -1033,8 +1043,8 @@ internal fun HomeDashboard(
         }
     }
     val selectedProfile = remember(profiles, connectedProfileIdentity, selectedKey) {
-        profiles.firstOrNull { it.identity == connectedProfileIdentity }
-            ?: profiles.firstOrNull { it.identity == selectedKey }
+        if (connectedProfileIdentity != null) profiles.firstOrNull { it.identity == connectedProfileIdentity }
+        else profiles.firstOrNull { it.identity == selectedKey }
     }
     val catalogRequest = remember(profiles, subscriptionUrls, refreshProfilesRequest, subscriptionSettingsRevision, homeProfilesLoaded) {
         HomeCatalogRequest(profiles, subscriptionUrls, refreshProfilesRequest, subscriptionSettingsRevision, homeProfilesLoaded)
@@ -1053,14 +1063,18 @@ internal fun HomeDashboard(
         }
     }
     val highlightedIdentity = connectedProfileIdentity ?: selectedKey
-    val publishedSelection = remember(preparedCatalog, highlightedIdentity, selectionRevision, pendingSelectionId) {
+    val highlightedManualBinding = remember(preparedCatalog, highlightedIdentity, selectionRevision, pendingSelectionId, vpnState) {
+        if (connectedProfileIdentity != null) vpnStatusPrefs.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR, null)
+        else store.currentManualBinding()
+    }
+    val publishedSelection = remember(preparedCatalog, highlightedIdentity, selectionRevision, pendingSelectionId, highlightedManualBinding) {
         val title = when (highlightedIdentity) {
             subscriptionPrefs.getString("home_auto_title_id", null) -> subscriptionPrefs.getString("home_auto_title", null)
             subscriptionPrefs.getString("selected_row_id", null) -> subscriptionPrefs.getString("selected_row_title", null)
             else -> null
         }
         preparedCatalog?.selectedPublishedRow(highlightedIdentity,
-            subscriptionPrefs.getString("home_last_selected_subscription", null), title)
+            subscriptionPrefs.getString("home_last_selected_subscription", null), title, highlightedManualBinding)
     }
     val catalogReady = preparedCatalog?.request === catalogRequest
     LaunchedEffect(catalogReady) {
@@ -1561,6 +1575,7 @@ internal fun HomeDashboard(
         library.catalog = sessionCatalog
         library.selected = sessionSelection
         library.publishedRow = publishedSelection
+        library.hasManualBinding = highlightedManualBinding != null
         library.active = connectedProfileIdentity
         library.verified = isVerified
         library.pending = sessionPending
@@ -1582,7 +1597,8 @@ internal fun HomeDashboard(
         library.cancelPing = ::cancelManualPing
         library.refresh = { refreshHomeSubscription(it) }
         library.refreshAll = ::refreshAllSources
-        library.select = ::selectSubscriptionProfile
+        library.select = { url, profile -> selectSubscriptionProfile(url, profile) }
+        library.selectManual = { url, tag, profile -> selectSubscriptionProfile(url, profile, tag) }
     }
 
     // A previous APK stored flattened physical nodes, so upgrading must re-read
@@ -1755,10 +1771,14 @@ internal fun HomeDashboard(
                                 displayProfile.name == title)
                     }
                     val publishedTitle = preparedCatalog?.publishedSelectionTitle(publishedSelection)
-                    Text(autoTitle ?: selectedTitle ?: publishedTitle ?: logicalTitle ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
+                    Text((if (highlightedManualBinding != null) publishedTitle else autoTitle ?: selectedTitle ?: publishedTitle ?: logicalTitle) ?: displayProfile.displayServerTitle(), color = Color.White, fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
                     if (showLiveTraffic && isConnected) LiveTraffic(connectedProfileIdentity)
-                } ?: Text("Сервер не выбран", color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall)
+                } ?: Text(
+                    if (connectedProfileIdentity != null) vpnStatusPrefs.getString(VentoVpnService.KEY_ACTIVE_PROFILE_NAME, null)
+                        ?: "Туннель активен" else "Сервер не выбран",
+                    color = Color(0xFFB7BCE0), style = MaterialTheme.typography.bodySmall
+                )
             }
         }
 
@@ -1863,18 +1883,22 @@ internal fun HomeDashboard(
                         val group = row.presented.group
                         val members = row.presented.members
                         val primary = row.presented.primaryMember()
+                        var manualPicker by remember(url, row.key) { mutableStateOf(false) }
                         val active = publishedSelection?.first == url && publishedSelection?.second == row.key
                         val pending = primary != null && (pendingSelectionId == primary.identity || (isConnecting && selectedKey == primary.identity))
                         val enabled = !group.isHeader() && !group.isUnavailable() && members.isNotEmpty() && !autoConnectRunning && (!vpnRunning || isConnected)
                         ProviderServerRow(
                             look = listStyle, title = group.name, profile = primary, group = group, description = group.description,
                             marker = group.isHeader(), selected = active, enabled = enabled,
-                            status = when { group.isUnavailable() -> "Не поддерживается"; active && isConnected -> activeTunnelLabel; pending && !group.isAutomatic() -> "Подключение…"; else -> null },
+                            status = when { group.isUnavailable() -> "Не поддерживается"; active && isConnected -> activeTunnelLabel; pending && !group.isAutomatic() -> "Подключение…"; row.presented.isManualSelector && primary == null -> "Выберите сервер"; else -> null },
                             onClick = {
                                 if (group.isAutomatic()) {
                                     logHomeAction("UI_ACTION build=${BuildConfig.CI_RUN_NUMBER} provider_auto_click count=${members.size}")
                                     Toast.makeText(context, "AUTO: проверяю серверы группы…", Toast.LENGTH_SHORT).show()
                                     onAutoConnect(preferredAutoMode(context), providerGroupAutoScope(url, row.presented))
+                                } else if (row.presented.isManualSelector) {
+                                    if (primary == null) manualPicker = true
+                                    else selectSubscriptionProfile(url, primary.withDisplayName(group.name), group.tag)
                                 } else primary?.let { selectSubscriptionProfile(url, it.withDisplayName(group.name)) }
                             }
                         ) {
@@ -1886,9 +1910,18 @@ internal fun HomeDashboard(
                                     requestHomePing(ids.toSet(), url)
                                 }
                             } else if (group.isAutomatic()) ProviderRowChevron()
-                            else if (primary != null && !group.isUnavailable()) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, manualPingRequest == 0) {
+                            else if (row.presented.isManualSelector) {
+                                ManualSelectorPickerButton(enabled && pendingSelectionId == null) { manualPicker = true }
+                                if (primary != null) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, manualPingRequest == 0) {
+                                    requestHomePing(setOf(primary.identity), url)
+                                }
+                            } else if (primary != null && !group.isUnavailable()) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, manualPingRequest == 0) {
                                 requestHomePing(setOf(primary.identity), url)
                             }
+                        }
+                        if (manualPicker) ManualSelectorDialog(row.presented, { manualPicker = false }) { member ->
+                            manualPicker = false
+                            selectSubscriptionProfile(url, member.withDisplayName(group.name), group.tag)
                         }
                     }
                     is SubscriptionServerRow.Node -> {
@@ -3390,12 +3423,16 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                         val group = row.presented.group
                                                         val primary = row.presented.primaryMember()
                                                         val members = row.presented.members
+                                                        var manualPicker by remember(url, row.key) { mutableStateOf(false) }
                                                         ProviderServerRow(group.name, primary, group, group.description,
                                                             marker = group.isHeader(), selected = highlighted, status = if (group.isUnavailable()) "Не поддерживается" else status,
-                                                            enabled = !group.isHeader() && !group.isUnavailable() && primary != null,
+                                                            enabled = !group.isHeader() && !group.isUnavailable() && (primary != null || row.presented.isManualSelector) && library.pending == null,
                                                             onClick = {
                                                                 if (group.isAutomatic()) onAutoGroupSelected(url, row.presented)
-                                                                else primary?.let { library.select(url, it.withDisplayName(group.name)) }
+                                                                else if (row.presented.isManualSelector) {
+                                                                    if (primary == null) manualPicker = true
+                                                                    else library.selectManual(url, group.tag, primary.withDisplayName(group.name))
+                                                                } else primary?.let { library.select(url, it.withDisplayName(group.name)) }
                                                             }) {
                                                             if (group.isAutomatic() && !group.isUnavailable() && members.isNotEmpty()) {
                                                                 val ids = members.map { it.identity }
@@ -3404,9 +3441,18 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                                                     library.ping(ids.toSet(), url)
                                                                 }
                                                             } else if (group.isAutomatic()) ProviderRowChevron()
-                                                            else if (primary != null && !group.isUnavailable()) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, !library.manual) {
+                                                            else if (row.presented.isManualSelector) {
+                                                                ManualSelectorPickerButton(library.pending == null) { manualPicker = true }
+                                                                if (primary != null) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, !library.manual) {
+                                                                    library.ping(setOf(primary.identity), url)
+                                                                }
+                                                            } else if (primary != null && !group.isUnavailable()) HomePingAction(sourcePings[primary.identity], primary.identity in sourceChecking, !library.manual) {
                                                                 library.ping(setOf(primary.identity), url)
                                                             }
+                                                        }
+                                                        if (manualPicker) ManualSelectorDialog(row.presented, { manualPicker = false }) { member ->
+                                                            manualPicker = false
+                                                            library.selectManual(url, group.tag, member.withDisplayName(group.name))
                                                         }
                                                     }
                                                     is SubscriptionServerRow.Node -> {
