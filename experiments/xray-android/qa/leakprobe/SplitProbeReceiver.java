@@ -18,12 +18,37 @@ public final class SplitProbeReceiver extends BroadcastReceiver {
             boolean vpn=false;
             long started=android.os.SystemClock.elapsedRealtime(),connected=-1,handle=0,afterHandle=0;
             String socketError="";
-            try(Socket socket=new Socket()){
+            try{
+                if(!request.hasExtra("expectedVpn"))throw new IllegalArgumentException("Expected route absent");
+                boolean expected=request.getBooleanExtra("expectedVpn",false);
                 ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
-                Network net=cm.getActiveNetwork();
-                NetworkCapabilities caps=net==null?null:cm.getNetworkCapabilities(net);
-                vpn=caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-                handle=net==null?0:net.getNetworkHandle();
+                long admittedAt=android.os.SystemClock.elapsedRealtime();
+                long deadline=admittedAt+2000;
+                long last=0;
+                int stable=0;
+                // The independent UID receives its default-network change asynchronously.
+                // This is a read-only admission wait, not a payload retry or route override.
+                while(android.os.SystemClock.elapsedRealtime()<deadline){
+                    Network candidate=cm.getActiveNetwork();
+                    NetworkCapabilities caps=candidate==null?null:cm.getNetworkCapabilities(candidate);
+                    vpn=caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                    handle=candidate==null?0:candidate.getNetworkHandle();
+                    if(caps!=null&&handle!=0&&vpn==expected){
+                        stable=handle==last?stable+1:1;
+                        last=handle;
+                        if(stable>=3)break;
+                    }else{stable=0;last=0;}
+                    Thread.sleep(50);
+                }
+                if(stable<3)throw new IOException("Expected independent UID default not published");
+                Network current=cm.getActiveNetwork();
+                NetworkCapabilities currentCaps=current==null?null:cm.getNetworkCapabilities(current);
+                if(current==null||current.getNetworkHandle()!=handle||currentCaps==null||
+                    currentCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)!=expected)
+                    throw new IOException("Independent default changed before payload");
+                started=android.os.SystemClock.elapsedRealtime();
+                android.util.Log.i("VentoSplitPeer","SPLIT_PEER_READY token="+token+" handle="+handle+" vpn="+vpn+" observations="+stable+" wait_ms="+(started-admittedAt));
+                try(Socket socket=new Socket()){
                 android.util.Log.i("VentoSplitPeer","SPLIT_PEER_START token="+token+" elapsed="+started+" handle="+handle+" vpn="+vpn);
                 socket.connect(new InetSocketAddress("10.0.2.2",39130),4000);
                 connected=android.os.SystemClock.elapsedRealtime();
@@ -31,6 +56,7 @@ public final class SplitProbeReceiver extends BroadcastReceiver {
                 socket.getOutputStream().write((token+"\n").getBytes(StandardCharsets.US_ASCII));
                 socket.getOutputStream().flush();
                 response=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII)).readLine();
+                }
             }catch(Exception e){response="error:"+e.getClass().getSimpleName();socketError=String.valueOf(e.getMessage());}
             finally{
                 Network after=context.getSystemService(ConnectivityManager.class).getActiveNetwork();
@@ -43,3 +69,4 @@ public final class SplitProbeReceiver extends BroadcastReceiver {
         },"Vento-QA-Split").start();
     }
 }
+

@@ -119,13 +119,13 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
             return new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII)).readLine();
         }
     }
-    private Intent peerPayload(String nonce)throws Exception{
+    private Intent peerPayload(String nonce,boolean expectedVpn)throws Exception{
         ArrayBlockingQueue<Intent> queue=new ArrayBlockingQueue<>(1);
         waiting.put(nonce,queue);
         try{
             context.sendBroadcast(new Intent().setComponent(new ComponentName(PEER,PEER+".SplitProbeReceiver"))
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("token",nonce)
-                .putExtra("ackPackage",context.getPackageName()));
+                .putExtra("ackPackage",context.getPackageName()).putExtra("expectedVpn",expectedVpn));
             Intent response=queue.poll(12,TimeUnit.SECONDS);
             require(response!=null,"Independent UID response absent");
             require(response.getIntExtra("uid",-1)==context.getPackageManager().getPackageUid(PEER,0),"Wrong peer UID");
@@ -138,10 +138,11 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         String expectedOwn=own?"proxy":"direct",expectedPeer=peer?"proxy":"direct";
         android.util.Log.i("VentoSplitFixture","SPLIT_PHASE_START phase="+phase+" elapsed="+SystemClock.elapsedRealtime()+" own="+a+" peer="+b);
         require((expectedOwn+":"+a).equals(ownPayload(a)),"Own payload route mismatch "+phase);
-        Intent response=peerPayload(b);
+        Intent response=peerPayload(b,peer);
         String actual=response.getStringExtra("response");
         boolean peerVpn=response.getBooleanExtra("vpn",!peer);
-        if(!(expectedPeer+":"+b).equals(actual)||peerVpn!=peer){
+        long peerNetwork=response.getLongExtra("network",0),afterNetwork=response.getLongExtra("afterNetwork",0);
+        if(!(expectedPeer+":"+b).equals(actual)||peerVpn!=peer||peerNetwork==0||peerNetwork!=afterNetwork){
             // Fixed disposable peer only: retain a bounded classification before
             // finally tears down the TUN. Never treat missing data as a pass.
             String result=actual==null?"eof":actual.equals("proxy:"+b)?"proxy":actual.equals("direct:"+b)?"direct":actual.matches("error:[A-Za-z0-9_]{1,60}")?actual:"unexpected";
@@ -155,6 +156,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         }
         require((expectedPeer+":"+b).equals(actual),"Peer payload route mismatch "+phase);
         require(peerVpn==peer,"Peer active VPN mismatch "+phase);
+        require(peerNetwork!=0&&peerNetwork==afterNetwork,"Peer default changed during payload "+phase);
         require(ownVpnDefault()==own,"Own active VPN mismatch "+phase);
         report.append("SPLIT_PAYLOAD phase=").append(phase).append(" own=").append(a).append(":").append(expectedOwn)
             .append(" peer=").append(b).append(":").append(expectedPeer).append("\n");
@@ -357,3 +359,4 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         }
     }
 }
+
