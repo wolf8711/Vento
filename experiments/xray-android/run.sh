@@ -203,6 +203,14 @@ for port in range(18464,18473):
     print("FRAGMENT_WIRE_PASS",port,values,flush=True)
 server=open(sys.argv[2]).read()
 app=open(sys.argv[3]).read()
+http_lines=open(sys.argv[1]).read().splitlines()
+for port in range(19420,19432):
+    enabled=(port%2)==1
+    values=records[port]
+    assert values and all(v==(2 if enabled else 1) for v in values),(port,"HTTPS stress records",values)
+    assert app.count(f"FRAGMENT_HTTPS_STRESS_PASS port={port} enabled={str(enabled).lower()}\n")==1,(port,"HTTPS stress app")
+    assert sum(f'"HEAD /fragment-https-stress-{port} HTTP/' in line and '" 204 ' in line for line in http_lines)==1,(port,"HTTPS stress exact protected HEAD")
+    print("FRAGMENT_HTTPS_STRESS_WIRE_PASS",port,values,flush=True)
 assert sum('"GET /vision-payload HTTP/1.0" 200' in line for line in open(sys.argv[1]))==8,"missing independent inner TLS payload witness"
 for port in list(range(18500,18521))+list(range(18800,18842))+list(range(19000,19036))+list(range(19200,19212)):
     mode=(port-18500)//7 if port<18800 else (port-18800)//14 if port<19000 else (port-19000)//12 if port<19200 else (port-19200)//4

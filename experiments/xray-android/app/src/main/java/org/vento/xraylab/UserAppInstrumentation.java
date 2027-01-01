@@ -3289,6 +3289,34 @@ public final class UserAppInstrumentation extends Instrumentation {
                         runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove fragment fixture");
                         report.append("FRAGMENT_CASE_PASS index=").append(i).append(" enabled=").append(enabled).append('\n');
                     }
+                    // Targeted recurrence check for the rare HTTPS proxy TLS failure:
+                    // fresh TUN sessions, distinct loopback peer per cycle, exact HEAD
+                    // witness, no retry and no change to production verification.
+                    for(int stress=0;stress<12;stress++){
+                        final int stressPort=19420+stress;
+                        final boolean stressEnabled=(stress%2)==1;
+                        report.append("FRAGMENT_HTTPS_STRESS_BEGIN port=").append(stressPort)
+                            .append(" enabled=").append(stressEnabled).append('\n');
+                        setFragmentPreference(stressEnabled);
+                        paste("https://fixture:test%3Asecret@10.0.2.2:"+stressPort+"?sni=fixture.test&pinSHA256="+pin+"#HTTPS-stress-"+stressPort);
+                        waitFor(()->groups()==before+1&&count()==1&&importReady(),"Import HTTPS stress "+stressPort);
+                        clickConnect(0);
+                        waitFor(()->TestVpnService.active&&!TestVpnService.busy,"HTTPS stress TUN "+stressPort);
+                        require(TestVpnService.fragmentActive()==stressEnabled,"HTTPS stress runtime "+stressPort);
+                        http("198.18.0.1","10.78.0.2");
+                        final javax.net.ssl.SSLSocketFactory stressTrust=fixtureTls();
+                        runOnMainSync(()->{
+                            ui.manualTaskForTest=check->check.https(new URL("https://198.18.0.1:18456/fragment-https-stress-"+stressPort),stressTrust,"HEAD");
+                            ui.findViewById(TestActivity.PROBE_HEAD_ID).performClick();
+                        });
+                        AtomicReference<String> stressResult=new AtomicReference<>("");
+                        waitFor(()->{runOnMainSync(()->stressResult.set(((TextView)ui.findViewById(TestActivity.PROBE_STATUS_ID)).getText().toString()));return stressResult.get().startsWith("HTTPS доступен через VPN:");},"Protected HTTPS stress HEAD "+stressPort);
+                        stopped();runOnMainSync(()->ui.manualTaskForTest=null);
+                        runOnMainSync(()->ui.deleteAt(before));
+                        waitFor(()->groups()==before&&importReady(),"Remove HTTPS stress "+stressPort);
+                        report.append("FRAGMENT_HTTPS_STRESS_PASS port=").append(stressPort)
+                            .append(" enabled=").append(stressEnabled).append('\n');
+                    }
                     setFragmentPreference(true);
                     paste("https://fixture:test%3Asecret@10.0.2.2:18472?sni=fixture.test&pinSHA256="+
                         "0000000000000000000000000000000000000000000000000000000000000000#Wrong-pin");

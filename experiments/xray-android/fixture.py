@@ -117,18 +117,37 @@ class ConnectPeer(socketserver.BaseRequestHandler):
                 with socket.create_connection(("127.0.0.1",allowed[authority]),timeout=5) as target:
                     conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     print("SIMPLE_CONNECT_AUTH_OK",self.server.server_address[1],flush=True)
-                    def copy(a,b):
+                    # Diagnostic only: this disposable HTTPS CONNECT peer
+                    # previously swallowed TLS/IO errors in both directions.
+                    # Never log headers, credentials, payloads or certificate data.
+                    trace=self.server.server_address[1]==18463 and allowed[authority]==18456
+                    trace_id=self.client_address[1]
+                    if trace:
+                        print("CONNECT_HTTPS_TRACE_BEGIN id=%d"%trace_id,flush=True)
+                    def copy(a,b,direction):
+                        received=sent=0
+                        outcome="eof"
+                        operation="recv"
                         try:
                             while True:
+                                operation="recv"
                                 block=a.recv(16384)
                                 if not block:break
+                                received+=len(block)
+                                operation="send"
                                 b.sendall(block)
-                        except (OSError,ssl.SSLError):pass
+                                sent+=len(block)
+                        except (OSError,ssl.SSLError) as exc:
+                            outcome="%s:%s:%s:%s"%(operation,type(exc).__name__,getattr(exc,"errno",None),getattr(exc,"reason",None))
                         finally:
                             try:b.shutdown(socket.SHUT_WR)
                             except OSError:pass
-                    t=threading.Thread(target=copy,args=(target,conn),daemon=True);t.start()
-                    copy(conn,target);t.join(timeout=8)
+                            if trace:
+                                print("CONNECT_HTTPS_TRACE_END id=%d direction=%s received=%d sent=%d outcome=%s"%(trace_id,direction,received,sent,outcome),flush=True)
+                    t=threading.Thread(target=copy,args=(target,conn,"down"),daemon=True);t.start()
+                    copy(conn,target,"up");t.join(timeout=8)
+                    if trace and t.is_alive():
+                        print("CONNECT_HTTPS_TRACE_JOIN_TIMEOUT id=%d"%trace_id,flush=True)
         except (OSError,ValueError,UnicodeError,ssl.SSLError):pass
 class ConnectServer(socketserver.ThreadingTCPServer):
     allow_reuse_address=True
@@ -145,6 +164,9 @@ server["inbounds"].append({"listen":"127.0.0.1","port":18474,"protocol":"vmess",
     "settings":{"clients":[user]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":tls}})
 fragment_targets={18464:18473,18465:18474,18466:18453,18467:18463,
                   18468:18473,18469:18474,18470:18453,18471:18463,18472:18463}
+# Separate synthetic listener per run; each must show the exact outer TLS records.
+for stress_port in range(19420,19432):
+    fragment_targets[stress_port]=18463
 # Separate tagged Xray peers distinguish successful payloads from TLS-only
 # negative controls. All traffic stays on the loopback fixture's firewall.
 fragment_transports=("tcp","ws","ws","grpc","grpc","httpupgrade","httpupgrade")
@@ -340,6 +362,8 @@ class SubscriptionHandler(http.server.BaseHTTPRequestHandler):
     registered_hwid=None
     lock=threading.Lock()
     def do_HEAD(self):
+        if self.server.server_port==18456 and re.fullmatch(r"/fragment-https-stress-194(?:2[0-9]|3[01])",self.path):
+            self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
         if self.path in ("/probe-head","/probe-remote-head") and self.server.server_port==18456:
             self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
         if self.path!="/auto204": self.send_error(404);return
