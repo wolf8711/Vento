@@ -78,6 +78,10 @@ assert not ({n for n,_ in udp}&{n for n,_ in w})
 assert "PROVIDER_RUNTIME_UDP_RETIRED stale_blocked=true" in log
 held=re.findall(r"PROVIDER_RUNTIME_UDP_HELD_RETIRED nonce=([a-f0-9]{32}) peer=B local_closed=true elapsed_ms=(\d+)",log)
 assert len(held)==1 and 0<=int(held[0][1])<=5000,held
+sibling="PROVIDER_RUNTIME_SIBLING_RETAINED changed_ids=true exact_source=true tcp_held=true udp_held=true same_network=true"
+assert log.count(sibling)==1, "sibling refresh did not preserve both active socket owners"
+assert log.index(sibling)<log.index("PROVIDER_RUNTIME_TCP_HELD_RETIRED")
+print("PROVIDER_SIBLING_REFRESH_LIVE_PASS changed_ids=1 exact_source=1 tcp=1 udp=1 same_network=1")
 held_tcp=re.findall(r"PROVIDER_RUNTIME_TCP_HELD_RETIRED nonce=([a-f0-9]{32}) peer=B local_closed=true stale_rejected=true elapsed_ms=(\d+)",log)
 assert len(held_tcp)==1 and 0<=int(held_tcp[0][1])<=5000,held_tcp
 tcp_nonce=held_tcp[0][0]

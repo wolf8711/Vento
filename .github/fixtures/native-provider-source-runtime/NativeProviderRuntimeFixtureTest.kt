@@ -210,6 +210,34 @@ class NativeProviderRuntimeFixtureTest {
         Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_CACHE_INVALIDATION raw_profiles=true options=true routing=true raw_source=true")
         assertSame(restored,publicationStage())
         Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PUBLICATION_CACHE cold_miss=true raw_profiles_miss=true raw_policy_miss=true restored_hit=true")
+        // The second catalog has the same provider group and member tags,
+        // but distinct source identity and endpoints. No sibling traffic is
+        // ever authorized. Seed it before opening the active native TUN.
+        val siblingUrl="https://fixture.invalid/sibling"
+        val siblingKey=SubscriptionKey.stable(siblingUrl)
+        fun siblingCatalog(revision:Long, firstPort:Int) {
+            val sibling=VpnSubscriptionParser.parseDetailed(json.replace("38081",firstPort.toString())
+                .replace("38082","38182"))
+            assertEquals(displayed.tag,sibling.groups.single().tag)
+            val ids=sibling.entries.map{it.second.identity}.toSet()
+            assertEquals(2,ids.size)
+            assertTrue(ids.intersect(displayed.memberTags.toSet()).isEmpty())
+            synchronized(SubscriptionMutationLock.lock) {
+                val stored=store.saveAllAndGetProfiles(sibling.entries).map{it.identity}.toSet()
+                assertTrue(stored.containsAll(ids))
+                assertTrue(prefs.edit().putStringSet("urls",setOf(url,siblingUrl))
+                    .putBoolean("subscription_key_migrated_$siblingKey",true)
+                    .putInt("presentation_schema_$siblingKey",SUBSCRIPTION_PRESENTATION_SCHEMA)
+                    .putStringSet("profiles_$siblingKey",ids)
+                    .putString("groups_$siblingKey",SingBoxConfigImporter.encodeGroups(sibling.groups))
+                    .putString("runtime_policy_$siblingKey","")
+                    .putLong("updated_$siblingKey",100L+revision)
+                    .putLong("refresh_generation_$siblingKey",revision).commit())
+            }
+        }
+        siblingCatalog(1L,38181)
+        assertTrue(snapshot.matches(stage()))
+        assertNotNull(publicationStage())
         val intent=Intent(app,NativeProviderFixtureService::class.java).setAction("vento.fixture.NATIVE_PROVIDER")
         val cert=CertificateFactory.getInstance("X.509").generateCertificate(
             Base64.decode(checkNotNull(InstrumentationRegistry.getArguments().getString("fixtureCert")),Base64.DEFAULT).inputStream())
@@ -444,6 +472,21 @@ class NativeProviderRuntimeFixtureTest {
             assertFalse("held UDP finished before source retirement",udpDone.await(250,TimeUnit.MILLISECONDS))
             assertFalse("held TCP finished before source retirement",tcpDone.count==0L)
             assertTrue(guard.isCurrent() && service.network()==network)
+            // Mutate the other source (including its stored profile IDs) while
+            // both exact active sessions are blocked in real network reads.
+            // Global raw profile cache changes are not active-source retirement.
+            val siblingBefore=prefs.getStringSet("profiles_$siblingKey",emptySet()).orEmpty().toSet()
+            siblingCatalog(2L,38183)
+            val siblingAfter=prefs.getStringSet("profiles_$siblingKey",emptySet()).orEmpty().toSet()
+            assertEquals(2,siblingBefore.size)
+            assertEquals(2,siblingAfter.size)
+            assertNotEquals(siblingBefore,siblingAfter)
+            assertTrue(guard.isCurrent() && snapshot.matches(stage()))
+            assertFalse("sibling refresh cancelled active UDP",udpDone.await(350,TimeUnit.MILLISECONDS))
+            assertFalse("sibling refresh cancelled active TCP",tcpDone.count==0L)
+            assertTrue(service.network()==network && NativeProviderFixtureService.sourcePublished)
+            assertFalse(NativeProviderFixtureService.sourceRetired)
+            Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_SIBLING_RETAINED changed_ids=true exact_source=true tcp_held=true udp_held=true same_network=true")
             val heldStart=SystemClock.elapsedRealtime()
             synchronized(SubscriptionMutationLock.lock) {
                 assertTrue(prefs.edit().putLong("updated_$key",103L).putLong("refresh_generation_$key",4L).commit())
