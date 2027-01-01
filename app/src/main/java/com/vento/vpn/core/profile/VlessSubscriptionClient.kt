@@ -516,13 +516,28 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
 
     internal fun parseUserInfo(header: String?): Map<String, Long> {
         if (header.isNullOrBlank()) return emptyMap()
-        return header.split(';').mapNotNull { item ->
+        val values = mutableMapOf<String, Long>()
+        var expiry: Long? = null
+        var expirySeen = false
+        var expiryInvalid = false
+        for (item in header.split(';')) {
             val parts = item.trim().split('=', limit = 2)
-            if (parts.size != 2) return@mapNotNull null
+            if (parts.size != 2) continue
             val key = parts[0].trim().lowercase()
-            if (key !in setOf("upload", "download", "total", "expire")) return@mapNotNull null
-            parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }?.let { key to if (key == "expire" && it > 32_000_000_000L) it / 1000L else it }
-        }.toMap()
+            val n = parts[1].trim().toLongOrNull()?.takeIf { it >= 0L }
+            if (key == "expire") {
+                val seconds = n?.let { if (it > 32_000_000_000L) it / 1000L else it }
+                // Provider metadata must not invent an expiry or a notification.
+                if (seconds == null || seconds > 253_402_300_799L ||
+                    (expirySeen && seconds != expiry)) expiryInvalid = true
+                expirySeen = true
+                expiry = seconds
+            } else if (key in setOf("upload", "download", "total") && n != null) {
+                values[key] = n
+            }
+        }
+        if (!expiryInvalid) expiry?.let { values["expire"] = it }
+        return values
     }
 }
 
