@@ -11,6 +11,7 @@ internal data class ClashProviderUriNode(
 )
 
 private val providerUriStart = Regex("(?i)^[a-z][a-z0-9+.-]*://")
+private val additionalProviderUri = Regex("(?i)\\s+[a-z][a-z0-9+.-]*://")
 private val providerUriSafeType = Regex("[a-z0-9+_-]{1,32}")
 
 internal fun parseClashProviderUriNodes(payload: String): List<ClashProviderUriNode>? {
@@ -20,7 +21,7 @@ internal fun parseClashProviderUriNodes(payload: String): List<ClashProviderUriN
     val lines = VpnSubscriptionParser.structuredImportCandidates(payload)
         .firstNotNullOfOrNull { candidate ->
             candidate.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
-                .takeIf { it.isNotEmpty() && it.all(providerUriStart::containsMatchIn) }
+                .takeIf { it.isNotEmpty() && it.all { line -> providerUriStart.containsMatchIn(line) && !additionalProviderUri.containsMatchIn(line) } }
         } ?: return null
     return lines.map { raw ->
         val normalized = VpnSubscriptionParser.normalizeExplicitHttpsProxyLink(raw)

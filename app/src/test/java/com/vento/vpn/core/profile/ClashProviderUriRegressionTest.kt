@@ -31,7 +31,7 @@ class ClashProviderUriRegressionTest {
         val alternate = vless("shared.example", "Different%20transport", "%2Fb")
         val uri = first + "\n" + vless("shared.example", "Alias") + "\n" + alternate + "\n" +
             "snell://fixture-secret@unsupported.example:443#Unavailable\n" +
-            (1..500).joinToString("\n") { vless("node$it.example", "Node%20$it") }
+            (1..500).joinToString("\n") { vless("node$it.example", "Helsinki%20VPN%20$it") }
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(uri.toByteArray(Charsets.UTF_8))
         val parsed = VpnSubscriptionParser.parseDetailed(root(), mapOf("mobile" to payload))
         assertEquals(502, parsed.entries.size)
@@ -40,8 +40,10 @@ class ClashProviderUriRegressionTest {
         assertTrue(parsed.entries.any { it.second.identity == VpnShareLinkParser.parse(alternate).identity })
         val visible = rows(parsed)
         assertEquals(504, visible.size)
-        assertEquals(listOf("Original", "Alias", "Different transport", "Unavailable", "Node 1"), visible.take(5).map { it.title })
-        assertEquals("Node 500", visible.last().title)
+        assertEquals(listOf("Original", "Alias", "Different transport", "Unavailable", "Helsinki VPN 1"), visible.take(5).map { it.title })
+        assertEquals("Helsinki VPN 500", visible.last().title)
+        // Persisted links must reparse to exactly the same non-placeholder labels.
+        assertEquals(parsed.entries.map { it.second.name }, parsed.entries.map { VpnShareLinkParser.parse(it.first).name })
         assertTrue(visible[3].unavailable)
         assertNull(visible[3].profile)
         assertTrue(visible[3].probeIds.isEmpty())
@@ -90,7 +92,8 @@ class ClashProviderUriRegressionTest {
                 emptyMap(),
                 mapOf("mobile" to good, "alien" to good),
                 mapOf("mobile" to "proxies:\n$good"),
-                mapOf("mobile" to "$good\nprovider backend unavailable")
+                mapOf("mobile" to "$good\nprovider backend unavailable"),
+                mapOf("mobile" to "$good ${vless("another.example", "Second")}")
             )) {
             assertThrows(VpnShareLinkParseException::class.java) {
                 VpnSubscriptionParser.parseDetailed(source, payloads)
