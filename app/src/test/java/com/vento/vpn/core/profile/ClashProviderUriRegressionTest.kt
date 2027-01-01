@@ -1,0 +1,134 @@
+package com.vento.vpn.core.profile
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.Base64
+
+class ClashProviderUriRegressionTest {
+    private val id = "123e4567-e89b-12d3-a456-426614174099"
+    private fun vless(host: String, name: String, path: String = "%2Fa") =
+        "vless://$id@$host:443?security=tls&type=ws&path=$path&sni=front.example#$name"
+
+    private fun root(group: String = "") = """
+        proxy-providers:
+          mobile:
+            type: http
+            url: https://provider.example/mobile
+        $group
+    """.trimIndent()
+
+    private fun rows(parsed: VpnSubscriptionParser.ParsedSubscription): List<ServerBrowserEntry> {
+        val groups = SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups))
+        assertEquals(parsed.groups, groups)
+        val profiles = parsed.entries.map { it.second }
+        return browserRows(logicalSubscriptionRows(profiles,
+            subscriptionListPresentation(profiles, groups, true),
+            encodeProviderOrder(parsed.entries, parsed.providerOrder)), "source", "fixture", "Fixture")
+    }
+
+    @Test fun base64LargeProviderRetainsExactIdentitiesAliasesAndUnavailableRows() {
+        val first = vless("shared.example", "Original")
+        val alternate = vless("shared.example", "Different%20transport", "%2Fb")
+        val uri = first + "\n" + vless("shared.example", "Alias") + "\n" + alternate + "\n" +
+            "snell://fixture-secret@unsupported.example:443#Unavailable\n" +
+            (1..500).joinToString("\n") { vless("node$it.example", "Node%20$it") }
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(uri.toByteArray(Charsets.UTF_8))
+        val parsed = VpnSubscriptionParser.parseDetailed(root(), mapOf("mobile" to payload))
+        assertEquals(502, parsed.entries.size)
+        val expected = VpnShareLinkParser.parse(first).identity
+        assertEquals(first, parsed.entries.single { it.second.identity == expected }.first)
+        assertTrue(parsed.entries.any { it.second.identity == VpnShareLinkParser.parse(alternate).identity })
+        val visible = rows(parsed)
+        assertEquals(504, visible.size)
+        assertEquals(listOf("Original", "Alias", "Different transport", "Unavailable", "Node 1"), visible.take(5).map { it.title })
+        assertEquals("Node 500", visible.last().title)
+        assertTrue(visible[3].unavailable)
+        assertNull(visible[3].profile)
+        assertTrue(visible[3].probeIds.isEmpty())
+        assertFalse(VpnSubscriptionParser.diagnosticSkippedSummary(parsed.skippedTypes).contains("fixture-secret"))
+    }
+
+    @Test fun mixedDeclaredInlineYamlUriProvidersPreserveFallbackPriorityAndExactLinks() {
+        val source = """
+            proxy-providers:
+              first:
+                type: inline
+                payload:
+                  - {name: Inline, type: socks5, server: inline.example, port: 1080}
+              second:
+                type: http
+                url: https://provider.example/second
+              third:
+                type: http
+                url: https://provider.example/third
+            proxy-groups:
+              - {name: AUTO, type: fallback, include-all-providers: true}
+        """.trimIndent()
+        val second = vless("uri.example", "URI")
+        val third = "proxies:\n  - {name: YAML, type: socks5, server: yaml.example, port: 1080}"
+        val parsed = VpnSubscriptionParser.parseDetailed(source, linkedMapOf("third" to third, "second" to second))
+        val byId = parsed.entries.associate { it.second.identity to it.second }
+        val group = parsed.groups.single { it.name == "AUTO" }
+        assertEquals("fallback:ordered", group.type)
+        assertEquals(listOf("inline.example", "uri.example", "yaml.example"), group.memberTags.map { byId.getValue(it).server })
+        assertEquals(group.memberTags.first(), group.defaultTag)
+        val entry = parsed.entries.single { it.second.server == "uri.example" }
+        assertEquals(second, entry.first)
+        assertEquals(VpnShareLinkParser.parse(second).identity, entry.second.identity)
+        assertEquals(listOf("AUTO"), rows(parsed).map { it.title })
+    }
+
+    @Test fun missingExtraAmbiguousOrMixedProviderPayloadFailsRatherThanPartialImport() {
+        val source = """
+            proxies:
+              - {name: Inline, type: socks5, server: inline.example, port: 1080}
+            proxy-providers:
+              mobile: {type: http, url: 'https://provider.example/mobile'}
+        """.trimIndent()
+        val good = vless("node.example", "Good")
+        for (payloads in listOf(
+                emptyMap(),
+                mapOf("mobile" to good, "alien" to good),
+                mapOf("mobile" to "proxies:\n$good"),
+                mapOf("mobile" to "$good\nprovider backend unavailable")
+            )) {
+            assertThrows(VpnShareLinkParseException::class.java) {
+                VpnSubscriptionParser.parseDetailed(source, payloads)
+            }
+        }
+        val ambiguous = source + "\n  ' mobile ': {type: inline, payload: []}"
+        assertThrows(VpnShareLinkParseException::class.java) { ClashYamlImporter.providerUrls(ambiguous) }
+        assertThrows(VpnShareLinkParseException::class.java) { VpnSubscriptionParser.parseDetailed(ambiguous, mapOf("mobile" to good)) }
+    }
+
+    @Test fun plainUriProviderFiltersAndUnknownRowsDoNotCreateFakeEndpoints() {
+        val source = """
+            proxy-providers:
+              mobile:
+                type: http
+                url: https://provider.example/mobile
+                filter: Mobile
+            proxy-groups:
+              - {name: Auto Mobile, type: select, use: [mobile], exclude-type: trojan}
+        """.trimIndent()
+        val uri = listOf(
+            vless("a.example", "Mobile%20One"),
+            "trojan://test-pass@b.example:443?security=tls#Mobile%20Trojan",
+            vless("c.example", "Other"),
+            "https://provider.example:443/#Not%20a%20proxy",
+            "http://provider.example:8080/#Not%20an%20HTTP%20proxy"
+        ).joinToString("\n")
+        val parsed = VpnSubscriptionParser.parseDetailed(source, mapOf("mobile" to uri))
+        val group = parsed.groups.single { it.name == "Auto Mobile" }
+        assertEquals(listOf("a.example"), group.memberTags.map { id -> parsed.entries.single { it.second.identity == id }.second.server })
+        assertEquals(3, parsed.entries.size)
+        assertEquals(setOf("Not a proxy", "Not an HTTP proxy"), rows(parsed).filter { it.unavailable }.map { it.title }.toSet())
+    }
+
+    @Test fun internalUriMarkerCannotCreateUsableUntrustedJsonLeaf() {
+        val document = """{"outbounds":[{"type":"vento:clash-uri-leaf","tag":"fake"},{"type":"socks","tag":"real","server":"local.example","server_port":1080}]}"""
+        val parsed = VpnSubscriptionParser.parseDetailed(document)
+        assertEquals(listOf("real"), parsed.entries.map { it.second.name })
+        assertTrue(rows(parsed).single { it.title == "fake" }.unavailable)
+    }
+}

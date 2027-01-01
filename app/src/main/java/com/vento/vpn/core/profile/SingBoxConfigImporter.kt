@@ -83,7 +83,16 @@ object SingBoxConfigImporter {
         }.getOrDefault(emptyList())
     }
 
-    fun parse(jsonText: String): Result {
+    fun parse(jsonText: String): Result = parseInternal(jsonText, emptyMap())
+
+    /** Only the Clash importer can supply already-validated URI leaves.
+     * An untrusted JSON document cannot create a usable synthetic outbound. */
+    internal fun parseClashWithUriLeaves(
+        jsonText: String,
+        leaves: Map<String, Pair<String, VpnProfile>>
+    ): Result = parseInternal(jsonText, leaves)
+
+    private fun parseInternal(jsonText: String, uriLeaves: Map<String, Pair<String, VpnProfile>>): Result {
         val root = try { JSONObject(jsonText) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный sing-box JSON")
         }
@@ -127,14 +136,17 @@ object SingBoxConfigImporter {
             return tag
         }
         fun sourceTag(o: JSONObject): String? = o.optString("tag").takeIf(String::isNotBlank)
-        fun record(o: JSONObject, link: String): Boolean = runCatching { VpnShareLinkParser.parse(link) }.fold({ profile ->
-            val entry = link to profile
+        fun recordEntry(o: JSONObject, entry: Pair<String, VpnProfile>) {
+            val profile = entry.second
             entries.putIfAbsent(profile.identity, entry)
             val token = "@publication:${publications.size}"
             val tag = sourceTag(o)
             publications += Publication(token, tag, entry)
             order += token
             tag?.let { profileIdentitiesByTag.getOrPut(it) { mutableListOf() }.add(profile.identity) }
+        }
+        fun record(o: JSONObject, link: String): Boolean = runCatching { VpnShareLinkParser.parse(link) }.fold({ profile ->
+            recordEntry(o, link to profile)
             true
         }, { false })
         fun reject(o: JSONObject, type: String, reason: String = "Параметры не поддерживаются") {
@@ -151,6 +163,13 @@ object SingBoxConfigImporter {
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val type = outbound.optString("type").lowercase()
+            if (type == "vento:clash-uri-leaf") {
+                val tag = sourceTag(outbound)
+                val entry = tag?.let(uriLeaves::get)
+                if (tag == null || entry == null || sourceTagCounts[tag] != 1) reject(outbound, "uri")
+                else recordEntry(outbound, entry)
+                continue
+            }
             if (type in setOf("selector", "urltest", "fallback", "clash-load-balance")) {
                 val members = outbound.optJSONArray("outbounds")?.strings().orEmpty()
                 val tag = sourceTag(outbound) ?: newRowTag("$type-${i + 1}")
