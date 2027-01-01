@@ -42,7 +42,7 @@ class VpnSubscriptionParserTest {
         assertEquals(entries.map { it.second.identity }, entries.map { VpnShareLinkParser.parse(it.first).identity })
     }
 
-    @Test fun resolvesNestedSelectorsWithCyclesAndDefaultWithoutDuplicateMembers() {
+    @Test fun cyclicNestedSelectorsRetainMembersButCannotUseDefault() {
         val payload = """{"outbounds":[
             {"type":"selector","tag":"top","outbounds":["inner","a"],"default":"inner"},
             {"type":"selector","tag":"inner","outbounds":["a","b","top"],"default":"b"},
@@ -50,9 +50,22 @@ class VpnSubscriptionParserTest {
             {"type":"http","tag":"b","server":"two.example","server_port":8080}
         ]}"""
         val parsed = VpnSubscriptionParser.parseDetailed(payload)
-        val top = parsed.groups.single { it.tag == "top" }
-        assertEquals(parsed.entries.map { it.second.identity }, top.memberTags)
-        assertEquals(parsed.entries.last().second.identity, top.defaultTag)
+        for (tag in listOf("top", "inner")) {
+            val group = parsed.groups.single { it.tag == tag }
+            assertEquals(parsed.entries.map { it.second.identity }, group.memberTags)
+            assertTrue(group.isUnavailable())
+            assertFalse(group.isAutomatic())
+            assertFalse(group.manualSelector)
+            assertNull(group.defaultTag)
+        }
+        // Removing the cycle must restore the exact nested default, not an arbitrary leaf.
+        val acyclic = VpnSubscriptionParser.parseDetailed(payload.replace(
+            "\"a\",\"b\",\"top\"", "\"a\",\"b\""
+        ))
+        val top = acyclic.groups.single { it.tag == "top" }
+        assertFalse(top.isUnavailable())
+        assertEquals(acyclic.entries.map { it.second.identity }, top.memberTags)
+        assertEquals(acyclic.entries.last().second.identity, top.defaultTag)
     }
 
     @Test fun keepsShadowsocksSchemeIntactInPlainAndJsonLists() {
