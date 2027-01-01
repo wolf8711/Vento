@@ -468,26 +468,51 @@ object SingBoxConfigImporter {
         val entries = LinkedHashMap<String, Pair<String, VpnProfile>>()
         val identityByTag = LinkedHashMap<String, MutableList<String>>()
         val skipped = linkedSetOf<String>()
-        val unsupportedTags = linkedSetOf<String>()
-        val rejectedRows = mutableListOf<Pair<String, Group>>()
+        fun exactTag(o: JSONObject): String? =
+            (o.opt("tag") as? String)?.takeIf(String::isNotBlank)
+        fun exactSelectors(o: JSONObject): List<String> =
+            o.optJSONArray("selector")?.let { array ->
+                (0 until array.length()).mapNotNull { (array.opt(it) as? String)?.takeIf(String::isNotBlank) }
+            }.orEmpty()
+        val sourceCounts = (0 until outbounds.length()).mapNotNull {
+            outbounds.optJSONObject(it)?.let(::exactTag)
+        }.groupingBy { it }.eachCount()
+        val unsupportedTags = sourceCounts.filterValues { it != 1 }.keys.toMutableSet()
+        val rejectedRows = mutableListOf<Pair<String?, Group>>()
         var containsChain = false
         val routing = root.optJSONObject("routing")
         val balancers = routing?.optJSONArray("balancers") ?: JSONArray()
         val documentTitle = explicitProviderConfigTitle(root) ?: providerNameHintFromDescription(providerConfigDescription(root))
         val isDocument = documentTitle != null || root.has("inbounds") || root.has("routing") || root.has("dns")
         val selectors = (0 until balancers.length()).flatMap { index ->
-            balancers.optJSONObject(index)?.optJSONArray("selector")?.strings().orEmpty()
+            balancers.optJSONObject(index)?.let(::exactSelectors).orEmpty()
+        }
+        val balancerTagCounts = (0 until balancers.length()).mapNotNull {
+            balancers.optJSONObject(it)?.let(::exactTag)
+        }.groupingBy { it }.eachCount()
+        val usedBalancerTags = balancerTagCounts.keys.toMutableSet()
+        fun newBalancerRowTag(index: Int): String {
+            val base = "xray-balancer-row:$index"
+            var tag = base
+            var suffix = 0
+            while (!usedBalancerTags.add(tag)) tag = "$base:${++suffix}"
+            return tag
         }
 
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val protocol = outbound.optString("protocol").lowercase()
-            val tag = outbound.optString("tag").ifBlank { "$protocol-${i + 1}" }
-            if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
+            val sourceTag = exactTag(outbound)
+            // Generated display names are not valid source references.
+            val tag = sourceTag ?: outbound.optString("tag").takeIf { it.isNotBlank() && it != "null" } ?: "$protocol-${i + 1}"
+            if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) {
+                sourceTag?.let(unsupportedTags::add)
+                continue
+            }
             fun reject(category: String, reason: String = "Параметры не поддерживаются") {
                 skipped += category
-                unsupportedTags += tag
-                rejectedRows += tag to unavailableProviderGroup("xray-unavailable:$i", explicitProviderConfigTitle(outbound) ?: tag,
+                sourceTag?.let(unsupportedTags::add)
+                rejectedRows += sourceTag to unavailableProviderGroup("xray-unavailable:$i", explicitProviderConfigTitle(outbound) ?: tag,
                     protocol, "JSON", providerConfigDescription(outbound) ?: providerConfigDescription(root), reason)
             }
             if (outbound.optJSONObject("proxySettings")?.optString("tag").orEmpty().isNotBlank() ||
@@ -505,7 +530,7 @@ object SingBoxConfigImporter {
                 reject(protocol.ifBlank { "unknown" })
                 continue
             }
-            val isGroupMember = selectors.any { prefix -> tag.startsWith(prefix) }
+            val isGroupMember = sourceTag != null && selectors.any { prefix -> sourceTag.startsWith(prefix) }
             val label = explicitProviderConfigTitle(outbound)
                 ?: if (isGenericProxyLabel(tag) && !isGroupMember && documentTitle != null) documentTitle else tag
             val description = providerConfigDescription(outbound) ?: providerConfigDescription(root)
@@ -521,7 +546,7 @@ object SingBoxConfigImporter {
                 runCatching { VpnShareLinkParser.parse(link) }
                     .onSuccess { profile ->
                         entries[profile.identity] = link to profile
-                        identityByTag.getOrPut(tag) { mutableListOf() }.add(profile.identity)
+                        sourceTag?.let { identityByTag.getOrPut(it) { mutableListOf() }.add(profile.identity) }
                         accepted++
                     }
                     .onFailure { skipped += protocol }
@@ -533,7 +558,9 @@ object SingBoxConfigImporter {
         val groups = mutableListOf<Group>()
         for (i in 0 until balancers.length()) {
             val balancer = balancers.optJSONObject(i) ?: continue
-            val selectors = balancer.optJSONArray("selector")?.strings().orEmpty()
+            val selectors = exactSelectors(balancer)
+            val selectorArray = balancer.optJSONArray("selector")
+            val malformedSelector = selectorArray == null || selectors.isEmpty() || selectors.size != selectorArray.length()
             // Xray selectors are tag prefixes; a selector "proxy" includes
             // proxy, proxy-2 and proxy-hy-1, but not unrelated/direct outbounds.
             val selectedTags = identityByTag.keys.filter { tag ->
@@ -541,12 +568,26 @@ object SingBoxConfigImporter {
             }
             val members = selectedTags.flatMap { tag -> identityByTag[tag].orEmpty() }.distinct()
             val strategy = balancer.optJSONObject("strategy")?.optString("type").orEmpty()
-            val balancerTag = balancer.optString("tag").ifBlank { "balancer-${i + 1}" }
+            val sourceBalancerTag = exactTag(balancer)
+            val ambiguousBalancer = sourceBalancerTag == null || balancerTagCounts[sourceBalancerTag] != 1
+            val balancerTag = if (ambiguousBalancer) newBalancerRowTag(i) else sourceBalancerTag!!
+            val fallback = (balancer.opt("fallbackTag") as? String)?.takeIf(String::isNotBlank)
+            val exactFallback = fallback?.let { tag ->
+                identityByTag[tag]?.singleOrNull()?.takeIf {
+                    sourceCounts[tag] == 1 && tag !in unsupportedTags && it in members
+                }
+            }
+            // A fallback outside the candidate set (including direct/blocked)
+            // cannot be silently transformed into an automatic first peer.
+            val invalidFallback = balancer.has("fallbackTag") && balancer.opt("fallbackTag") != "" && exactFallback == null
+            val unsupported = ambiguousBalancer || malformedSelector || invalidFallback || members.isEmpty() ||
+                unsupportedTags.any { t -> selectors.any { prefix -> t.startsWith(prefix) } } ||
+                strategy.lowercase() !in setOf("", "leastping")
             val explicitGroupName = explicitProviderConfigTitle(balancer)
             val displayName = explicitGroupName ?: when {
                 profileName != null && balancers.length() == 1 -> profileName
-                profileName != null -> "$profileName · $balancerTag"
-                else -> balancerTag
+                profileName != null -> "$profileName · ${sourceBalancerTag ?: "balancer-${i + 1}"}"
+                else -> sourceBalancerTag ?: "balancer-${i + 1}"
             }
             groups += Group(
                 tag = balancerTag,
@@ -554,11 +595,9 @@ object SingBoxConfigImporter {
                 // Vento can probe candidates; it cannot yet execute an Xray
                 // load/latency routing policy with multiple internal balancers.
                 // Keep the publication but never silently launch an unrelated node.
-                type = if (members.isEmpty() || unsupportedTags.any { t -> selectors.any { prefix -> t.startsWith(prefix) } } || strategy.lowercase() !in setOf("", "leastping"))
-                    "xray-config:unsupported" else "xray-balancer:${strategy.ifBlank { "default" }}",
+                type = if (unsupported) "xray-config:unsupported" else "xray-balancer:${strategy.ifBlank { "default" }}",
                 memberTags = members,
-                defaultTag = balancer.optString("fallbackTag").takeIf(String::isNotBlank)
-                    ?.let { identityByTag[it]?.firstOrNull() },
+                defaultTag = if (unsupported) null else exactFallback,
                 description = providerConfigDescription(balancer)
             )
         }
@@ -577,7 +616,7 @@ object SingBoxConfigImporter {
             ))
             // Distinct balancers in an unnamed document are actual published
             // groups, not one fabricated AUTO. Keep declarations in their order.
-            documentTitle == null && groups.isNotEmpty() -> groups + rejectedRows.filter { (tag, _) -> selectors.none { tag.startsWith(it) } }.map { it.second }
+            documentTitle == null && groups.isNotEmpty() -> groups + rejectedRows.filter { (tag, _) -> tag == null || selectors.none { tag.startsWith(it) } }.map { it.second }
             documentTitle != null && entries.isEmpty() -> listOf(unavailableProviderGroup("config", documentTitle,
                 rejectedRows.firstOrNull()?.second?.protocolHint, "JSON", providerConfigDescription(root)))
             isDocument && (documentTitle != null || entries.size > 1) && entries.isNotEmpty() -> {

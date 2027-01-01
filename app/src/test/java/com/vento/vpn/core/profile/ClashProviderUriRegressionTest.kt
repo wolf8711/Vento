@@ -331,6 +331,57 @@ class ClashProviderUriRegressionTest {
         assertEquals(parsed.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
     }
 
+    @Test fun xrayBalancerSourceReferencesMustBeExactAndUnambiguous() {
+        fun leaf(tag: String, host: String) = """{"protocol":"socks","tag":$tag,
+            "settings":{"servers":[{"address":"$host","port":1080}]}}"""
+        fun doc(outbounds: List<String>, selector: String, fallback: String = "") = """
+            {"remarks":"AUTO provider","outbounds":[${outbounds.joinToString(",")}],
+            "routing":{"balancers":[{"tag":"bal","selector":$selector$fallback,
+            "strategy":{"type":"leastPing"}}]}}
+        """.trimIndent()
+        val a = leaf("\"proxy-a\"", "a.example")
+        val b = leaf("\"proxy-b\"", "b.example")
+        val stringTag = leaf("\"123\"", "text.example")
+        val numberTag = leaf("123", "number.example")
+        val duplicate = leaf("\"proxy-a\"", "duplicate.example")
+        val outside = leaf("\"outside\"", "outside.example")
+        val direct = """{"protocol":"freedom","tag":"proxy-direct"}"""
+        val variants = listOf(
+            doc(listOf(a,b,duplicate), """["proxy"]"""),
+            doc(listOf(a,b,stringTag), """["proxy",123]"""),
+            doc(listOf(a,b,numberTag), """["123"]"""),
+            doc(listOf(a,b), """["proxy"]""", ""","fallbackTag":"missing""""),
+            doc(listOf(a,b,outside), """["proxy"]""", ""","fallbackTag":"outside""""),
+            doc(listOf(a,b,direct), """["proxy"]"""),
+            doc(listOf(a,b), """["proxy"]""", ""","fallbackTag":123""")
+        )
+        for (raw in variants) {
+            val parsed = VpnSubscriptionParser.parseDetailed(raw)
+            val group = parsed.groups.single()
+            assertTrue(raw, group.isUnavailable())
+            assertFalse(group.isAutomatic())
+            assertNull(group.defaultTag)
+            val row = rows(parsed).single { it.title == "AUTO provider" }
+            assertTrue(row.unavailable)
+            assertNull(row.profile)
+            assertTrue(row.probeIds.isEmpty())
+        }
+        val valid = VpnSubscriptionParser.parseDetailed(doc(listOf(a,b,stringTag,numberTag), """["123"]""", ""","fallbackTag":"123""""))
+        val only = valid.entries.single { it.second.server == "text.example" }.second.identity
+        assertEquals(4,valid.entries.size)
+        assertFalse(valid.groups.single().isUnavailable())
+        assertEquals(listOf(only),valid.groups.single().memberTags)
+        assertEquals(only,valid.groups.single().defaultTag)
+        val duplicateBalancers = """{"outbounds":[$a,$b],"routing":{"balancers":[
+            {"tag":"same","remarks":"Group A","selector":["proxy"]},
+            {"tag":"same","remarks":"Group B","selector":["proxy"]}]}}"""
+        val duplicateGroups = VpnSubscriptionParser.parseDetailed(duplicateBalancers)
+        assertEquals(listOf("Group A","Group B"),duplicateGroups.groups.map{it.name})
+        assertEquals(2,duplicateGroups.groups.map{it.tag}.toSet().size)
+        assertTrue(duplicateGroups.groups.all{it.isUnavailable() && it.defaultTag==null})
+        assertTrue(rows(duplicateGroups).filter{it.title in listOf("Group A","Group B")}.all{it.unavailable && it.probeIds.isEmpty()})
+    }
+
     @Test fun jsonSelectorDisplayMetadataDoesNotTurnManualChoiceIntoAuto() {
         val raw = """{"outbounds":[
             {"type":"socks","tag":"a","server":"a.example","server_port":1080},

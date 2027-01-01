@@ -202,12 +202,28 @@ class AutoVerifiedRuntimeFixtureTest {
             assertEquals(labeled.entries.single{it.second.port==38081}.second.identity,labeledSelector.defaultTag)
             assertEquals(labeled.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(labeled.groups)))
             Log.i("AutoVerifiedFixture","SELECTOR_LABEL_IMPORT_PASS manual=1 default=1 names=1 persisted=1")
+            val xraySource = """{"remarks":"Blocked Xray","outbounds":[
+                {"protocol":"socks","tag":"proxy-a","settings":{"servers":[{"address":"10.0.2.2","port":38082}]}},
+                {"protocol":"socks","tag":"proxy-b","settings":{"servers":[{"address":"10.0.2.2","port":38081}]}}
+                ],"routing":{"balancers":[{"tag":"bal","selector":["proxy"],"strategy":{"type":"leastPing"}}]}}"""
+            val xrayBlockedSources = listOf(
+                xraySource.replace("proxy-b","proxy-a"),
+                xraySource.replace("""["proxy"]""","""["proxy",123]"""),
+                xraySource.replace(""""tag":"bal","selector"""",""""tag":"bal","fallbackTag":"missing","selector""""),
+                xraySource.replace(""""tag":"bal","selector"""",""""tag":"bal","fallbackTag":123,"selector"""")
+            )
             var blockedCommands = 0
             try {
-                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml,unknownSelectorJson,malformedJson,duplicateGroupJson,duplicateLeafJson)) {
+                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml,unknownSelectorJson,malformedJson,duplicateGroupJson,duplicateLeafJson) + xrayBlockedSources) {
                     val parsed = SubscriptionImportPipeline.parseDetailed(raw,null,emptyMap(),null)
                     assertEquals(2,parsed.entries.size)
-                    if (raw == duplicateGroupJson) {
+                    if (raw in xrayBlockedSources) {
+                        val group=parsed.groups.single()
+                        assertEquals("Blocked Xray",group.name)
+                        assertTrue(group.isUnavailable())
+                        assertEquals(2,group.memberTags.size)
+                        assertNull(group.defaultTag)
+                    } else if (raw == duplicateGroupJson) {
                         assertEquals(listOf("Duplicate A","Duplicate B","Parent"),parsed.groups.map{it.name})
                         assertEquals(3,parsed.groups.map{it.tag}.toSet().size)
                         assertTrue(parsed.groups.all{it.isUnavailable()})
@@ -264,11 +280,12 @@ class AutoVerifiedRuntimeFixtureTest {
                         .remove("groups_$keyA").commit())
                 }
             }
-            assertEquals(34,blockedCommands)
+            assertEquals(42,blockedCommands)
             Log.i("AutoVerifiedFixture","UNSUPPORTED_SELECTOR_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","UNSUPPORTED_URLTEST_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","MALFORMED_SELECTOR_POLICY_PASS variants=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","AMBIGUOUS_SOURCE_TAG_PASS variants=2 blocked=10 no_tun=1 no_candidate=1 browse_preserved=1")
+            Log.i("AutoVerifiedFixture","AMBIGUOUS_XRAY_SOURCE_TAG_PASS variants=4 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)
