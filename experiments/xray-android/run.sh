@@ -139,9 +139,11 @@ test "$(grep -Fc '[sing-select-b -> dns-fixture]' "$LAB/server.log")" -ge 2
 for path in fixed single-route a b default-b default-user-a; do test "$(grep -Fc "DNS b'sing-selector-$path.test' 1 answered True transport UDP" "$LAB/http.log")" = 1; done
 grep -Fx 'SINGBOX_REALITY_ROUTE_PASS single=1 default=1 override=1 exact_tcp=3 exact_udp=3 wrong_key_blocked=1 invalid=16 persisted=1' "$LAB/user-app.log"
 if grep -F "GET /sing-select-reality-denied HTTP/" "$LAB/http.log"; then exit 1; fi
-test "$(grep -Fc '[sing-reality-a -> http-fixture]' "$LAB/server.log")" = 2
-test "$(grep -Fc '[sing-reality-b -> http-fixture]' "$LAB/server.log")" = 1
-for path in reality-single reality-default reality-override; do
+grep -Fx 'SINGBOX_REALITY_CATALOG_PASS fixed=1 default=1 override=1 exact_tcp=3 exact_udp=3 wrong_key_blocked=1 invalid=14 persisted=1 rows=3' "$LAB/user-app.log"
+if grep -F "GET /sing-select-catalog-denied HTTP/" "$LAB/http.log"; then exit 1; fi
+test "$(grep -Fc '[sing-reality-a -> http-fixture]' "$LAB/server.log")" = 4
+test "$(grep -Fc '[sing-reality-b -> http-fixture]' "$LAB/server.log")" = 2
+for path in reality-single reality-default reality-override catalog-fixed catalog-default catalog-override; do
   test "$(grep -Fc "GET /sing-select-$path HTTP/1.0" "$LAB/http.log")" = 1
   test "$(grep -Fc "DNS b'sing-selector-$path.test' 1 answered True transport UDP" "$LAB/http.log")" = 1
 done

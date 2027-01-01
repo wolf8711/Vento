@@ -3272,6 +3272,92 @@ public final class UserAppInstrumentation extends Instrumentation {
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove REALITY route fixture");}
                 }
             });
+            check("Sing-box route-free REALITY catalog exact fixed and manual choices through TUN",()->{
+                JSONObject tls=new JSONObject().put("enabled",true).put("server_name","fixture.test")
+                    .put("utls",new JSONObject().put("enabled",true).put("fingerprint","chrome"))
+                    .put("reality",new JSONObject().put("enabled",true).put("public_key",key).put("short_id","0123456789abcdef"));
+                JSONObject a=new JSONObject().put("type","vless").put("tag","Catalog A").put("server","10.0.2.2")
+                    .put("server_port",19630).put("uuid",UUID).put("tls",tls);
+                JSONObject b=new JSONObject(a.toString()).put("tag","Catalog B").put("server_port",19631);
+                JSONObject fixedGroup=new JSONObject().put("type","selector").put("tag","Catalog fixed")
+                    .put("remarks","AUTO fixed catalog").put("description","Original fixed note").put("outbounds",new JSONArray().put("Catalog A"));
+                JSONObject multiGroup=new JSONObject().put("type","selector").put("tag","Catalog selector")
+                    .put("remarks","AUTO catalog group").put("description","Original group note")
+                    .put("outbounds",new JSONArray().put("Catalog A").put("Catalog B")).put("default","Catalog B");
+                JSONObject fixed=new JSONObject().put("outbounds",new JSONArray().put(fixedGroup).put(a).put(b));
+                JSONObject multi=new JSONObject().put("outbounds",new JSONArray().put(multiGroup).put(a).put(b));
+                TestProfiles.Result fixedRows=TestProfiles.parse(fixed.toString()),multiRows=TestProfiles.parse(multi.toString());
+                require(fixedRows.rows.size()==3&&fixedRows.skipped==0&&fixedRows.profiles.size()==3
+                    &&"AUTO fixed catalog".equals(fixedRows.rows.get(0).name)&&"Original fixed note".equals(fixedRows.rows.get(0).providerDescription)
+                    &&"Catalog A".equals(fixedRows.rows.get(1).name)&&"Catalog B".equals(fixedRows.rows.get(2).name),"Catalog fixed inventory");
+                require(multiRows.rows.size()==3&&multiRows.skipped==0&&multiRows.profiles.size()==3
+                    &&multiRows.rows.get(0).selector.names.equals(java.util.Arrays.asList("Catalog A","Catalog B"))
+                    &&"AUTO catalog group".equals(multiRows.rows.get(0).name)&&"Original group note".equals(multiRows.rows.get(0).providerDescription)
+                    &&"default".equals(multiRows.rows.get(0).choiceOrigin)&&multiRows.rows.get(0).memberIndex==1,"Catalog selector inventory");
+                JSONObject pending=new JSONObject(multi.toString());pending.getJSONArray("outbounds").getJSONObject(0).remove("default");
+                TestProfiles.Row pendingRow=TestProfiles.parse(pending.toString()).rows.get(0);
+                require(pendingRow.selector!=null&&pendingRow.profile==null&&pendingRow.memberIndex==-1,"Catalog silently selected missing default");
+                ArrayList<JSONObject> bad=new ArrayList<>();
+                for(String ref:new String[]{"Catalog selector","Missing","Catalog A ","DIRECT","DNS","BLOCK"}){
+                    JSONObject x=new JSONObject(multi.toString());x.getJSONArray("outbounds").getJSONObject(0)
+                        .put("outbounds",new JSONArray().put(ref).put("Catalog B"));bad.add(x);
+                }
+                JSONObject dup=new JSONObject(multi.toString());dup.getJSONArray("outbounds").put(new JSONObject(a.toString()));bad.add(dup);
+                JSONObject alias=new JSONObject(multi.toString());alias.getJSONArray("outbounds").put(new JSONObject(a.toString()).put("tag","Catalog A "));bad.add(alias);
+                JSONObject duplicateGroup=new JSONObject(multi.toString());duplicateGroup.getJSONArray("outbounds").put(new JSONObject(multiGroup.toString()));bad.add(duplicateGroup);
+                JSONObject generated=new JSONObject(multi.toString());generated.getJSONArray("outbounds").getJSONObject(1).remove("tag");generated.getJSONArray("outbounds").getJSONObject(1).put("remarks","Catalog A");bad.add(generated);
+                JSONObject outside=new JSONObject(multi.toString());outside.getJSONArray("outbounds").getJSONObject(0).put("default","Outside");bad.add(outside);
+                JSONObject extra=new JSONObject(multi.toString());extra.getJSONArray("outbounds").getJSONObject(0).put("interrupt_exist_connections",true);bad.add(extra);
+                JSONObject untrusted=new JSONObject(multi.toString());untrusted.getJSONArray("outbounds").getJSONObject(1).getJSONObject("tls").put("insecure",true);bad.add(untrusted);
+                JSONObject hybrid=new JSONObject(multi.toString()).put("dns",new JSONObject());bad.add(hybrid);
+                for(JSONObject invalid:bad){
+                    TestProfiles.Result unavailable=TestProfiles.parse(invalid.toString());
+                    TestProfiles.Row row=unavailable.rows.get(0);
+                    require(row.selector==null&&row.profile==null&&"AUTO catalog group".equals(row.name),"Unsupported catalog selector admitted");
+                }
+                int before=groups();
+                try{
+                    paste(fixed.toString());waitFor(()->groups()==before+1&&count()==3&&importReady(),"Catalog fixed import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Catalog fixed TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-catalog-fixed");singSelectorUdp("catalog-fixed");stopped();
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove catalog fixed");
+                    paste(multi.toString());waitFor(()->groups()==before+1&&count()==3&&importReady(),"Catalog selector import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Catalog default TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-catalog-default");singSelectorUdp("catalog-default");stopped();
+                    runOnMainSync(()->{
+                        android.widget.ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,0,0),"Catalog selector row action");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Catalog selector dialog missing");
+                        require(dialog.getListView().performItemClick(null,0,0),"Catalog explicit override");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==0,"Catalog explicit override saved");
+                    TestProfiles.Row override=TestSubscriptions.load(getTargetContext()).get(before).result.rows.get(0);
+                    require("user".equals(override.choiceOrigin)&&override.memberIndex==0,"Catalog explicit persistence");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Catalog override TUN");
+                    http("198.18.0.1","10.78.0.2","/sing-select-catalog-override");singSelectorUdp("catalog-override");stopped();
+                    runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove catalog selector");
+                    JSONObject wrong=new JSONObject(multi.toString());
+                    byte[] wrongKey=android.util.Base64.decode(key,android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP|android.util.Base64.NO_PADDING);
+                    wrongKey[0]^=1;
+                    wrong.getJSONArray("outbounds").getJSONObject(2).getJSONObject("tls").getJSONObject("reality")
+                        .put("public_key",android.util.Base64.encodeToString(wrongKey,android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP|android.util.Base64.NO_PADDING));
+                    paste(wrong.toString());waitFor(()->groups()==before+1&&count()==3&&importReady(),"Wrong catalog REALITY key import");
+                    clickConnect(0);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Wrong catalog REALITY key TUN");
+                    try(Socket socket=new Socket(java.net.Proxy.NO_PROXY)){
+                        socket.connect(new InetSocketAddress("198.18.0.1",18080),4000);
+                        require(InetAddress.getByName("10.78.0.2").equals(socket.getLocalAddress()),"Wrong catalog REALITY key outside TUN");
+                        socket.setSoTimeout(4000);
+                        socket.getOutputStream().write("GET /sing-select-catalog-denied HTTP/1.0\r\nHost: fixture.test\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().flush();
+                        require(socket.getInputStream().read()==-1,"Wrong catalog REALITY key delivered payload");
+                    }catch(java.io.IOException denied){}
+                    stopped();
+                    report.append("SINGBOX_REALITY_CATALOG_PASS fixed=1 default=1 override=1 exact_tcp=3 exact_udp=3 wrong_key_blocked=1 invalid="+bad.size()+" persisted=1 rows=3\n");
+                }finally{
+                    stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove catalog fixture");}
+                }
+            });
             check("Bounded AUTO health retry only before HTTP on exact TUN",()->{
                 int before=groups();
                 paste(first().replace("#Test-TCP","#Health-retry"));

@@ -651,6 +651,46 @@ final class TestProfiles {
         }
         return new Selector(name,description,names,choices,exactSelectorDefault(group,"default",names));
     }
+    /** Route-free sing-box catalogs publish each named row independently.
+     * Resolve only exact local tags and independently audited VLESS leaves;
+     * a choice never falls through to another member or external provider. */
+    private static final class SingBoxCatalogIndex{
+        final HashMap<String,Integer> counts=new HashMap<>();
+        final HashMap<String,JSONObject> byTag=new HashMap<>();
+        final boolean complete;
+        SingBoxCatalogIndex(JSONArray all){
+            complete=all.length()<=MAX_ROWS;if(!complete)return;
+            for(int i=0;i<all.length();i++){
+                JSONObject row=all.optJSONObject(i);
+                Object value=row==null?null:row.opt("tag");
+                if(!(value instanceof String))continue;
+                String exact=(String)value,normalized=displayName(exact);
+                counts.merge(normalized,1,Integer::sum);
+                if(exact.equals(normalized))byTag.put(exact,row);
+            }
+        }
+        boolean unique(String tag){return complete&&counts.getOrDefault(tag,0)==1;}
+    }
+    private static Selector singBoxCatalogSelector(JSONObject group,SingBoxCatalogIndex index)throws Exception{
+        require(group!=null&&"selector".equals(group.opt("type"))&&index.complete,"JSON_SCHEMA");
+        require(onlyKeys(group,"type","tag","outbounds","default","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description")&&group.opt("tag") instanceof String,"JSON_SCHEMA");
+        String tag=group.getString("tag"),name=jsonName(group),description=jsonDescription(group);
+        require(safeSingBoxCatalogTag(tag)&&safeSelectName(name),"JSON_SCHEMA");
+        JSONArray refs=group.getJSONArray("outbounds");
+        require(refs.length()>0&&refs.length()<=32,"JSON_SCHEMA");
+        require(index.unique(tag)&&index.byTag.get(tag)==group,"JSON_SCHEMA");
+        ArrayList<String> names=new ArrayList<>();ArrayList<Profile> choices=new ArrayList<>();HashSet<String> seen=new HashSet<>();
+        for(int i=0;i<refs.length();i++){
+            Object raw=refs.opt(i);require(raw instanceof String,"JSON_SCHEMA");String ref=(String)raw;
+            require(safeSingBoxCatalogTag(ref)&&!ref.equals(tag)&&!ref.equals(name)&&seen.add(ref)&&index.unique(ref),"JSON_SCHEMA");
+            Profile member=singBoxExactVless(index.byTag.get(ref),ref);
+            names.add(ref);choices.add(selectedClashMember(name,description,member.outbound));
+        }
+        return new Selector(name,description,names,choices,exactSelectorDefault(group,"default",names));
+    }
+    private static boolean safeSingBoxCatalogTag(String tag){
+        return safeSelectName(tag)&&!Arrays.asList("BLOCK","DNS").contains(tag.toUpperCase(Locale.ROOT));
+    }
     private static boolean singBoxRouteDocument(JSONObject document){
         return onlyKeys(document,"outbounds","route","remarks","name","display_name","ps","title","remark","displayName","description","subtitle","serverDescription","server_description");
     }
@@ -1150,6 +1190,7 @@ final class TestProfiles {
             if(hasChain(outbounds)||obj.has("ventoChainVersion")){parseChainDocument(obj,outbounds,result);return;}
             String name=title(obj);
             int supportedCount=0;
+            SingBoxCatalogIndex catalogIndex=null;
             for(int i=0;i<outbounds.length();i++){
                 JSONObject o=outbounds.optJSONObject(i);
                 if(o!=null&&(supported(o.optString("protocol"))||singBoxSupported(o.optString("type"))))supportedCount++;
@@ -1161,6 +1202,16 @@ final class TestProfiles {
                 String protocol=o.optString("protocol");
                 if(!supported(protocol)){
                     String type=o.optString("type");
+                    if(protocol.isEmpty()&&"selector".equals(type)&&singBoxRouteDocument(obj)&&!obj.has("route")){
+                        try{
+                            if(catalogIndex==null)catalogIndex=new SingBoxCatalogIndex(outbounds);
+                            Selector selector=singBoxCatalogSelector(o,catalogIndex);
+                            require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"JSON_SCHEMA");
+                            if(selector.names.size()==1)result.acceptFixedSelector(selector);
+                            else result.acceptPublishedSelector(selector);
+                        }catch(Exception unsupported){result.skip(type,"JSON_SCHEMA",jsonName(o),jsonDescription(o));}
+                        continue;
+                    }
                     if(Arrays.asList("freedom","direct","blackhole","block","dns").contains(protocol)||Arrays.asList("direct","block","dns").contains(type)){result.ignored++;continue;}
                     if(protocol.isEmpty()&&singBoxSupported(type)&&o.has("server")){
                         try{result.accept(fromSingBox(o,supportedCount==1&&!name.isEmpty()?name:title(o)).publication("",supportedCount==1&&!jsonDescription(obj).isEmpty()?jsonDescription(obj):jsonDescription(o)));}
