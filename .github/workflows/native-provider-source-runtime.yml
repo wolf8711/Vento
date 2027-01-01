@@ -219,6 +219,33 @@ jobs:
           grep -Fx 'INSTRUMENTATION_RESULT: lockdown=false' "$fix/owner-readback.txt"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$fix/owner-readback.txt"
           if (( FIXTURE_API >= 33 )); then adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS; fi
+          # Revise the isolated API33 fixture only: a prior scheduled worker
+          # was interrupted by CELLULAR -> WIFI default handoff while its TLS
+          # response was held. Keep this static-network test on one validated
+          # emulator transport; no change to the client or real devices.
+          if (( FIXTURE_API == 33 )); then
+              test "${GITHUB_ACTIONS:-}" = true
+              test "$ANDROID_SERIAL" = emulator-5580
+              test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+              adb shell svc wifi disable
+              adb shell svc data enable
+              stable_id=""
+              samples=0
+              for attempt in {1..30}; do
+                  adb shell dumpsys connectivity > "$fix/static-cellular-$attempt.txt"
+                  current="$(sed -n 's/.*Active default network: *\([0-9][0-9]*\).*/\1/p' "$fix/static-cellular-$attempt.txt" | head -1)"
+                  if [[ -n "$current" ]] && grep -Eq "NetworkAgentInfo.*network\{$current\}.*(MOBILE|CELLULAR).*VALIDATED" "$fix/static-cellular-$attempt.txt"; then
+                      if [[ "$current" == "$stable_id" ]]; then samples=$((samples+1)); else stable_id="$current"; samples=1; fi
+                      if (( samples >= 3 )); then break; fi
+                  else
+                      stable_id=""
+                      samples=0
+                  fi
+                  sleep 2
+              done
+              test "$samples" -ge 3
+              echo "METADATA_STATIC_CELLULAR_PREFLIGHT api=33 samples=$samples netId=$stable_id" | tee "$fix/static-cellular-preflight.txt"
+          fi
           adb logcat -c
           timeout 210 adb shell am instrument -w -r -e class com.vento.vpn.platform.ProviderMetadataRuntimeFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/metadata-instrument.txt"
           grep -Fx 'OK (5 tests)' "$fix/metadata-instrument.txt"
