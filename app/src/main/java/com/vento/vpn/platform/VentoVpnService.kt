@@ -1103,6 +1103,28 @@ class VentoVpnService : VpnService() {
             }
         }
 
+        /** Persist a rejected pre-dispatch command across Activity recreation.
+         * A live service owns its status even if another UI command fails. */
+        internal fun recordUnstartedCommandFailure(context: Context, message: String): Boolean =
+            synchronized(serviceProcessLock) {
+                val prefs = context.getSharedPreferences(STATUS_PREFS, Context.MODE_PRIVATE)
+                val state = prefs.getString(KEY_STATE, STATUS_DISCONNECTED) ?: STATUS_DISCONNECTED
+                if (!canRecordUnstartedCommandFailure(state, prefs.getBoolean(KEY_DESIRED, false), serviceLive)) {
+                    return@synchronized false
+                }
+                prefs.edit().putString(KEY_STATE, STATUS_FAILED)
+                    .putString(KEY_MESSAGE, message)
+                    .putBoolean(KEY_DESIRED, false)
+                    .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
+                    .remove(KEY_DESIRED_PROFILE_ID).remove(KEY_DESIRED_GROUP_TAG)
+                    .remove(KEY_DESIRED_GROUP_FINGERPRINT).remove(KEY_DESIRED_MANUAL_SELECTOR)
+                    .remove(KEY_ACTIVE_PROFILE_ID).remove(KEY_ACTIVE_PROFILE_NAME)
+                    .remove(KEY_ACTIVE_SOURCE_KEY).remove(KEY_ACTIVE_MANUAL_SELECTOR)
+                    .remove(KEY_ACTIVE_PROBE_SESSION_ID).remove(KEY_CONNECTED_AT)
+                    .apply()
+                true
+            }
+
         /**
          * Both the Activity and the VPN service live in the same process. Recover
          * a persisted busy flag after a process was killed/replaced; do not clear

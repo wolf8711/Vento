@@ -24,6 +24,16 @@ class VpnStatusRecoveryTest {
         assertFalse(vpnBlocksHeadlessProbe("disconnected", false, true))
     }
 
+    @Test fun rejectedUndispatchedCommandCannotOverwriteLiveOrDesiredSession() {
+        for (state in listOf("disconnected", "failed", "connecting", "connected", "tun_ready", "stopping")) {
+            for (desired in listOf(false, true)) for (live in listOf(false, true)) {
+                assertEquals(!desired && !live && state in setOf("disconnected", "failed"),
+                    canRecordUnstartedCommandFailure(state, desired, live))
+            }
+        }
+        assertFalse(canRecordUnstartedCommandFailure("unknown", false, false))
+    }
+
     @Test fun delayedDuplicateStatusDoesNotOverrideOptimisticUiOrTerminalStop() {
         val observer = VpnUiStatusObserver()
         val disconnected = PersistedVpnUiStatus("disconnected", "VPN остановлен", 1)

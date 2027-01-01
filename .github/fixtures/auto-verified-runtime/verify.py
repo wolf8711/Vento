@@ -27,9 +27,10 @@ matches=[x for x in rows if x.get("event")=="nested_auto_catalog"]
 assert [(x["nonce"],x["kind"]) for x in matches]==[(nested[0],"root"),(nested[0],"encoded"),(nested[0],"plain")],matches
 assert not any(x["identifying"] for x in matches if x["kind"]!="root"),matches
 last=rows.index(matches[-1])
-manual=[x for x in rows if x.get("event")=="manual_default_catalog"]
+manual_indices=[i for i,x in enumerate(rows) if x.get("event")=="manual_default_catalog"]
+manual=[rows[i] for i in manual_indices]
 assert len(manual)==5,manual
-after=rows[last+1:rows.index(manual[0])]
+after=rows[last+1:manual_indices[0]]
 bad=[i for i,x in enumerate(after) if x.get("event")=="socks" and x["listener"]==38082 and x["target"] is None]
 good=[i for i,x in enumerate(after) if x.get("event")=="socks" and x["listener"]==38081 and x["target"]==38092]
 assert bad and len(good)==1 and min(bad)<good[0],after
@@ -42,7 +43,7 @@ assert len(selected)==1,selected
 assert [(x["nonce"],x["kind"]) for x in manual]==[(selected[0],x) for x in ("root","encoded","plain","root","encoded")],manual
 assert [x["phase"] for x in manual if x["kind"]=="root"]==[0,1],manual
 assert not any(x["identifying"] for x in manual if x["kind"]!="root"),manual
-segment=rows[rows.index(manual[2])+1:rows.index(manual[3])]
+segment=rows[manual_indices[2]+1:manual_indices[3]]
 assert [x["listener"] for x in segment if x.get("event")=="socks" and x["target"]==38092]==[38081,38084],segment
 assert len([x for x in segment if x.get("event")=="proof"])==2,segment
 assert not any(x.get("event")=="socks" and x["listener"]==38082 for x in segment),segment
@@ -50,7 +51,7 @@ assert not any(x.get("event")=="socks" and x["listener"]==38082 for x in segment
 # tunnel, not through the runner's direct NAT fixture.
 catalog_tun=[x for x in rows if x.get("event")=="socks" and x.get("target")==38094]
 assert len(catalog_tun)==2 and all(x["listener"]==38084 for x in catalog_tun),catalog_tun
-after_manual=rows[rows.index(manual[-1])+1:]
+after_manual=rows[manual_indices[-1]+1:]
 assert len([x for x in after_manual if x.get("event")=="proof"])==1,after_manual
 assert [x["listener"] for x in after_manual if x.get("event")=="socks" and x["target"]==38092]==[38081],after_manual
 assert not any(x.get("event")=="socks" and x["listener"]!=38081 for x in after_manual),after_manual

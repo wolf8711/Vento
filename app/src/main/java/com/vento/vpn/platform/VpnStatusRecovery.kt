@@ -35,3 +35,8 @@ internal class VpnUiStatusObserver {
         return snapshot
     }
 }
+
+/** UI may report a command rejected before service dispatch, but never replace
+ * the state of a running, queued or still-desired connection. */
+internal fun canRecordUnstartedCommandFailure(state: String, desired: Boolean, serviceLive: Boolean): Boolean =
+    !serviceLive && !desired && state in setOf("disconnected", "failed")

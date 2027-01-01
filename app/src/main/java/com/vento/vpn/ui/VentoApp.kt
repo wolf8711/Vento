@@ -277,10 +277,19 @@ fun VentoApp(tileAction: com.vento.vpn.platform.QuickTileAction? = null, validat
         permissionStage = VpnPermissionStage.NONE
         pendingAutoScope = null
         autoPermissionRunning = false
-        vpnState = VentoVpnService.STATUS_FAILED
-        vpnMessage = "Не удалось запустить VPN: ${error.message.orEmpty()}"
+        val failureMessage = "Не удалось запустить VPN: ${error.message.orEmpty()}"
+        if (VentoVpnService.recordUnstartedCommandFailure(context, failureMessage)) {
+            vpnState = VentoVpnService.STATUS_FAILED
+            vpnMessage = failureMessage
+        } else {
+            // A rejected command cannot paint a live or pending session as failed.
+            val status = context.getSharedPreferences(VentoVpnService.STATUS_PREFS, Context.MODE_PRIVATE)
+            vpnState = status.getString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_DISCONNECTED)
+                ?: VentoVpnService.STATUS_DISCONNECTED
+            vpnMessage = status.getString(VentoVpnService.KEY_MESSAGE, "VPN остановлен").orEmpty()
+        }
         logUiEvent("UI_ACTION build=${com.vento.vpn.BuildConfig.CI_RUN_NUMBER} command_failed type=${error.javaClass.simpleName}")
-        android.widget.Toast.makeText(context, vpnMessage, android.widget.Toast.LENGTH_LONG).show()
+        android.widget.Toast.makeText(context, failureMessage, android.widget.Toast.LENGTH_LONG).show()
     }
 
     fun requestVpnStart(target: ManualConnectTarget, message: String = "Запуск VPN…", protectedTransition: Boolean = false) {

@@ -127,6 +127,7 @@ class VentoVpnLifecycleFixtureTest {
                             val changed = store.save("socks5://127.0.0.3:${listener.localPort}#Changed%20during%20permission")
                             store.select(changed)
                             assertEquals(changed.identity, store.selected()?.identity)
+                            val serviceBefore = journal.read().countOccurrences("stage=service_accepted")
                             allow!!.click()
                             await("Stale permission must not start another server", 12_000) {
                                 !hasTun() && !VentoVpnService.serviceLive &&
@@ -134,7 +135,12 @@ class VentoVpnLifecycleFixtureTest {
                                     status.getString(VentoVpnService.KEY_MESSAGE, "").orEmpty().contains("Выбранный сервер изменился")
                             }
                             assertFalse(status.getBoolean(VentoVpnService.KEY_DESIRED, true))
+                            assertEquals("Stale UI command must not dispatch service", serviceBefore,
+                                journal.read().countOccurrences("stage=service_accepted"))
+                            assertNull(status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                            assertEquals(changed.identity, store.selected()?.identity)
                             android.util.Log.i("VentoFixture", "permission_stale_manual_target_rejected=true")
+                            android.util.Log.i("VentoFixture", "pre_dispatch_failure_persisted=true")
                             store.select(originalManualProfile)
                             val retryButton = device.wait(Until.findObject(By.desc("Подключить VPN")), 6_000)
                             assertNotNull("Connect must return after stale permission", retryButton)
@@ -161,6 +167,15 @@ class VentoVpnLifecycleFixtureTest {
                         journal.read().countOccurrences("stage=probe_network_bound") > boundBefore
                     }
                     if (attempt == 0) {
+                        val activeId = status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null)
+                        val activeSince = status.getLong(VentoVpnService.KEY_CONNECTED_AT, 0)
+                        assertFalse("UI command failure must never overwrite active service",
+                            VentoVpnService.recordUnstartedCommandFailure(app, "fixture refused"))
+                        assertEquals(activeId, status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID, null))
+                        assertEquals(activeSince, status.getLong(VentoVpnService.KEY_CONNECTED_AT, 0))
+                        assertTrue(status.getBoolean(VentoVpnService.KEY_DESIRED, false))
+                        assertTrue(hasTun())
+                        android.util.Log.i("VentoFixture", "pre_dispatch_failure_live_preserved=true")
                         val info = device.wait(Until.findObject(By.descContains("Состояние VPN · HTTPS не подтверждён")), 6_000)
                         assertNotNull("Unverified TUN status must remain available in the header", info)
                         assertFalse(device.hasObject(By.text("Туннель активен · доступ в интернет не подтверждён")))
