@@ -90,6 +90,9 @@ internal fun refreshHomeSubscriptionResult(
             .putInt("presentation_schema_$key", SUBSCRIPTION_PRESENTATION_SCHEMA)
             .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
             .putLong("updated_$key", fetched.fetchedAtEpochMillis)
+        if (subscriptionPrefs.contains("manual_selector_choices_$key")) com.vento.vpn.core.profile.reconcileStoredManualSelectorChoices(
+            subscriptionPrefs.all["manual_selector_choices_$key"], parsedSubscription.groups, newSubscriptionIds
+        )?.let { editor.putString("manual_selector_choices_$key", it) }
         writeProviderMetadata(editor, key, fetched)
         recordProviderInterval(subscriptionPrefs, editor, key, fetched.updateIntervalHours)
         if (requestedMode != null) {

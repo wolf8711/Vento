@@ -69,7 +69,8 @@ internal fun migrateSubscriptionReferenceValues(
                     val hidden = group.memberOnlyTags?.flatMap { id ->
                         migrateLegacyIdentityReference(id, currentIdentities, replacements)
                     }?.distinct()
-                    group.copy(memberTags = members, defaultTag = default, memberOnlyTags = hidden)
+                    group.copy(memberTags = members, defaultTag = default, memberOnlyTags = hidden,
+                        manualSelector = group.manualSelector && members == group.memberTags && default == group.defaultTag)
                 }
                 if (migrated != groups) updates[key] = SingBoxConfigImporter.encodeGroups(migrated)
             }

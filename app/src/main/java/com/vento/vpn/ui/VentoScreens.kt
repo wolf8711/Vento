@@ -2312,6 +2312,9 @@ internal fun HomeDashboard(
                                                                     .putString("runtime_policy_$key", parsedSubscription.runtimePolicy ?: "")
                                                                     .putStringSet("urls", nextSubscriptions.toSet())
                                                                     .putLong("updated_$key", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
+                                                                if (subscriptionPrefs.contains("manual_selector_choices_$key")) com.vento.vpn.core.profile.reconcileStoredManualSelectorChoices(
+                                                                    subscriptionPrefs.all["manual_selector_choices_$key"], parsedSubscription.groups, newIds
+                                                                )?.let { editor.putString("manual_selector_choices_$key", it) }
                                                                 if (isGroupedLocalConfig) {
                                                                     editor.putBoolean("local_group_$key", true)
                                                                         .putBoolean("auto_refresh_$key", false)
@@ -2546,7 +2549,7 @@ internal fun HomeDashboard(
                             val editor = subscriptionPrefs.edit()
                                 .putStringSet("urls", nextUrls.toSet())
                             listOf(
-                                "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "manual_selector_choices_", "runtime_policy_", "updated_", "upload_", "download_",
                                 "total_", "expire_", "title_", "description_", "support_", "support_email_", "announce_url_", "webpage_", "renew_",
                                 "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                 "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",
@@ -3159,6 +3162,9 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                             .putString("runtime_policy_$storedKey", parsedSubscription.runtimePolicy ?: "")
                                             .putStringSet("urls", next.toSet())
                                             .putLong("updated_$storedKey", fetched?.fetchedAtEpochMillis ?: System.currentTimeMillis())
+                                        if (subscriptionPrefs.contains("manual_selector_choices_$storedKey")) com.vento.vpn.core.profile.reconcileStoredManualSelectorChoices(
+                                            subscriptionPrefs.all["manual_selector_choices_$storedKey"], parsedSubscription.groups, ids
+                                        )?.let { editor.putString("manual_selector_choices_$storedKey", it) }
                                         if (isGroupedLocalConfig) {
                                             editor.putBoolean("local_group_$storedKey", true)
                                             editor.putBoolean("auto_refresh_$storedKey", false)
@@ -3530,7 +3536,7 @@ internal fun ProfilesHub(modifier: Modifier, onDismiss: () -> Unit, initialActio
                                 val next = currentUrls.filterNot { it == url }
                                 val editor = subscriptionPrefs.edit().putStringSet("urls", next.toSet())
                                 listOf(
-                                    "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "runtime_policy_", "updated_", "upload_", "download_",
+                                    "profiles_", "provider_order_", "provider_sort_", "presentation_schema_", "presentation_attempt_", "profile_names_", "client_counts_", "client_winner_", "client_mode_", "groups_", "manual_selector_choices_", "runtime_policy_", "updated_", "upload_", "download_",
                                     "total_", "expire_", "title_", "description_", "support_", "support_email_", "announce_url_", "webpage_", "renew_",
                                     "sub_expire_", "sub_expire_link_", "sub_info_text_", "sub_info_color_",
                                     "sub_info_button_text_", "sub_info_button_link_", "device_limit_message_",

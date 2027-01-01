@@ -356,6 +356,9 @@ class SubscriptionRefreshWorker(
                 .putInt("presentation_schema_$key", com.vento.vpn.core.profile.SUBSCRIPTION_PRESENTATION_SCHEMA)
                 .putString("runtime_policy_$key", parsed.runtimePolicy ?: "")
                 .putLong("updated_$key", fetched.fetchedAtEpochMillis)
+            if (prefs.contains("manual_selector_choices_$key")) com.vento.vpn.core.profile.reconcileStoredManualSelectorChoices(
+                prefs.all["manual_selector_choices_$key"], parsed.groups, newIds
+            )?.let { editor.putString("manual_selector_choices_$key", it) }
             writeProviderMetadata(editor, key, fetched)
             recordProviderInterval(prefs, editor, key, fetched.updateIntervalHours)
             check(editor.commit()) { "Не удалось сохранить обновлённую подписку" }
