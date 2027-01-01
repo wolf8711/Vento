@@ -40,6 +40,14 @@ final class TestHttpsBatch {
         cache.put(key(snapshot,batch.method),batch);
         while(cache.size()>2*TestSubscriptions.MAX_GROUPS)cache.remove(cache.keySet().iterator().next());
     }
+    static synchronized void forgetFailures(){
+        cache.replaceAll((id,batch)->{
+            Map<Integer,Measurement> fresh=new LinkedHashMap<>();
+            for(Map.Entry<Integer,Measurement> e:batch.values.entrySet())
+                if(e.getValue().result.ok&&e.getValue().fresh())fresh.put(e.getKey(),e.getValue());
+            return new Batch(batch.network,batch.method,fresh,batch.eligible,batch.unsupported,false);
+        });
+    }
     static synchronized void forget(String snapshot){
         if(snapshot!=null)for(TestHttpsProbe.Method m:TestHttpsProbe.Method.values())cache.remove(key(snapshot,m));
     }
@@ -58,12 +66,16 @@ final class TestHttpsBatch {
     static final class Check {
         final Context context;final ConnectivityManager manager;final Network network;
         final TestHttpsProbe.Method method;
+        final TestPingSettings limits;
         final AtomicBoolean cancelled=new AtomicBoolean();
         final AtomicReference<TestProbeAuthority.Permit> permit=new AtomicReference<>();
         final CompletableFuture<IBinder> service=new CompletableFuture<>();
         final String fixtureCert;
         Check(Context c,ConnectivityManager manager,Network network,TestHttpsProbe.Method method,String fixtureCert){
-            this.context=c.getApplicationContext();this.manager=manager;this.network=network;this.method=method;this.fixtureCert=fixtureCert;
+            this(c,manager,network,method,fixtureCert,TestPingSettings.DEFAULT);
+        }
+        Check(Context c,ConnectivityManager manager,Network network,TestHttpsProbe.Method method,String fixtureCert,TestPingSettings limits){
+            this.context=c.getApplicationContext();this.manager=manager;this.network=network;this.method=method;this.fixtureCert=fixtureCert;this.limits=Objects.requireNonNull(limits);
         }
         void cancel(){
             cancelled.set(true);
@@ -111,7 +123,7 @@ final class TestHttpsBatch {
                 @Override public void onBindingDied(ComponentName n){cancel();}
                 @Override public void onNullBinding(ComponentName n){cancel();}
             };
-            long end=SystemClock.elapsedRealtime()+BUDGET_MS;
+            long end=SystemClock.elapsedRealtime()+limits.budgetMs;
             try{
                 bound=context.bindService(new Intent(context,TestProbeReservationService.class),connection,Context.BIND_AUTO_CREATE);
                 if(!bound)throw new IllegalStateException("Private HTTPS service unavailable");
@@ -121,7 +133,7 @@ final class TestHttpsBatch {
                     if(values.containsKey(item.getKey()))continue;
                     long remaining=end-SystemClock.elapsedRealtime();
                     if(remaining<1500)break;
-                    TestHttpsProbe.Result r=measure(remote,item.getValue(),(int)Math.min(PER_ROW_MS,remaining-500));
+                    TestHttpsProbe.Result r=measure(remote,item.getValue(),(int)Math.min(limits.httpsMs,remaining-500));
                     if(r==null){failed=true;break;}
                     values.put(item.getKey(),new Measurement(r));
                 }

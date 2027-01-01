@@ -1704,6 +1704,63 @@ public final class UserAppInstrumentation extends Instrumentation {
                     }
                 }
             });
+            check("Ping timeout settings save cancel and actual per check deadline",()->{
+                Context c=getTargetContext();
+                TestPingSettings initial=TestPingSettings.read(c);
+                TestPingSettings chosen=new TestPingSettings(1000,3000,60000);
+                require(initial.equals(TestPingSettings.DEFAULT),"Unexpected legacy ping settings defaults");
+                String originalMethod=c.getSharedPreferences(TestPingSettings.PREFS,Context.MODE_PRIVATE).getString("method","TCP");
+                try{
+                    for(int attempt=0;attempt<2;attempt++){
+                        final boolean save=attempt==1;
+                        runOnMainSync(()->ui.findViewById(TestActivity.PING_MODE_ID).performClick());
+                        waitFor(()->{
+                            AtomicBoolean ready=new AtomicBoolean();
+                            runOnMainSync(()->{AlertDialog d=ui.pingModeDialogForFixture();ready.set(d!=null&&d.isShowing()&&d.getButton(AlertDialog.BUTTON_NEUTRAL)!=null);});
+                            return ready.get();
+                        },"Ping method dialog missing timeout option");
+                        runOnMainSync(()->ui.pingModeDialogForFixture().getButton(AlertDialog.BUTTON_NEUTRAL).performClick());
+                        waitFor(()->{
+                            AtomicBoolean ready=new AtomicBoolean();
+                            runOnMainSync(()->{AlertDialog d=ui.pingLimitsDialogForFixture();ready.set(d!=null&&d.isShowing());});
+                            return ready.get();
+                        },"Ping timeout dialog missing");
+                        runOnMainSync(()->{
+                            AlertDialog d=ui.pingLimitsDialogForFixture();
+                            Spinner a=d.findViewById(TestActivity.PING_TCP_TIMEOUT_ID),b=d.findViewById(TestActivity.PING_HTTPS_TIMEOUT_ID),z=d.findViewById(TestActivity.PING_BUDGET_ID);
+                            require(a.getSelectedItemPosition()==1&&b.getSelectedItemPosition()==2&&z.getSelectedItemPosition()==0,"Cancel changed persisted timeout");
+                            a.setSelection(0);b.setSelection(1);z.setSelection(1);
+                            d.getButton(save?AlertDialog.BUTTON_POSITIVE:AlertDialog.BUTTON_NEGATIVE).performClick();
+                        });
+                        waitFor(()->{
+                            AtomicBoolean closed=new AtomicBoolean();
+                            runOnMainSync(()->closed.set(ui.pingLimitsDialogForFixture()==null));
+                            return closed.get()&&TestPingSettings.read(c).equals(save?chosen:initial);
+                        },save?"Ping timeout save not persisted":"Ping timeout cancel changed storage");
+                    }
+                    require(!TestPingSettings.replace(c,initial,initial),"Stale timeout editor overwrote selected limits");
+                    require(originalMethod.equals(c.getSharedPreferences(TestPingSettings.PREFS,Context.MODE_PRIVATE).getString("method","TCP")),"Timeout changed ping method");
+                    ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
+                    Network physical=TestPing.physical(cm);require(physical!=null,"Physical fixture network unavailable");
+                    AtomicReference<CancellationSignal> dnsSignal=new AtomicReference<>();
+                    TestPing.Check check=new TestPing.Check(cm,physical,TestPingSettings.read(c),(network,host,signal,callback)->{
+                        require(network.equals(physical)&&host.equals("parked.invalid"),"Timeout check used wrong network");
+                        dnsSignal.set(signal);
+                    });
+                    TestProfiles.Result rows=TestProfiles.parse(first().replace("10.0.2.2","parked.invalid"));
+                    long start=SystemClock.elapsedRealtime();
+                    TestPing.Batch batch=check.run(rows.rows,null);
+                    long elapsed=SystemClock.elapsedRealtime()-start;
+                    require(!batch.cancelled&&batch.values.size()==1&&batch.lookup(rows.rows.get(0)).ms==-1&&dnsSignal.get()!=null&&dnsSignal.get().isCanceled()&&elapsed>=850&&elapsed<3500,"Configured TCP timeout not applied: "+elapsed);
+                    TestHttpsBatch.Check https=new TestHttpsBatch.Check(c,cm,physical,TestHttpsProbe.Method.GET,certDer,TestPingSettings.read(c));
+                    TestProfiles.Result exact=TestProfiles.parse(first());
+                    TestHttpsBatch.Batch measured=https.run(exact.rows,null);
+                    require(!measured.cancelled&&measured.lookup(0)!=null&&measured.lookup(0).result.ok&&https.limits.httpsMs==3000&&https.limits.budgetMs==60000,"Configured HTTPS check failed");
+                    report.append("PING_TIMING_UI_PASS deferred=1 cancel=1 persisted=1 stale=1 tcp_ms=").append(elapsed).append(" https=1 budget=60000\n");
+                }finally{
+                    TestPingSettings.replace(c,TestPingSettings.read(c),initial);
+                }
+            });
             check("HTTPS ping UI selects exact profile and separate GET HEAD cache",()->{
                 selectGroup(0,2);
                 String snapshot=TestSubscriptions.load(getTargetContext()).get(0).snapshotId;

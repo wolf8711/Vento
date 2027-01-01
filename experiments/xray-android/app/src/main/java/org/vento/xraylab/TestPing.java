@@ -75,9 +75,18 @@ final class TestPing {
         while(cache.size()>TestSubscriptions.MAX_GROUPS)cache.remove(cache.keySet().iterator().next());
     }
     static synchronized void forget(String id){if(id!=null)cache.remove(id);}
+    static synchronized void forgetFailures(){
+        cache.replaceAll((id,batch)->{
+            Map<Endpoint,Measurement> fresh=new LinkedHashMap<>();
+            for(Map.Entry<Endpoint,Measurement> e:batch.values.entrySet())
+                if(e.getValue().ms>0&&e.getValue().fresh())fresh.put(e.getKey(),e.getValue());
+            return new Batch(batch.network,fresh,false,batch.eligible,batch.unsupported);
+        });
+    }
     static final class Check {
         final ConnectivityManager cm;
         final Network network;
+        final TestPingSettings limits;
         final AtomicBoolean cancelled=new AtomicBoolean();
         final Set<Socket> open=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
         final ConcurrentHashMap<String,Lookup> lookups=new ConcurrentHashMap<>();
@@ -92,12 +101,14 @@ final class TestPing {
             void query(Network network,String host,CancellationSignal signal,DnsResolver.Callback<List<InetAddress>> callback);
         }
         private final Resolver resolver;
-        Check(ConnectivityManager cm,Network network){
-            this(cm,network,(n,host,signal,callback)->DnsResolver.getInstance().query(n,host,
+        Check(ConnectivityManager cm,Network network){this(cm,network,TestPingSettings.DEFAULT);}
+        Check(ConnectivityManager cm,Network network,TestPingSettings limits){
+            this(cm,network,limits,(n,host,signal,callback)->DnsResolver.getInstance().query(n,host,
                 DnsResolver.FLAG_NO_CACHE_LOOKUP|DnsResolver.FLAG_NO_CACHE_STORE,Runnable::run,signal,callback));
         }
         // Fixture seam; production always uses Android's network-bound resolver.
-        Check(ConnectivityManager cm,Network network,Resolver resolver){this.cm=cm;this.network=network;this.resolver=resolver;}
+        Check(ConnectivityManager cm,Network network,Resolver resolver){this(cm,network,TestPingSettings.DEFAULT,resolver);}
+        Check(ConnectivityManager cm,Network network,TestPingSettings limits,Resolver resolver){this.cm=cm;this.network=network;this.limits=Objects.requireNonNull(limits);this.resolver=resolver;}
         void cancel(){
             cancelled.set(true);
             for(Socket s:open)try{s.close();}catch(Exception ignored){}
@@ -136,7 +147,7 @@ final class TestPing {
         }
         private Measurement measure(Endpoint ep,long deadline){
             if(!valid()||Thread.currentThread().isInterrupted()||SystemClock.elapsedRealtime()>=deadline)return null;
-            long end=Math.min(deadline,SystemClock.elapsedRealtime()+PER_ENDPOINT_MS);
+            long end=Math.min(deadline,SystemClock.elapsedRealtime()+limits.tcpMs);
             try{
                 InetAddress[] addresses=resolve(ep.host,end).clone();
                 // One failed family/address must not occupy the entire endpoint budget.
@@ -177,7 +188,7 @@ final class TestPing {
             Set<Future<Map.Entry<Endpoint,Measurement>>> submitted=new HashSet<>();
             Iterator<Endpoint> iterator=pending.iterator();
             ExecutorCompletionService<Map.Entry<Endpoint,Measurement>> completion=new ExecutorCompletionService<>(sockets);
-            long deadline=SystemClock.elapsedRealtime()+TIME_BUDGET_MS;
+            long deadline=SystemClock.elapsedRealtime()+limits.budgetMs;
             boolean invalid;
             try{
                 while(valid()&&SystemClock.elapsedRealtime()<deadline){

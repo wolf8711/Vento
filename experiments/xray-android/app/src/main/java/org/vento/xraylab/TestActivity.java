@@ -88,7 +88,9 @@ public final class TestActivity extends Activity {
             .putString(PING_METHOD,httpsMethod==null?"TCP":httpsMethod.name()).apply();
     }
     private Button pingMode;
-    private AlertDialog pingModeDialog;
+    private AlertDialog pingModeDialog,pingLimitsDialog;
+    static final int PING_TCP_TIMEOUT_ID=0x7000002d,PING_HTTPS_TIMEOUT_ID=0x7000002e,PING_BUDGET_ID=0x7000002f;
+    AlertDialog pingLimitsDialogForFixture(){return pingLimitsDialog;}
     String httpsFixtureCertForTest; // same-package disposable instrumentation only; no intent or subscription input
     AlertDialog pingModeDialogForFixture(){return pingModeDialog;}
     private boolean pingBusy(){return pingCheck!=null||httpsCheck!=null;}
@@ -452,7 +454,7 @@ public final class TestActivity extends Activity {
         mainHandler.removeCallbacks(expirePing);mainHandler.removeCallbacks(sessionTick);mainHandler.removeCallbacks(expiryTick);
         unregisterReceiver(receiver);super.onStop();
     }
-    @Override protected void onDestroy(){closeTraffic();mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(appRoutingDialog!=null)appRoutingDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(selectorDialog!=null)selectorDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){closeTraffic();mainHandler.removeCallbacks(expiryTick);lanStartWanted.set(false);lanWorker.shutdownNow();if(lanInfoDialog!=null)lanInfoDialog.dismiss();if(lanSetupDialog!=null)lanSetupDialog.dismiss();if(networkSettingsDialog!=null)networkSettingsDialog.dismiss();if(appRoutingDialog!=null)appRoutingDialog.dismiss();if(sourceRefreshDialog!=null)sourceRefreshDialog.dismiss();if(selectorDialog!=null)selectorDialog.dismiss();if(pingModeDialog!=null)pingModeDialog.dismiss();if(pingLimitsDialog!=null)pingLimitsDialog.dismiss();if(pingBusy())cancelPing();clearManualProbe();manualChecks.shutdownNow();logWriter.shutdownNow();pendingLogExport=null;worker.shutdownNow();super.onDestroy();}
     private void showSession(){
         mainHandler.removeCallbacks(sessionTick);
         long started=TestVpnService.connectedAtElapsed;
@@ -922,8 +924,47 @@ public final class TestActivity extends Activity {
         String[] options={"TCP — доступность порта","HTTPS GET — через сервер","HTTPS HEAD — через сервер"};
         pingModeDialog=new AlertDialog.Builder(this).setTitle("Метод проверки").setSingleChoiceItems(options,httpsMethod==null?0:httpsMethod.ordinal()+1,(d,which)->{
             httpsMethod=which==0?null:TestHttpsProbe.Method.values()[which-1];savePingMethod();d.dismiss();refreshState();refreshCatalogOrder();showPingSummary();
-        }).setNegativeButton("Отмена",null).create();
+        }).setNeutralButton("Тайм-аут",(d,w)->showPingLimits()).setNegativeButton("Отмена",null).create();
         pingModeDialog.show();
+    }
+    private Spinner pingLimitChoice(LinearLayout body,String title,String[] choices,int selected,int id){
+        TextView label=new TextView(this);label.setText(title);body.addView(label);
+        Spinner spin=new Spinner(this);spin.setId(id);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,choices);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spin.setAdapter(adapter);spin.setSelection(selected);body.addView(spin);
+        return spin;
+    }
+    private void showPingLimits(){
+        if(pingBusy()||importing||initializing||pingLimitsDialog!=null)return;
+        final TestPingSettings expected=TestPingSettings.read(this);
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+        int margin=(int)(20*getResources().getDisplayMetrics().density);body.setPadding(margin,0,margin,0);
+        Spinner tcp=pingLimitChoice(body,"TCP · на сервер",new String[]{"1 сек","2,5 сек","4 сек"},TestPingSettings.index(TestPingSettings.TCP,expected.tcpMs),PING_TCP_TIMEOUT_ID);
+        Spinner https=pingLimitChoice(body,"HTTPS · тайм-аут запроса",new String[]{"1,5 сек","3 сек","6 сек"},TestPingSettings.index(TestPingSettings.HTTPS,expected.httpsMs),PING_HTTPS_TIMEOUT_ID);
+        Spinner budget=pingLimitChoice(body,"Время запуска новых проверок",new String[]{"25 сек","60 сек","120 сек"},TestPingSettings.index(TestPingSettings.BUDGET,expected.budgetMs),PING_BUDGET_ID);
+        final AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Время проверки").setView(body)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        pingLimitsDialog=dialog;
+        dialog.setOnDismissListener(d->{if(pingLimitsDialog==dialog)pingLimitsDialog=null;});
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(pingBusy()||importing||initializing)return;
+            TestPingSettings desired=new TestPingSettings(TestPingSettings.TCP[tcp.getSelectedItemPosition()],
+                TestPingSettings.HTTPS[https.getSelectedItemPosition()],TestPingSettings.BUDGET[budget.getSelectedItemPosition()]);
+            dialog.setCancelable(false);dialog.setCanceledOnTouchOutside(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);v.setEnabled(false);
+            tcp.setEnabled(false);https.setEnabled(false);budget.setEnabled(false);
+            worker.execute(()->{
+                boolean ok=TestPingSettings.replace(this,expected,desired);
+                runOnUiThread(()->{
+                    if(isDestroyed()||pingLimitsDialog!=dialog)return;
+                    dialog.dismiss();
+                    refreshState();refreshCatalogOrder();showPingSummary();
+                    if(!ok)Toast.makeText(this,"Не удалось сохранить. Откройте настройки заново.",Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
     }
     private void showHttpsSummary(){
         TestHttpsBatch.Batch b=cachedHttps();
@@ -941,7 +982,7 @@ public final class TestActivity extends Activity {
         ConnectivityManager manager=getSystemService(ConnectivityManager.class);
         Network network=TestPing.physical(manager);
         if(snapshot==null||network==null||scope.rows.isEmpty())return;
-        TestHttpsBatch.Check check=new TestHttpsBatch.Check(this,manager,network,httpsMethod,BuildConfig.DEBUG?httpsFixtureCertForTest:null);
+        TestHttpsBatch.Check check=new TestHttpsBatch.Check(this,manager,network,httpsMethod,BuildConfig.DEBUG?httpsFixtureCertForTest:null,TestPingSettings.read(this));
         TestHttpsBatch.Batch previous=cachedHttps();
         httpsCheck=check;pingCancelled=false;
         refreshState();pingInfo.setText(pingMethodName()+" через профили выбранной подписки…");
@@ -969,7 +1010,7 @@ public final class TestActivity extends Activity {
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
         Network network=TestPing.physical(cm);
         if(network==null||scope.rows.isEmpty())return;
-        TestPing.Check check=new TestPing.Check(cm,network);
+        TestPing.Check check=new TestPing.Check(cm,network,TestPingSettings.read(this));
         pingCheck=check;pingCancelled=false;
         TestPing.Batch previous=TestPing.cached(snapshot);
         refreshState();pingInfo.setText("TCP-проверка выбранной подписки…");
